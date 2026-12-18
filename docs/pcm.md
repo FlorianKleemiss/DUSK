@@ -77,9 +77,14 @@ matrix of the run carries the solvent.
 
 ## Accuracy (tests/test_pcm.cpp against pyscf 2.15.1, def2-SVP)
 
-See the MESSAGE lines of the `pcm` entry and docs/CHANGES.md for the measured deviations: HF total and solvent energies
-of water, formaldehyde (acetonitrile), acetate (C-PCM, IEF-PCM, COSMO, 194 and 302 points, RHF and UHF), PBE solvation
-shifts (the DFT grids of the two programs differ), gradients against pyscf and against finite differences.
+- HF: water (C-PCM, IEF-PCM, COSMO in chloroform, C-PCM with 194 points), formaldehyde (C-PCM in acetonitrile,
+  IEF-PCM), acetate (C-PCM, IEF-PCM), UHF water cation (C-PCM): total energies and reaction-field energies within
+  1.0e-10 Eh; the surface point counts are equal (369 to 1067 points).
+- PBE (water C-PCM, acetate IEF-PCM, UPBE water cation): the two programs' DFT grids differ, so the solvation shift
+  E - E_vacuum and the reaction-field energy are compared: within 3.6e-8 Eh.
+- Gradients: within 1.7e-9 Eh/bohr of pyscf (seven HF cases), within 2.4e-9 Eh/bohr of central differences of DUSK's
+  energy (HF, UHF, PBE with the grid response).
+- Response: the products equal the change of the Fock matrix to 2e-16; the second-order solver reaches the DIIS energy.
 
 ## Not covered
 
