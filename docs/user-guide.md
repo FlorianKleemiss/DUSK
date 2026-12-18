@@ -849,8 +849,8 @@ dusk_destroy(s);
 
 Matrices come out through `dusk_get_matrix` (row-major, explicit buffer lengths), the nuclear gradient of the last
 run through `dusk_nuclear_gradient` (section 12). `examples/c_api_demo.c` is a
-complete program. DUSK is a static library only, so languages that load shared libraries at run time (Python
-ctypes) cannot use it yet.
+complete program. With `-DDUSK_SHARED=ON` the library is a shared object exporting the C interface, which
+`examples/python_ctypes/` loads with ctypes (water HF/PBE, gradient, matrices, callback term; see its README).
 
 ## 11. occ input files
 
