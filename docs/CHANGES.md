@@ -11,6 +11,73 @@ covers it. Commits and branches in brackets.
   `DUSK_SHARED=ON -DDUSK_BUILD_TESTS=ON` build builds only this test, a static build takes `-DDUSK_PYTHON_LIB=`), otherwise it
   skips (exit 77). The new suite `pyref` ("pyref: tests/ref/python_water.txt holds the C++ energies and HF gradient of the
   python example") ties that file to the C++ API. [l2-python-ctypes]
+- Nuclear gradients of VV10 functionals (`vv10`, `lc-vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, any libxc name with a VV10
+  term; RKS and UKS): `SCF::gradient` no longer throws for them. `XC::gradient` adds the Pulay term of the VV10
+  potential on the VV10 grid and, with `grid_response` (the default), the response of that grid: points moving with
+  their atoms (through the density and the distances in the kernel) and its Becke weights. Cost: one more pass over
+  the pairs of VV10 points. Test "gradient: VV10 functionals against pyscf and finite differences": against pyscf
+  2.15.1 run on DUSK's own grids (new `tools/gen_pyscf_gradient_refs.py --dusk-grid 3,1`, rows `*_dusk3x1_*` in
+  `tests/ref/pyscf_gradients.inc`) within 1.3e-9 Eh/bohr with and 1.7e-10 without grid response (water vv10, wB97X-V,
+  B97M-V, wB97M-V; Ar2 vv10; CH3 UKS wB97X-V); five-point finite differences of the SCF energy (grid 1) within 2.1e-10;
+  dE_xc/dR at a fixed density within 1.3e-11; force sums 1e-14. Laplacian functionals still throw. [f3-vv10-gradient]
+- `dusk::chemical_core(molecule)` / `(molecule, ecp centres)` / `(Z, ecp electrons)`: the frozen-core count as pyscf's
+  `chemcore` for Z 0-118, ECP cores subtracted (an ECP larger than the chemical core leaves 0). `double_hybrid`'s automatic
+  frozen core uses it: works beyond Ar and with ECPs (before: threw beyond Ar), and Li/Be now freeze 0, Na/Mg 1 orbital
+  (before 1 and 5; pyscf and ORCA 6.1.1 freeze 0 and 1), which changes double-hybrid energies of molecules with those
+  atoms when `frozen_core` is not given. The defaults of `mp2`, `cc`, `mpn`, `df_correlation`, `local_correlation` stay
+  0 (NoSpherA2 sets its own counts; its results are unchanged). Tests "mp2: chemical_core counts against pyscf"
+  (tests/test_mp2.cpp, every Z 1-86, all-electron and def2 ECP: all equal) and "dh: automatic frozen core beyond Ar and
+  with ECPs against pyscf" (tests/test_dh.cpp, B2PLYP/def2-SVP HBr frozen 9, HI with ECP frozen 4). [n1-chemical-core]
+- `cc()` and `mpn()` count the tape's buffer pool against `memory_mb`: the pooled (freed, kept for reuse) buffers are
+  capped at half of what `memory_mb` leaves after the blocks, amplitudes and denominators the call holds, and freed
+  before (T). Benzene def2-SVP CCSD(T) at `memory_mb` 2092: process peak 3287 -> 2906 MB (pool 772 MB, cap 793 MB),
+  2.2 % [1.5, 2.8] slower (n = 5, 8 threads); at the default 8000 MB unchanged (3448 MB, pool 1587 MB, time 0.997
+  [0.987, 1.008]). MP4 water dimer: 1564 -> 1495 MB, time unchanged. Energies identical to the printed digits.
+  `verbosity` >= 2 prints the pool's peak and cap. Calls on several threads at once share the pool under the smallest
+  of their caps. Test "cc: the tape pool stays within memory_mb" (tests/test_tape.cpp). [c6a-tape-pool-memory]
+- An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
+  reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
+  a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).
+
+- Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
+  rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
+  (`XC::analytic_kernel()` says which; laplacian meta-GGAs and a libxc without fxc keep the central difference). Used
+  by the response products (TDDFT, CPKS, Z-vector) and the second-order solver's Hessian products; the solver's first
+  step keeps the secant difference of issue #37. The relaxed density's third derivative is a difference of the
+  analytic kernel at step 1e-5: water r2SCAN RPA relaxed dipole minus the finite field 6.4e-7 -> 5.5e-8 au, the test
+  case 17 s -> 3 s. The same step change applies to LDA and GGA relaxed densities (their kernel was already analytic;
+  VV10 functionals keep 1e-4): water PBE relaxed dipole minus the finite field 1.13e-8 -> 9.7e-9 au (test "tddft:
+  relaxed difference dipole is dw/dF, water PBE, water cation UHF and UKS PBE"); their response products are unchanged. Tests "response: analytic meta-GGA kernel against pyscf (TPSS, SCAN, r2SCAN, M06-L; RKS and
+  UKS)" (pyscf 2.15.1 `nr_rks_fxc` / `nr_uks_fxc` on DUSK's grid: at most 7e-12 relative, tolerance 1e-8), "response:
+  meta-GGA kernel, step error of the central difference; the analytic kernel against it" (Richardson difference of
+  DUSK's potential: 9e-12, tolerance 1e-8) and "tddft: relaxed difference dipole is dw/dF, water TPSS and r2SCAN"
+  (tolerance 1e-5 -> 1e-7 au, field steps 5e-4 / 2.5e-4). [c5a-mgga-fxc]
+
+- The XCW energy jitter (+-2e-8 Eh between iterations of a NoSpherA2 P1 run, HANDOVER "Open" item 5) is not DUSK's:
+  200 Fock builds at one density are bit-identical (E and F; full and incremental J/K and Vxc; water and alanine
+  def2-SVP, PBE RI and HF stored/direct/RI; 1 and all threads (16 on the head node), each bit-identical with itself, the two agreeing to 3e-12 Eh). It is NoSpherA2's XCW grid in
+  single precision (`-cpu_itensor_fp32`, default on; NoSpherA2 `Src/core/options.h` l.295, used in
+  `Src/core/xcw/xcw_grid.cpp` `grid_rho` and the perturbation's block products): the criterion is then a noisy function
+  of D (1e-7 relative). P1 sto-3g, lambda 0.03, tight criteria: in single precision E scatters with std 1.2e-8 Eh
+  (range 4.8e-8) over iterations 6-40, the commutator stays at 2e-8 and the run fails (NoSpherA2 then halves lambda
+  five times, 149 s); with `-no_cpu_itensor_fp32` it converges in 8 iterations (dE 1e-11, commutator 2e-11, 5 s).
+  No DUSK change; a NoSpherA2 patch that makes double the CPU default is proposed for the NoSpherA2 patch series.
+  Test "slow-perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)" (about 20 s, so in the slow set; bit-identity holds per thread count, 1 vs all threads agree to 1e-12 only). [c1-xcw-jitter]
+- `la::lstsq` refuses a NaN or Inf matrix with "lstsq: the matrix has a NaN or infinite element" before calling dgelss
+  (same message for every BLAS). The "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line in the fast set's output came from
+  the unit test that passes a NaN on purpose; it is gone. Test "unit: lstsq refuses a non-finite matrix before calling
+  dgelss (no MKL error line) and a finite system solves".
+- Scalar-relativistic all-electron SCF: `Options::relativity = Relativity::X2C` (new enum in `dusk/options.hpp`) replaces
+  T + V by the spin-free X2C-1e Hamiltonian (decontracted basis, modified Dirac equation with bite's `pnucp`, projected
+  back; `src/x2c/x2c.cpp`, docs/x2c.md), for HF and every functional, RHF and UHF; `Options::light_speed` (pyscf's
+  137.03599967994). Against pyscf 2.15.1 `sfx2c1e()` on HBr, AgH, HI (DZP-DKH, `tests/ref/dzp-dkh.gbs`; HF, PBE on
+  matched grids) and HI+ UHF at most 3.4e-10 Eh (relativistic shifts -40 to -266 Eh). Refused: X2C with ECPs (either
+  order), `SCF::gradient` (BITE has no `pnucp` derivative), `light_speed` not finite and > 0. Changing `relativity` or
+  `light_speed` on an SCF object rebuilds H. `dusk_cli` keys `relativity=none|x2c`, `light_speed`. Not in the C API
+  struct. Default `None`: nothing changes for existing callers. Tests "x2c: HF and PBE energies against pyscf sfx2c1e
+  (HBr, AgH, HI; HI+ UHF)", "x2c: large c gives the non-relativistic energy ...", "x2c: general and segmented
+  contractions give the same Hamiltonian ...", "x2c: refusals (ECP atoms, gradient, light_speed)"; new ctest entry
+  `x2c`. [f1-x2c]
 - C API (`dusk.h`, ABI-compatible: fields appended, older `struct_size` keeps working): `dusk_options` gains
   `nl_grid_level`, `grid_radial_points` and `hessian_df`; new `dusk_set_hessian_aux_basis(scf, "auto"|name)` (the auxiliary
   basis `hessian_df` needs). Double-hybrid methods (`b2plyp`, ...) are no longer refused by `dusk_set_options`: `dusk_run`

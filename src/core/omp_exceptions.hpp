@@ -37,7 +37,8 @@ class OmpExceptions {
 };
 
 // Test seam: omp_fault_site = s (s > 0) makes the next omp_fault_point(s) throw std::runtime_error("injected OpenMP fault") once;
-// 0 is off. Sites: 1 RI-K half transform, 2 XC block loop, 3 Becke grid weights. Costs a relaxed load.
+// 0 is off. Sites: 1 RI-K half transform, 2 XC block loop, 3 Becke grid weights, 4 CI apply_E, 5 CI diagonal, 6 CI sigma beta,
+// 7 CI sigma alpha, 8 MO integral transpose, 9 tape scale/axpy, 10 tape permute. Costs a relaxed load.
 inline std::atomic<int> omp_fault_site{0};
 inline void omp_fault_point(int site) {
   int s = site;

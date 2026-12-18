@@ -167,7 +167,7 @@ TEST_CASE("capi: built-in perturbations, AutoAux and output files") {
   scf.add_perturbation(point_charges(scf, {{0.5, {0, 0, 6}}}), 1.0);
   CHECK(std::abs(r.energy - scf.run().energy) < 1e-10);
 
-  const auto dir = std::filesystem::temp_directory_path();
+  const auto dir = testing_dusk::temp_dir();
   const std::string molden = (dir / "dusk_capi.molden").string(), json = (dir / "dusk_capi.json").string();
   CHECK(dusk_write_molden(h.p, molden.c_str()) == 0);
   CHECK(dusk_write_json(h.p, json.c_str(), 1) == 0);
@@ -321,7 +321,7 @@ void iter_c(void* user, int it, double e, double, double, int, std::size_t nterm
 }  // namespace
 
 TEST_CASE("capi: iteration callback, eri_file, build counts") {
-  const auto file = std::filesystem::temp_directory_path() / "dusk_capi_eri.bin";
+  const auto file = testing_dusk::temp_dir() / "dusk_capi_eri.bin";
   std::filesystem::remove(file);
   const std::string path = file.string();
   Handle h{create(water(), "def2-svp")};
@@ -618,7 +618,7 @@ TEST_CASE("capi: dusk_get_matrix argument checks write nothing") {
   CHECK(buf[0] != -777.0);
   std::fill(buf.begin(), buf.end(), -777.0);
   CHECK(dusk_get_matrix(g.p, DUSK_Q_C, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
-  CHECK(dusk_get_matrix(g.p, (dusk_quantity)99, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
+  CHECK(dusk_get_matrix(g.p, 99, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
   const dusk_options o = tight_c(false);
   REQUIRE(dusk_set_options(g.p, &o) == 0);
   REQUIRE(dusk_run(g.p, nullptr) == 0);
@@ -626,7 +626,7 @@ TEST_CASE("capi: dusk_get_matrix argument checks write nothing") {
     CHECK(dusk_get_matrix(g.p, DUSK_Q_D, spin, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
     CHECK(has("spin must be 0 or 1"));
   }
-  CHECK(dusk_get_matrix(g.p, (dusk_quantity)99, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
+  CHECK(dusk_get_matrix(g.p, 99, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
   CHECK(last() == "unknown quantity");
   CHECK(dusk_get_matrix(g.p, (dusk_quantity)-1, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
   CHECK(dusk_get_matrix(g.p, DUSK_Q_OVERLAP, 0, nullptr, 49) == DUSK_ERR_BUFFER_TOO_SMALL);  // NULL out
@@ -658,7 +658,7 @@ TEST_CASE("capi: exceptions of every type in a callback come back as DUSK_ERR_FA
 }
 
 TEST_CASE("capi: output files and guess from: NULL path, no result, unwritable path, unfinished other") {
-  const auto dir = std::filesystem::temp_directory_path();
+  const auto dir = testing_dusk::temp_dir();
   const std::string ok = (dir / "dusk_capi_args.molden").string();
   const std::string nodir = (dir / "dusk_no_such_dir" / "x.molden").string();
   Handle g{create(water(), "sto-3g")};

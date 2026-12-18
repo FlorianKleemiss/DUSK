@@ -151,7 +151,7 @@ TEST_CASE("perturbation: the strength hook, response at the evaluated density, t
 }
 
 TEST_CASE("jk: Options::eri_file computes, saves, reuses, and rejects a stale or corrupt file") {
-  const auto file = std::filesystem::temp_directory_path() / "dusk_test_eri.bin";
+  const auto file = testing_dusk::temp_dir() / "dusk_test_eri.bin";
   std::filesystem::remove(file);
   auto run_with = [&](const Molecule& mol, bool use_file, long* computed, long* loaded) {
     Options o = tight();

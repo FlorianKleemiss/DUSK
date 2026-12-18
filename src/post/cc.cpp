@@ -656,7 +656,9 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   if (scf.options().jk == JKMethod::RI) throw std::invalid_argument("cc: the reference must use exact integrals, not RI");
   if (w.restricted_open) throw std::invalid_argument("cc: restricted open-shell references are not supported");
   if (!hf.converged) throw std::invalid_argument("cc: the SCF did not converge");
-  const tn::PoolScope pool;  // the tape's tensors reuse their buffers from one iteration to the next
+  // the tape's tensors reuse their buffers from one iteration to the next; none kept until pool_budget (after the
+  // integrals) knows what memory_mb leaves
+  const tn::PoolScope pool(scf.options().verbosity, 0.0);
   const int n = static_cast<int>(w.nmo), nfc = opt.frozen_core;
   if (nfc < 0 || nfc > std::min(w.nalpha, w.nbeta)) throw std::invalid_argument("cc: bad number of frozen core orbitals");
   if (opt.triples_density && !(opt.triples && opt.density))
@@ -727,6 +729,11 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
       for (std::size_t j = 0; j < no; ++j)
         for (std::size_t b = 0; b < nv; ++b) D2[((i * no + j) * nv + a) * nv + b] = eps(i) + eps(j) - eps(no + a) - eps(no + b);
     }
+  {  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the denominators and mo (relaxed density)
+    double held = T.bytes() + 8.0 * double(D1.size() + D2.size());
+    for (const auto& x : mo.v) held += 8.0 * double(x.size());
+    tn::pool_budget(scf.options().memory_mb * 1048576.0, held);
+  }
 
   CCResult res;
   res.e_hf = hf.energy;
@@ -761,6 +768,7 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   }
   if (opt.triples) {
     Timer tm("cc_triples");
+    tn::pool_trim();  // (T) does not use the tape: keep_bytes above is what memory_mb leaves, the pool not counted
     Vec eo(no), ev(nv);
     for (std::size_t i = 0; i < no; ++i) eo[i] = fock(i, i);
     for (std::size_t a = 0; a < nv; ++a) ev[a] = fock(no + a, no + a);
