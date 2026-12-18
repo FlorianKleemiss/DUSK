@@ -260,7 +260,7 @@ TEST_CASE("slow-hessian: step study, water HF and PBE/def2-SVP, two SCF converge
         const dusk::Frequencies f = dusk::frequencies(molecule(r), h.hessian);
         double dn = 0;
         for (std::size_t k = 0; k < f.frequencies.size(); ++k) dn = std::max(dn, std::abs(f.frequencies[k] - r.freq[k]));
-        MESSAGE(std::string(id) << (conv ? " very tight" : " tight") << ", step " << step << ": max |dH| " << dmax
+        MESSAGE(std::string(id) + (conv ? " very tight" : " tight") << ", step " << step << ": max |dH| " << dmax
                                 << ", asymmetry " << h.asymmetry << ", max |dnu| " << dn << " cm^-1");
         if (step >= 1e-3 && step <= 2.5e-3) CHECK(dmax < 1e-5);  // tight, PBE, 5e-4: 2.5e-5 (noise)
         if (step >= 1e-2) CHECK(dmax > 1e-5);  // the truncation error is visible: the reference is sensitive
