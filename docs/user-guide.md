@@ -214,7 +214,9 @@ and "slow-dft: VV10 ...".
 Nuclear gradients (section 12) include the VV10 term since 2026-12-18: the Pulay term of its potential on the VV10
 grid and, with `grid_response` (the default), the response of that grid (points moving with their atoms, through
 the density and through the distances in the kernel, and the Becke weights), so the gradient is the exact
-derivative of the energy on any pair of grids. It costs one more pass over the pairs of VV10 points, about two energy
+derivative of the energy on any pair of grids, apart from the density cut-off of the VV10 sums (points with
+rho < 1e-8 are left out, as in pyscf): a point crossing it changes E_nl by a step of about 1e-11 Eh that no gradient
+sees (finite-difference checks therefore use steps of 5e-4 bohr, see the test). It costs one more pass over the pairs of VV10 points, about two energy
 evaluations. Checked (test "gradient: VV10 functionals against pyscf and finite differences", def2-SVP): against pyscf
 2.15.1 given DUSK's own grids (`tools/gen_pyscf_gradient_refs.py --dusk-grid`) to 1.3e-9 Eh/bohr with the grid
 response and 1.7e-10 without (water with `vv10`, `wb97x-v`, `b97m-v`, `wb97m-v`, Ar2, CH3 UKS `wb97x-v`); against
