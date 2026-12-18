@@ -207,6 +207,14 @@ struct Options {
   /// energy error about 1e-6 Eh, water PBE 1.4e-6 Eh); J and K accumulate in double. The environment variable
   /// DUSK_RI_SINGLE (any value) switches it on as well and overrides a false here. Off by default.
   bool ri_single_precision = false;
+  /// JKMethod::RI with B in core: K in single precision (float half-transform and syrk, about 2x faster) in the DIIS
+  /// iterations whose previous commutator is above max(1e-4, 100 x convergence.commutator), and in the first iteration of
+  /// a run without start orbitals. Later iterations are double precision from a full build and a single-precision
+  /// iteration never ends the run, so the converged energy is that of the double path (to its convergence).
+  /// Off by default: the single-precision Fock matrices stay in the DIIS subspace and hold the commutator at ~5e-7
+  /// until they leave it (damped water/stretched N2: 1-2 more iterations), and the energies of those iterations
+  /// (iteration callback, the energy-rise checks of the DIIS ladder) are off by up to 3e-5 Eh (FeCl4- def2-SVP).
+  bool ri_mixed_precision = false;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;

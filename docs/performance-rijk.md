@@ -254,3 +254,98 @@ case; the direct-RI crossover on other systems.
     python -I bench\ab_rijk.py --arm base=<old build dir> --arm new=build\win-clang-release --rounds 5 --out x.csv ^
         --case "bench\geom\sucrose.xyz def2-svp def2-universal-jkfit 8 occ 4 100000" --metrics k_wall,k_cpu
     python -I bench\energy_ab.py --arm base=<old> --arm new=build\win-clang-release --conv tight
+
+## Single-precision K in the early SCF iterations (`Options::ri_mixed_precision`, P2, 2026-12-18)
+
+Where the K time goes (dusk_bench, 16 threads, AKL019 shared, tight convergence, wall s summed over the SCF): sucrose
+def2-SVP HF (nbf 432, naux 2143, nocc 91, 15 iterations): half-transform (`ri_k_dgemm`) 2.99, syrk 1.27, B tensor 1.10,
+RI-J 0.53 of 6.97 s. The half-transform does about the flops of the syrk (2 nocc naux x the B rows of both triangles vs
+nbf^2 nocc naux) at ~15 % of the AVX-512 peak against ~40 % for the syrk: gather-bound (the k x 512 block of B rows per
+function, then MKL's own packing). gly15 def2-SVP HF (nbf ~1090, nocc 230, 17 iterations): transform 32.7, syrk 48.7 of
+98.1 s.
+
+Change: `JKBuilder::set_low_precision`, set by the SCF in DIIS iterations whose previous commutator is above
+max(1e-4, 100 x convergence.commutator) (and in the first iteration of a cold start; never under SOSCF / second order):
+B rows rounded to float in the gather (B stays double), sgemm half-transform into a float Z, ssyrk per slice. The
+iteration is never the converged one, and FockModel makes the next double build a full one (incremental/density path).
+K error per build: water RHF 1.6e-6, methyl UHF 8.8e-7 absolute (max|K| 3.6-4.9), test "jk: RI-K in single precision ...".
+
+Energies, same binary, `mixed=0` vs default, 16 threads (raw: `$D/scratch/p2-rik-dgemm/echk/out.csv` on AKL007):
+
+| case | conv | iterations off / on | E(on) - E(off), Eh | ri_k s off / on | wall s off / on |
+|---|---|---|---|---|---|
+| sucrose HF | tight | 15 / 15 | +1.6e-11 | 4.39 / 4.05 | 6.97 / 6.61 |
+| sucrose B3LYP | tight | 15 / 15 | -1.6e-10 | 4.52 / 4.06 | 13.76 / 13.28 |
+| sucrose HF damped 0.3 (incremental density path) | tight | 15 / 15 | +8.9e-11 | 11.88 / 9.72 | 14.48 / 12.36 |
+| sucrose HF | default | 10 / 10 | +2.2e-10 | 3.32 / 2.87 | 5.53 / 4.97 |
+| gly15 HF | tight | 17 / 17 | -2.1e-10 | 81.98 / 77.08 | 98.12 / 93.72 |
+
+The differences are at DUSK's energy resolution (1000 ulps of |E|: 2.9e-10 Eh for sucrose, 7e-10 for gly15; the
+double path alone moves by that much with the summation order); tests on water/methyl at tight convergence: <= 3.6e-13 Eh,
+iterations equal except the damped water case (18 off, 20 on).
+
+A/B whole SCF (`ab.sh`-equivalent with added cases, `wall_run`, base 66d2c53 vs this branch, 23 threads, shared node
+AKL006, def2-SVP / def2-universal-jkfit, default convergence; `$D/bench/20261218-200342-p2-mixed-ab3`, 4 paired rounds):
+
+| case | new / old [95 %] |
+|---|---|
+| sucrose HF | 0.933 [0.892, 0.977] |
+| sucrose B3LYP | 0.963 [0.948, 0.979] |
+| gly15 HF | 0.939 [0.928, 0.950] |
+| gly15 B3LYP | 0.965 [0.946, 0.985] |
+
+RESULT: 4 faster / 0 slower / 0 no difference.
+
+Second commit (95af9e8): the gly15 rows above show the float syrk gaining nothing (48.7 / 49.1 s): every slice's float
+scratch (beta 0) was added to the double K, an nbf^2 pass per slice of only 4 columns x 127 Q. Now a thread's slices of
+one Q block accumulate in its float K (beta 1) and are added once per block. A/B of the final branch against the base,
+same cases, shared node AKL005 (load 56-69, noisier), `$D/bench/20261218-205503-p2-mixed-ab4`, 4 paired rounds:
+
+| case | new / old [95 %] | max dE, Eh |
+|---|---|---|
+| sucrose HF | 0.949 [0.898, 1.003] | 1.8e-10 |
+| sucrose B3LYP | 0.968 [0.942, 0.995] | 1.1e-10 |
+| gly15 HF | 0.880 [0.706, 1.098] | 9.9e-10 |
+| gly15 B3LYP | 0.881 [0.807, 0.962] | 2.9e-10 |
+
+RESULT: 2 faster / 0 slower / 2 no difference (inside interval). The second commit was not A/B'd against the first on
+its own (time box); its point estimates for gly15 are 0.88 against 0.94 / 0.97 before, sucrose unchanged. Energy
+differences are at default convergence (different trajectories); the tight comparison is the table above.
+
+Not done / next: the half-transform itself (2/3 of RI-K on sucrose, ~15 % of peak) is gather-bound. All functions of a
+shell share the same partner list (`Rows::src`), so W could be gathered once per shell and the dgemm widened to
+nfunc x m columns with Z laid out [c][mu][Q] (also contiguous for the syrk); that restructuring was not attempted here.
+
+### Review: iteration counts on hard cases, default off (2026-12-18)
+
+Same binary, `mixed=0` / `mixed=1`, tight convergence, def2-SVP / def2-universal-jkfit, 16 threads, AKL024 shared
+(`$D/scratch/p2-review/hard.sh`, logs in `$D/scratch/p2-review/out`):
+
+| case | iterations off / on | E(on) - E(off), Eh |
+|---|---|---|
+| ferrocene RHF HF | 16 / 16 | -7.9e-12 |
+| ferrocene B3LYP (SAD / core guess) | 14 / 14, 17 / 17 | -6.3e-11, -1.0e-11 |
+| FeCl4- sextet UHF HF / B3LYP | 16 / 15, 14 / 14 | -1.4e-11, -8.7e-12 |
+| N2 at 1.9 A RHF HF | 9 / 10 | -1.7e-13 |
+| N2 at 1.9 A triplet UHF HF | 18 / 14 | +1.1e-13 |
+| water, O-H 1.53 A, triplet UHF HF | 15 / 15 | +1.7e-13 |
+| water, O-H 1.53 A, RHF HF damping 0.5 | 18 / 20 | -1.3e-10 |
+| water RHF HF damping 0.5 | 18 / 20 | -1.3e-13 |
+| allyl UHF B3LYP | 13 / 13 | -5.4e-13 |
+| sucrose HF damping 0.3 / B3LYP core guess | 15 / 15, 27 / 27 | +1.0e-10, +4.6e-11 |
+
+The extra iterations come from DIIS: the single-precision Fock matrices of the early iterations stay in the subspace
+after the switch to double, and a slowly (linearly) converging run keeps weight on them. Damped water: the energies agree
+to 1e-13 from iteration 11, but the commutator is held at 4.8e-7 .. 5.9e-7 in iterations 14-18 (double: 1.8e-7 down to
+1.1e-11) until those entries leave the subspace; N2 RHF: 3.1e-5 and 3.4e-5 after the switch against 4.4e-6, 5.5e-7.
+The energy of a single-precision iteration is off by up to 2.7e-5 Eh (FeCl4-, iteration 8), seen by the iteration
+callback and by the energy-rise checks of the DIIS ladder (kQuadraticRise = 1e-4, the hand-over from the best density).
+No leak into a converged quantity was found (the converged iteration, the confirmation iteration, stability analysis,
+second order / SOSCF, response, gradients and every build after a single-precision one are double precision; the
+criterion restarts with each run(), whose first build is a full one). The option is therefore opt-in (default off).
+A/B of the reviewer (base 66d2c53 vs 79577ae, default on in the new binary, same cases, 23 threads, shared node AKL024
+(no exclusive node within 1 h), 5 paired rounds, `$D/bench/20261218-220457-p2-review-ab5`): gly15 HF 0.904 [0.879, 0.930],
+gly15 B3LYP 0.945 [0.924, 0.966], sucrose B3LYP 0.958 [0.948, 0.968], sucrose HF 0.977 [0.921, 1.037]; RESULT: 3 faster /
+0 slower / 1 no difference; largest energy difference 9.9e-10 Eh (gly15 HF, default convergence).
+Not done: dropping the single-precision entries from the DIIS subspace once the commutator is a decade below the
+switch, which should remove the extra iterations.

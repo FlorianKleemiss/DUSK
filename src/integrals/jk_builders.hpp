@@ -110,6 +110,9 @@ class RIBuilder final : public JKBuilder {
   // a new vector, not `= {}` (operator=(initializer_list) keeps the capacity)
   void release_response() override { zo_ = std::vector<double>(), zo_w_ = Matrix(); }
   bool prefers_orbitals() const override { return true; }
+  /// K of the following symmetric builds in single precision when B is in core (see JKBuilder::set_low_precision):
+  /// B rows rounded to float in the gather, sgemm half-transform, ssyrk per column slice added to the double K.
+  bool set_low_precision(bool on) override { return low_ = on && in_core(); }
   bool in_core() const { return !B_.empty() || !B32_.empty(); }
   const bite::FitInfo& fit_info() const { return fitter_.info(); }
   /// B[mu nu][q] of the in-core tensor (0 for a skipped pair); for tests.
@@ -174,6 +177,9 @@ class RIBuilder final : public JKBuilder {
   Matrix zo_w_;
   std::size_t zo_nq_ = 0;
   std::vector<std::vector<double>> work_;  ///< per thread gather buffers
+  std::vector<float> zf_, kf_;             ///< set_low_precision: Z in float, per thread and density float K (nbf^2)
+  std::vector<std::vector<float>> workf_;  ///< set_low_precision: per thread gather buffers
+  bool low_ = false;
 
   // B on disk (direct path, Options::spill): the first pass over the batches writes them, later passes read them back
   // while keep_on_disk holds; a drop is for good (no flapping). Seconds are per full pass over all batches.
