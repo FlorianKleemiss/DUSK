@@ -2,6 +2,7 @@
 //
 //   dusk::Options o;
 //   o.convergence = dusk::Convergence::tight();             // the Hessian is as exact as the gradients are
+//   o.convergence.commutator = 1e-9;                        // (docs/hessian.md: the step study)
 //   dusk::HessianResult h = dusk::hessian_fd(mol, "def2-svp", o);
 //   dusk::Frequencies f = dusk::frequencies(h.molecule, h.hessian);
 //   dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, 298.15, 101325.0, 2);   // sigma = 2 (C2v)
@@ -30,9 +31,10 @@ namespace dusk {
 
 struct HessianOptions {
   /// Central-difference step of every Cartesian coordinate, bohr, > 0. The truncation error falls as step^2, the
-  /// error from the SCF's residual gradient noise rises as 1/step: docs/hessian.md has the step study (5e-3 is ORCA's
-  /// default and the flat part of it for tightly converged SCFs).
-  double step = 5e-3;
+  /// error from the SCF's residual gradient noise rises as 1/step: docs/hessian.md has the step study (water and
+  /// ammonia, def2-SVP: 1e-3 is the best step with Convergence::tight(), about 4e-6 hartree/bohr^2 from the analytic
+  /// Hessian, and 4e-7 with a commutator converged to 1e-9; 5e-3 has a truncation error of 1e-5, CO2 1e-4).
+  double step = 1e-3;
   bool grid_response = true;  ///< SCF overloads: SCF::gradient(r, grid_response)
   int verbosity = 0;          ///< 1: one line per displacement on stdout
   /// Called after every evaluation: (done, total), total = 6N + 1 (the reference first)
