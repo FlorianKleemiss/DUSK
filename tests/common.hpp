@@ -1,11 +1,42 @@
 #pragma once
 
 #include <array>
+#include <filesystem>
+#include <string>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "dusk/scf.hpp"
 
 namespace testing_dusk {
+
+// A directory under the system temp directory that belongs to this process alone (name carries the pid), so test
+// processes running in parallel never share files. Created on first use, removed when the process exits.
+inline const std::filesystem::path& temp_dir() {
+  struct Dir {
+    std::filesystem::path p;
+    Dir() {
+#if defined(_WIN32)
+      const long pid = _getpid();
+#else
+      const long pid = static_cast<long>(::getpid());
+#endif
+      p = std::filesystem::temp_directory_path() / ("dusk_test_" + std::to_string(pid));
+      std::filesystem::remove_all(p);
+      std::filesystem::create_directories(p);
+    }
+    ~Dir() {
+      std::error_code ec;
+      std::filesystem::remove_all(p, ec);
+    }
+  };
+  static const Dir d;
+  return d.p;
+}
 
 inline dusk::Molecule make_mol(const std::vector<std::pair<int, std::array<double, 3>>>& angstrom, int charge = 0,
                                  int mult = 1) {

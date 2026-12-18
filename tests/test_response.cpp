@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -450,9 +452,10 @@ TEST_CASE("slow-response: TDA and RPA excitation energies against pyscf, LDA, hy
   compare_tddft(true);
 }
 
-TEST_CASE("response: meta-GGA kernel, step error of the central difference") {
-  // the step of XC::response (1e-4 / max|dD|) against twice that: for an O(h^2) difference the error at h is about
-  // (V(2h) - V(h)) / 3; fixed beforehand: below 1e-6 of the product
+TEST_CASE("response: meta-GGA kernel, step error of the central difference; the analytic kernel against it") {
+  // the finite-difference step (1e-4 / max|dD|, the secant path) against twice that: for an O(h^2) difference the error
+  // at h is about (V(2h) - V(h)) / 3; fixed beforehand: below 1e-6 of the product. The analytic kernel (secant 0)
+  // against the Richardson value (4 V(h) - V(2h)) / 3; fixed beforehand: below 1e-8 of the product
   const Molecule mol = testing_dusk::water();
   const auto basis = load_basis(mol, "def2-svp");
   const Probe p = probe(mol, basis);
@@ -468,11 +471,95 @@ TEST_CASE("response: meta-GGA kernel, step error of the central difference") {
     const Result r = scf.run();
     REQUIRE(r.converged);
     dft::XC xc(mol, basis, method, 3, 0);
-    std::vector<Matrix> V1, V2;
-    xc.response({r.wfn.D[0]}, {Xs}, V1);
+    REQUIRE(xc.analytic_kernel());
+    std::vector<Matrix> V1, V2, Va;
+    xc.response({r.wfn.D[0]}, {Xs}, V1, 1e-4 / la::maxabs(Xs));
     xc.response({r.wfn.D[0]}, {Xs}, V2, 2e-4 / la::maxabs(Xs));
+    xc.response({r.wfn.D[0]}, {Xs}, Va);
     const double err = max_diff(V2[0], V1[0]) / 3 / la::maxabs(V1[0]);
-    MESSAGE(std::string(method) << ": estimated relative step error of the meta-GGA kernel product " << err);
+    Matrix Vr = V1[0];
+    for (std::size_t i = 0; i < Vr.a.size(); ++i) Vr.a[i] = (4 * V1[0].a[i] - V2[0].a[i]) / 3;
+    const double ea = max_diff(Va[0], Vr) / la::maxabs(Vr);
+    MESSAGE(std::string(method) << ": estimated relative step error of the meta-GGA kernel product " << err
+                                << "; analytic against Richardson " << ea);
     CHECK(err < 1e-6);
+    CHECK(ea < 1e-8);
   }
+}
+
+namespace {
+#include "ref/response_kernel_pyscf.inc"
+
+// the density of the lowest n orbitals of the core Hamiltonian (H C = S C e): as tools/gen_response_refs.py builds it
+Matrix core_density(const bite::Basis& basis, const Molecule& mol, std::size_t n) {
+  std::vector<bite::PointCharge> nuclei;
+  for (std::size_t i = 0; i < mol.atoms.size(); ++i) nuclei.push_back({mol.z_eff(i), mol.atoms[i].position});
+  const OneElectron oe = one_electron(basis, nuclei, testing_dusk::tight());
+  std::vector<double> w;
+  const Matrix U = la::eigh(oe.S, w);
+  Matrix X = U;  // S^-1/2
+  for (std::size_t i = 0; i < U.rows; ++i)
+    for (std::size_t k = 0; k < U.cols; ++k) X(i, k) /= std::sqrt(w[k]);
+  X = la::gemm(X, false, U, true);
+  Matrix H = oe.T;
+  la::axpy(H, 1.0, oe.V);
+  std::vector<double> e;
+  const Matrix C = mul(X, la::eigh(mul(mul(X, H), X), e));
+  Matrix D(C.rows, C.rows);
+  for (std::size_t i = 0; i < C.rows; ++i)
+    for (std::size_t j = 0; j < C.rows; ++j)
+      for (std::size_t k = 0; k < n; ++k) D(i, j) += C(i, k) * C(j, k);
+  return D;
+}
+}  // namespace
+
+TEST_CASE("response: analytic meta-GGA kernel against pyscf (TPSS, SCAN, r2SCAN, M06-L; RKS and UKS)") {
+  // pyscf numint.nr_rks_fxc / nr_uks_fxc on DUSK's own grid (water, def2-SVP, level kKernelGridLevel; the generator reads
+  // the points this test writes when DUSK_KERNEL_GRID_OUT is set) at the core-Hamiltonian density (RKS 5 doubly
+  // occupied, UKS 5 alpha and 4 beta orbitals), along Xs and Xb = 0.3 Xs (diagonal doubled) of the probe: traces
+  // tr(Y^T dV_s) and tr(Xs dV_a) + tr(Xb dV_b) (RKS: tr(Xs dV)). Fixed beforehand: 1e-8 relative (absolute for |tr| < 1).
+  const Molecule mol = testing_dusk::water();
+  const auto basis = load_basis(mol, "def2-svp");
+  const Probe p = probe(mol, basis);
+  Matrix Xs = p.X, Xb = p.X;
+  for (std::size_t i = 0; i < Xs.rows; ++i)
+    for (std::size_t j = 0; j < Xs.cols; ++j) Xs(i, j) = 0.5 * (p.X(i, j) + p.X(j, i)), Xb(i, j) = 0.3 * Xs(i, j) * (i == j ? 2 : 1);
+  const Matrix Da = core_density(basis, mol, 5), Db = core_density(basis, mol, 4);
+  if (const char* out = std::getenv("DUSK_KERNEL_GRID_OUT")) {
+    // n, then x y z per point (bohr), then the weights: doubles, native byte order
+    dft::XC xc(mol, basis, "mgga_x_tpss,mgga_c_tpss", kKernelGridLevel, 0);
+    const dft::Grid& G = xc.grid();
+    std::FILE* f = std::fopen(out, "wb");
+    REQUIRE(f);
+    const double n = (double)G.w.size();
+    std::fwrite(&n, sizeof n, 1, f);
+    std::fwrite(G.xyz.data(), sizeof(double), G.xyz.size(), f);
+    std::fwrite(G.w.data(), sizeof(double), G.w.size(), f);
+    std::fclose(f);
+    MESSAGE("wrote " << G.w.size() << " grid points to " << std::string(out));
+  }
+  int ran = 0;
+  for (const KernelRef& c : kKernelRef) {
+    CAPTURE(std::string(c.method));
+    CAPTURE(c.uks);
+    dft::XC xc(mol, basis, c.method, kKernelGridLevel, 0);
+    REQUIRE(xc.grid().w.size() == (std::size_t)kKernelGridPoints);
+    REQUIRE(xc.analytic_kernel());
+    std::vector<Matrix> dV;
+    double t[3];
+    if (!c.uks) {
+      xc.response({Da}, {Xs}, dV);
+      t[0] = la::dot(p.Y, dV[0]), t[1] = 0, t[2] = la::dot(Xs, dV[0]);
+    } else {
+      xc.response({Da, Db}, {Xs, Xb}, dV);
+      t[0] = la::dot(p.Y, dV[0]), t[1] = la::dot(p.Y, dV[1]), t[2] = la::dot(Xs, dV[0]) + la::dot(Xb, dV[1]);
+    }
+    double e = 0;
+    for (int k = 0; k < 3; ++k) e = std::max(e, std::abs(t[k] - c.tr[k]) / std::max(1.0, std::abs(c.tr[k])));
+    MESSAGE(std::string(c.method) << (c.uks ? " UKS" : " RKS") << ": traces " << t[0] << " " << t[1] << " " << t[2]
+                     << ", max relative difference to pyscf " << e);
+    CHECK(e < 1e-8);
+    ++ran;
+  }
+  CHECK(ran == 8);
 }

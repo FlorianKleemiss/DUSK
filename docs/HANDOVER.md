@@ -955,7 +955,8 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
 3. **Thread scaling**: nothing gains beyond 8 threads; `ri_j` gains 1.4x from 1 to 8, Fock diagonalisation does
    not scale. Per-section, per-thread-count data: group c in `bench/results/2026-11-26_overnight.csv`.
 4. **Small-molecule HF** is slower than occ (fixed costs: guess, B-tensor set-up, diagonalisation).
-5. **XCW**: the P1 energy jitters by about +-2e-8 Eh within a run (source not found: XCW evaluation or build),
+5. **XCW**: the P1 energy jitters by about +-2e-8 Eh within a run (source, 2026-12-18: NoSpherA2's single-precision
+   XCW grid, `-cpu_itensor_fp32` on by default; DUSK's Fock build is bit-identical, CHANGES.md 2026-12-18),
    which costs iterations at tight convergence; the 115-vs-104 build gap is mostly that. NoSpherA2 settings
    without a DUSK equivalent: damp, shift, diis_damping, diis_shift, slow/fast_conv, check_hessian,
    hessian_df_basis, GPU Fock. The GPU build of the branch was never compiled.

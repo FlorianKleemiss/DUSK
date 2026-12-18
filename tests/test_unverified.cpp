@@ -338,7 +338,7 @@ TEST_CASE("ecp: Molden [Pseudo] lines are 'symbol index Z-ncore' for ECP atoms o
   scf.set_ecp(load_ecp(m, "def2-svp"));
   const Result r = scf.run();
   REQUIRE(r.converged);
-  const auto file = std::filesystem::temp_directory_path() / "dusk_test_pseudo.molden";
+  const auto file = testing_dusk::temp_dir() / "dusk_test_pseudo.molden";
   write_molden(file, scf.molecule(), basis, r.wfn);
   std::istringstream in(slurp(file));
   std::filesystem::remove(file);

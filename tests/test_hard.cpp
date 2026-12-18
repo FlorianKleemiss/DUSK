@@ -220,7 +220,7 @@ TEST_CASE("slow-hard: diffuse basis (def2-SVPD): F-, water dimer, benzene, HF an
 }
 
 static std::filesystem::path write_dup_basis() {
-  const auto file = std::filesystem::temp_directory_path() / "dusk_dup.gbs";
+  const auto file = testing_dusk::temp_dir() / "dusk_dup.gbs";
   {
     std::ofstream f(file);
     f << "H     0\n";
@@ -432,7 +432,7 @@ TEST_CASE("hard: Molden orbitals evaluated by an independent Python reader equal
     const bite::Basis basis = load_basis(sy.mol, sy.basis);
     const Result r = run(sy.mol, sy.basis, tight());
     REQUIRE(r.converged);
-    const auto dir = std::filesystem::temp_directory_path();
+    const auto dir = testing_dusk::temp_dir();
     const auto mf = dir / "dusk_eval.molden", pf = dir / "dusk_eval.pts", rf = dir / "dusk_eval.ref";
     write_molden(mf, sy.mol, basis, r.wfn);
     std::vector<double> ao(np * basis.nbf());
