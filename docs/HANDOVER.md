@@ -40,8 +40,8 @@ Each item was implemented in its own worktree, adversarially reviewed, fixed, fa
   ORCA's P86-on-VWN5 DSD variant not offered; field/charge gradients have no pyscf reference for DFT and RI (finite
   differences only); the buffer pool of the post-HF code is not counted in `memory_mb`; relaxed CCSD(T) density not
   benchmarked; lindep noise floor at s ~ 1e-7 (5e-8 Eh); N2 DIIS ends on a third saddle after two follows
-  (documented); the fast set prints one "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line, source unknown, no test
-  fails; r2SCAN relaxed TDDFT dipole 4e-7 au off; the Molden test in `test_hard.cpp` uses fixed temp names (races when
+  (documented); the "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line came from the unit test that feeds `la::lstsq` a NaN
+  (now refused before the call); r2SCAN relaxed TDDFT dipole 4e-7 au off; the Molden test in `test_hard.cpp` uses fixed temp names (races when
   test binaries run in parallel); `docs/TODO.md` items 3/4 from the BITE-submodule review. Not run: OpenBLAS, macOS
   by hand (CI covers macOS).
 - Leftovers to clean up on Lukas's word: worktrees under `.claude/worktrees/`, the
@@ -973,7 +973,7 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    `coulomb_4c_gradient`, `coulomb_3c_gradient`, `coulomb_2c_gradient`, `DerivEngine::coulomb` for (mu nu|P),
    `coulomb_2c_deriv`), gradients of laplacian functionals and of a run with `set_jk_builder` (both throw; VV10 gradients exist
    since 2026-12-18, `XC::Impl::nl_gradient`),
-   second derivatives, X2C (`pnucp`), semi-numerical exchange/COSX (`contract_point_potential`),
+   second derivatives, X2C gradients (the sfX2C-1e energy exists since 2026-12-18: `Options::relativity`, docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
    double hybrids (not detected: they would run without the MP2 part), `nl_grid_level` in the C API (it uses the
    default), a shared-library build (needed for Python ctypes), Fortran bindings, install rules
    (`find_package(dusk)`).

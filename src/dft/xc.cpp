@@ -357,6 +357,13 @@ double XC::nl_energy() const { return impl_->e_nl; }
 double XC::electrons() const { return impl_->nelec; }
 std::size_t XC::ao_cache_bytes() const { return impl_->cache ? impl_->cache_bytes : 0; }
 double XC::incremental_bound() const { return impl_->bound; }
+bool XC::analytic_kernel() const {
+  if (impl_->lapl) return false;
+  for (const auto& fns : impl_->fun)
+    for (const auto& fn : fns)
+      if (!(fn.info->flags & XC_FLAGS_HAVE_FXC)) return false;
+  return true;
+}
 
 namespace {
 
@@ -889,12 +896,10 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
   const bool pol = ns == 2;
   const int fam = I.f.family, deriv = I.deriv, nsig = pol ? 3 : 1;
   const auto& funcs = I.fun[pol];
-  bool analytic = fam < 2;
-  for (const auto& fn : funcs) analytic = analytic && (fn.info->flags & XC_FLAGS_HAVE_FXC);
-  if (!analytic) {
-    // Meta-GGA: the tau kernel would need six more libxc second-derivative arrays and their cross terms with the
-    // tau of dD, and libxc's SCAN-family second derivatives are noisy at small densities. Vxc along dD by a central
-    // difference is O(h^2) exact for any functional at two XC evaluations; the trust region absorbs what remains.
+  if (!analytic_kernel() || (fam == 2 && secant > 0)) {
+    // the laplacian meta-GGAs, a libxc without second derivatives, and the secant of a finite part of dD (issue #37:
+    // the local meta-GGA kernel can have the wrong curvature along a whole Roothaan step): Vxc along dD by a central
+    // difference, O(h^2) exact for any functional at two XC evaluations
     double m = 0;
     for (const Matrix& d : dD) m = std::max(m, la::maxabs(d));
     if (m == 0) {
@@ -913,7 +918,10 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
       for (std::size_t i = 0; i < dV[s].a.size(); ++i) dV[s].a[i] = (dV[s].a[i] - Vm[s].a[i]) / (2 * h);
     return;
   }
-  const std::size_t n2 = pol ? 3 : 1, nrs = pol ? 6 : 1, nss = pol ? 6 : 1;
+  // libxc's packed second derivatives per point: rho rho, rho sigma, sigma sigma, rho tau, sigma tau, tau tau
+  const bool mg = fam == 2;
+  const std::size_t n2 = pol ? 3 : 1, nrs = pol ? 6 : 1, nss = pol ? 6 : 1, nrt = mg ? (pol ? 4 : 1) : 0,
+                    nst = mg ? (pol ? 6 : 1) : 0, ntt = mg ? (pol ? 3 : 1) : 0;
   const Grid& G = I.grid;
   const double cut = I.rho_zero[pol];
   std::vector<std::array<double, 4>> cpu(I.threads > 0 ? I.threads : omp_get_max_threads(), std::array<double, 4>{});
@@ -922,28 +930,36 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
   for (int s = 0; same && s < ns; ++s) same = I.kern_D[s].a == D[s].a;
   if (!same) I.kern_D = D, I.kern.assign(G.nblocks(), {});
   dV = over_blocks(I.blockbuf, I.bfs, I.chunk_end, I.basis.nbf(), ns, I.threads, [&](int tid, std::size_t k, double* Vb) -> const std::vector<std::size_t>* {
-    thread_local std::vector<double> aobuf, Dl, X, rho, grad, tau, drho, dgrad, dtau, rin, sigma, tin, vr1, vs1, f1, f2,
-        f3, vsigma, v2rr, v2rs, v2ss, dvr, gv, Z;
+    thread_local std::vector<double> aobuf, Dl, X, rho, grad, tau, drho, dgrad, dtau, rin, sigma, tin, lin, vr1, vs1,
+        vl1, vt1, f1, f2, f3, f4, f5, f6, fl1, fl2, fl3, fl4, vsigma, v2rr, v2rs, v2ss, v2rt, v2st, v2tt, dvr, gv, dvt, Z;
     const std::size_t p0 = G.block[k], np = G.block[k + 1] - p0, nb = I.bfs[k].size();
     if (nb == 0) return nullptr;
     const auto c0 = clk::now();
     const Block B{I.ao_block(k, aobuf), np, nb, I.bfs[k], &G.w[p0], deriv};
     const auto c1 = clk::now();
     const double fac = pol ? 1.0 : 2.0;
-    std::vector<double>& K = I.kern[k];  // grad, vsigma, v2rr, v2rs, v2ss of D; one element: the kernel is zero
-    std::vector<double>* part[5] = {&grad, &vsigma, &v2rr, &v2rs, &v2ss};
-    const std::size_t len[5] = {ns * 3 * np, nsig * np, n2 * np, nrs * np, nss * np};
+    // grad, vsigma, v2rr, v2rs, v2ss (and for a meta-GGA v2rt, v2st, v2tt) of D; one element: the kernel is zero
+    std::vector<double>& K = I.kern[k];
+    std::vector<double>* part[8] = {&grad, &vsigma, &v2rr, &v2rs, &v2ss, &v2rt, &v2st, &v2tt};
+    const std::size_t len[8] = {ns * 3 * np, nsig * np, n2 * np, nrs * np, nss * np, nrt * np, nst * np, ntt * np};
     auto c2 = clk::now();
     if (K.empty()) {
-      if (densities(B, D, fac, false, Dl, X, rho, grad, tau) < cut) {  // libxc returns zeros at every point (exact)
+      if (densities(B, D, fac, mg, Dl, X, rho, grad, tau) < cut) {  // libxc returns zeros at every point (exact)
         K.assign(1, 0.0);
         cpu[tid][0] += secs(c0, c1), cpu[tid][1] += secs(c1, clk::now());
         return nullptr;
       }
       libxc_input(np, ns, rho, grad, tau, rin, sigma, tin);
       c2 = clk::now();
-      vsigma.assign(nsig * np, 0.0), v2rr.assign(n2 * np, 0.0), v2rs.assign(nrs * np, 0.0), v2ss.assign(nss * np, 0.0);
+      for (int q = 1; q < 8; ++q) part[q]->assign(len[q], 0.0);
       vr1.resize(ns * np), vs1.resize(nsig * np), f1.resize(n2 * np), f2.resize(nrs * np), f3.resize(nss * np);
+      if (mg) {
+        // the laplacian arrays are never read (the laplacian functionals take the finite difference above)
+        const std::size_t nl = pol ? 2 : 1;
+        lin.assign(nl * np, 0.0), vl1.resize(nl * np), vt1.resize(nl * np), f4.resize(nrt * np), f5.resize(nst * np),
+            f6.resize(ntt * np), fl1.resize((pol ? 4 : 1) * np), fl2.resize((pol ? 6 : 1) * np), fl3.resize(n2 * np),
+            fl4.resize((pol ? 4 : 1) * np);
+      }
       for (std::size_t q = 0; q < funcs.size(); ++q) {
         const auto& fn = funcs[q];
         const double wq = I.f.weights[q];
@@ -951,21 +967,29 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
         if (ff == 0) xc_lda_fxc(&fn, np, rin.data(), f1.data());
         if (ff == 1)
           xc_gga_vxc_fxc(&fn, np, rin.data(), sigma.data(), vr1.data(), vs1.data(), f1.data(), f2.data(), f3.data());
+        if (ff == 2)
+          xc_mgga_vxc_fxc(&fn, np, rin.data(), sigma.data(), lin.data(), tin.data(), vr1.data(), vs1.data(), vl1.data(),
+                          vt1.data(), f1.data(), f2.data(), fl1.data(), f4.data(), f3.data(), fl2.data(), f5.data(),
+                          fl3.data(), fl4.data(), f6.data());
         for (std::size_t i = 0; i < n2 * np; ++i) v2rr[i] += wq * f1[i];
-        for (std::size_t i = 0; ff == 1 && i < nsig * np; ++i) vsigma[i] += wq * vs1[i];
-        for (std::size_t i = 0; ff == 1 && i < nrs * np; ++i) v2rs[i] += wq * f2[i];
-        for (std::size_t i = 0; ff == 1 && i < nss * np; ++i) v2ss[i] += wq * f3[i];
+        for (std::size_t i = 0; ff >= 1 && i < nsig * np; ++i) vsigma[i] += wq * vs1[i];
+        for (std::size_t i = 0; ff >= 1 && i < nrs * np; ++i) v2rs[i] += wq * f2[i];
+        for (std::size_t i = 0; ff >= 1 && i < nss * np; ++i) v2ss[i] += wq * f3[i];
+        for (std::size_t i = 0; ff == 2 && i < nrt * np; ++i) v2rt[i] += wq * f4[i];
+        for (std::size_t i = 0; ff == 2 && i < nst * np; ++i) v2st[i] += wq * f5[i];
+        for (std::size_t i = 0; ff == 2 && i < ntt * np; ++i) v2tt[i] += wq * f6[i];
       }
-      for (int q = 0; q < 5; ++q) K.insert(K.end(), part[q]->begin(), part[q]->end());
+      for (int q = 0; q < 8; ++q) K.insert(K.end(), part[q]->begin(), part[q]->end());
     } else {
       if (K.size() == 1) return nullptr;
-      for (std::size_t q = 0, at = 0; q < 5; at += len[q++]) part[q]->assign(K.begin() + at, K.begin() + at + len[q]);
+      for (std::size_t q = 0, at = 0; q < 8; at += len[q++]) part[q]->assign(K.begin() + at, K.begin() + at + len[q]);
     }
     const auto c3 = clk::now();
-    densities(B, dD, fac, false, Dl, X, drho, dgrad, dtau);
+    densities(B, dD, fac, mg, Dl, X, drho, dgrad, dtau);
     const auto c3d = clk::now();
-    // first-order change of vrho_s and of g_s = 2 vsigma_ss grad rho_s + vsigma_ab grad rho_other (evaluate's terms)
-    dvr.assign(ns * np, 0.0), gv.assign(ns * 3 * np, 0.0);
+    // first-order change of vrho_s, of g_s = 2 vsigma_ss grad rho_s + vsigma_ab grad rho_other and of vtau_s
+    // (evaluate's terms)
+    dvr.assign(ns * np, 0.0), gv.assign(ns * 3 * np, 0.0), dvt.assign(mg ? ns * np : 0, 0.0);
     static constexpr int sym[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};  // libxc's packed v2sigma2
     for (std::size_t p = 0; p < np; ++p) {
       auto gr = [&](const std::vector<double>& v, int s, int c) { return deriv ? v[(s * 3 + c) * np + p] : 0.0; };
@@ -975,34 +999,45 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
         return v;
       };
       if (!pol) {
-        const double dr = drho[p], ds = 2 * gdot(grad, 0, dgrad, 0);
-        dvr[p] = v2rr[p] * dr + v2rs[p] * ds;
-        const double a = 2 * (v2rs[p] * dr + v2ss[p] * ds), b = 2 * vsigma[p];
+        const double dr = drho[p], ds = 2 * gdot(grad, 0, dgrad, 0), dt = mg ? dtau[p] : 0.0;
+        dvr[p] = v2rr[p] * dr + v2rs[p] * ds + (mg ? v2rt[p] * dt : 0.0);
+        const double a = 2 * (v2rs[p] * dr + v2ss[p] * ds + (mg ? v2st[p] * dt : 0.0)), b = 2 * vsigma[p];
         for (int c = 0; c < 3 * deriv; ++c) gv[c * np + p] = a * gr(grad, 0, c) + b * gr(dgrad, 0, c);
+        if (mg) dvt[p] = v2rt[p] * dr + v2st[p] * ds + v2tt[p] * dt;
         continue;
       }
       const double dr[2] = {drho[p], drho[np + p]};
       const double ds[3] = {2 * gdot(grad, 0, dgrad, 0), gdot(dgrad, 0, grad, 1) + gdot(grad, 0, dgrad, 1),
                             2 * gdot(grad, 1, dgrad, 1)};
+      const double dt[2] = {mg ? dtau[p] : 0.0, mg ? dtau[np + p] : 0.0};
       double dvs[3];
+      // v2rhotau[2 s + t] (rho_s, tau_t), v2sigmatau[2 q + t] (sigma_q, tau_t), v2tau2 packed like v2rho2
       for (int s = 0; s < 2; ++s) {
         double v = 0;
         for (int t = 0; t < 2; ++t) v += v2rr[3 * p + s + t] * dr[t];
         for (int q = 0; q < 3; ++q) v += v2rs[6 * p + 3 * s + q] * ds[q];
+        for (int t = 0; mg && t < 2; ++t) v += v2rt[4 * p + 2 * s + t] * dt[t];
         dvr[p * 2 + s] = v;
       }
       for (int q = 0; q < 3; ++q) {
         double v = 0;
         for (int t = 0; t < 2; ++t) v += v2rs[6 * p + 3 * t + q] * dr[t];
         for (int r = 0; r < 3; ++r) v += v2ss[6 * p + sym[q][r]] * ds[r];
+        for (int t = 0; mg && t < 2; ++t) v += v2st[6 * p + 2 * q + t] * dt[t];
         dvs[q] = v;
+      }
+      for (int s = 0; mg && s < 2; ++s) {
+        double v = 0;
+        for (int t = 0; t < 2; ++t) v += v2rt[4 * p + 2 * t + s] * dr[t] + v2tt[3 * p + s + t] * dt[t];
+        for (int q = 0; q < 3; ++q) v += v2st[6 * p + 2 * q + s] * ds[q];
+        dvt[p * 2 + s] = v;
       }
       for (int s = 0; s < 2; ++s)
         for (int c = 0; c < 3 * deriv; ++c)
           gv[(s * 3 + c) * np + p] = 2 * dvs[2 * s] * gr(grad, s, c) + 2 * vsigma[3 * p + 2 * s] * gr(dgrad, s, c) +
                                      dvs[1] * gr(grad, 1 - s, c) + vsigma[3 * p + 1] * gr(dgrad, 1 - s, c);
     }
-    potential(B, ns, dvr.data(), gv.data(), nullptr, nullptr, Vb, Z);
+    potential(B, ns, dvr.data(), gv.data(), mg ? dvt.data() : nullptr, nullptr, Vb, Z);
     const auto c4 = clk::now();
     cpu[tid][0] += secs(c0, c1), cpu[tid][1] += secs(c1, c2) + secs(c3, c3d), cpu[tid][2] += secs(c2, c3),
         cpu[tid][3] += secs(c3d, c4);

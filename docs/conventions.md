@@ -308,6 +308,6 @@ optionally C, D, F; non-finite numbers are null.
 
 ## NOT supported
 Gradients, geometry optimisation, a changed geometry on the same SCF object (build a new object; `set_guess` from another
-dimension throws), cartesian basis functions, ROHF/ROKS beyond the experimental `RestrictedOpen` above, generalised/complex orbitals, relativistic Hamiltonians beyond ECPs, solvent,
+dimension throws), cartesian basis functions, ROHF/ROKS beyond the experimental `RestrictedOpen` above, generalised/complex orbitals, relativistic Hamiltonians beyond ECPs and the spin-free X2C-1e energy (`Options::relativity`, no gradient), solvent,
 point-group symmetry, DFT for Z > 86, double hybrids, laplacian meta-GGAs, Molden above g, ghost atoms, a shared-library build
 (static only; the C interface needs one for ctypes).

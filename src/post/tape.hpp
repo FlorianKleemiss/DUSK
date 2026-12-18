@@ -16,6 +16,7 @@
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 #include "core/timer.hpp"
 
 namespace dusk::tn {
@@ -99,20 +100,33 @@ inline Tensor make(std::vector<std::size_t> dim, double v = 0.0) {
   return t;
 }
 
-/// x *= a and y += a x, threaded for large vectors.
+/// x *= a and y += a x, threaded for large vectors; one exception guard per chunk of kElemChunk elements.
+inline constexpr std::ptrdiff_t kElemChunk = 32768;
 inline void scale(std::vector<double>& x, double a) {
   if (a == 1.0) return;
   double* p = x.data();
   const std::ptrdiff_t n = (std::ptrdiff_t)x.size();
+  OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144)
-  for (std::ptrdiff_t i = 0; i < n; ++i) p[i] *= a;
+  for (std::ptrdiff_t c = 0; c < (n + kElemChunk - 1) / kElemChunk; ++c) ex.run([&] {
+    omp_fault_point(9);
+    const std::ptrdiff_t hi = std::min(n, (c + 1) * kElemChunk);
+    for (std::ptrdiff_t i = c * kElemChunk; i < hi; ++i) p[i] *= a;
+  });
+  ex.rethrow();
 }
 inline void axpy(double a, const std::vector<double>& x, std::vector<double>& y) {
   const double* px = x.data();
   double* py = y.data();
   const std::ptrdiff_t n = (std::ptrdiff_t)y.size();
+  OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144)
-  for (std::ptrdiff_t i = 0; i < n; ++i) py[i] += a * px[i];
+  for (std::ptrdiff_t c = 0; c < (n + kElemChunk - 1) / kElemChunk; ++c) ex.run([&] {
+    omp_fault_point(9);
+    const std::ptrdiff_t hi = std::min(n, (c + 1) * kElemChunk);
+    for (std::ptrdiff_t i = c * kElemChunk; i < hi; ++i) py[i] += a * px[i];
+  });
+  ex.rethrow();
 }
 
 /// Result C with axes in the order `to`; `from` labels the axes of A. C(to) = A(from).
@@ -166,8 +180,10 @@ inline Tensor permute(const Tensor& A, const std::string& from, const std::strin
       if (k != q) ax[na++] = k, outer *= dim[k];
     constexpr std::size_t T = 16;
     const std::size_t nx = dim[r - 1], ny = dim[q], nty = (ny + T - 1) / T, oq = os[q];
+    OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144)
-    for (std::ptrdiff_t w = 0; w < (std::ptrdiff_t)(outer * nty); ++w) {
+    for (std::ptrdiff_t w = 0; w < (std::ptrdiff_t)(outer * nty); ++w) ex.run([&] {
+      omp_fault_point(10);
       std::size_t rest = (std::size_t)w / nty, bi = 0, bo = 0;
       for (std::size_t k = na; k-- > 0;) {
         const std::size_t x = rest % dim[ax[k]];
@@ -183,13 +199,16 @@ inline Tensor permute(const Tensor& A, const std::string& from, const std::strin
           for (std::size_t x = x0; x < x1; ++x) dst[x] = src[x * ls];
         }
       }
-    }
+    });
+    ex.rethrow();
     return C;
   }
   // one slab per value of the first output axis; inside it an odometer over the axes between the first and the last
   const std::size_t slab = n / dim[0];
+  OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144 && dim[0] > 1)
-  for (std::ptrdiff_t s = 0; s < (std::ptrdiff_t)dim[0]; ++s) {
+  for (std::ptrdiff_t s = 0; s < (std::ptrdiff_t)dim[0]; ++s) ex.run([&] {
+    omp_fault_point(10);
     std::size_t idx[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     std::size_t off = (std::size_t)s * cs[0];
     const std::size_t o0 = (std::size_t)s * slab;
@@ -204,7 +223,8 @@ inline Tensor permute(const Tensor& A, const std::string& from, const std::strin
         idx[k] = 0;
       }
     }
-  }
+  });
+  ex.rethrow();
   return C;
 }
 

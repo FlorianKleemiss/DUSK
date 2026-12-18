@@ -100,6 +100,14 @@ methyl radical, def2-SVP, grid (150, 974) unpruned: traces of J/K of a non-symme
 wB97X exchange) and the lowest TDA/RPA excitation energies of the full A, B matrices (HF, SVWN5, PBE, B3LYP, CAM-B3LYP,
 wB97X, TPSS, r2SCAN, B3LYP RI-JK; UKS methyl: HF, PBE, B3LYP, wB97X, TPSS). The RI case is built from `gen_response`
 (pyscf's `get_ab` uses exact integrals for a density-fitted mf). Results: `docs/crosscheck.md`.
+
+## Meta-GGA kernel products (`response_kernel_pyscf.json` -> `response_kernel_pyscf.inc`, 2026-12-18)
+
+`tools/gen_response_refs.py --kernel` with pyscf 2.15.1 (its libxc 7.1.2; DUSK bundles 6.2.2) on the cluster head node,
+2 s, on DUSK's own grid (water def2-SVP, level 2, 16704 points, written by the test "response: analytic meta-GGA kernel
+against pyscf ..." with `DUSK_KERNEL_GRID_OUT=<file>`), then `--kernel-inc`. `numint.nr_rks_fxc` / `nr_uks_fxc` at
+the core-Hamiltonian density along symmetric probe matrices, as traces (TPSS, SCAN, r2SCAN, M06-L; RKS and UKS).
+DUSK agrees within 7e-12 relative. The grid must not change: the test checks the point count.
 ## Double hybrids (`dh_refs.inc`, 14 cases, 2026-12-04)
 
 `tools/gen_dh_refs.py` (docstring: what makes the programs comparable) with pyscf 2.15.1 and ORCA 6.1.1 on the cluster

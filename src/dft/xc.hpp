@@ -70,12 +70,16 @@ class XC {
   /// full pass).
   double incremental_bound() const;
   /// dVxc[s] = first-order change of Vxc[s] (as evaluate returns it) at D for the symmetric change dD, same spin
-  /// convention. LDA and GGA: libxc's second derivatives (fxc). Meta-GGA: central difference of evaluate along dD.
+  /// convention. With analytic_kernel() (LDA, GGA, meta-GGA without the laplacian) libxc's second derivatives (fxc);
+  /// otherwise a central difference of evaluate along dD at D +- 1e-4 dD / max|dD| (two XC evaluations).
   /// The VV10 part is a central difference of its potential along dD for every family.
-  /// secant > 0 (meta-GGA only; LDA, GGA and VV10 ignore it): the central difference is taken at D +- secant dD
-  /// instead of D +- 1e-4 dD / max|dD|, i.e. the mean curvature over that finite part of dD (issue #37: r2SCAN's local
-  /// kernel along a whole Roothaan step can have the wrong sign). Same cost.
+  /// secant > 0 (meta-GGA only; LDA, GGA and VV10 ignore it): the central difference of evaluate at D +- secant dD,
+  /// i.e. the mean curvature over that finite part of dD (issue #37: r2SCAN's local kernel along a whole Roothaan step
+  /// can have the wrong sign), also when the analytic kernel exists.
   void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dVxc, double secant = 0);
+  /// response(..., secant = 0) uses libxc's second derivatives: every component has them (libxc built with fxc) and
+  /// no component needs the laplacian.
+  bool analytic_kernel() const;
   /// dE_xc/dR at fixed density matrices (the Pulay term of the nuclear gradient): 3 * natom, [atom][xyz]. D as for
   /// evaluate; `mol` is the molecule the grid was made for, the basis shells must carry their atom index. LDA needs
   /// first, GGA and meta-GGA second AO derivatives on the grid (not cached). VV10: its double integral on the VV10

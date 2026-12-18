@@ -110,7 +110,8 @@ ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Ma
     double m = 0;
     for (const Matrix& d : dD) m = std::max(m, la::maxabs(d));
     if (m == 0) continue;  // antisymmetric trials change no density
-    xc->response(D, dD, dV, xc_step / m);  // same m as XC::response's own: 1e-4 is its default step exactly
+    // the finite difference (laplacian meta-GGAs) at xc_step: same m as XC::response's own, 1e-4 is its default step
+    xc->response(D, dD, dV, xc->analytic_kernel() ? 0.0 : xc_step / m);
     for (std::size_t s = 0; s < per; ++s) out.fxc[t + s] = std::move(dV[s]);
   }
   return out;

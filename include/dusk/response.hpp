@@ -38,9 +38,10 @@ struct ResponseProducts {
 /// K is that of the matrix as passed (its antisymmetric part by bite's nonsymmetric_k, or for RI-K from the whole
 /// fitted tensor: 16 nbf^2 naux bytes, which together with the B tensor held in core must fit 3/4 of
 /// Options::memory_mb). A matrix with max|X - X^T| <= 1e-12 max|X| counts as symmetric (its symmetric part is used).
-/// fxc: LDA and GGA analytic (libxc's second derivatives). Meta-GGA (and the VV10 part of any functional): central
-/// difference of the XC potential along the symmetric part of each trial, step xc_step / max|dD| (docs/user-guide.md
-/// states its measured accuracy; the relaxed TDDFT density passes 1e-5, see tddft.hpp).
+/// fxc: LDA, GGA and meta-GGA analytic (libxc's second derivatives). Meta-GGAs with the laplacian (and a libxc built
+/// without second derivatives): central difference of the XC potential along the symmetric part of each trial, step
+/// xc_step / max|dD| (docs/user-guide.md states its measured accuracy; the relaxed TDDFT density passes 1e-5, see
+/// tddft.hpp). The VV10 part of any functional: central difference at step 1e-4 / max|dD|.
 /// Throws std::invalid_argument for: a Result not returned by this object's last run(), Reference::RestrictedOpen, Singlet
 /// or Triplet with an unrestricted reference, an odd number of matrices with Unrestricted, a matrix that is not
 /// nbf x nbf, a non-symmetric trial with exact exchange and a host J/K builder, non-symmetric RI-K over the memory
@@ -48,7 +49,7 @@ struct ResponseProducts {
 /// when an option that rebuilds the integrals or the grid changed after run().
 /// Cost: one J/K build of all trial matrices at once (two with range-separated exchange; RI-K in passes of one density,
 /// two for an unrestricted reference, as its per-thread buffers are sized), one XC kernel pass per trial
-/// (two XC evaluations per trial for a meta-GGA).
+/// (two XC evaluations per trial where the kernel is a finite difference).
 ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Matrix> trial, ResponseSpin spin,
                                    double xc_step = 1e-4);
 
