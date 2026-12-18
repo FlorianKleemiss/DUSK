@@ -36,7 +36,7 @@ Each item was implemented in its own worktree, adversarially reviewed, fixed, fa
   (`src/scf/rohf.hpp`); Lukas agreed on 2026-12-05. In the merge, the ROHF path reuses `MP2Options::density = false`
   (the double-hybrid energy-only path) instead of its own `mp2_impl`; a double hybrid on an ROHF/ROKS reference is
   refused. `tools/check_dusk_cli.py` sections: K = TDDFT, L = D3, M = double hybrids, N = ROHF-MP2.
-- Open from the reviews: double hybrids have no gradients or relaxed densities, automatic frozen core only H-Ar,
+- Open from the reviews: double hybrids have no gradients or relaxed densities,
   ORCA's P86-on-VWN5 DSD variant not offered; field/charge gradients have no pyscf reference for DFT and RI (finite
   differences only); the post-HF buffer pool is capped at half of what `memory_mb` leaves (a guess, the tape's live
   intermediates are not measured); relaxed CCSD(T) density not benchmarked; lindep noise floor at s ~ 1e-7 (5e-8 Eh);
