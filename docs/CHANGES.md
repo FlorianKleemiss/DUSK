@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
+  reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
+  a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).
+
 - Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
   rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
   (`XC::analytic_kernel()` says which; laplacian meta-GGAs and a libxc without fxc keep the central difference). Used
