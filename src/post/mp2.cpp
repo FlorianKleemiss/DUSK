@@ -51,7 +51,7 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
   // add it with double-hybrid gradients
   if (dh && opt.relaxed) throw std::invalid_argument("mp2: no relaxed density on a double-hybrid reference (set relaxed = false)");
   if (!opt.density && opt.relaxed) throw std::invalid_argument("mp2: density = false (energies only) needs relaxed = false");
-  if (!dh && scf.options().jk == JKMethod::RI) throw std::invalid_argument("mp2: the reference must use exact integrals, not RI");
+  if (!dh && (scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("mp2: the reference must use exact integrals, not RI or COSX");
   if (dh && w.restricted_open) throw std::invalid_argument("mp2: a double hybrid on a restricted open-shell reference is not supported");
   if (!hf.converged) throw std::invalid_argument("mp2: the SCF did not converge");
   const int n = static_cast<int>(w.nmo), nfc = opt.frozen_core;

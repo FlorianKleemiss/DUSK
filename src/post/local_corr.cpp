@@ -685,7 +685,7 @@ LocalCorrelationResult local_correlation_open_shell(SCF& scf, const Result& hf, 
 LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const LocalCorrelationOptions& opt) {
   const Wavefunction& w = hf.wfn;
   if (scf.options().method != "hf") throw std::invalid_argument("local_correlation: the reference must be Hartree-Fock");
-  if (scf.options().jk == JKMethod::RI) throw std::invalid_argument("local_correlation: the reference must use exact integrals, not RI");
+  if ((scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("local_correlation: the reference must use exact integrals, not RI or COSX");
   if (opt.triples && !opt.ccsd) throw std::invalid_argument("local_correlation: triples needs ccsd");
   if (w.unrestricted && !w.restricted_open && opt.open_shell) {
     if (!hf.converged) throw std::invalid_argument("local_correlation: the SCF did not converge");

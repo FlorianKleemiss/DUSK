@@ -86,7 +86,7 @@ struct CIResult {
 
 /// `ref` must be a converged run() of `scf` with a restricted (Restricted or RestrictedOpen) reference; Hartree-Fock or
 /// Kohn-Sham orbitals both work, the CI uses only C. Throws std::invalid_argument for an unrestricted reference, a
-/// reference with perturbations of non-zero strength (their energy is not a one-electron operator the CI could
+/// reference with perturbations of non-zero strength or an implicit solvent (their energy is not a one-electron operator the CI could
 /// carry), an active space outside the orbitals, electrons that do not fit it, 2 frozen_core + active_electrons other
 /// than the reference's electron count or a core reaching into its open shells, a spin of the wrong parity,
 /// nroots < 1 or more roots than determinants, and more than 63 active orbitals; std::runtime_error when the CI

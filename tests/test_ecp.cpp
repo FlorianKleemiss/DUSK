@@ -367,8 +367,8 @@ TEST_CASE("ecp: the RKS grid integrates the valence density of HI to the valence
   }
 }
 
-TEST_CASE("ecp: DFT grid exists for every element up to Rn, none beyond") {
-  for (int Z = 1; Z <= 86; ++Z) {
+TEST_CASE("ecp: DFT grid exists for every element up to Og, none beyond") {
+  for (int Z = 1; Z <= 118; ++Z) {
     Molecule m = make_mol({{Z, {0, 0, 0}}});
     for (int level : {1, 3}) {
       const dft::Grid g = dft::make_grid(m, level);
@@ -382,7 +382,7 @@ TEST_CASE("ecp: DFT grid exists for every element up to Rn, none beyond") {
       CHECK(std::abs(s / std::pow(std::numbers::pi, 1.5) - 1) < (level == 1 ? 1e-3 : 1e-5));
     }
   }
-  CHECK_THROWS_AS(dft::make_grid(make_mol({{87, {0, 0, 0}}}), 3), std::invalid_argument);
+  CHECK_THROWS_AS(dft::make_grid(make_mol({{119, {0, 0, 0}}}), 3), std::invalid_argument);
 }
 
 TEST_CASE("ecp: Molden output has the [Pseudo] section with z_eff, [Atoms] keeps Z") {

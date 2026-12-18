@@ -34,6 +34,7 @@
 #include "dusk/mp2.hpp"
 #include "dusk/mpn.hpp"
 #include "dusk/scf.hpp"
+#include "dusk/solvent.hpp"
 #include "dusk/tddft.hpp"
 #include "dusk/version.hpp"
 
@@ -272,9 +273,9 @@ int run(Keys& K) {
   const std::string ref = K.choice("reference", "rhf", {"rhf", "uhf", "rohf"});
   o.reference = ref == "uhf" ? dusk::Reference::Unrestricted
               : ref == "rohf" ? dusk::Reference::RestrictedOpen : dusk::Reference::Restricted;
-  const std::string jk = K.choice("jk", "auto", {"auto", "direct", "stored", "ri"});
+  const std::string jk = K.choice("jk", "auto", {"auto", "direct", "stored", "ri", "cosx"});
   o.jk = jk == "direct" ? dusk::JKMethod::Direct : jk == "stored" ? dusk::JKMethod::Stored
-       : jk == "ri" ? dusk::JKMethod::RI : dusk::JKMethod::Auto;
+       : jk == "ri" ? dusk::JKMethod::RI : jk == "cosx" ? dusk::JKMethod::COSX : dusk::JKMethod::Auto;
   const std::string guess = K.choice("guess", "sad", {"sad", "core", "smallbasis"});
   o.guess = guess == "core" ? dusk::Guess::Core : guess == "smallbasis" ? dusk::Guess::SmallBasis : dusk::Guess::SAD;
   o.guess_basis = K.s("guess_basis", o.guess_basis);
@@ -308,6 +309,17 @@ int run(Keys& K) {
   o.scratch_dir = K.s("scratch_dir");
   o.threads = K.i("threads", o.threads);
   o.ri_single_precision = K.b("ri_single_precision", o.ri_single_precision);
+  // implicit solvent (docs/pcm.md): solvent_name and/or solvent_eps switch it on
+  o.solvent.name = K.s("solvent_name");
+  o.solvent.eps = K.d("solvent_eps", 0.0);
+  const std::string smodel = K.choice("solvent_model", "cpcm", {"cpcm", "iefpcm", "cosmo"});
+  o.solvent.model = smodel == "iefpcm" ? dusk::SolventModel::IEFPCM
+                  : smodel == "cosmo"  ? dusk::SolventModel::COSMO : dusk::SolventModel::CPCM;
+  o.solvent.lebedev_points = K.i("solvent_points", o.solvent.lebedev_points);
+  o.solvent.radii_scale = K.d("solvent_radii_scale", o.solvent.radii_scale);
+  o.solvent.probe_radius = K.d("solvent_probe_radius", o.solvent.probe_radius);
+  o.cosx_grid_level = K.i("cosx_grid", o.cosx_grid_level);
+  o.cosx_overlap_fit = K.b("cosx_overlap_fit", o.cosx_overlap_fit);
 
   const std::string dispersion = K.choice("dispersion", "none", {"none", "d4", "d3bj", "d3zero"});
   const std::string d4_name = K.s("d4_functional", o.method);
@@ -379,6 +391,10 @@ int run(Keys& K) {
 
   for (const auto& [k, v] : K.kv)
     if (k.rfind("td_", 0) == 0 && td == "none") fail("'" + k + "' needs td=tda or td=rpa");
+  for (const auto& [k, v] : K.kv)
+    if (k.rfind("solvent_", 0) == 0 && k != "solvent_name" && k != "solvent_eps" && !o.solvent.active())
+      fail("'" + k + "' needs solvent_name= or solvent_eps=");
+  if (o.solvent.active()) (void)dusk::solvent_eps(o.solvent);  // an unknown solvent fails before the SCF
   for (const auto& [k, v] : K.kv)
     if (!K.used.count(k)) fail("unknown key '" + k + "' (docs/user-guide.md, \"Command-line driver\", lists every key)");
   if (xyz.empty() || basis_name.empty()) fail("xyz= and basis= are required");

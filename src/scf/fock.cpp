@@ -25,9 +25,11 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     if (hooked) {  // SCF::set_jk_builder replaces every builder; what it cannot express is refused
       if (opt.jk == JKMethod::RI)
         throw std::invalid_argument("set_jk_builder: Options::jk = RI is DUSK's own density fitting and bypasses the external builder");
+      if (opt.jk == JKMethod::COSX)
+        throw std::invalid_argument("set_jk_builder: Options::jk = COSX is DUSK's own semi-numerical exchange and bypasses the external builder");
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
     } else {
-      jk_ = make_jk(basis, aux, opt);
+      jk_ = make_jk(basis, aux, opt, 0.0, &mol);
     }
   }
   // Kohn-Sham: exact exchange ax K(1/r) + bx K(erfc(omega r)/r), plus Vxc; HF is ax = 1
@@ -48,7 +50,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
                                   "' has range-separated exact exchange, which needs a long-range K the external builder cannot give");
     if (bx_ != 0) {
       Timer tm("jk_setup");
-      jk_sr_ = make_jk(basis, aux, opt, -f.omega);
+      jk_sr_ = make_jk(basis, aux, opt, -f.omega, &mol);
       omega_ = -f.omega;
     }
   }
@@ -108,20 +110,31 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     if (ax_ != 0) ex -= 0.5 * w * ax_ * la::dot(D[s], Kacc_[s]);
     if (jk_sr_) ex -= 0.5 * w * bx_ * la::dot(D[s], KSacc_[s]);
   }
-  double epert = 0;
+  double epert = 0, esolv = 0;
+  bool solvent = false;
   if (with_terms) term_energies.clear();
   for (const auto& t : terms_) {
     if (!with_terms) break;
-    Timer tm("perturbation_eval");
+    Timer tm(t.solvent ? "solvent" : "perturbation_eval");
     Matrix Fp(n, n);
     t.p->exact_evaluation(exact_terms);
-    term_energies.push_back(t.p->evaluate(Dt, Fp));
-    epert += t.strength * term_energies.back();
+    const double e = t.p->evaluate(Dt, Fp);
+    if (t.solvent) {
+      solvent = true;
+      esolv += t.strength * e;
+    } else {
+      term_energies.push_back(e);
+      epert += t.strength * e;
+    }
     for (int s = 0; s < ns; ++s) la::axpy(F[s], t.strength, Fp);
   }
-  const double ec = 0.5 * la::dot(Dt, Jt), E = enuc_ + e1 + ec + ex + exc + epert;
-  if (parts)
+  const double ec = 0.5 * la::dot(Dt, Jt);
+  double E = enuc_ + e1 + ec + ex + exc + epert;
+  if (solvent) E += esolv;
+  if (parts) {
     *parts = {{"nuclear", enuc_}, {"one_electron", e1}, {"coulomb", ec}, {"exchange", ex}, {"xc", exc}, {"perturbation", epert}};
+    if (solvent) (*parts)["solvent"] = esolv;
+  }
   return E;
 }
 
@@ -138,6 +151,8 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   }
   {
     Timer tm("jk_build");
+    // Hessian products need a self-adjoint K (JKBuilder::set_response_mode); an exact step change keeps the Fock build's K
+    const ResponseModeScope rm{exact ? nullptr : (df ? hjk_ : jk_).get(), exact ? nullptr : (df ? hjk_sr_ : jk_sr_).get()};
     if (Co && Y) (df ? hjk_ : jk_)->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
     else (df ? hjk_ : jk_)->build(dD, &J, ax_ != 0 ? &K : nullptr);
     if (jk_sr_) (df ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);
@@ -159,7 +174,8 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   term_response(D, dD, dF);
 }
 
-bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF) const {
+bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
+                              bool with_solvent) const {
   if (terms_.empty()) return false;
   const std::size_t n = H_.rows;
   Matrix Dt = D[0], dDt = dD[0];
@@ -167,11 +183,25 @@ bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Ma
   la::axpy(dDt, 1.0, dD[uhf_ ? 1 : 0]);
   bool any = false;
   for (const auto& t : terms_) {
+    if (t.solvent && !with_solvent) continue;
     Matrix F1(n, n);
     // false: no response available, the term counts as linear in D (zero second derivative)
     if (t.strength != 0 && t.p->response(Dt, dDt, F1)) {
       any = true;
       for (std::size_t s = 0; s < D.size(); ++s) la::axpy(dF[s], t.strength, F1);
+    }
+  }
+  return any;
+}
+
+bool FockModel::solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1) const {
+  const std::size_t n = H_.rows;
+  bool any = false;
+  for (const auto& t : terms_) {
+    Matrix R(n, n);
+    if (t.solvent && t.strength != 0 && t.p->response(Dt, dDt, R)) {
+      any = true;
+      la::axpy(F1, t.strength, R);
     }
   }
   return any;

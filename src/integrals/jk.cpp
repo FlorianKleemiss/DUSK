@@ -1,6 +1,7 @@
 #include "integrals/jk.hpp"
 #include "integrals/jk_builders.hpp"
 #include "core/linalg.hpp"
+#include "cosx/cosx.hpp"
 #include "x2c/x2c.hpp"
 
 #include <cstdio>
@@ -114,7 +115,13 @@ std::unique_ptr<JKBuilder> make_callback_jk(std::function<void(const Matrix*, in
 }
 
 std::unique_ptr<JKBuilder> make_jk(const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
-                                   double omega) {
+                                   double omega, const Molecule* mol) {
+  if (opt.jk == JKMethod::COSX) {
+    if (mol) return make_cosx(*mol, basis, aux, opt, omega);
+    Options o = opt;
+    o.jk = JKMethod::Auto;
+    return make_jk(basis, nullptr, o, omega);
+  }
   const JKMethod m = resolve_jk_method(basis, aux != nullptr, opt, omega);
   if (m == JKMethod::RI && !aux) throw std::invalid_argument("JKMethod::RI needs an auxiliary basis: call SCF::set_aux_basis");
   // single-precision B: Options::ri_single_precision; the environment variable DUSK_RI_SINGLE (any value) also switches it on
