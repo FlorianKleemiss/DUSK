@@ -59,6 +59,45 @@ void ao_rows(const bite::Basis& basis, const double* xyz, std::size_t np, double
   ex.rethrow();
 }
 
+// F = W X Dl (rows of X in chunks of 64) and K~ += X^T G (columns of K~ in blocks of 32): sequential dgemms in our own
+// parallel region, as the XC code does. A threaded BLAS call between the OpenMP regions of ao_rows and bite made the
+// COSX tests 10x slower with OpenBLAS + libgomp (config B) in a 16-cpu job (threads contending); fixed block sizes also
+// make the result independent of the thread count.
+void weighted_rows(const double* X, const double* Dl, const double* w, std::size_t nb, std::size_t n, double* F,
+                   int threads) {
+  constexpr std::size_t kChunk = 64;
+  const std::ptrdiff_t nc = (std::ptrdiff_t)((nb + kChunk - 1) / kChunk);
+#pragma omp parallel num_threads(threads)
+  {
+    const int saved = blas::set_num_threads_local(1);
+#pragma omp for schedule(static)
+    for (std::ptrdiff_t c = 0; c < nc; ++c) {
+      const std::size_t a = (std::size_t)c * kChunk, m = std::min(kChunk, nb - a);
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)m, (int)n, (int)n, 1.0, X + a * n, (int)n, Dl, (int)n,
+                  0.0, F + a * n, (int)n);
+      for (std::size_t g = a; g < a + m; ++g)
+        for (std::size_t k = 0; k < n; ++k) F[g * n + k] *= w[g];
+    }
+    blas::set_num_threads_local(saved);
+  }
+}
+
+void add_xt_g(const double* X, const double* G, std::size_t nb, std::size_t n, double* Kt, int threads) {
+  constexpr std::size_t kCols = 32;
+  const std::ptrdiff_t nblk = (std::ptrdiff_t)((n + kCols - 1) / kCols);
+#pragma omp parallel num_threads(threads)
+  {
+    const int saved = blas::set_num_threads_local(1);
+#pragma omp for schedule(dynamic, 1)
+    for (std::ptrdiff_t b = 0; b < nblk; ++b) {
+      const std::size_t c0 = (std::size_t)b * kCols, m = std::min(kCols, n - c0);
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)n, (int)m, (int)nb, 1.0, X, (int)n, G + c0, (int)n, 1.0,
+                  Kt + c0, (int)n);
+    }
+    blas::set_num_threads_local(saved);
+  }
+}
+
 }  // namespace
 
 CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights,
@@ -124,13 +163,7 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
       {
         Timer tm("cosx_dgemm");
         // F = W X (P D)
-        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)nb, (int)n, (int)n, 1.0, X.data(), (int)n,
-                    Dl[s].data(), (int)n, 0.0, F.data(), (int)n);
-        for (std::size_t g = 0; g < nb; ++g) {
-          const double w = w_[p0 + g];
-          double* f = &F[g * n];
-          for (std::size_t m = 0; m < n; ++m) f[m] *= w;
-        }
+        weighted_rows(X.data(), Dl[s].data(), &w_[p0], nb, n, F.data(), threads_);
       }
       {
         Timer tm("cosx_potential");
@@ -139,8 +172,7 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
       }
       Timer tm("cosx_dgemm");
       // K~ += X^T G
-      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)n, (int)n, (int)nb, 1.0, X.data(), (int)n, G.data(),
-                  (int)n, 1.0, Kt[s].data(), (int)n);
+      add_xt_g(X.data(), G.data(), nb, n, Kt[s].data(), threads_);
     }
   }
 }
