@@ -42,9 +42,11 @@ const std::map<std::string, std::string> kAlias = {
 constexpr double kNlRho = 1e-8;
 
 // Per-block buffers of one accumulation chunk: the blocks' compact Vxc triangles are written in parallel, then added to
-// the global matrix in block order. shortcut: 64 MB chosen, not tuned (a chunk ends in two barriers; sucrose: about
-// 20 chunks per pass); measure if the scatter shows up for many threads.
+// the global matrix in block order. A chunk ends in two barriers, so it holds at least kChunkBlocksPerThread blocks per
+// thread (else the dynamic schedule leaves threads idle: 64 MB were 11 def2-TZVP sucrose blocks for 23 threads) and
+// beyond that at most about kChunkBytes. The chunking does not change any sum (each element is added in block order).
 constexpr double kChunkBytes = 64.0 * 1048576;
+constexpr std::size_t kChunkBlocksPerThread = 4;
 
 // Incremental evaluate: a function's part of a block's Vxc change is left out when its bound is at most kIncTheta; a
 // full pass follows once the bound on the accumulated error of any Vxc element exceeds kIncCap (100 x below the
@@ -219,7 +221,8 @@ struct XC::Impl {
   std::size_t cache_bytes = 0;
   std::vector<std::vector<double>> ao;
   std::vector<std::size_t> chunk_end;  // accumulation chunks: blocks [chunk_end[i-1], chunk_end[i])
-  // shortcut: the block triangles of one chunk (at most about kChunkBytes) stay allocated for the life of the XC object
+  // shortcut: the block triangles of one chunk (about kChunkBytes, or kChunkBlocksPerThread blocks per thread when that
+  // is more) stay allocated for the life of the XC object
   // and are not counted against memory_mb; free them after the SCF if a caller keeps the object for long
   std::vector<std::vector<double>> blockbuf;
   std::vector<Matrix> kern_D;               // reference density of the kept response kernel
@@ -243,7 +246,9 @@ struct XC::Impl {
     const std::size_t nblk = g.nblocks();
     sh.resize(nblk);
     bf.resize(nblk);
+    const std::size_t min_blocks = kChunkBlocksPerThread * (std::size_t)(threads > 0 ? threads : omp_get_max_threads());
     double bytes = 0, chunk = 0;
+    std::size_t c0 = 0;  // first block of the open chunk
     for (std::size_t k = 0; k < nblk; ++k) {
       for (std::size_t i = 0; i < basis.nshell(); ++i) {
         const auto s = basis.shell(i);
@@ -258,7 +263,7 @@ struct XC::Impl {
       const double nb = (double)bf[k].size();
       bytes += 8.0 * nc * nb * double(g.block[k + 1] - g.block[k]);
       chunk += 8.0 * 2 * nb * nb;  // two spins at most
-      if (chunk > kChunkBytes) chunks.push_back(k), chunk = 8.0 * 2 * nb * nb;
+      if (chunk > kChunkBytes && k - c0 >= min_blocks) chunks.push_back(k), chunk = 8.0 * 2 * nb * nb, c0 = k;
     }
     chunks.push_back(nblk);
     return bytes;
