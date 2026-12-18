@@ -80,7 +80,12 @@ Per build and density: AO values on the grid (X, recomputed each build), F = W X
 npts x significant pairs). Points go in batches of at most `memory_mb / 8 / (3 nbf 8 bytes)` (X, F, G). The plan's pair
 data are capped at `memory_mb / 4` (bite rebuilds the rest per call, results identical).
 
+Measured (user guide section 5): currently SLOWER than RI-JK at def2-SVP / sucrose size: sucrose def2-SVP HF, 16 threads,
+RI-J + COSX 93.9 s, RI-JK 10.3 s, integral-direct 91.3 s; 94 % of the COSX time is inside bite's
+`contract_point_potential`. Use it where RI-K or four-index K are not an option, not for speed.
+
 ## Tests
 
-"cosx: HF and B3LYP energies against pyscf sgx on its grid ...", "cosx: error against exact K shrinks with the grid ...",
-"cosx: builder properties ..." (tests/test_cosx.cpp; references by tools/gen_cosx_refs.py).
+"cosx: HF and B3LYP energies against pyscf sgx on its grid ...", "cosx: builder is linear ...", "cosx: range-separated
+exchange ...", "cosx: response products are self-adjoint; TDDFT ..." (fast, `ctest -R cosx`); "slow-cosx: error against
+exact K shrinks with the grid ..." (`ctest -L slow`). tests/test_cosx.cpp; references by tools/gen_cosx_refs.py.

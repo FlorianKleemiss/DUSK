@@ -118,7 +118,7 @@ TEST_CASE("cosx: HF and B3LYP energies against pyscf sgx on its grid, water def2
   }
 }
 
-TEST_CASE("cosx: error against exact K shrinks with the grid, water levels 1-5 HF and B3LYP, alanine levels 1-2 HF, def2-SVP") {
+TEST_CASE("slow-cosx: error against exact K shrinks with the grid, water levels 1-5 HF and B3LYP, alanine levels 1-2 HF, def2-SVP") {
   // E(COSX) - E(exact K) is not monotonic in the level (water HF: level 4 above level 3; alanine HF: level 3, 4e-6,
   // above level 2, 2e-7; 2026-12-18), so the checks compare levels far apart. Alanine levels 3-5 take minutes, alanine
   // B3LYP (1.7e-5 / 4.0e-8 at levels 1 / 2) is left out: cfg B (GCC + OpenBLAS) took 470 s for this suite with it.
@@ -139,7 +139,7 @@ TEST_CASE("cosx: error against exact K shrinks with the grid, water levels 1-5 H
         const Result r = SCF(mol, basis, o).run();
         CHECK(r.converged);
         err[level] = r.energy - e0;
-        MESSAGE(name, " ", method, " level ", level, ": E(COSX) - E(exact) ", err[level]);
+        MESSAGE(std::string(name), " ", std::string(method), " level ", level, ": E(COSX) - E(exact) ", err[level]);
       }
       // measured: water HF 1.3e-6 / 2.5e-7 / 6.6e-8 / 1.0e-7 / 1.0e-10, B3LYP 4.7e-7 / 4.9e-8 / 1.3e-8 / 2.1e-8 / 4.9e-12;
       // alanine HF 8.6e-5 / 2.0e-7
