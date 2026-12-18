@@ -46,6 +46,7 @@ inline void set_num_threads(int) {}
 #endif
 #if defined(DUSK_OPENBLAS_CALLBACK)  // configure check: openblas_set_threads_callback_function (OpenBLAS 0.3.27+)
 #include <cstdlib>
+#include <mutex>
 #include <thread>
 namespace dusk::blas::detail {
 // The pthreads build of OpenBLAS keeps its own pool next to libgomp's. Each side's idle threads spin after their work
@@ -53,8 +54,10 @@ namespace dusk::blas::detail {
 // held by spinning OpenMP threads and the other way round: 16 threads on 16 cpus, 300 rounds of a small region plus a
 // 300^3 dgemm took 19-25 s, 0.12 s with this (docs/performance.md, 2026-12-19). This hands OpenBLAS's jobs to libgomp's
 // team instead, as MKL shares Intel OpenMP's. The jobs of one call wait on each other, so each needs its own thread:
-// nested (an OpenBLAS without its own omp_in_parallel check) or a smaller team (OMP_DYNAMIC, OMP_THREAD_LIMIT) run
-// them on std::threads, as OpenBLAS's pool would.
+// from inside a parallel region (OpenBLAS 0.3.34's pthreads build threads there too) or with a smaller team (OMP_DYNAMIC,
+// OMP_THREAD_LIMIT) they run on std::threads. One call at a time, as through OpenBLAS's own pool: concurrent calls share
+// per-job buffers in OpenBLAS (unserialised, alanine PBE on 2 threads did not converge). DUSK's own regions set the count
+// to 1 first (blas::ThreadScope), so only a host program's BLAS calls inside its regions take the std::thread path.
 inline void openblas_jobs_on_openmp(int /*sync*/, openblas_dojob_callback dojob, int numjobs, std::size_t size, void* jobs,
                                     int data) {
   const auto job = [&](int i) { dojob(i, static_cast<char*>(jobs) + static_cast<std::size_t>(i) * size, data); };
@@ -62,6 +65,8 @@ inline void openblas_jobs_on_openmp(int /*sync*/, openblas_dojob_callback dojob,
     if (numjobs == 1) job(0);
     return;
   }
+  static std::mutex one_call;
+  const std::lock_guard<std::mutex> lock(one_call);
   bool done = false;
   if (!omp_in_parallel()) {
 #pragma omp parallel num_threads(numjobs)

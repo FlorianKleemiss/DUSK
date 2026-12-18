@@ -58,6 +58,7 @@ void weighted_rows(const double* X, const double* Dl, const double* w, std::size
                    int threads) {
   constexpr std::size_t kChunk = 64;
   const std::ptrdiff_t nc = (std::ptrdiff_t)((nb + kChunk - 1) / kChunk);
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(threads)
   {
     const int saved = blas::set_num_threads_local(1);
@@ -76,6 +77,7 @@ void weighted_rows(const double* X, const double* Dl, const double* w, std::size
 void add_xt_g(const double* X, const double* G, std::size_t nb, std::size_t n, double* Kt, int threads) {
   constexpr std::size_t kCols = 32;
   const std::ptrdiff_t nblk = (std::ptrdiff_t)((n + kCols - 1) / kCols);
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(threads)
   {
     const int saved = blas::set_num_threads_local(1);
