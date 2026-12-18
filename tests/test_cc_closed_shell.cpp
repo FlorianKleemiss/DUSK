@@ -91,7 +91,7 @@ TEST_CASE("cc: an RHF job with triples_density or frozen_orbital_perturbation is
 // DIIS with its history on disk: bitwise the same steps as in memory (same overlaps, same sums), two files per stored
 // iteration (at most 8), none left afterwards; a missing directory keeps the history in memory.
 TEST_CASE("cc: DIIS history on disk gives the same steps as in memory") {
-  const auto dir = std::filesystem::temp_directory_path() / "dusk_diis_test";
+  const auto dir = testing_dusk::temp_dir() / "dusk_diis_test";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directory(dir);
   auto files = [&] { return std::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator{}); };
