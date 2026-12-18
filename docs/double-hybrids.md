@@ -7,7 +7,16 @@ Usage: [user-guide.md](user-guide.md), section 4, "Double hybrids". Code: `dh_ta
     E_SCF = ax E_x(HF) + sum_k w_k E_k(semi-local, libxc) + J + one-electron + nuclear, converged self-consistently
 
 The MP2 energies use the converged KS orbitals and eigenvalues, without a singles term (as ORCA, pyscf, psi4); frozen
-core by default the chemical core (H-He 0, Li-Ne 1, Na-Ar 5 orbitals per atom; heavier atoms need `frozen_core`).
+core by default `dusk::chemical_core(scf.molecule())`: pyscf's table (`pyscf.data.elements.chemcore`; per atom H-Be 0,
+B-Mg 1, Al-Zn 5, Ga-Sr 9, Y-Cd 14, In-Yb 18, Lu-Hg 23, Tl-Rn 34 orbitals) less half the electrons an ECP replaces, at
+least 0 (def2 ECPs: Rb-Cd 0, In-Xe 4, Cs-La 0, Ce-Yb 4, Lu 9, Hf-Hg 0, Tl-Rn 4).
+
+Which definition: pyscf's. ORCA 6.1.1's default frozen core gave the same count on every row probed (MP2/def2-SVP
+atoms, 2026-12-18: Be 0, Mg 1, Ca 5, Zn 5, Kr 9 all-electron; Sr 0, Cd 0, Xe 4, Ba 0, Hg 0, Rn 4 with ORCA's def2 ECPs);
+the lanthanides and the all-electron 4d/5d rows were not probed in ORCA. Until 2026-12-18 DUSK froze 1 orbital on Li
+and Be and 5 on Na and Mg (claimed to be ORCA's and pyscf's, but both freeze 0 and 1 there) and threw beyond Ar. Tests
+"mp2: chemical_core counts against pyscf" (every Z 1-86, all-electron and def2 ECP) and "dh: automatic frozen core
+beyond Ar and with ECPs against pyscf" (HBr, HI B2PLYP).
 
 ## Parameters and sources
 
@@ -106,7 +115,6 @@ c_os and c_ss of both DSD rows equal ORCA's.
 
 - Gradients, relaxed densities and response properties of double hybrids: refused (`SCF::gradient`,
   `response_products`, `mp2(..., {.relaxed = true})`); they need the MP2 Z-vector on the KS reference with the XC kernel.
-- Automatic frozen core beyond Ar (ORCA's table for K-Rn and ECP cores): `frozen_core` must be given.
 - The MP2 part is DUSK's plain O(N^5) MP2 (energies only: no amplitudes or density kept, `MP2Options::density = false`;
   the MO integral blocks in memory or on disk) or the RI-MP2 of `df_correlation`: fine for small molecules, no
   batching for large ones.
