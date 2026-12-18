@@ -131,6 +131,10 @@ an `Options` (`Input::options`); a second one would have to override it, so the 
    Cartesian coordinates when the new set does not span the molecule.
 7. **Convergence.** After every accepted step, all five criteria of `OptConvergence` (measured per atom as geomeTRIC
    does). At the start, the gradient criteria alone (a geometry that already is a minimum stops after one evaluation).
+   Differences to geomeTRIC: a criterion is met at equality (`<=`, geomeTRIC `<`), and the displacement is the plain
+   Cartesian difference of the two geometries, where geomeTRIC first aligns them (Kabsch). An internal step has no
+   overall rotation to first order, so both agree there; in Cartesian coordinates with an external field the
+   unaligned displacement is the larger, i.e. the stricter criterion.
 8. **SCF restart.** The previous geometry's orbitals, Loewdin-orthonormalised in the new overlap (C (C^T S C)^-1/2),
    go to `set_guess`; the SCF options are the caller's (use `Convergence::tight()`: the gradient is exact to the
    orbital gradient left by the SCF).
