@@ -1,5 +1,7 @@
 # molscf / DUSK status (resume point for the coordinating session)
 
+Note 2026-12-18: this file stops at 2026-12-02; the later state is in `docs/CHANGES.md` (newest first), `docs/TODO.md` and `docs/HANDOVER.md`.
+
 ## STATE 2026-11-27 ~21:00 (Johannes' run: "implement the interface in NoSpherA2_DUSK, then improve DUSK or BITE, push,
 ## keep track, add tests, work until 50 % of the weekly token limit")
 

@@ -61,7 +61,7 @@ point (lowest Hessian eigenvalue -0.026); `stability_check` follows it 2.6e-4 Eh
   - Range-separated exact exchange (wB97X) uses the same choice with its own operator (its own tensor / fitter).
   Measured RI error with def2-universal-jkfit: water RHF/def2-SVP -2.9e-5 Eh, O2 triplet UHF/def2-SVP +2.0e-4 Eh, methyl UHF +4.6e-6 Eh
   (the sign is RI minus exact for the last two).
-- `guess`: SAD (default; spherically averaged neutral atoms, Z <= 86, valence occupations with an ECP), Core, SmallBasis
+- `guess`: SAD (default; spherically averaged neutral atoms, Z <= 118 (Ac-Lr with their NIST ground configurations), valence occupations with an ECP), Core, SmallBasis
   (`guess_basis`, projected), Read (needs `SCF::set_guess`). After a first `run()` every later `run()` starts from the previous
   orbitals whatever `guess` says. `set_guess` refuses orbitals of another dimension at once. `SCF::set_guess_basis` gives
   the SmallBasis guess a basis object instead of the name.
@@ -269,17 +269,17 @@ VV10 (b, C from libxc's `xc_nlc_coef`): energy and potential of the double integ
 included; its response is a central difference of its potential. Laplacian-dependent meta-GGAs: AO second derivatives from
 `bite::ao_values` order 2, reduced to the laplacian per block (a fifth cached component).
 Grid: Becke partition with Treutler-Ahlrichs size adjustment, Mura-Knowles radial points, Lebedev angular rules, NWChem-style pruning
-below level 5; Z <= 86 only (Bragg radii table), `grid_level` outside 1..5 throws. `grid_radial_points` > 0 replaces the radial
+below level 5; Z <= 118 (Bragg radii: occ/PySCF to Rn, PySCF beyond), `grid_level` outside 1..5 throws. `grid_radial_points` > 0 replaces the radial
 count of every atom (angular rules and pruning stay those of the level; it is part of the key that rebuilds the grid). Points whose weight
 is below 1e-15 are dropped, below 1e-15 / Z^3 for Z > 10 (a flat cut lost 3e-7 Eh of Kr and 9e-6 Eh of Hg at level 5).
 
-| level | radial points H-He / Li-Ne / Na-Kr / Rb-Xe / Cs-Rn | largest Lebedev rule | water points (measured) |
+| level | radial points H-He / Li-Ne / Na-Kr / Rb-Xe / Cs-Rn / Fr-Og | largest Lebedev rule | water points (measured) |
 |---|---|---|---|
-| 1 | 30 / 40 / 50 / 70 / 90 | 110 (pruned towards the nucleus) | 6526 |
-| 2 | 45 / 60 / 70 / 90 / 110 | 194 (pruned towards the nucleus) | 16704 |
-| 3 | 60 / 75 / 90 / 110 / 130 | 302 (pruned towards the nucleus, default) | 32054 |
-| 4 | 90 / 110 / 130 / 130 / 150 | 434 (pruned towards the nucleus) | 67372 |
-| 5 | 150 / 150 / 200 / 200 / 200 | 1454 (no pruning) | 636894 |
+| 1 | 30 / 40 / 50 / 70 / 90 / 110 | 110 (pruned towards the nucleus) | 6526 |
+| 2 | 45 / 60 / 70 / 90 / 110 / 130 | 194 (pruned towards the nucleus) | 16704 |
+| 3 | 60 / 75 / 90 / 110 / 130 / 150 | 302 (pruned towards the nucleus, default) | 32054 |
+| 4 | 90 / 110 / 130 / 130 / 150 / 170 | 434 (pruned towards the nucleus) | 67372 |
+| 5 | 150 / 150 / 200 / 200 / 200 / 250 | 1454 (no pruning) | 636894 |
 
 ## ECP
 ```cpp
@@ -307,7 +307,7 @@ of components differs from bite's for l >= 1 and is permuted). Checked by an ind
 optionally C, D, F; non-finite numbers are null.
 
 ## NOT supported
-Gradients, geometry optimisation, a changed geometry on the same SCF object (build a new object; `set_guess` from another
-dimension throws), cartesian basis functions, ROHF/ROKS beyond the experimental `RestrictedOpen` above, generalised/complex orbitals, relativistic Hamiltonians beyond ECPs and the spin-free X2C-1e energy (`Options::relativity`, no gradient), solvent models other than the PCM of `Options::solvent` (docs/pcm.md: no SMD or other non-electrostatic terms),
-point-group symmetry, DFT for Z > 86, double hybrids, VV10, laplacian meta-GGAs, Molden above g, ghost atoms, a shared-library build
-(static only; the C interface needs one for ctypes).
+Geometry optimisation (nuclear gradients exist: `SCF::gradient`, `dusk_nuclear_gradient`; none for the X2C-1e energy), a changed geometry on the same SCF object (build a new object; `set_guess` from another
+dimension throws), cartesian basis functions, ROHF/ROKS beyond the experimental `RestrictedOpen` above, generalised/complex orbitals, relativistic Hamiltonians beyond ECPs and the spin-free X2C-1e energy (`Options::relativity`), solvent models other than the PCM of `Options::solvent` (docs/pcm.md: no SMD or other non-electrostatic terms),
+point-group symmetry, DFT for Z > 118, Molden above g, ghost atoms. A shared library (`DUSK_SHARED`, C interface only) is optional; tests and C++ programs need the static one
+(the C interface needs the shared one for ctypes). Double hybrids, VV10 and laplacian meta-GGAs are supported (see `src/dft/xc.hpp`).

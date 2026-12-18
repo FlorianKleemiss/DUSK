@@ -273,9 +273,9 @@ int run(Keys& K) {
   const std::string ref = K.choice("reference", "rhf", {"rhf", "uhf", "rohf"});
   o.reference = ref == "uhf" ? dusk::Reference::Unrestricted
               : ref == "rohf" ? dusk::Reference::RestrictedOpen : dusk::Reference::Restricted;
-  const std::string jk = K.choice("jk", "auto", {"auto", "direct", "stored", "ri"});
+  const std::string jk = K.choice("jk", "auto", {"auto", "direct", "stored", "ri", "cosx"});
   o.jk = jk == "direct" ? dusk::JKMethod::Direct : jk == "stored" ? dusk::JKMethod::Stored
-       : jk == "ri" ? dusk::JKMethod::RI : dusk::JKMethod::Auto;
+       : jk == "ri" ? dusk::JKMethod::RI : jk == "cosx" ? dusk::JKMethod::COSX : dusk::JKMethod::Auto;
   const std::string guess = K.choice("guess", "sad", {"sad", "core", "smallbasis"});
   o.guess = guess == "core" ? dusk::Guess::Core : guess == "smallbasis" ? dusk::Guess::SmallBasis : dusk::Guess::SAD;
   o.guess_basis = K.s("guess_basis", o.guess_basis);
@@ -318,6 +318,8 @@ int run(Keys& K) {
   o.solvent.lebedev_points = K.i("solvent_points", o.solvent.lebedev_points);
   o.solvent.radii_scale = K.d("solvent_radii_scale", o.solvent.radii_scale);
   o.solvent.probe_radius = K.d("solvent_probe_radius", o.solvent.probe_radius);
+  o.cosx_grid_level = K.i("cosx_grid", o.cosx_grid_level);
+  o.cosx_overlap_fit = K.b("cosx_overlap_fit", o.cosx_overlap_fit);
 
   const std::string dispersion = K.choice("dispersion", "none", {"none", "d4", "d3bj", "d3zero"});
   const std::string d4_name = K.s("d4_functional", o.method);

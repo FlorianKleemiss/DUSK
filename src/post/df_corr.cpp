@@ -92,7 +92,7 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
   if (scf.options().method != "hf" && !dh)
     throw std::invalid_argument("df_correlation: the reference must be Hartree-Fock (or a double hybrid, MP2 only)");
   if (dh && opt.ccsd) throw std::invalid_argument("df_correlation: a double-hybrid reference takes MP2 only (ccsd = false)");
-  if (!dh && scf.options().jk == JKMethod::RI) throw std::invalid_argument("df_correlation: the reference must use exact integrals, not RI");
+  if (!dh && (scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("df_correlation: the reference must use exact integrals, not RI or COSX");
   if (dh && w.restricted_open) throw std::invalid_argument("df_correlation: a double hybrid on a restricted open-shell reference is not supported");
   const bool rohf = w.restricted_open && opt.open_shell;
   const bool uhf = w.unrestricted && !w.restricted_open && opt.open_shell;

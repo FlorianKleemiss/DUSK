@@ -118,6 +118,15 @@ initialisers by `tests/test_dh.cpp`; tolerances and results in `docs/double-hybr
 2026-12-05, `gen_dh_refs.py --p86vwn`, pyscf only, `/home/lukas/agent-work/dusk/2026-12-04_double-hybrid/p86vwn`): the
 same pyscf runs with ORCA's P86 (`gga_c_p86vwn`) in place of `gga_c_p86`, compared with the ORCA columns of
 `dh_refs.inc`.
+## Chemical core (`chemcore_counts.inc`, `dh_chemcore.inc`, 2026-12-18)
+
+`tools/gen_chemcore_refs.py` (docstring) with pyscf 2.15.1 on AKL007 (counts on the head node, the two B2PLYP runs in
+Slurm job 2673051, 4 threads). `chemcore_counts.inc`: `pyscf.data.elements.chemcore` of one atom per Z = 0 .. 86,
+all-electron and with pyscf's def2-SVP ECP (Ce-Lu: pyscf has none, a dummy ECP with the core electrons of
+`data/basis/def2-svp.gbs`), and those ECP electrons; read by "mp2: chemical_core counts against pyscf". `dh_chemcore.inc`:
+B2PLYP/def2-SVP HBr (`geom/hbr.xyz`, experimental r = 1.4145 A) and HI (def2 ECP on I), SCF part and unscaled MP2 parts
+with frozen = `chemcore(mol)`, grid as `dh_refs.inc`; read by "dh: automatic frozen core beyond Ar and with ECPs
+against pyscf".
 ## CASCI / full CI (`ci_pyscf.inc`, 7 cases, 2026-12-04, issue #42)
 Written by `tools/gen_ci_refs.py` (pyscf 2.15.1 `mcscf.CASCI` with `fci.direct_spin1`; its docstring gives the definition, the
 orbital-phase rule and what is stored); included as C++ initialisers by `tests/test_ci.cpp`. Tolerances fixed before the first
@@ -134,3 +143,8 @@ ORCA 6.1.1 (`! ROHF MP2` / `RI-MP2 def2-SVP/C`, ExtremeSCF; OH started from its 
 6.05e-4 Eh higher) on the cluster head node: CH3, NH2, OH, O2 triplet, def2-SVP, frozen core 0 and the chemical core.
 pyscf and ORCA agree within 1.4e-10 Eh; under VeryTightSCF ORCA was 5e-9 to 1.6e-8 Eh off (loose ROHF orbitals).
 Read by `tests/test_mp2.cpp` and `tools/check_dusk_cli.py`. Results: `docs/crosscheck.md`.
+## Heavy elements beyond Rn (`heavy_z.gbs`, 2026-12-18)
+`python -I tools/heavy_z_refs.py basis tests/ref/heavy_z.gbs`: pyscf 2.15.1's dyall-v2z for Fr-Lr (uncontracted, one primitive
+per shell, all-electron) and def2-SVP for H. Used non-relativistically by `tests/test_dft.cpp` ("dft: grid and SAD for Z = 87-103,
+against pyscf", "slow-dft: SAD guess for Fr, Th, Cm, Lr, ..."); the reference energies in that test come from
+`tools/heavy_z_refs.py pyscf` (DUSK's grid of the same level rebuilt in pyscf; the docstring says how).

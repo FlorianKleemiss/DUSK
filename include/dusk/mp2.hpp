@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 
 #include "dusk/matrix.hpp"
 #include "dusk/scf.hpp"
@@ -60,8 +61,7 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& options = {});
 struct DoubleHybridOptions {
   /// RI basis of the MP2 part (e.g. "def2-svp-rifit", the def2/C sets); nullptr: exact four-index integrals
   const bite::Basis* aux_basis = nullptr;
-  /// frozen core orbitals per spin; -1: the chemical core as ORCA and pyscf freeze it (per atom: H-He 0, Li-Ne 1,
-  /// Na-Ar 5; heavier atoms throw, give the number)
+  /// frozen core orbitals per spin; -1: chemical_core(scf.molecule()) (ECP cores taken into account)
   int frozen_core = -1;
 };
 
@@ -74,6 +74,20 @@ struct DoubleHybridResult {
   double e_total = 0;                  ///< e_scf + e_pt2 + e_dispersion: the double-hybrid energy
   int frozen_core = 0;                 ///< frozen orbitals per spin that were used
 };
+
+/// The chemical core: orbitals per spin a frozen-core correlation treatment leaves out, summed over the atoms.
+/// Per atom the table of pyscf (pyscf.data.elements.chemcore_atm, ORCA's default frozen core agrees on the rows checked,
+/// docs/double-hybrids.md): H-Be 0, B-Mg 1, Al-Zn 5, Ga-Sr 9, Y-Cd 14, In-Yb 18, Lu-Hg 23, Tl-Lr 34, Rf-Cn 50,
+/// Nh-Og 55 (Z = 0, a ghost: 0). An ECP that replaces n core electrons removes n/2 of them; an ECP larger than the
+/// chemical core leaves 0 (pyscf's rule): with the def2 ECPs I 4, Ag 0, Au 0, Pb 4.
+/// The one-argument form reads the ECP cores from Molecule::ncore (scf.molecule() after SCF::set_ecp); the second
+/// takes them from the centres of load_ecp (EcpCenter::atom, potential.ncore) for a molecule before set_ecp. Hosts
+/// pass the result as the frozen_core of mp2, cc, mpn, df_correlation or local_correlation (their default stays 0).
+/// std::invalid_argument for Z outside 0 .. 118, ECP core electrons outside 0 .. Z, or an ECP centre whose atom index is
+/// outside the molecule.
+int chemical_core(int Z, int ecp_core_electrons = 0);
+int chemical_core(const Molecule& mol);
+int chemical_core(const Molecule& mol, std::span<const bite::EcpCenter> ecp);
 
 /// Options::method names one of the double hybrids above ("hf": false; std::invalid_argument for an unknown name).
 bool is_double_hybrid(const std::string& method);

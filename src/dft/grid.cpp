@@ -122,13 +122,16 @@ constexpr double L1454[][4] = {
     {6, 0.5817218061802611, 0.5797589531445219e-1, 0.7489908329079234e-3}};
 
 
-// Slater/Bragg radii in angstrom, Z = 1..86 (H = 0.35 as in PySCF and occ)
-constexpr double kBragg[86] = {
+// Slater/Bragg radii in angstrom, Z = 1..118 (H = 0.35 as in PySCF and occ). Fr-Og are PySCF's values
+// (pyscf.data.radii.BRAGG: Fr 1.80, Ra 2.15, Ac 1.95, Th, Pa 1.80, U onwards 1.75); occ stops at Rn
+constexpr double kBragg[118] = {
     0.35, 1.40, 1.45, 1.05, 0.85, 0.70, 0.65, 0.60, 0.50, 1.50, 1.80, 1.50, 1.25, 1.10, 1.00, 1.00, 1.00, 1.80,
     2.20, 1.80, 1.60, 1.40, 1.35, 1.40, 1.40, 1.40, 1.35, 1.35, 1.35, 1.35, 1.30, 1.25, 1.15, 1.15, 1.15, 1.90,
     2.35, 2.00, 1.80, 1.55, 1.45, 1.45, 1.35, 1.30, 1.35, 1.40, 1.60, 1.55, 1.55, 1.45, 1.45, 1.40, 1.40, 2.10,
     2.60, 2.15, 1.95, 1.85, 1.85, 1.85, 1.85, 1.85, 1.85, 1.80, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.55,
-    1.45, 1.35, 1.35, 1.30, 1.35, 1.35, 1.35, 1.50, 1.90, 1.80, 1.60, 1.90, 1.45, 2.10};
+    1.45, 1.35, 1.35, 1.30, 1.35, 1.35, 1.35, 1.50, 1.90, 1.80, 1.60, 1.90, 1.45, 2.10, 1.80, 2.15, 1.95, 1.80,
+    1.80, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75,
+    1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75, 1.75};
 
 template <std::size_t N>
 std::vector<double> expand(const double (&gen)[N][4]) {
@@ -171,7 +174,7 @@ void partition(const Molecule& mol, std::vector<double>& R, std::vector<double>&
   R.assign(na, 0.0);
   for (std::size_t a = 0; a < na; ++a) {
     const int Z = mol.atoms[a].Z;
-    if (Z < 1 || Z > 86) throw std::invalid_argument("DFT grid: no Bragg radius for Z = " + std::to_string(Z));
+    if (Z < 1 || Z > 118) throw std::invalid_argument("DFT grid: no Bragg radius for Z = " + std::to_string(Z));
     R[a] = kBragg[Z - 1] * bite::bohr_per_angstrom;
   }
   aij.assign(na * na, 0.0), rinv.assign(na * na, 0.0);
@@ -230,12 +233,14 @@ std::vector<double> lebedev(int n) {
 Grid make_grid(const Molecule& mol, int level, int threads, int radial_points) {
   if (level < 1 || level > 5) throw std::invalid_argument("grid_level must be 1..5");
   if (radial_points < 0) throw std::invalid_argument("grid_radial_points must be >= 0");
-  // radial points per level for H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn. Rb-Xe and Cs-Rn have more than K-Kr: with the
-  // K-Kr counts their atoms were off by up to 1.1e-3 Eh at level 1 (Hg) and 9.5e-6 at level 3 (Ba), with these each
-  // level's radial error per atom is at most that of the lighter rows (docs/crosscheck.md, "Grid for heavy elements").
-  // H-Ar and K-Kr have the counts they had
-  static constexpr int nrad[5][6] = {{30, 40, 50, 50, 70, 90}, {45, 60, 70, 70, 90, 110}, {60, 75, 90, 90, 110, 130},
-                                     {90, 110, 130, 130, 130, 150}, {150, 150, 200, 200, 200, 200}};
+  // radial points per level for H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn, Fr-Og. Rb-Xe and Cs-Rn have more than K-Kr:
+  // with the K-Kr counts their atoms were off by up to 1.1e-3 Eh at level 1 (Hg) and 9.5e-6 at level 3 (Ba), with these
+  // each level's radial error per atom is at most that of the lighter rows (docs/crosscheck.md, "Grid for heavy
+  // elements"). Fr-Og by the same rule from Ra and No (docs/crosscheck.md, "Grid beyond Rn"; level 5 needs 250: with
+  // 200 Ra is 1.3e-8 Eh off). H-Ar and K-Kr have the counts they had
+  static constexpr int nrad[5][7] = {{30, 40, 50, 50, 70, 90, 110}, {45, 60, 70, 70, 90, 110, 130},
+                                     {60, 75, 90, 90, 110, 130, 150}, {90, 110, 130, 130, 130, 150, 170},
+                                     {150, 150, 200, 200, 200, 200, 250}};
   static constexpr int kLadder[] = {50, 110, 194, 302, 434, 1454};  // largest Lebedev rule of a level: kLadder[level]
   // pruning region bounds in units of the Bragg radius (NWChem / occ values) for H-He, Li-Ne and Na onwards
   static constexpr double bounds[3][4] = {{0.25, 0.5, 1.0, 4.5}, {0.1667, 0.5, 0.9, 3.5}, {0.1, 0.4, 0.8, 2.5}};
@@ -253,9 +258,9 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points) {
   std::vector<double> cxyz, cw;
   std::vector<std::size_t> catom;
   for (std::size_t A = 0; A < na; ++A) {
-    const int Z = mol.atoms[A].Z, row = Z <= 2 ? 0 : Z <= 10 ? 1 : Z <= 18 ? 2 : Z <= 36 ? 3 : Z <= 54 ? 4 : 5;
+    const int Z = mol.atoms[A].Z, row = Z <= 2 ? 0 : Z <= 10 ? 1 : Z <= 18 ? 2 : Z <= 36 ? 3 : Z <= 54 ? 4 : Z <= 86 ? 5 : 6;
     const bool s_block = Z == 3 || Z == 4 || Z == 11 || Z == 12 || Z == 19 || Z == 20 || Z == 37 || Z == 38 ||
-                         Z == 55 || Z == 56;
+                         Z == 55 || Z == 56 || Z == 87 || Z == 88;
     const double alpha = s_block ? 7.0 : 5.0;  // Mura-Knowles scale
     const int n = radial_points > 0 ? radial_points : nrad[level - 1][row];
     const auto& c = mol.atoms[A].position;

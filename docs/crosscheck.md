@@ -275,6 +275,25 @@ on level 4 below 1.3e-9; H2S PBE level 5 -1.1e-8 (-399.0832484863 -> -399.083248
 iodine and Yb case, H2S on levels 2 and 3 (to 1e-10). All 287 test cases pass with both grids (17433 assertions), the
 fast set on the final build 269 of 269, so every moved energy stays within its unchanged tolerance.
 
+## Grid beyond Rn, row 7 (2026-12-18, F8a)
+
+pyscf 2.15.1 on the cluster, PBE, pyscf's dyall-v2z (uncontracted, all-electron, non-relativistic), RKS of the closed
+shells Rn, Ra (7s2) and No (5f14 7s2) converged on DUSK's radial grid with 600 points (Mura-Knowles exactly as
+`make_grid`, alpha 7 for Ra, 302-point Lebedev rule, no pruning, no cutoffs), then E(n) - E(600) at that fixed density
+(`python -I tools/heavy_z_refs.py radial 16 Rn,Ra,No`). The fixed density reproduces the Rn row of R1
+above (70: +8.0e-5, 90: +7.9e-7, 110: +4.7e-7, 130: -2.8e-7, 150: -8.7e-9).
+
+| atom (Z) | 90 | 110 | 130 | 150 | 170 | 200 | 250 |
+|---|---|---|---|---|---|---|---|
+| Ra (88) | +4.3e-5 | +2.1e-6 | +1.5e-6 | -7.5e-8 | -3.3e-8 | -1.3e-8 | -1.9e-10 |
+| No (102) | -1.1e-5 | +1.4e-6 | -5.3e-7 | -4.2e-8 | +2.9e-8 | -7.1e-9 | -2.8e-10 |
+
+Rule as for rows 5 and 6 (each level's radial error per atom below the light per-atom value 4.4e-5 / 2.6e-6 / 3.4e-7 /
+1.3e-7, level 5 within 3e-9): Fr-Og get 110 / 130 / 150 / 170 / 250 radial points on levels 1 to 5 (worst of Ra and No:
+2.1e-6 / 1.5e-6 / 7.5e-8 / 3.3e-8 / 2.8e-10). The Cs-Rn counts would leave Ra 4.3e-5 on level 1 and 1.3e-8 on level 5.
+Bragg radii of Fr-Og are pyscf's (`pyscf.data.radii.BRAGG`), so the Becke partition and the pruning regions are those
+pyscf uses. Two elements of a block measured, as before.
+
 ## SCAN on converged grids (2026-12-04, HANDOVER open work 10)
 
 Water/def2-SVP (`tests/ref/geom/water.xyz`), SCAN = `mgga_x_scan,mgga_c_scan`, tight convergence, Eh:

@@ -26,6 +26,56 @@ covers it. Commits and branches in brackets.
   table, the perturbation route, no solvent by default". `dusk_cli` keys `solvent_name`, `solvent_eps`,
   `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius`. occ input files still refuse
   `scf.solvent_name` (occ's SMD is another model), with a message that points to `Options::solvent`. [f2-pcm]
+- Semi-numerical exchange (COSX / sgX): `Options::jk = JKMethod::COSX` (new last enum value), `cosx_grid_level` (DFT grid
+  level of K, default 1), `cosx_overlap_fit` (default on); `dusk_cli` `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
+  K = sym(X^T (A . (W X P D))) with bite's `contract_point_potential` and a `PointPotentialPlan` (src/cosx, docs/cosx.md,
+  user guide section 5); J by RI-J with an auxiliary basis, else four-index. HF, global and range-separated hybrids,
+  RHF/UHF, second-order and response products. Energies only: `SCF::gradient` throws for COSX, MP2/MPn/CC/local
+  correlation refuse a COSX reference; the C interface has no COSX value. On pyscf's own sgX grid (pyscf 2.15.1
+  `get_jk_favorj`, overlap fit on and off) HF energies agree to 3e-12 Eh and B3LYP COSX-minus-exact to 1.1e-11 Eh
+  (test "cosx: HF and B3LYP energies against pyscf sgx on its grid ..."). Against exact K at level 1: water HF 1.3e-6,
+  alanine HF 8.6e-5, sucrose HF 1.2e-4 / B3LYP 2.7e-5 Eh (largest); level 2: alanine 2.0e-7 (test "slow-cosx: error
+  against exact K shrinks with the grid ..."; also "cosx: builder is linear ..." and "cosx: range-separated exchange (wB97X)
+  ..."). Not faster than RI-K at these sizes: sucrose def2-SVP HF, 16 threads, n = 3: RI-J + COSX 93.9 s [88.6, 99.2],
+  RI-JK 10.3 s [9.3, 11.3], integral-direct 91.3 s [78.7, 103.8]; 94 % of the COSX time is bite's contraction. [f5-cosx]
+- COSX response products (second-order SCF, stability, TDDFT, Z-vector) use K without the overlap fit
+  (`JKBuilder::set_response_mode`): the fitted K is not self-adjoint and the TDDFT Davidson did not converge with it
+  (water HF/B3LYP, TDA/RPA, 100 iterations); now as many iterations as exact K, excitation energies within 4.3e-6 Eh.
+  `set_jk_builder` with `jk = COSX` is refused as with RI (test "cosx: response products are self-adjoint; TDDFT ...",
+  "cosx: range-separated exchange ..."). [f5-cosx review]
+- `examples/python_ctypes/`: `dusk_ctypes.py` (ctypes over the `DUSK_SHARED=ON` library, structs with `struct_size`,
+  numpy optional) and `run_water.py` (water HF, PBE, gradient, callback). ctest `python` (label fast, ~10 s) runs it with the
+  python CMake finds against `tests/ref/python_water.txt` (energies 1e-10, gradient 1e-8); it needs a shared library (a
+  `DUSK_SHARED=ON -DDUSK_BUILD_TESTS=ON` build builds only this test, a static build takes `-DDUSK_PYTHON_LIB=`), otherwise it
+  skips (exit 77). The new suite `pyref` ("pyref: tests/ref/python_water.txt holds the C++ energies and HF gradient of the
+  python example") ties that file to the C++ API. [l2-python-ctypes]
+- DFT and the SAD guess beyond Rn (Z <= 118; before, `make_grid` and SAD refused Z > 86). Bragg radii of Fr-Og are
+  pyscf's; Fr-Og have their own radial counts, 110 / 130 / 150 / 170 / 250 on levels 1 to 5, from the radial error of
+  Ra and No (docs/crosscheck.md, "Grid beyond Rn": the Cs-Rn counts would leave Ra 4.3e-5 Eh on level 1 and 1.3e-8 on
+  level 5). SAD: Madelung order to 7p with the ground configurations of Ac, Th, Pa, U, Np, Cm, Lr; an atom kind with
+  150 or more basis functions runs its atomic SCF with all threads (one thread made Ra in dyall-v2z take minutes; no
+  shipped basis reaches 150, so other guesses are unchanged). No basis or ECP beyond Rn is shipped (give a file).
+  Tests "dft: grid and SAD for Z = 87-103, against pyscf" (Ra and ThH4, CRENBL ECP, against pyscf on DUSK's grid
+  rebuilt in pyscf: 4.9e-13 and 4.6e-12 Eh), "slow-dft: all-electron Ra against pyscf on DUSK's grid, levels 3 and 5"
+  (dyall-v2z, non-relativistic: 1.8e-11 and 7.6e-11 Eh, 88 s), "slow-dft: SAD guess for Fr, Th, Cm, Lr, ..." (all of Fr-Lr passed once, 20 min), "ecp: DFT grid exists for every
+  element up to Og, none beyond" (was: up to Rn). [f8a-dft-heavy-z]
+- Nuclear gradients of VV10 functionals (`vv10`, `lc-vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, any libxc name with a VV10
+  term; RKS and UKS): `SCF::gradient` no longer throws for them. `XC::gradient` adds the Pulay term of the VV10
+  potential on the VV10 grid and, with `grid_response` (the default), the response of that grid: points moving with
+  their atoms (through the density and the distances in the kernel) and its Becke weights. Cost: one more pass over
+  the pairs of VV10 points. Test "gradient: VV10 functionals against pyscf and finite differences": against pyscf
+  2.15.1 run on DUSK's own grids (new `tools/gen_pyscf_gradient_refs.py --dusk-grid 3,1`, rows `*_dusk3x1_*` in
+  `tests/ref/pyscf_gradients.inc`) within 1.3e-9 Eh/bohr with and 1.7e-10 without grid response (water vv10, wB97X-V,
+  B97M-V, wB97M-V; Ar2 vv10; CH3 UKS wB97X-V); five-point finite differences of the SCF energy (grid 1) within 2.1e-10;
+  dE_xc/dR at a fixed density within 1.3e-11; force sums 1e-14. Laplacian functionals still throw. [f3-vv10-gradient]
+- `dusk::chemical_core(molecule)` / `(molecule, ecp centres)` / `(Z, ecp electrons)`: the frozen-core count as pyscf's
+  `chemcore` for Z 0-118, ECP cores subtracted (an ECP larger than the chemical core leaves 0). `double_hybrid`'s automatic
+  frozen core uses it: works beyond Ar and with ECPs (before: threw beyond Ar), and Li/Be now freeze 0, Na/Mg 1 orbital
+  (before 1 and 5; pyscf and ORCA 6.1.1 freeze 0 and 1), which changes double-hybrid energies of molecules with those
+  atoms when `frozen_core` is not given. The defaults of `mp2`, `cc`, `mpn`, `df_correlation`, `local_correlation` stay
+  0 (NoSpherA2 sets its own counts; its results are unchanged). Tests "mp2: chemical_core counts against pyscf"
+  (tests/test_mp2.cpp, every Z 1-86, all-electron and def2 ECP: all equal) and "dh: automatic frozen core beyond Ar and
+  with ECPs against pyscf" (tests/test_dh.cpp, B2PLYP/def2-SVP HBr frozen 9, HI with ECP frozen 4). [n1-chemical-core]
 - `cc()` and `mpn()` count the tape's buffer pool against `memory_mb`: the pooled (freed, kept for reuse) buffers are
   capped at half of what `memory_mb` leaves after the blocks, amplitudes and denominators the call holds, and freed
   before (T). Benzene def2-SVP CCSD(T) at `memory_mb` 2092: process peak 3287 -> 2906 MB (pool 772 MB, cap 793 MB),
