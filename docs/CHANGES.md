@@ -5,6 +5,8 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- `ci` refuses a reference with `Options::solvent`: its CI Hamiltonian has no reaction field, the energies would
+  silently miss it. Test "pcm: CI refuses a solvated reference". [f2-pcm]
 - Implicit solvent: polarisable continuum models C-PCM, IEF-PCM and COSMO with pyscf's switching/Gaussian surface
   (`Options::solvent`: `name` from a table of 30 solvents or `eps`, `model`, `lebedev_points`, `radii_scale`,
   `probe_radius`; `include/dusk/solvent.hpp`: `solvent_epsilon`, `solvent_names`, `pcm_surface`, and `pcm(scf, s)` as a

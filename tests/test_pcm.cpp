@@ -13,6 +13,7 @@
 
 #include "common.hpp"
 #include "core/linalg.hpp"
+#include "dusk/ci.hpp"
 #include "dusk/solvent.hpp"
 
 using namespace dusk;
@@ -286,4 +287,13 @@ TEST_CASE("pcm: options, solvent table, the perturbation route, no solvent by de
   const Result ri = a.run();
   REQUIRE(ri.converged);
   CHECK(ri.components.at("solvent") < ra.components.at("solvent"));
+}
+
+TEST_CASE("pcm: CI refuses a solvated reference") {
+  // the CI Hamiltonian is H + ERIs only: on a PCM reference its energies would lack the reaction field
+  const Case c = cases()[0];
+  SCF scf(c.mol, load_basis(c.mol, "def2-svp"), popt(c));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  CHECK_THROWS_AS(ci(scf, r), std::invalid_argument);
 }
