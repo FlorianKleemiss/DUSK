@@ -3,6 +3,19 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-18
+
+- The XCW energy jitter (+-2e-8 Eh between iterations of a NoSpherA2 P1 run, HANDOVER "Open" item 5) is not DUSK's:
+  200 Fock builds at one density are bit-identical (E and F; full and incremental J/K and Vxc; water and alanine
+  def2-SVP, PBE RI and HF stored/direct/RI; 1 and 16 threads, which agree to 3e-12 Eh). It is NoSpherA2's XCW grid in
+  single precision (`-cpu_itensor_fp32`, default on; NoSpherA2 `Src/core/options.h` l.295, used in
+  `Src/core/xcw/xcw_grid.cpp` `grid_rho` and the perturbation's block products): the criterion is then a noisy function
+  of D (1e-7 relative). P1 sto-3g, lambda 0.03, tight criteria: in single precision E scatters with std 1.2e-8 Eh
+  (range 4.8e-8) over iterations 6-40, the commutator stays at 2e-8 and the run fails (NoSpherA2 then halves lambda
+  five times, 149 s); with `-no_cpu_itensor_fp32` it converges in 8 iterations (dE 1e-11, commutator 2e-11, 5 s).
+  No DUSK change; a NoSpherA2 patch that makes double the CPU default is proposed for the NoSpherA2 patch series.
+  Test "perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)". [c1-xcw-jitter]
+
 ## 2026-12-15
 
 - `tddft` Davidson: corrections go to every guess root (at least `nroots` + 3), only the lowest `nroots` must converge.

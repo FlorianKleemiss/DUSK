@@ -13,6 +13,8 @@
 #include "core/linalg.hpp"
 #include "dusk/ci.hpp"
 #include "dusk/io.hpp"
+#include "guess/sad.hpp"
+#include "scf/fock.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -544,4 +546,85 @@ TEST_CASE("perturbation: write_molden refuses a non-spherical or non-unit-normal
   const bite::Basis fine({s, s1}, bite::Angular::Spherical);
   write_molden(tmp("dusk_fine.molden"), mol, fine, w);
   CHECK(std::filesystem::file_size(tmp("dusk_fine.molden")) > 0);
+}
+
+namespace {
+
+// Fock builds at one density, each against the first (the XCW energy jitter, backlog C1). mode 0: full builds;
+// 1: incremental builds at the same density; 2: incremental, each after an incremental build at D + 0.01 X
+// (X = HOMO -> LUMO), so the change is added and taken away again
+struct Repeat {
+  double E0 = 0, dE = 0, dF = 0;  // the first build's energy; largest |E - E0| and |F - F0| over the repeats
+  int differ = 0;                 // repeats whose E or F is not bit-identical to the first build's
+};
+
+Repeat fock_repeat(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& o, int n,
+                   int mode) {
+  SCF scf(mol, basis, o);
+  const std::vector<Term> none;
+  FockModel model(mol, basis, aux, o, scf.core_hamiltonian(), none, false);
+  const int no = mol.nelectrons() / 2;
+  std::vector<Matrix> D{sad_density(mol, basis, o)}, F;
+  for (double& v : D[0].a) v *= 0.5;
+  model.build(D, true, F, nullptr, false);
+  std::vector<double> eps;
+  Matrix C;
+  la::solve_fock(F[0], la::orthogonalizer(scf.overlap(), o.linear_dependence), eps, C);
+  Matrix Co(C.rows, no), X(C.rows, C.rows);
+  for (std::size_t i = 0; i < C.rows; ++i)
+    for (int j = 0; j < no; ++j) Co(i, j) = C(i, j);
+  D[0] = la::gemm(Co, false, Co, true);
+  for (std::size_t i = 0; i < C.rows; ++i)
+    for (std::size_t j = 0; j < C.rows; ++j) X(i, j) = C(i, no) * C(j, no) - C(i, no - 1) * C(j, no - 1);
+  Repeat r;
+  std::vector<Matrix> F0;
+  r.E0 = model.build(D, true, F0);
+  for (int k = 0; k < n; ++k) {
+    if (mode == 2) {
+      std::vector<Matrix> Dp = D;
+      la::axpy(Dp[0], 0.01, X);
+      model.build(Dp, false, F);
+    }
+    const double E = model.build(D, mode == 0, F);
+    double df = 0;
+    for (std::size_t i = 0; i < F0[0].a.size(); ++i) df = std::max(df, std::abs(F[0].a[i] - F0[0].a[i]));
+    r.dE = std::max(r.dE, std::abs(E - r.E0)), r.dF = std::max(r.dF, df);
+    if (E != r.E0 || F[0].a != F0[0].a) ++r.differ;
+  }
+  return r;
+}
+
+}  // namespace
+
+// Backlog C1, the XCW energy jitter of +-2e-8 Eh within a NoSpherA2 P1 run: DUSK's own Fock build is repeatable. 200
+// builds at one density give the same bits for E and F, full and incremental (at the same density: a zero change), with
+// 1 thread and with all; an incremental build back at the density after a detour gives E bit-identical and F within
+// 7e-15 (alanine 9e-13, below the incremental Vxc's bound). 1 and 16 threads agree to 1e-13 (alanine PBE RI 3e-12:
+// threaded BLAS sums). Measured 2026-12-18, also for alanine def2-SVP and HF direct/RI. The jitter is NoSpherA2's
+// single-precision XCW grid (default -cpu_itensor_fp32), see docs/CHANGES.md.
+TEST_CASE("perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)") {
+  const Molecule mol = water();
+  const auto basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  Options o;
+  o.verbosity = 0;
+  for (const char* m : {"pbe", "hf"}) {
+    o.method = m;
+    o.jk = o.method == "pbe" ? JKMethod::RI : JKMethod::Stored;  // HF stored: NoSpherA2's P1 path
+    double E1[3] = {};
+    for (int threads : {1, 0}) {
+      o.threads = threads;
+      for (int mode = 0; mode < 3; ++mode) {
+        CAPTURE(m);
+        CAPTURE(threads);
+        CAPTURE(mode);
+        o.incremental_fock = mode != 0;
+        const Repeat r = fock_repeat(mol, basis, o.jk == JKMethod::RI ? &aux : nullptr, o, 200, mode);
+        if (mode < 2) CHECK(r.differ == 0);
+        CHECK(r.dE < 1e-12);
+        CHECK(r.dF < 1e-11);
+        if (threads == 1) E1[mode] = r.E0;
+        else CHECK(std::abs(r.E0 - E1[mode]) < 1e-12);
+      }
+    }
+  }
 }
