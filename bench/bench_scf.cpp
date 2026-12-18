@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
     if (argc > 10) o.memory_mb = std::atof(argv[10]);
     o.verbosity = std::getenv("BENCH_VERBOSITY") ? std::atoi(std::getenv("BENCH_VERBOSITY")) : 0;  // debugging only
     if (conv == "tight") o.convergence = Convergence::tight();
-    // BENCH_OPTS="second_order=off incremental=0 guess=core adiis=0 uhf=1 mult=2 maxit=50 spill=always scratch=/dir"
+    // BENCH_OPTS="second_order=off incremental=0 mixed=0 guess=core adiis=0 uhf=1 mult=2 maxit=50 spill=always scratch=/dir"
     int mult = 1;
     if (const char* e = std::getenv("BENCH_OPTS")) {
       std::string s = e;
@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
           if (k == "guess") o.guess = v == "core" ? Guess::Core : v == "small" ? Guess::SmallBasis : Guess::SAD;
           if (k == "adiis") o.adiis = v != "0";
           if (k == "soscf") o.soscf = v != "0";
+          if (k == "mixed") o.ri_mixed_precision = v != "0";
           if (k == "uhf") o.reference = v != "0" ? Reference::Unrestricted : Reference::Restricted;
           if (k == "mult") mult = std::atoi(v.c_str());
           if (k == "maxit") o.max_iterations = std::atoi(v.c_str());

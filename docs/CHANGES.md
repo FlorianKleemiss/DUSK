@@ -27,6 +27,18 @@ covers it. Commits and branches in brackets.
   (water HF: the library's minimum to 1e-12 Eh; PBE-D3(BJ) and a field: converged, final |g| below the criteria); no
   ctest drives `dusk_cli`. The occ reader still refuses `driver = "opt"`, its message now names `dusk::optimize`.
   [f4-geomopt]
+- RI-K in single precision in the early SCF iterations (`Options::ri_mixed_precision`, opt-in, default off; JKBuilder::set_low_precision):
+  with B in core, DIIS iterations whose previous commutator is above max(1e-4, 100 x the commutator threshold) (and the
+  first iteration of a cold start) gather B as float and run the half-transform as sgemm and K as ssyrk; a
+  single-precision iteration never ends the run and the next double build is a full one, so the converged energy is the
+  double path's (tight convergence, sucrose and gly15 def2-SVP HF/B3LYP and a damped incremental run: same iteration
+  counts, |dE| <= 2.1e-10 Eh, below DUSK's energy resolution at |E| = 1300-3200 Eh). Whole SCF 0.88-0.97x on sucrose /
+  gly15 def2-SVP HF and B3LYP, 23 threads (docs/performance-rijk.md). Off by default after review: the single-precision
+  Fock matrices stay in the DIIS subspace (damped water, stretched N2: 1-2 more iterations, commutator held at ~5e-7) and
+  the energies of those iterations are off by up to 3e-5 Eh (FeCl4-), which the iteration callback and the energy-rise
+  checks of the DIIS ladder see; without the option nothing changes. Tests "jk: RI-K in single precision against double: ..." and
+  "jk: Options::ri_mixed_precision ends at the double-precision energy: ..." (tests/test_jk.cpp). [p2-rik-dgemm]
+
 - Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
   change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so
   `tddft` and `z_vector` work with `Options::solvent`; before, they refused it as "a perturbation with a non-zero second
