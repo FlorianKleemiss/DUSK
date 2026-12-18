@@ -80,6 +80,10 @@ void solve_fock(const Matrix& F, const Matrix& X, std::vector<double>& eps, Matr
 
 std::vector<double> lstsq(Matrix A, std::vector<double> b) {
   const int m = (int)A.rows, n = (int)A.cols;
+  // dgelss does not accept a NaN or Inf (MKL prints "Parameter 4 was incorrect" to stderr, other LAPACKs return garbage):
+  // refuse here, before the call, with one message for every BLAS.
+  for (const double v : A.a)
+    if (!std::isfinite(v)) throw std::runtime_error("lstsq: the matrix has a NaN or infinite element");
   b.resize(std::max(A.rows, A.cols));  // dgelss returns the n solution entries in the right-hand side
   const Serial serial((std::size_t)std::max(m, n));
   if (blas::gelss(m, n, A.data(), b.data(), 1e-12) != 0)

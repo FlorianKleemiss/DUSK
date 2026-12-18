@@ -29,6 +29,10 @@ covers it. Commits and branches in brackets.
   five times, 149 s); with `-no_cpu_itensor_fp32` it converges in 8 iterations (dE 1e-11, commutator 2e-11, 5 s).
   No DUSK change; a NoSpherA2 patch that makes double the CPU default is proposed for the NoSpherA2 patch series.
   Test "slow-perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)" (about 20 s, so in the slow set; bit-identity holds per thread count, 1 vs all threads agree to 1e-12 only). [c1-xcw-jitter]
+- `la::lstsq` refuses a NaN or Inf matrix with "lstsq: the matrix has a NaN or infinite element" before calling dgelss
+  (same message for every BLAS). The "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line in the fast set's output came from
+  the unit test that passes a NaN on purpose; it is gone. Test "unit: lstsq refuses a non-finite matrix before calling
+  dgelss (no MKL error line) and a finite system solves".
 
 ## 2026-12-15
 
