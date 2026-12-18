@@ -96,7 +96,8 @@ Frequencies frequencies(const Molecule& m, const Matrix& hessian, const std::vec
 struct Thermo {
   double temperature = 0, pressure = 0;  ///< K, Pa
   int symmetry_number = 1;
-  std::array<double, 3> rotational_constants{};  ///< GHz, descending (A >= B >= C); 0 for a vanishing moment
+  /// GHz, in the order of ascending principal moments (A >= B >= C); 0 in place of a vanishing moment (linear: 0, B, B)
+  std::array<double, 3> rotational_constants{};
   double energy = 0;                  ///< the electronic energy E0, hartree
   double zpe = 0;                     ///< zero-point energy, hartree (included in e_vib)
   double e_trans = 0, e_rot = 0, e_vib = 0;  ///< thermal energies, hartree
