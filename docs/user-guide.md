@@ -96,6 +96,7 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
+| `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 
 For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points leave 2.3e-5 Eh on water, 400 points are within
 1e-8 Eh of pyscf's converged grid (r2SCAN and the GGAs do not need it).
@@ -367,6 +368,26 @@ for (const auto& p : points) std::printf("%8.4f %18.10f\n", p.strength, p.result
 ```
 
 `examples/field_scan.cpp` is a complete program around this.
+
+### Implicit solvent (PCM, 2026-12-18)
+
+A polarisable continuum around the molecule (C-PCM, IEF-PCM or COSMO with pyscf's SWIG surface; docs/pcm.md has the
+model, the fields and what is not covered):
+
+```cpp
+dusk::Options o;
+o.solvent.name = "water";                        // dusk::solvent_names(): 30 solvents; or o.solvent.eps = 35.7
+o.solvent.model = dusk::SolventModel::IEFPCM;    // default CPCM
+dusk::SCF scf(mol, basis, o);
+dusk::Result r = scf.run();
+r.components.at("solvent");                      // reaction-field energy, included in r.energy
+dusk::Matrix g = scf.gradient(r);                // with the solvent
+```
+
+Works for RHF, UHF, RKS and UKS, with the second-order solver and the stability check (the term has its exact
+response), and for the gradient. Energies agree with pyscf 2.15.1 to 1e-9 Eh or better, gradients to about 1e-8 Eh/bohr
+(test entry `pcm`). The same term is available as a perturbation, `dusk::pcm(scf, solvent)` (`dusk/solvent.hpp`).
+Default: no solvent, and every result is unchanged.
 
 ## 8. Correlated methods (MP2, MP3, MP4, CCSD, CCSD(T))
 
@@ -901,7 +922,8 @@ Keys that are read:
 | `scf.integral_precision` | number | `Options::integral_threshold` | |
 | `scf.driver` | string | - | `energy` only |
 
-Refused with an error (they would change the result and DUSK has no counterpart): `scf.solvent_name`,
+Refused with an error (they would change the result and DUSK has no counterpart): `scf.solvent_name` (occ's
+solvation is SMD; DUSK's PCM, `Options::solvent`, lacks its non-electrostatic terms),
 `scf.xdm = true`, a nonzero `scf.orbital_smearing_sigma`, `scf.point_charge_file` (add `dusk::point_charges` to
 the SCF instead), `scf.frequencies = true`, a `driver` other than `energy`, the methods `ghf`, `rohf`, `mp2`,
 `ccsd`, `ccsd(t)` (run the SCF, then section 8), every table other than `[scf]` (`[pair]`, `[cube]`, ...), and
@@ -1101,6 +1123,8 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 | `integral_threshold` (1e-12), `linear_dependence` (1e-7) | |
 | `grid` (3), `radial_points` (0 = from the level), `nl_grid` (0 = two below `grid`) | DFT grids |
 | `memory_mb` (8000), `scratch_dir` (cwd), `threads` (0 = OpenMP default), `ri_single_precision` (false) | |
+| `solvent_name`, `solvent_eps` | name of `dusk::solvent_names()` (none), dielectric constant (0 = from the name) | implicit solvent (docs/pcm.md); either switches it on |
+| `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius` | `cpcm` \| `iefpcm` \| `cosmo` (`cpcm`), 50 \| 110 \| 194 \| 302 \| 434 \| 1454 (302), factor on the Bondi radii (1.2), angstrom (0) | need `solvent_name` or `solvent_eps` |
 | `verbosity` | 0 (default): silent. The SCF prints to stdout, so with 1 or 2 give `out=` to keep the JSON apart |
 
 **Terms, properties, output**
