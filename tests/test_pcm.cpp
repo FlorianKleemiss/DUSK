@@ -94,6 +94,12 @@ Options popt(const Case& c, bool solvent = true) {
   return o;
 }
 
+double max_dev(const Matrix& g, const std::vector<double>& r) {
+  double m = 0;
+  for (std::size_t k = 0; k < r.size(); ++k) m = std::max(m, std::abs(g.a[k] - r[k]));
+  return m;
+}
+
 }  // namespace
 
 TEST_CASE("pcm: C-PCM energies against pyscf") {
@@ -180,6 +186,50 @@ TEST_CASE("pcm: response products are the derivative of the Fock matrix") {
     CHECK(std::abs(a.energy - b.energy) < 1e-9);
     CHECK(b.lowest_hessian_eigenvalue > 0);
   }
+}
+
+TEST_CASE("pcm: gradient against pyscf and finite differences") {
+  double worst_pyscf = 0, worst_fd = 0;
+  for (const Case& c : cases()) {
+    const PcmRef& r = ref(c.id);
+    const bool fd = std::string(c.id) == "water_hf_cpcm" || std::string(c.id) == "water_hf_iefpcm" ||
+                    std::string(c.id) == "water+_uhf_cpcm" || std::string(c.id) == "water_pbe_cpcm";
+    if (r.g.empty() && !fd) continue;
+    const auto basis = load_basis(c.mol, "def2-svp");
+    SCF scf(c.mol, basis, popt(c));
+    const Result res = scf.run();
+    REQUIRE(res.converged);
+    const Matrix g = scf.gradient(res);
+    if (!r.g.empty()) {
+      const double d = max_dev(g, r.g);
+      worst_pyscf = std::max(worst_pyscf, d);
+      MESSAGE(std::string(c.id), ": max |g - pyscf| = ", d);
+      CHECK(d < 1e-8);
+    }
+    if (!fd) continue;
+    // central differences of DUSK's energy along every coordinate of one atom (all atoms for the C-PCM water)
+    const double h = 1e-4;
+    double worst = 0;
+    const std::size_t nat = c.mol.atoms.size();
+    for (std::size_t a = 0; a < nat; ++a) {
+      if (a > 0 && std::string(c.id) != "water_hf_cpcm") break;
+      for (int x = 0; x < 3; ++x) {
+        double e[2];
+        for (int s = 0; s < 2; ++s) {
+          Molecule m = c.mol;
+          m.atoms[a].position[x] += s ? -h : h;
+          const Result rr = run(m, "def2-svp", popt(c));
+          REQUIRE(rr.converged);
+          e[s] = rr.energy;
+        }
+        worst = std::max(worst, std::abs((e[0] - e[1]) / (2 * h) - g(a, x)));
+      }
+    }
+    worst_fd = std::max(worst_fd, worst);
+    MESSAGE(std::string(c.id), ": max |g - finite difference| = ", worst);
+    CHECK(worst < 2e-8);
+  }
+  MESSAGE("largest gradient deviation: from pyscf ", worst_pyscf, ", from finite differences ", worst_fd, " Eh/bohr");
 }
 
 TEST_CASE("pcm: options, solvent table, the perturbation route, no solvent by default") {

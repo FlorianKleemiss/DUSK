@@ -217,8 +217,8 @@ class SCF {
   /// hartree/bohr, rows in atom order; the force is its negative. First derivatives only.
   /// Covered: RHF, UHF and Kohn-Sham (LDA, GGA, meta-GGA, global and range-separated hybrids), with or without ECPs,
   /// with exact four-index integrals (JKMethod::Direct or Stored) or density fitting (JKMethod::RI: RI-J, and RI-K for
-  /// full-range and short-range exchange), and with the perturbations that have a gradient (electric_field, point_charges:
-  /// their effective-charge nuclear terms included). A density-fitted gradient is the exact derivative of the density-fitted
+  /// full-range and short-range exchange), with the perturbations that have a gradient (electric_field, point_charges:
+  /// their effective-charge nuclear terms included; dusk::pcm), and with Options::solvent. A density-fitted gradient is the exact derivative of the density-fitted
   /// energy, the response of the auxiliary basis included. Everything else throws instead of returning an
   /// approximate gradient: std::invalid_argument for ROHF, a perturbation without a gradient at a non-zero strength, a basis with
   /// projected-out linear dependencies (nmo < nbf), a linearly dependent auxiliary basis (dropped directions of the

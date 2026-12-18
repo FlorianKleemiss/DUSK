@@ -105,6 +105,10 @@ double dphi(double z, double r) {
   const double x = z * r;
   return 2.0 * z / std::sqrt(kPi) * std::exp(-x * x) / r - std::erf(x) / (r * r);
 }
+double d2phi(double z, double r) {
+  const double x = z * r, e = std::exp(-x * x), c = 4.0 * z / std::sqrt(kPi);
+  return -c * z * z * e - c * e / (r * r) + 2.0 * std::erf(x) / (r * r * r);
+}
 
 struct Surface {
   std::size_t n = 0;
@@ -222,6 +226,56 @@ class PCMTerm final : public Perturbation {
     return true;
   }
 
+  // dE = q_sym.dV + 1/2 [y^T dR V - y^T dK q], y = K^-T V, q = K^-1 R V (pyscf grad_nuc + grad_qv + grad_solver)
+  bool nuclear_gradient(const Matrix& D, Matrix& g) override {
+    const std::size_t n = surf_.n, nat = mol_->atoms.size();
+    std::vector<double> v = nuclear_potential(), ve = electron_potential(D);
+    for (std::size_t i = 0; i < n; ++i) v[i] -= ve[i];
+    const std::vector<double> qs = times_M(v);
+    Matrix S, Dm, K, Rm;
+    matrices(S, Dm, K, Rm);
+    const Matrix Ki = inverse(K);
+    std::vector<double> Rv(n, 0.0), q(n, 0.0), y(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) Rv[i] += Rm(i, j) * v[j];
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) q[i] += Ki(i, j) * Rv[j], y[j] += Ki(i, j) * v[i];
+
+    // the electrons: -q_sym . dV_e, with the AO centres and the points (moving with their atoms)
+    {
+      std::vector<double> c(n), t(3 * nat, 0.0);
+      for (std::size_t i = 0; i < n; ++i) c[i] = -qs[i];
+      bite::coulomb_3c_gradient(*basis_, aux_, D.a.data(), c.data(), (int)nat, t.data(), exec());
+      for (std::size_t k = 0; k < t.size(); ++k) g.a[k] += t[k];
+    }
+    // the nuclei: q_sym . dV_n
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t b = 0; b < nat; ++b) {
+        std::array<double, 3> d;
+        const double r = dist(mol_->atoms[b].position, surf_.p[i], d);
+        const double s = qs[i] * mol_->z_eff(b) * dphi(surf_.zeta[i], r) / r;
+        for (int c = 0; c < 3; ++c) g(b, c) += s * d[c], g(surf_.atom[i], c) -= s * d[c];
+      }
+    // the surface: 1/2 y^T dR V - 1/2 y^T dK q
+    contract_dS(y, q, S, -0.5, g);
+    if (model_ == SolventModel::IEFPCM) {
+      const double c = f_ / (4 * kPi);
+      std::vector<double> Dty(n, 0.0), Sq(n, 0.0), Av(n), ASq(n), w1(n), w2(n), ADty(n);
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) Dty[j] += Dm(i, j) * y[i], Sq[i] += S(i, j) * q[j];
+      for (std::size_t j = 0; j < n; ++j) {
+        Av[j] = surf_.A[j] * v[j], ASq[j] = surf_.A[j] * Sq[j], ADty[j] = surf_.A[j] * Dty[j];
+        w1[j] = Dty[j] * v[j], w2[j] = Dty[j] * Sq[j];
+      }
+      contract_dD(y, Av, c, g);   // dR = f/(2 pi) d(D A)
+      contract_dA(w1, c, g);
+      contract_dD(y, ASq, c, g);  // dK = dS - f/(2 pi) [d(D A) S + D A dS]
+      contract_dA(w2, c, g);
+      contract_dS(ADty, q, S, c, g);
+    }
+    return true;
+  }
+
  private:
   static bite::Basis make_aux(const Surface& s, bite::Angular ang) {
     std::vector<bite::Shell> sh(s.n);
@@ -325,6 +379,53 @@ class PCMTerm final : public Perturbation {
     bite::contract_3c_coefficients(*basis_, aux_, bite::FitMetric::Coulomb, 1, c.data(), F.a.data(), exec());
   }
 
+  // g += c * d ln F_j / dX (F_j: switching function of point j)
+  void add_dlnF(std::size_t j, double c, Matrix& g) const {
+    for (std::size_t k = surf_.off[j]; k < surf_.off[j + 1]; ++k)
+      for (int x = 0; x < 3; ++x) g(surf_.datom[k], x) += c * surf_.dvec[k][x];
+  }
+  // g += scale * sum_ij a_i b_j dS_ij
+  void contract_dS(const std::vector<double>& a, const std::vector<double>& b, const Matrix& S, double scale, Matrix& g) const {
+    const std::size_t n = surf_.n;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double zi = surf_.zeta[i];
+      std::array<double, 3> gi = {0, 0, 0};
+      for (std::size_t j = 0; j < n; ++j) {
+        if (j == i) continue;
+        const double zj = surf_.zeta[j], z = zi * zj / std::sqrt(zi * zi + zj * zj);
+        std::array<double, 3> d;
+        const double r = dist(surf_.p[i], surf_.p[j], d), s = scale * a[i] * b[j] * dphi(z, r) / r;
+        for (int c = 0; c < 3; ++c) gi[c] += s * d[c], g(surf_.atom[j], c) -= s * d[c];
+      }
+      for (int c = 0; c < 3; ++c) g(surf_.atom[i], c) += gi[c];
+      add_dlnF(i, -scale * a[i] * b[i] * S(i, i), g);  // dS_ii = -S_ii d ln F_i
+    }
+  }
+  // g += scale * sum_{i != j} a_i b_j dD_ij;  D_ij = -(n_j.d) G(r), G = phi'/r, d = s_i - s_j
+  void contract_dD(const std::vector<double>& a, const std::vector<double>& b, double scale, Matrix& g) const {
+    const std::size_t n = surf_.n;
+    for (std::size_t i = 0; i < n; ++i) {
+      const double zi = surf_.zeta[i];
+      for (std::size_t j = 0; j < n; ++j) {
+        if (j == i) continue;
+        const double zj = surf_.zeta[j], z = zi * zj / std::sqrt(zi * zi + zj * zj);
+        std::array<double, 3> d;
+        const double r = dist(surf_.p[i], surf_.p[j], d);
+        const auto& nj = surf_.nrm[j];
+        const double nd = nj[0] * d[0] + nj[1] * d[1] + nj[2] * d[2];
+        const double G = dphi(z, r) / r, Gp = d2phi(z, r) / r - dphi(z, r) / (r * r);
+        const double s = scale * a[i] * b[j];
+        for (int c = 0; c < 3; ++c) {
+          const double t = -s * (nj[c] * G + nd * Gp * d[c] / r);
+          g(surf_.atom[i], c) += t, g(surf_.atom[j], c) -= t;
+        }
+      }
+    }
+  }
+  // g += scale * sum_j c_j dA_j, dA_j = A_j d ln F_j
+  void contract_dA(const std::vector<double>& c, double scale, Matrix& g) const {
+    for (std::size_t j = 0; j < surf_.n; ++j) add_dlnF(j, scale * c[j] * surf_.A[j], g);
+  }
 
   const Molecule* mol_;
   const bite::Basis* basis_;
