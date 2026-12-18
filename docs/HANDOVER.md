@@ -40,8 +40,8 @@ Each item was implemented in its own worktree, adversarially reviewed, fixed, fa
   ORCA's P86-on-VWN5 DSD variant not offered; field/charge gradients have no pyscf reference for DFT and RI (finite
   differences only); the buffer pool of the post-HF code is not counted in `memory_mb`; relaxed CCSD(T) density not
   benchmarked; lindep noise floor at s ~ 1e-7 (5e-8 Eh); N2 DIIS ends on a third saddle after two follows
-  (documented); the fast set prints one "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line, source unknown, no test
-  fails; r2SCAN relaxed TDDFT dipole 4e-7 au off; the Molden test in `test_hard.cpp` uses fixed temp names (races when
+  (documented); the "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line came from the unit test that feeds `la::lstsq` a NaN
+  (now refused before the call); r2SCAN relaxed TDDFT dipole 4e-7 au off; the Molden test in `test_hard.cpp` uses fixed temp names (races when
   test binaries run in parallel); `docs/TODO.md` items 3/4 from the BITE-submodule review. Not run: OpenBLAS, macOS
   by hand (CI covers macOS).
 - Leftovers to clean up on Lukas's word: worktrees under `.claude/worktrees/`, the

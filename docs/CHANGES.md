@@ -3,6 +3,13 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-18
+
+- `la::lstsq` refuses a NaN or Inf matrix with "lstsq: the matrix has a NaN or infinite element" before calling dgelss
+  (same message for every BLAS). The "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line in the fast set's output came from
+  the unit test that passes a NaN on purpose; it is gone. Test "unit: lstsq refuses a non-finite matrix before calling
+  dgelss (no MKL error line) and a finite system solves".
+
 ## 2026-12-15
 
 - `tddft` Davidson: corrections go to every guess root (at least `nroots` + 3), only the lowest `nroots` must converge.
