@@ -128,8 +128,8 @@ std::vector<Vec> apply(Ctx& c, const std::vector<Vec>& vs, Op op) {
         }
         trial.push_back(std::move(M));
       }
-    // meta-GGA (FD kernel): step 1e-5, as relax(). At 1e-4 the O(h^2) error left the products asymmetric by ~2e-8 of a
-    // residual (water r2SCAN RPA), which no correction removes: the Davidson stalled above 1e-8; at 1e-5 it reached 3e-10
+    // laplacian meta-GGA (FD kernel): step 1e-5, as relax(). At 1e-4 the O(h^2) error left the products asymmetric by
+    // ~2e-8 of a residual (water r2SCAN RPA, before its kernel was analytic): the Davidson stalled above 1e-8
     const ResponseProducts p = response_products(c.scf, c.r, trial, sp.spin, 1e-5);
     c.products += (int)trial.size();
     for (std::size_t k = k0; k < k1; ++k)
@@ -428,17 +428,20 @@ void relax(Ctx& c, std::vector<ExcitedState>& states, bool tda, const TDOptions&
     }
     trial = {SU[0], SU[1], st.difference_density[0], st.difference_density[1]};
     if (c.exx) trial.push_back(AV[0]), trial.push_back(AV[1]);
-    // meta-GGA: the finite-difference kernel at relative step 1e-5, not the default 1e-4. Its O(h^2) error put the
-    // relaxed dipole of r2SCAN 3e-5 au off -dw/dF (TPSS 3e-7); at 1e-5, 6e-7 and 6e-9 (docs/user-guide.md 15)
+    // laplacian meta-GGA: the finite-difference kernel at relative step 1e-5, not the default 1e-4 (its O(h^2) error put
+    // the relaxed dipole of r2SCAN 3e-5 au off -dw/dF while its kernel was a difference; at 1e-5, 6e-7)
     const ResponseProducts p = response_products(c.scf, c.r, trial, ResponseSpin::Unrestricted, 1e-5);
     c.products += (int)trial.size();
     // V''_xc[S_U] by a central difference of the kernel product along S_U
-    // shortcut: third functional derivative by a central difference of libxc's fxc (meta-GGA: a second difference of
-    // Vxc, step 2e-4 relative; 1e-4 to 3e-4 move the r2SCAN relaxed dipole by < 1e-6 au); upgrade to libxc's kxc if a
-    // meta-GGA relaxed density needs better than ~1e-6 au
+    // shortcut: third functional derivative by a central difference of libxc's fxc, step 1e-5 relative (laplacian
+    // meta-GGA and VV10: a second difference of the potential, step 1e-4); libxc's kxc would remove the O(h^2) step
+    // error. Water r2SCAN RPA relaxed dipole minus the finite field: step 1e-4 -9.4e-8 au, 1e-5 -5.5e-8, 3e-6 -5.4e-8
+    // (TPSS -8e-9, -1e-8, -1e-8)
     std::array<Matrix, 2> gxc;
     if (dft::XC* xc = fm.xc()) {
-      const double h = 1e-4 / std::max(la::maxabs(SU[0]), la::maxabs(SU[1]));
+      // a difference of a difference (laplacian meta-GGA, the VV10 part) keeps the larger step against rounding
+      const bool exact = xc->analytic_kernel() && xc->functional().vv10_b == 0;
+      const double h = (exact ? 1e-5 : 1e-4) / std::max(la::maxabs(SU[0]), la::maxabs(SU[1]));
       std::vector<Matrix> dV[2];
       for (int sign = 0; sign < 2; ++sign) {
         std::vector<Matrix> D{w.D[0], w.D[w.unrestricted ? 1 : 0]};

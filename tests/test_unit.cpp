@@ -149,7 +149,7 @@ TEST_CASE("unit: DIIS on a quadratic model") {
 }
 
 TEST_CASE("unit: read_xyz errors") {
-  const auto dir = std::filesystem::temp_directory_path();
+  const auto dir = testing_dusk::temp_dir();
   auto write = [&](const char* name, const char* text) {
     const auto p = dir / name;
     std::ofstream(p) << text;

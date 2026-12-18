@@ -9,6 +9,31 @@ covers it. Commits and branches in brackets.
   reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
   a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).
 
+- Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
+  rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
+  (`XC::analytic_kernel()` says which; laplacian meta-GGAs and a libxc without fxc keep the central difference). Used
+  by the response products (TDDFT, CPKS, Z-vector) and the second-order solver's Hessian products; the solver's first
+  step keeps the secant difference of issue #37. The relaxed density's third derivative is a difference of the
+  analytic kernel at step 1e-5: water r2SCAN RPA relaxed dipole minus the finite field 6.4e-7 -> 5.5e-8 au, the test
+  case 17 s -> 3 s. The same step change applies to LDA and GGA relaxed densities (their kernel was already analytic;
+  VV10 functionals keep 1e-4): water PBE relaxed dipole minus the finite field 1.13e-8 -> 9.7e-9 au (test "tddft:
+  relaxed difference dipole is dw/dF, water PBE, water cation UHF and UKS PBE"); their response products are unchanged. Tests "response: analytic meta-GGA kernel against pyscf (TPSS, SCAN, r2SCAN, M06-L; RKS and
+  UKS)" (pyscf 2.15.1 `nr_rks_fxc` / `nr_uks_fxc` on DUSK's grid: at most 7e-12 relative, tolerance 1e-8), "response:
+  meta-GGA kernel, step error of the central difference; the analytic kernel against it" (Richardson difference of
+  DUSK's potential: 9e-12, tolerance 1e-8) and "tddft: relaxed difference dipole is dw/dF, water TPSS and r2SCAN"
+  (tolerance 1e-5 -> 1e-7 au, field steps 5e-4 / 2.5e-4). [c5a-mgga-fxc]
+
+- The XCW energy jitter (+-2e-8 Eh between iterations of a NoSpherA2 P1 run, HANDOVER "Open" item 5) is not DUSK's:
+  200 Fock builds at one density are bit-identical (E and F; full and incremental J/K and Vxc; water and alanine
+  def2-SVP, PBE RI and HF stored/direct/RI; 1 and all threads (16 on the head node), each bit-identical with itself, the two agreeing to 3e-12 Eh). It is NoSpherA2's XCW grid in
+  single precision (`-cpu_itensor_fp32`, default on; NoSpherA2 `Src/core/options.h` l.295, used in
+  `Src/core/xcw/xcw_grid.cpp` `grid_rho` and the perturbation's block products): the criterion is then a noisy function
+  of D (1e-7 relative). P1 sto-3g, lambda 0.03, tight criteria: in single precision E scatters with std 1.2e-8 Eh
+  (range 4.8e-8) over iterations 6-40, the commutator stays at 2e-8 and the run fails (NoSpherA2 then halves lambda
+  five times, 149 s); with `-no_cpu_itensor_fp32` it converges in 8 iterations (dE 1e-11, commutator 2e-11, 5 s).
+  No DUSK change; a NoSpherA2 patch that makes double the CPU default is proposed for the NoSpherA2 patch series.
+  Test "slow-perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)" (about 20 s, so in the slow set; bit-identity holds per thread count, 1 vs all threads agree to 1e-12 only). [c1-xcw-jitter]
+
 ## 2026-12-15
 
 - `tddft` Davidson: corrections go to every guess root (at least `nroots` + 3), only the lowest `nroots` must converge.
