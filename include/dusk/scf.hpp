@@ -76,7 +76,8 @@ struct Result {
   bool converged = false;
   int iterations = 0;
   double energy = 0.0;  ///< total energy including nuclear repulsion and all perturbation terms
-  /// "nuclear", "one_electron", "coulomb", "exchange", "xc", "perturbation" (sum over strength * E_p): they add up to `energy`
+  /// "nuclear", "one_electron", "coulomb", "exchange", "xc", "perturbation" (sum over strength * E_p), and "solvent" (only with
+  /// Options::solvent: the reaction-field energy, docs/pcm.md): they add up to `energy`
   std::map<std::string, double> components;
   /// Lowest eigenvalue of the orbital Hessian at the solution (negative: a saddle point). NaN unless the run converged
   /// and either the second-order solver was used (SecondOrder::On, or Auto after it took over) or

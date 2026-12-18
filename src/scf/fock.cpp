@@ -108,20 +108,31 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     if (ax_ != 0) ex -= 0.5 * w * ax_ * la::dot(D[s], Kacc_[s]);
     if (jk_sr_) ex -= 0.5 * w * bx_ * la::dot(D[s], KSacc_[s]);
   }
-  double epert = 0;
+  double epert = 0, esolv = 0;
+  bool solvent = false;
   if (with_terms) term_energies.clear();
   for (const auto& t : terms_) {
     if (!with_terms) break;
-    Timer tm("perturbation_eval");
+    Timer tm(t.solvent ? "solvent" : "perturbation_eval");
     Matrix Fp(n, n);
     t.p->exact_evaluation(exact_terms);
-    term_energies.push_back(t.p->evaluate(Dt, Fp));
-    epert += t.strength * term_energies.back();
+    const double e = t.p->evaluate(Dt, Fp);
+    if (t.solvent) {
+      solvent = true;
+      esolv += t.strength * e;
+    } else {
+      term_energies.push_back(e);
+      epert += t.strength * e;
+    }
     for (int s = 0; s < ns; ++s) la::axpy(F[s], t.strength, Fp);
   }
-  const double ec = 0.5 * la::dot(Dt, Jt), E = enuc_ + e1 + ec + ex + exc + epert;
-  if (parts)
+  const double ec = 0.5 * la::dot(Dt, Jt);
+  double E = enuc_ + e1 + ec + ex + exc + epert;
+  if (solvent) E += esolv;
+  if (parts) {
     *parts = {{"nuclear", enuc_}, {"one_electron", e1}, {"coulomb", ec}, {"exchange", ex}, {"xc", exc}, {"perturbation", epert}};
+    if (solvent) (*parts)["solvent"] = esolv;
+  }
   return E;
 }
 

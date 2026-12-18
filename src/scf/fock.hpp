@@ -19,6 +19,7 @@ namespace dusk {
 struct Term {
   std::shared_ptr<Perturbation> p;
   double strength;
+  bool solvent = false;  ///< the PCM term of Options::solvent: energy into parts["solvent"], not into term_energies
 };
 
 class FockModel {
