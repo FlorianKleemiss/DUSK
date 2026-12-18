@@ -38,8 +38,9 @@ Each item was implemented in its own worktree, adversarially reviewed, fixed, fa
   refused. `tools/check_dusk_cli.py` sections: K = TDDFT, L = D3, M = double hybrids, N = ROHF-MP2.
 - Open from the reviews: double hybrids have no gradients or relaxed densities, automatic frozen core only H-Ar,
   ORCA's P86-on-VWN5 DSD variant not offered; field/charge gradients have no pyscf reference for DFT and RI (finite
-  differences only); the buffer pool of the post-HF code is not counted in `memory_mb`; relaxed CCSD(T) density not
-  benchmarked; lindep noise floor at s ~ 1e-7 (5e-8 Eh); N2 DIIS ends on a third saddle after two follows
+  differences only); the post-HF buffer pool is capped at half of what `memory_mb` leaves (a guess, the tape's live
+  intermediates are not measured); relaxed CCSD(T) density not benchmarked; lindep noise floor at s ~ 1e-7 (5e-8 Eh);
+  N2 DIIS ends on a third saddle after two follows
   (documented); the fast set prints one "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line, source unknown, no test
   fails; r2SCAN relaxed TDDFT dipole 4e-7 au off; the Molden test in `test_hard.cpp` uses fixed temp names (races when
   test binaries run in parallel); `docs/TODO.md` items 3/4 from the BITE-submodule review. Not run: OpenBLAS, macOS
