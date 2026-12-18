@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- Faster XC grid work (same results; E_xc and Vxc bit-identical except for the reordered dot products of the density,
+  converged energies within 1e-10 Eh): the AO cache of the KS grid (a quarter of `memory_mb`) now keeps every grid
+  block that fits instead of nothing when the whole grid does not fit (sucrose def2-SVP at the default `memory_mb`:
+  2 of 3 GB cached, before none; memory stays within the same quarter); the density contractions are vectorised;
+  the Vxc accumulation chunks hold at least 4 grid blocks per thread (their buffers, outside `memory_mb`, can grow to
+  4 x threads x 16 nb^2 bytes, nb = the functions reaching a block, when that exceeds the 64 MB they had). A/B and numbers: docs/performance-xc.md,
+  section "P1 XC kernels". Tests "dft: AO cache and thread count do not change E_xc, Vxc or the response" (now also
+  with a budget that caches part of the grid) and the `dft`, `response`, `tddft`, `gradient` suites. [p1-xc-kernels]
 - Nuclear gradients of VV10 functionals (`vv10`, `lc-vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, any libxc name with a VV10
   term; RKS and UKS): `SCF::gradient` no longer throws for them. `XC::gradient` adds the Pulay term of the VV10
   potential on the VV10 grid and, with `grid_response` (the default), the response of that grid: points moving with
