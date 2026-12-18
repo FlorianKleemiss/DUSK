@@ -177,7 +177,7 @@ class RIBuilder final : public JKBuilder {
   Matrix zo_w_;
   std::size_t zo_nq_ = 0;
   std::vector<std::vector<double>> work_;  ///< per thread gather buffers
-  std::vector<float> zf_, kf_;             ///< set_low_precision: Z in float, per thread ssyrk scratch (nbf^2)
+  std::vector<float> zf_, kf_;             ///< set_low_precision: Z in float, per thread and density float K (nbf^2)
   std::vector<std::vector<float>> workf_;  ///< set_low_precision: per thread gather buffers
   bool low_ = false;
 

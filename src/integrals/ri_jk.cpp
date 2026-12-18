@@ -305,13 +305,14 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
   // per segment, sucrose def2-SVP: no difference at 8 threads, 1.2x faster at 24; docs\performance-rijk.md)
   kpriv_.resize((std::size_t)nt * nd * n * n);  // cleared by the threads in the first contract, not serially here
   bool clear = true;
-  // set_low_precision: Z and its ssyrk in float (in core, symmetric builds only), each slice's ssyrk into a per-thread
-  // float scratch that is added to the double private K. The buffers of one precision are released when the other
+  // set_low_precision: Z and its ssyrk in float (in core, symmetric builds only), the slices of a thread in one Q block
+  // accumulated in a per-thread float K that is then added to the double private K (an add per slice cost the whole gain
+  // of the ssyrk on gly15: k = 4 columns x 127 Q per slice, nbf 1089). The buffers of one precision are released when the other
   // runs, so the two never add up (the float ones are within the gather-buffer share of thread_buffer_bytes).
   const bool low = low_ && in_core() && !Wo;
   if (low) {
     z_ = std::vector<double>(), work_ = std::vector<std::vector<double>>();
-    kf_.resize((std::size_t)nt * n * n);
+    kf_.resize((std::size_t)nt * nd * n * n);
   } else if (!zf_.empty() || !kf_.empty()) {
     zf_ = std::vector<float>(), kf_ = std::vector<float>(), workf_ = std::vector<std::vector<float>>();
   }
@@ -338,6 +339,8 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
       if (clear)  // every slice, also of threads a smaller team leaves out: the fold below reads all nt
         for (int u = tid; u < nt; u += nth) std::fill_n(kpriv_.data() + (std::size_t)u * nd * n * n, nd * n * n, 0.0);
       double* kp = kpriv_.data() + (std::size_t)tid * nd * n * n;
+      float* kfs = low ? kf_.data() + (std::size_t)tid * nd * n * n : nullptr;
+      bool used[2] = {false, false};  // low: this thread's float K of a spin holds slices of this call
       // static: slice x always goes to thread x % nt, accumulated in slice order, so the private K (and the fixed-order fold
       // below) do not depend on thread timing: bit-reproducible for a fixed thread count. The slices have equal length.
 #pragma omp for schedule(static, 1)
@@ -348,16 +351,22 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
           cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)n, (int)n, k, sl[x].g->sign, z_.data() + at, ld,
                       zo + at, ld, 1.0, kp + sl[x].g->spin * n * n, (int)n);
         else if (low) {
-          float* s = kf_.data() + (std::size_t)tid * n * n;
-          cblas_ssyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, (float)sl[x].g->sign, zf_.data() + at, ld, 0.0f,
-                      s, (int)n);
-          double* d = kp + sl[x].g->spin * n * n;
-          for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t j = i; j < n; ++j) d[i * n + j] += s[i * n + j];
+          const std::size_t sp = sl[x].g->spin;
+          cblas_ssyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, (float)sl[x].g->sign, zf_.data() + at, ld,
+                      used[sp] ? 1.0f : 0.0f, kfs + sp * n * n, (int)n);
+          used[sp] = true;
         } else
           cblas_dsyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, sl[x].g->sign, z_.data() + at, ld, 1.0,
                       kp + sl[x].g->spin * n * n, (int)n);
       }
+      // low: the float K of this call (all its slices of a Q block) once into the double private K
+      for (std::size_t sp = 0; sp < nd; ++sp)
+        if (used[sp]) {
+          const float* f = kfs + sp * n * n;
+          double* d = kp + sp * n * n;
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = i; j < n; ++j) d[i * n + j] += f[i * n + j];
+        }
       dusk::blas::set_num_threads_local(old);
     }
     clear = false;
