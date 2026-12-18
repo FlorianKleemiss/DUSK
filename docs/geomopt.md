@@ -161,7 +161,7 @@ geometries, def2-SVP read from DUSK's own `data/basis`, DFT on DUSK's grid (leve
 minimum comes from very tight geomeTRIC criteria (1e-9 Eh, 1e-6 / 1.5e-6 Eh/bohr, 1e-5 / 1.5e-5 angstrom), the step
 count from geomeTRIC's defaults. DUSK runs with the default `OptConvergence` and `Convergence::tight()` SCFs. Checks:
 converged, |E - E_min| < 1e-6 Eh, RMSD after superposition below a per-case bound (2e-3 bohr water, 1e-3 ethanol,
-5e-3 hydrogen peroxide), at most 2-3 evaluations more than geomeTRIC, no Cartesian
+5e-3 hydrogen peroxide and ethanol PBE, 1e-2 butane), at most 2-3 evaluations more than geomeTRIC, no Cartesian
 fallback, and every warm-started SCF needs fewer iterations than the cold first one.
 
 | molecule, method | evaluations DUSK / geomeTRIC | E(DUSK) - E_min | RMSD to the reference minimum |
@@ -170,6 +170,13 @@ fallback, and every warm-started SCF needs fewer iterations than the cold first 
 | water PBE | 5 / 4 | 4.5e-8 Eh | 4.1e-4 bohr |
 | ethanol HF | 8 / 8 | 5.4e-9 Eh | 8.4e-5 bohr |
 | hydrogen peroxide HF (soft torsion) | 6 / 8 | 3.7e-8 Eh | 1.2e-3 bohr |
+| ethanol PBE (slow) | 7 / 9 | 9.1e-8 Eh (2.0e-6 against pyscf's orientation) | 1.3e-3 bohr |
+| ethanol PBE, tight criteria (slow) | 10 / - | -2.3e-9 Eh | 8.1e-5 bohr |
+| n-butane HF, gauche (slow) | 9 / 10 | 9.9e-9 Eh | 8.3e-4 bohr |
+
+E_min of a DFT case is DUSK's energy of the reference structure superimposed onto DUSK's final one: a DFT grid is
+not invariant to rotations of the molecule, and the same structure in pyscf's orientation differs by up to 2e-6 Eh
+(ethanol PBE, grid level 3). For HF it is pyscf's energy.
 
 Other cases: Wilson B matrix against central differences (ethanol, hydrogen peroxide, formaldehyde with its
 out-of-plane coordinate, distorted ammonia; 1e-8) and its rank 3N-6; a Lennard-Jones tetramer from a distorted
@@ -177,4 +184,4 @@ start to the regular tetrahedron in internal and Cartesian coordinates (energy -
 to 1e-4), the same with a tether on one atom (net force: switches to Cartesian), a start at the minimum (one
 evaluation), a diatomic, `max_steps`; refused options and functions; Cartesian water/HF; `optimize(Input)` from an occ
 input and `optimize_scf` give the same steps; X2C and ROHF throw from the optimiser. Fast part of the suite: ~3 s on 8
-threads.
+threads; "slow-opt: ethanol PBE and n-butane HF/def2-SVP reach pyscf's minimum" ~15 s.

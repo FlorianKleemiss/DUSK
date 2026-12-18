@@ -14,8 +14,9 @@ covers it. Commits and branches in brackets.
   Every geometry is a new SCF warm-started from the previous orbitals. Methods without gradients (ROHF, X2C, COSX, ...)
   throw. Against pyscf 2.15.1 + geomeTRIC 1.1.1 (`tools/gen_opt_refs.py`, `tests/ref/opt_pyscf.inc`, def2-SVP, same
   starts): water HF / PBE, ethanol HF, hydrogen peroxide HF end within 4.5e-8 Eh of the tightly converged
-  reference minima (RMSD at most 1.2e-3 bohr) in 6 / 5 / 8 / 6 gradient evaluations (geomeTRIC 5 / 4 / 8 / 8). Tests "opt: water HF and PBE/def2-SVP reach pyscf's minimum", "opt: ethanol HF/def2-SVP ...",
-  "opt: hydrogen peroxide HF/def2-SVP (soft torsion) ...",
+  reference minima (RMSD at most 1.2e-3 bohr) in 6 / 5 / 8 / 6 gradient evaluations (geomeTRIC 5 / 4 / 8 / 8); slow:
+  ethanol PBE 9.1e-8 Eh in 7 (9), n-butane HF 9.9e-9 Eh in 9 (10). Tests "opt: water HF and PBE/def2-SVP reach pyscf's minimum", "opt: ethanol HF/def2-SVP ...",
+  "opt: hydrogen peroxide HF/def2-SVP (soft torsion) ...", "slow-opt: ethanol PBE and n-butane HF/def2-SVP ...",
   "opt: Wilson B matrix against finite differences ...", "opt: a Lennard-Jones cluster ...", "opt: water in an
   electric field ...", "opt: Cartesian coordinates ...", "opt: optimize(Input) ...", "opt: methods without gradients
   throw ..." (new suite `opt`, fast part ~3 s). docs/geomopt.md, user-guide section 12. [f4-geomopt]

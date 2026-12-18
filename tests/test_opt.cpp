@@ -49,34 +49,54 @@ std::vector<double> coords(const dusk::Molecule& m) {
   return x;
 }
 
-// RMS deviation after the best superposition (Horn's quaternion method), bohr
-double rmsd(std::vector<double> a, std::vector<double> b) {
+// b superimposed onto a (Horn's quaternion method: translation and rotation that minimise the RMS deviation)
+std::vector<double> superimpose(const std::vector<double>& a, const std::vector<double>& b) {
   const std::size_t n = a.size() / 3;
-  for (auto* v : {&a, &b}) {
-    double c[3] = {0, 0, 0};
-    for (std::size_t i = 0; i < n; ++i)
-      for (int k = 0; k < 3; ++k) c[k] += (*v)[3 * i + k] / n;
-    for (std::size_t i = 0; i < n; ++i)
-      for (int k = 0; k < 3; ++k) (*v)[3 * i + k] -= c[k];
-  }
-  double R[3][3] = {}, s = 0;
-  for (std::size_t i = 0; i < n; ++i) {
+  double ca[3] = {0, 0, 0}, cb[3] = {0, 0, 0};
+  for (std::size_t i = 0; i < n; ++i)
+    for (int k = 0; k < 3; ++k) ca[k] += a[3 * i + k] / n, cb[k] += b[3 * i + k] / n;
+  double R[3][3] = {};
+  for (std::size_t i = 0; i < n; ++i)
     for (int p = 0; p < 3; ++p)
-      for (int q = 0; q < 3; ++q) R[p][q] += a[3 * i + p] * b[3 * i + q];
-    for (int k = 0; k < 3; ++k) s += a[3 * i + k] * a[3 * i + k] + b[3 * i + k] * b[3 * i + k];
-  }
-  dusk::Matrix F(4, 4);
+      for (int q = 0; q < 3; ++q) R[p][q] += (a[3 * i + p] - ca[p]) * (b[3 * i + q] - cb[q]);
   const double xx = R[0][0], xy = R[0][1], xz = R[0][2], yx = R[1][0], yy = R[1][1], yz = R[1][2], zx = R[2][0],
                zy = R[2][1], zz = R[2][2];
   const double f[4][4] = {{xx + yy + zz, yz - zy, zx - xz, xy - yx},
                           {yz - zy, xx - yy - zz, xy + yx, zx + xz},
                           {zx - xz, xy + yx, -xx + yy - zz, yz + zy},
                           {xy - yx, zx + xz, yz + zy, -xx - yy + zz}};
+  dusk::Matrix F(4, 4);
   for (int p = 0; p < 4; ++p)
     for (int q = 0; q < 4; ++q) F(p, q) = f[p][q];
   std::vector<double> w;
-  dusk::la::eigh(F, w);
-  return std::sqrt(std::max(0.0, (s - 2 * w[3]) / n));
+  const dusk::Matrix V = dusk::la::eigh(F, w);
+  const double q0 = V(0, 3), q1 = V(1, 3), q2 = V(2, 3), q3 = V(3, 3);
+  const double U[3][3] = {{q0 * q0 + q1 * q1 - q2 * q2 - q3 * q3, 2 * (q1 * q2 - q0 * q3), 2 * (q1 * q3 + q0 * q2)},
+                          {2 * (q1 * q2 + q0 * q3), q0 * q0 - q1 * q1 + q2 * q2 - q3 * q3, 2 * (q2 * q3 - q0 * q1)},
+                          {2 * (q1 * q3 - q0 * q2), 2 * (q2 * q3 + q0 * q1), q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3}};
+  // U or its transpose, whichever maps b onto a (the convention of R decides)
+  std::vector<double> best;
+  double best_dev = 1e300;
+  for (int t = 0; t < 2; ++t) {
+    std::vector<double> c(b.size());
+    double dev = 0;
+    for (std::size_t i = 0; i < n; ++i)
+      for (int p = 0; p < 3; ++p) {
+        double v = ca[p];
+        for (int q = 0; q < 3; ++q) v += (t ? U[q][p] : U[p][q]) * (b[3 * i + q] - cb[q]);
+        c[3 * i + p] = v;
+        dev += (v - a[3 * i + p]) * (v - a[3 * i + p]);
+      }
+    if (dev < best_dev) best_dev = dev, best = c;
+  }
+  return best;
+}
+// RMS deviation after the best superposition, bohr
+double rmsd(const std::vector<double>& a, const std::vector<double>& b) {
+  const std::vector<double> c = superimpose(a, b);
+  double s = 0;
+  for (std::size_t k = 0; k < a.size(); ++k) s += (c[k] - a[k]) * (c[k] - a[k]);
+  return std::sqrt(s / (a.size() / 3));
 }
 
 // Lennard-Jones cluster (epsilon, sigma in Eh, bohr) plus, optionally, a harmonic tether of atom 0 to the origin
@@ -109,19 +129,26 @@ dusk::Options scf_options(const char* method) {
   return o;
 }
 
-// One SCF reference case: DUSK from the same start with the default criteria
-void check_case(const char* id, double geometry_tol, int extra_steps) {
+// One SCF reference case: DUSK from the same start, by default with the default criteria (then the evaluations are
+// compared with geomeTRIC's under its default criteria; extra_steps < 0: not compared)
+void check_case(const char* id, double geometry_tol, int extra_steps, double energy_tol = 1e-6, const dusk::OptOptions& oo = {}) {
   const OptRef& r = ref(id);
-  const dusk::OptResult res = dusk::optimize(molecule(r.Z, r.start), "def2-svp", scf_options(r.method));
+  const dusk::OptResult res = dusk::optimize(molecule(r.Z, r.start), "def2-svp", scf_options(r.method), oo);
   const double dev = rmsd(coords(res.molecule), r.minimum);
+  // A DFT grid is not invariant to rotations of the molecule: the energy of the reference minimum is taken from DUSK
+  // with that structure superimposed onto DUSK's final one (same orientation); for HF it is pyscf's E_min.
+  double e_ref = r.e_min;
+  if (std::string(r.method) != "hf") e_ref = testing_dusk::run(molecule(r.Z, superimpose(coords(res.molecule), r.minimum)), "def2-svp", scf_options(r.method)).energy;
   MESSAGE(std::string(id) << ": evaluations " << res.evaluations << " (geomeTRIC " << r.steps << "), E - E_min = "
-              << res.energy - r.e_min << " Eh, RMSD " << dev << " bohr" << std::string(res.cartesian ? ", Cartesian" : ""));
+              << res.energy - r.e_min << " Eh, E - E(reference minimum, same orientation) = " << res.energy - e_ref
+              << " Eh, RMSD " << dev << " bohr" << std::string(res.cartesian ? ", Cartesian" : ""));
   CHECK(res.converged);
   CHECK(res.message.find("converged") != std::string::npos);
-  CHECK(std::abs(res.energy - r.e_min) < 1e-6);
-  CHECK(res.energy - r.e_min > -1e-8);  // the reference is the tighter minimum
+  CHECK(std::abs(res.energy - e_ref) < energy_tol);
+  CHECK(res.energy - e_ref > -1e-8);  // the reference is the tighter minimum
+  CHECK(std::abs(res.energy - r.e_min) < 1e-5);  // pyscf on DUSK's grid, another orientation
   CHECK(dev < geometry_tol);
-  CHECK(res.evaluations <= r.steps + extra_steps);
+  if (extra_steps >= 0) CHECK(res.evaluations <= r.steps + extra_steps);
   CHECK(!res.cartesian);
   REQUIRE(res.scf);
   CHECK(res.scf->energy == res.energy);
@@ -244,6 +271,16 @@ TEST_CASE("opt: water HF and PBE/def2-SVP reach pyscf's minimum") {
 TEST_CASE("opt: ethanol HF/def2-SVP reaches pyscf's minimum") { check_case("ethanol_svp_hf", 1e-3, 3); }
 
 TEST_CASE("opt: hydrogen peroxide HF/def2-SVP (soft torsion) reaches pyscf's minimum") { check_case("h2o2_svp_hf", 5e-3, 3); }
+
+TEST_CASE("slow-opt: ethanol PBE and n-butane HF/def2-SVP reach pyscf's minimum") {
+  // ethanol PBE: E - E_min of pyscf is 2e-6 Eh because the grid is not rotation invariant (the same structure in
+  // pyscf's orientation); in DUSK's orientation 9e-8 with the default criteria and 2e-9 with the tight ones
+  check_case("ethanol_svp_pbe", 5e-3, 3);
+  dusk::OptOptions tight;
+  tight.convergence = dusk::OptConvergence::tight();
+  check_case("ethanol_svp_pbe", 1e-4, -1, 1e-7, tight);
+  check_case("butane_svp_hf", 1e-2, 3);
+}
 
 TEST_CASE("opt: Cartesian coordinates reach the same water minimum") {
   const OptRef& r = ref("water_svp_hf");

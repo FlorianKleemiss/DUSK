@@ -1155,6 +1155,13 @@ minimum with very tight ones (pyscf on DUSK's grid with the grid response, so bo
 | water PBE | 5 / 4 | 4.5e-8 Eh | 4.1e-4 bohr |
 | ethanol HF | 8 / 8 | 5.4e-9 Eh | 8.4e-5 bohr |
 | hydrogen peroxide HF (soft torsion) | 6 / 8 | 3.7e-8 Eh | 1.2e-3 bohr |
+| ethanol PBE (slow) | 7 / 9 | 9.1e-8 Eh (2.0e-6 against pyscf's orientation) | 1.3e-3 bohr |
+| ethanol PBE, tight criteria (slow) | 10 / - | -2.3e-9 Eh | 8.1e-5 bohr |
+| n-butane HF, gauche (slow) | 9 / 10 | 9.9e-9 Eh | 8.3e-4 bohr |
+
+E_min of a DFT case is DUSK's energy of the reference structure superimposed onto DUSK's final one: a DFT grid is
+not invariant to rotations of the molecule, and the same structure in pyscf's orientation differs by up to 2e-6 Eh
+(ethanol PBE, grid level 3). For HF it is pyscf's energy.
 
 ## 13. Command-line driver
 
