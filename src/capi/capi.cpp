@@ -334,7 +334,6 @@ int dusk_get_matrix(const dusk_scf* scf, int what, int spin, double* out, size_t
   return guard([&] {
     auto& h = need(scf);
     if (spin != 0 && spin != 1) bad("spin must be 0 or 1");
-    if (what < DUSK_Q_OVERLAP || what > DUSK_Q_D_TOTAL) bad("unknown quantity");
     const double* src = nullptr;
     size_t n = 0;
     dusk::Matrix total;
