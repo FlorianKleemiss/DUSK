@@ -3,6 +3,21 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-18
+
+- C API (`dusk.h`, ABI-compatible: fields appended, older `struct_size` keeps working): `dusk_options` gains
+  `nl_grid_level`, `grid_radial_points` and `hessian_df`; new `dusk_set_hessian_aux_basis(scf, "auto"|name)` (the auxiliary
+  basis `hessian_df` needs). Double-hybrid methods (`b2plyp`, ...) are no longer refused by `dusk_set_options`: `dusk_run`
+  adds the MP2 part (`dusk::double_hybrid`, exact integrals) and `dusk_result` gains `double_hybrid`, `frozen_core`, `e_scf`,
+  `e_mp2_os`, `e_mp2_ss`, `e_pt2`, `e_dispersion`; `energy` is then the double-hybrid total (an old `dusk_result` struct
+  gets the energy and nothing beyond its size). The refusal check in "capi: dusk_set_ecp, dusk_set_options and dusk_get_dims
+  argument checks" now checks acceptance instead (the refusal is what this change removes). Tests "capi: nl_grid_level,
+  grid_radial_points and hessian_df reach Options", "capi: double-hybrid result fields equal dusk::double_hybrid; an older
+  dusk_result keeps working". [l1-capi-install]
+- ctest `install` (label slow, `tests/install_check/run.cmake`): installs to a temporary prefix, configures and builds
+  `tests/install_check` with `find_package(dusk)` and runs it, for the static library (this build) and for `DUSK_SHARED=ON`
+  (a second build; the consumer is C, `capi_main.c`). [l1-capi-install]
+
 ## 2026-12-15
 
 - `tddft` Davidson: corrections go to every guess root (at least `nroots` + 3), only the lowest `nroots` must converge.

@@ -1,0 +1,56 @@
+# ctest "install": install DUSK to a temporary prefix, build install_check against it with find_package(dusk) and run it,
+# for the static library (the tree's own build) and for DUSK_SHARED=ON (a second build of the library, C API consumer).
+# cmake -DSRC=<source> -DBUILD=<built tree> -DWORK=<scratch> -DFWD=<configure args joined by '|'> [-DLIBXC_SRC=...] -P run.cmake
+foreach(v SRC BUILD WORK)
+  if(NOT ${v})
+    message(FATAL_ERROR "run.cmake: -D${v}= missing")
+  endif()
+endforeach()
+string(REPLACE "|" ";" FWD "${FWD}")
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+
+function(run what)
+  execute_process(COMMAND ${ARGN} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT rc EQUAL 0)
+    string(LENGTH "${out}${err}" n)
+    string(SUBSTRING "${out}${err}" 0 4000 head)
+    message(FATAL_ERROR "install_check: ${what} failed (exit ${rc}, ${n} chars of output; first 4000):\n${head}")
+  endif()
+  message(STATUS "install_check: ${what}: ok")
+  set(RUN_OUT "${out}" PARENT_SCOPE)
+endfunction()
+
+function(consume mode prefix)
+  set(bd "${WORK}/consumer-${mode}")
+  set(prefix_path "${prefix}")
+  if(DEFINED BITE_PREFIX AND NOT "${BITE_PREFIX}" STREQUAL "")
+    list(APPEND prefix_path "${BITE_PREFIX}")
+  endif()
+  run("${mode}: configure consumer" ${CMAKE_COMMAND} -S "${SRC}/tests/install_check" -B "${bd}"
+      "-DCMAKE_PREFIX_PATH=${prefix_path}" ${FWD})
+  run("${mode}: build consumer" ${CMAKE_COMMAND} --build "${bd}")
+  find_program(exe install_check PATHS "${bd}" "${bd}/Release" "${bd}/RelWithDebInfo" "${bd}/Debug" NO_DEFAULT_PATH)
+  if(NOT exe)
+    message(FATAL_ERROR "install_check: ${mode}: consumer executable not found in ${bd}")
+  endif()
+  set(ENV{DUSK_BASIS_DIR} "${prefix}/share/dusk/basis")
+  run("${mode}: run consumer" "${exe}")
+  if(NOT RUN_OUT MATCHES "OK")
+    message(FATAL_ERROR "install_check: ${mode}: consumer did not report OK:\n${RUN_OUT}")
+  endif()
+  unset(exe CACHE)
+endfunction()
+
+# static: install the tree's own build
+run("static: install" ${CMAKE_COMMAND} --install "${BUILD}" --prefix "${WORK}/static")
+consume(static "${WORK}/static")
+
+# shared: a second configure of the library (only the C interface is exported)
+set(sd "${WORK}/build-shared")
+run("shared: configure DUSK" ${CMAKE_COMMAND} -S "${SRC}" -B "${sd}" -DDUSK_SHARED=ON -DDUSK_BUILD_TESTS=OFF
+    -DDUSK_BUILD_PROGRAMS=OFF -DDUSK_INSTALL=ON ${FWD})
+run("shared: build DUSK" ${CMAKE_COMMAND} --build "${sd}" --parallel 8)
+run("shared: install" ${CMAKE_COMMAND} --install "${sd}" --prefix "${WORK}/shared")
+consume(shared "${WORK}/shared")
+message(STATUS "install_check: static and shared installs pass")
