@@ -104,8 +104,8 @@ For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points le
 
 #### Grid levels and heavy elements (2026-12-04)
 
-The radial count of a grid level depends on the row of the atom: H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn
-(`src/dft/grid.cpp`, `make_grid`). Rb-Xe and Cs-Rn have more radial points on levels 1 to 4 than the rows above them
+The radial count of a grid level depends on the row of the atom: H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn, Fr-Og
+(`src/dft/grid.cpp`, `make_grid`; Fr-Og 110 / 130 / 150 / 170 / 250 on levels 1 to 5, see "Elements beyond Rn" below). Rb-Xe and Cs-Rn have more radial points on levels 1 to 4 than the rows above them
 (Rb-Xe 70 / 90 / 110 / 130, Cs-Rn 90 / 110 / 130 / 150; level 5 has 200 from Na on), so that their radial error per atom
 is no larger than a light atom's on the same level; before, Hg was 1e-3 Eh off on level 1 and 4e-6 on level 3. With an
 ECP the same counts apply (by Z). Points whose weight is below 1e-15 / Z^3 are dropped from Na on (H-Ne: 1e-15). Grids
@@ -113,6 +113,17 @@ of H-Kr are unchanged by the radial part; the cutoff change moves Na-Ar results 
 Not changed: the angular orders. Compact molecules with Na-Ar or heavier atoms (CCl4, [PdCl4]2-) keep 1e-5 Eh of
 angular error on levels 3 and 4; use level 5 for reference values. Measurements: [crosscheck.md](crosscheck.md),
 "Grid for heavy elements, rows 5 and 6".
+
+#### Elements beyond Rn (2026-12-18)
+
+DFT grids and the SAD guess cover Z = 1-118. Fr-Og have their own radial counts (110 / 130 / 150 / 170 / 250 on levels 1
+to 5, measured on Ra and No: docs/crosscheck.md, "Grid beyond Rn") and pyscf's Bragg radii. The SAD guess uses the
+Madelung order with the ground configurations of Ac, Th, Pa, U, Np, Cm and Lr (6d or 7p instead of 5f); an atom whose
+basis has 150 or more functions runs its atomic SCF with all threads. DUSK ships no basis set or ECP beyond Rn: give a
+Gaussian94 file (`load_basis(mol, "/path/file.gbs")`, ECP blocks in the same file for `load_ecp`). All-electron actinides
+need a relativistic Hamiltonian for chemistry; without one, use an ECP basis. Checked against pyscf on the same grid:
+Ra and ThH4 with the CRENBL ECP (test "dft: grid and SAD for Z = 87-103, against pyscf") and all-electron Ra in
+dyall-v2z, non-relativistic (slow test).
 
 #### Threads and small molecules (issue #30)
 
@@ -182,7 +193,7 @@ opt.method = "wb97x-v";                    // = "hyb_gga_xc_wb97x_v", with VV10 
 LDA, GGA, meta-GGA (also those that need the laplacian of the density), global and range-separated hybrids and
 VV10 non-local correlation are supported. Refused with `std::invalid_argument` and the reason: unknown names,
 Yukawa range separation, functionals for which libxc has no energy or no potential, two VV10 components in one
-method, elements beyond Z = 86. Double hybrids: see "Double hybrids" below; the ones not listed there are refused.
+method, elements beyond Z = 118 (Og). Double hybrids: see "Double hybrids" below; the ones not listed there are refused.
 
 ### VV10 non-local correlation
 
@@ -931,8 +942,8 @@ dusk_destroy(s);
 
 Matrices come out through `dusk_get_matrix` (row-major, explicit buffer lengths), the nuclear gradient of the last
 run through `dusk_nuclear_gradient` (section 12). `examples/c_api_demo.c` is a
-complete program. DUSK is a static library only, so languages that load shared libraries at run time (Python
-ctypes) cannot use it yet.
+complete program. With `-DDUSK_SHARED=ON` the library is a shared object exporting the C interface, which
+`examples/python_ctypes/` loads with ctypes (water HF/PBE, gradient, matrices, callback term; see its README).
 
 ## 11. occ input files
 

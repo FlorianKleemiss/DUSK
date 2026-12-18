@@ -21,10 +21,11 @@ namespace {
 // electrons per subshell, per l in order of n (the k-th entry of a channel is the k-th orbital of that l among the
 // valence orbitals: with an ECP the core subshells are removed first)
 std::array<std::vector<int>, 4> aufbau(int Z, int ncore) {
-  if (Z < 1 || Z > 86) throw std::invalid_argument("SAD: occupations are tabulated for Z = 1..86 only");
+  if (Z < 1 || Z > 118) throw std::invalid_argument("SAD: occupations are tabulated for Z = 1..118 only");
   struct Sub { int n, l, e; };
   static constexpr int madelung[][2] = {{1, 0}, {2, 0}, {2, 1}, {3, 0}, {3, 1}, {4, 0}, {3, 2}, {4, 1},
-                                        {5, 0}, {4, 2}, {5, 1}, {6, 0}, {4, 3}, {5, 2}, {6, 1}};
+                                        {5, 0}, {4, 2}, {5, 1}, {6, 0}, {4, 3}, {5, 2}, {6, 1}, {7, 0},
+                                        {5, 3}, {6, 2}, {7, 1}};
   std::vector<Sub> cfg;
   int left = Z;
   for (auto [n, l] : madelung) {
@@ -33,13 +34,17 @@ std::array<std::vector<int>, 4> aufbau(int Z, int ncore) {
     cfg.push_back({n, l, e});
     left -= e;
   }
-  // ground-state exceptions (n, l, electrons) that replace the Madelung occupation of that subshell
+  // ground-state exceptions (n, l, electrons) that replace the Madelung occupation of that subshell. Ac-Lr: NIST
+  // ground configurations (Ac 6d1 7s2, Th 6d2 7s2, Pa 5f2 6d1, U 5f3 6d1, Np 5f4 6d1, Cm 5f7 6d1, Lr 5f14 7s2 7p1);
+  // Rf-Og are Madelung (the predicted ground configurations)
   static const std::map<int, std::vector<Sub>> exceptions = {
       {24, {{4, 0, 1}, {3, 2, 5}}},  {29, {{4, 0, 1}, {3, 2, 10}}}, {41, {{5, 0, 1}, {4, 2, 4}}},
       {42, {{5, 0, 1}, {4, 2, 5}}},  {44, {{5, 0, 1}, {4, 2, 7}}},  {45, {{5, 0, 1}, {4, 2, 8}}},
       {46, {{5, 0, 0}, {4, 2, 10}}}, {47, {{5, 0, 1}, {4, 2, 10}}}, {57, {{4, 3, 0}, {5, 2, 1}}},
       {58, {{4, 3, 1}, {5, 2, 1}}},  {64, {{4, 3, 7}, {5, 2, 1}}},  {78, {{6, 0, 1}, {5, 2, 9}}},
-      {79, {{6, 0, 1}, {5, 2, 10}}}};
+      {79, {{6, 0, 1}, {5, 2, 10}}}, {89, {{5, 3, 0}, {6, 2, 1}}},  {90, {{5, 3, 0}, {6, 2, 2}}},
+      {91, {{5, 3, 2}, {6, 2, 1}}},  {92, {{5, 3, 3}, {6, 2, 1}}},  {93, {{5, 3, 4}, {6, 2, 1}}},
+      {96, {{5, 3, 7}, {6, 2, 1}}},  {103, {{6, 2, 0}, {7, 1, 1}}}};
   if (auto it = exceptions.find(Z); it != exceptions.end())
     for (const Sub& x : it->second) {
       auto s = std::find_if(cfg.begin(), cfg.end(), [&](const Sub& c) { return c.n == x.n && c.l == x.l; });
@@ -220,9 +225,28 @@ Matrix sad_density(const Molecule& mol, const bite::Basis& basis, const Options&
     }
     place.push_back({first, count, &it->second});
   }
+  auto solve = [&](Job& j, const Options& o) {
+    bool ok = true;
+    j.out->D = atomic_density(j.basis, {mol.z_eff(j.atom), mol.atoms[j.atom].position}, mol.atoms[j.atom].Z, j.ecp, o, &ok);
+    j.out->failed = !ok && j.ecp;
+  };
+  // a kind with a large atomic basis (all-electron heavy atoms in uncontracted or ANO-type sets) first, one after the
+  // other with all threads: on one thread the integral-direct atomic SCF of Ra in dyall-v2z (230 functions) took
+  // minutes. No element of the shipped basis files reaches 150 (largest: cc-pV6Z C-O, 140), so their guesses are unchanged
+  constexpr std::size_t kLargeAtom = 150;
+  std::vector<std::size_t> small;
+  for (std::size_t t = 0; t < todo.size(); ++t)
+    if (todo[t].basis.nbf() >= kLargeAtom) {
+      Options big = opt;
+      big.memory_mb = opt.memory_mb / 16;
+      TimerTable discard;
+      const TimerScope scope(discard);
+      solve(todo[t], big);
+    } else
+      small.push_back(t);
   // the atoms of different kinds in parallel, each with one thread: a threaded atomic SCF (5-30 functions) spends its
   // time in thread start-up and barriers, the more so on a loaded machine
-  const int workers = std::max(1, std::min<int>(opt.threads > 0 ? opt.threads : omp_get_max_threads(), (int)todo.size()));
+  const int workers = std::max(1, std::min<int>(opt.threads > 0 ? opt.threads : omp_get_max_threads(), (int)small.size()));
   Options atom_opt = opt;
   atom_opt.threads = 1;
   // the molecule's J/K builder already holds its share of memory_mb when the guess runs (FockModel is built first), so
@@ -232,20 +256,17 @@ Matrix sad_density(const Molecule& mol, const bite::Basis& basis, const Options&
   atom_opt.memory_mb = opt.memory_mb / 16 / workers;
   OmpExceptions ex;
 #pragma omp parallel for schedule(dynamic, 1) num_threads(workers)
-  for (std::ptrdiff_t t = 0; t < (std::ptrdiff_t)todo.size(); ++t)
+  for (std::ptrdiff_t t = 0; t < (std::ptrdiff_t)small.size(); ++t)
     ex.run([&] {
       const int old = blas::set_num_threads_local(1);
       TimerTable discard;  // the atoms on the master thread would otherwise add stored_eri_setup etc. to the SCF's table
       const TimerScope scope(discard);
-      Job& j = todo[t];
-      bool ok = true;
       try {
-        j.out->D = atomic_density(j.basis, {mol.z_eff(j.atom), mol.atoms[j.atom].position}, mol.atoms[j.atom].Z, j.ecp, atom_opt, &ok);
+        solve(todo[small[t]], atom_opt);
       } catch (...) {
         blas::set_num_threads_local(old);
         throw;
       }
-      j.out->failed = !ok && j.ecp;
       blas::set_num_threads_local(old);
     });
   ex.rethrow();
