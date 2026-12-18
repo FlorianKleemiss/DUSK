@@ -294,7 +294,7 @@ double diff(const Matrix& A, const Matrix& B) {
   return d;
 }
 
-std::filesystem::path tmp(const char* name) { return std::filesystem::temp_directory_path() / name; }
+std::filesystem::path tmp(const char* name) { return testing_dusk::temp_dir() / name; }
 
 }  // namespace
 
