@@ -219,7 +219,11 @@ evaluations. Checked (test "gradient: VV10 functionals against pyscf and finite 
 2.15.1 given DUSK's own grids (`tools/gen_pyscf_gradient_refs.py --dusk-grid`) to 1.3e-9 Eh/bohr with the grid
 response and 1.7e-10 without (water with `vv10`, `wb97x-v`, `b97m-v`, `wb97m-v`, Ar2, CH3 UKS `wb97x-v`); against
 five-point finite differences of the SCF energy to 2.1e-10; dE_xc/dR at a fixed density against finite differences
-of E_xc to 1.3e-11, the sum of the forces 1e-14.
+of E_xc to 1.3e-11, the sum of the forces 1e-14. On converged grids (DUSK `grid_level` 5, `nl_grid_level` 3 against
+pyscf on (200, 1454) for XC and (75, 302) for VV10, both programs' own grids, 2026-12-18): water within 2.7e-8 Eh/bohr
+(`vv10`, `wb97x-v`, `b97m-v`, either `grid_response`); Ar2 at 3.76 A within 2.7e-7 without and 2.6e-6 with grid
+response, where each program's two `grid_response` settings already differ by 1.4e-6 (argon's grid error, not the
+formulas). On `grid_level` 4 the water deviations are 1e-6 (B97M-V 9e-6), the XC grid.
 
 ### Functionals of the laplacian
 
