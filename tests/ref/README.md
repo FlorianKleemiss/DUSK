@@ -143,3 +143,8 @@ ORCA 6.1.1 (`! ROHF MP2` / `RI-MP2 def2-SVP/C`, ExtremeSCF; OH started from its 
 6.05e-4 Eh higher) on the cluster head node: CH3, NH2, OH, O2 triplet, def2-SVP, frozen core 0 and the chemical core.
 pyscf and ORCA agree within 1.4e-10 Eh; under VeryTightSCF ORCA was 5e-9 to 1.6e-8 Eh off (loose ROHF orbitals).
 Read by `tests/test_mp2.cpp` and `tools/check_dusk_cli.py`. Results: `docs/crosscheck.md`.
+## Heavy elements beyond Rn (`heavy_z.gbs`, 2026-12-18)
+`python -I tools/heavy_z_refs.py basis tests/ref/heavy_z.gbs`: pyscf 2.15.1's dyall-v2z for Fr-Lr (uncontracted, one primitive
+per shell, all-electron) and def2-SVP for H. Used non-relativistically by `tests/test_dft.cpp` ("dft: grid and SAD for Z = 87-103,
+against pyscf", "slow-dft: SAD guess for Fr, Th, Cm, Lr, ..."); the reference energies in that test come from
+`tools/heavy_z_refs.py pyscf` (DUSK's grid of the same level rebuilt in pyscf; the docstring says how).

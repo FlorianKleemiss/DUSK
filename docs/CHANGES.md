@@ -11,6 +11,16 @@ covers it. Commits and branches in brackets.
   `DUSK_SHARED=ON -DDUSK_BUILD_TESTS=ON` build builds only this test, a static build takes `-DDUSK_PYTHON_LIB=`), otherwise it
   skips (exit 77). The new suite `pyref` ("pyref: tests/ref/python_water.txt holds the C++ energies and HF gradient of the
   python example") ties that file to the C++ API. [l2-python-ctypes]
+- DFT and the SAD guess beyond Rn (Z <= 118; before, `make_grid` and SAD refused Z > 86). Bragg radii of Fr-Og are
+  pyscf's; Fr-Og have their own radial counts, 110 / 130 / 150 / 170 / 250 on levels 1 to 5, from the radial error of
+  Ra and No (docs/crosscheck.md, "Grid beyond Rn": the Cs-Rn counts would leave Ra 4.3e-5 Eh on level 1 and 1.3e-8 on
+  level 5). SAD: Madelung order to 7p with the ground configurations of Ac, Th, Pa, U, Np, Cm, Lr; an atom kind with
+  150 or more basis functions runs its atomic SCF with all threads (one thread made Ra in dyall-v2z take minutes; no
+  shipped basis reaches 150, so other guesses are unchanged). No basis or ECP beyond Rn is shipped (give a file).
+  Tests "dft: grid and SAD for Z = 87-103, against pyscf" (Ra and ThH4, CRENBL ECP, against pyscf on DUSK's grid
+  rebuilt in pyscf: 4.9e-13 and 4.6e-12 Eh), "slow-dft: all-electron Ra against pyscf on DUSK's grid, levels 3 and 5"
+  (dyall-v2z, non-relativistic: 1.8e-11 and 7.6e-11 Eh, 88 s), "slow-dft: SAD guess for Fr, Th, Cm, Lr, ..." (all of Fr-Lr passed once, 20 min), "ecp: DFT grid exists for every
+  element up to Og, none beyond" (was: up to Rn). [f8a-dft-heavy-z]
 - Nuclear gradients of VV10 functionals (`vv10`, `lc-vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, any libxc name with a VV10
   term; RKS and UKS): `SCF::gradient` no longer throws for them. `XC::gradient` adds the Pulay term of the VV10
   potential on the VV10 grid and, with `grid_response` (the default), the response of that grid: points moving with
