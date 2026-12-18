@@ -100,6 +100,14 @@ methyl radical, def2-SVP, grid (150, 974) unpruned: traces of J/K of a non-symme
 wB97X exchange) and the lowest TDA/RPA excitation energies of the full A, B matrices (HF, SVWN5, PBE, B3LYP, CAM-B3LYP,
 wB97X, TPSS, r2SCAN, B3LYP RI-JK; UKS methyl: HF, PBE, B3LYP, wB97X, TPSS). The RI case is built from `gen_response`
 (pyscf's `get_ab` uses exact integrals for a density-fitted mf). Results: `docs/crosscheck.md`.
+
+## Meta-GGA kernel products (`response_kernel_pyscf.json` -> `response_kernel_pyscf.inc`, 2026-12-18)
+
+`tools/gen_response_refs.py --kernel` with pyscf 2.15.1 (its libxc 7.1.2; DUSK bundles 6.2.2) on the cluster head node,
+2 s, on DUSK's own grid (water def2-SVP, level 2, 16704 points, written by the test "response: analytic meta-GGA kernel
+against pyscf ..." with `DUSK_KERNEL_GRID_OUT=<file>`), then `--kernel-inc`. `numint.nr_rks_fxc` / `nr_uks_fxc` at
+the core-Hamiltonian density along symmetric probe matrices, as traces (TPSS, SCAN, r2SCAN, M06-L; RKS and UKS).
+DUSK agrees within 7e-12 relative. The grid must not change: the test checks the point count.
 ## Double hybrids (`dh_refs.inc`, 14 cases, 2026-12-04)
 
 `tools/gen_dh_refs.py` (docstring: what makes the programs comparable) with pyscf 2.15.1 and ORCA 6.1.1 on the cluster
@@ -110,6 +118,15 @@ initialisers by `tests/test_dh.cpp`; tolerances and results in `docs/double-hybr
 2026-12-05, `gen_dh_refs.py --p86vwn`, pyscf only, `/home/lukas/agent-work/dusk/2026-12-04_double-hybrid/p86vwn`): the
 same pyscf runs with ORCA's P86 (`gga_c_p86vwn`) in place of `gga_c_p86`, compared with the ORCA columns of
 `dh_refs.inc`.
+## Chemical core (`chemcore_counts.inc`, `dh_chemcore.inc`, 2026-12-18)
+
+`tools/gen_chemcore_refs.py` (docstring) with pyscf 2.15.1 on AKL007 (counts on the head node, the two B2PLYP runs in
+Slurm job 2673051, 4 threads). `chemcore_counts.inc`: `pyscf.data.elements.chemcore` of one atom per Z = 0 .. 86,
+all-electron and with pyscf's def2-SVP ECP (Ce-Lu: pyscf has none, a dummy ECP with the core electrons of
+`data/basis/def2-svp.gbs`), and those ECP electrons; read by "mp2: chemical_core counts against pyscf". `dh_chemcore.inc`:
+B2PLYP/def2-SVP HBr (`geom/hbr.xyz`, experimental r = 1.4145 A) and HI (def2 ECP on I), SCF part and unscaled MP2 parts
+with frozen = `chemcore(mol)`, grid as `dh_refs.inc`; read by "dh: automatic frozen core beyond Ar and with ECPs
+against pyscf".
 ## CASCI / full CI (`ci_pyscf.inc`, 7 cases, 2026-12-04, issue #42)
 Written by `tools/gen_ci_refs.py` (pyscf 2.15.1 `mcscf.CASCI` with `fci.direct_spin1`; its docstring gives the definition, the
 orbital-phase rule and what is stored); included as C++ initialisers by `tests/test_ci.cpp`. Tolerances fixed before the first

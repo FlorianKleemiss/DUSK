@@ -15,6 +15,7 @@
 #include "common.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/perturbation.hpp"
+#include "dft/xc.hpp"
 #include "integrals/jk_builders.hpp"
 
 using namespace dusk;
@@ -404,6 +405,112 @@ TEST_CASE("gradient: DFT against pyscf (water PBE, grid 4, with and without grid
   check_pyscf("water_svp_pbe_gr0", j, 5e-6, 1e-4, false);
 }
 
+namespace {
+
+Molecule ar2_d() { return make_mol({{18, {0, 0, 0}}, {18, {0.10, -0.05, 3.76}}}); }
+
+// XC::gradient at a fixed density matrix D (the basis and both grids move with the atoms) against the five-point central
+// difference of XC::evaluate in every coordinate; returns max |analytic - finite difference|. local: the same functional
+// without VV10, to report the VV10 part (its gradient and the deviation of that part) as well. h: points of the VV10
+// grid with rho below 1e-8 leave its double integral (pyscf's threshold), a step of E_nl by about 1e-11 Eh; with
+// h = 1e-3 one such point crosses in CH3 (2.7e-8 Eh/bohr, every functional with VV10), with 5e-4 none does (1e-11).
+double xc_fixed_density(const std::string& what, const Molecule& mol, const std::string& method, const std::vector<Matrix>& D,
+                        int level, const char* local = nullptr, double h = 5e-4) {
+  // XC keeps a reference to the basis: it must outlive the object
+  const auto exc = [&](const Molecule& m, const std::string& f) {
+    const bite::Basis basis = load_basis(m, "def2-svp");
+    dft::XC xc(m, basis, f, level, 0);
+    std::vector<Matrix> V;
+    return xc.evaluate(D, V);
+  };
+  const auto grad = [&](const std::string& f) {
+    const bite::Basis basis = load_basis(mol, "def2-svp");
+    dft::XC xc(mol, basis, f, level, 0);
+    return xc.gradient(mol, D, true);
+  };
+  const std::vector<double> g = grad(method), gl = local ? grad(local) : std::vector<double>();
+  double dev = 0, devnl = 0, gmax = 0, sum[3] = {0, 0, 0};
+  const double steps[4] = {h, -h, 2 * h, -2 * h};
+  for (std::size_t i = 0; i < g.size(); ++i) {
+    double E[4], El[4] = {0, 0, 0, 0};
+    for (int k = 0; k < 4; ++k) {
+      Molecule m = mol;
+      m.atoms[i / 3].position[i % 3] += steps[k];
+      E[k] = exc(m, method);
+      if (local) El[k] = exc(m, local);
+    }
+    const double fd = (8 * (E[0] - E[1]) - (E[2] - E[3])) / (12 * h);
+    dev = std::max(dev, std::abs(g[i] - fd)), sum[i % 3] += g[i];
+    if (local) {
+      const double fdl = (8 * (El[0] - El[1]) - (El[2] - El[3])) / (12 * h);
+      devnl = std::max(devnl, std::abs((g[i] - gl[i]) - (fd - fdl))), gmax = std::max(gmax, std::abs(g[i] - gl[i]));
+    }
+  }
+  const double fs = std::max({std::abs(sum[0]), std::abs(sum[1]), std::abs(sum[2])});
+  MESSAGE(what, ": max |XC::gradient - finite difference| = ", dev, " Eh/bohr, |sum of forces| = ", fs);
+  if (local) MESSAGE("  VV10 part alone: max |g| = ", gmax, ", max |analytic - finite difference| = ", devnl);
+  CHECK(fs < 1e-9);
+  return dev;
+}
+
+}  // namespace
+
+TEST_CASE("gradient: VV10 functionals against pyscf and finite differences") {
+  // 1) dE_xc/dR at a fixed density with the whole grid response of the VV10 double integral (points moving with their
+  // atoms, the kernel's distances, the Becke weights of the VV10 grid): water RKS, CH3 UKS; grid 2, VV10 grid 1
+  {
+    const Job w{water_d(), "def2-svp", gopt("vv10", false, 2)};
+    SCF scf = make(w);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK(xc_fixed_density("water VV10 (rPW86 + PBE + VV10), fixed D", w.mol, "vv10", {r.wfn.D[0]}, 2, "gga_x_rpw86,gga_c_pbe") < 1e-8);
+    CHECK(xc_fixed_density("water B97M-V, fixed D", w.mol, "b97m-v", {r.wfn.D[0]}, 2) < 1e-8);
+    const Job c{ch3_d(), "def2-svp", gopt("pbe", true, 2)};
+    SCF su = make(c);
+    const Result ru = su.run();
+    REQUIRE(ru.converged);
+    CHECK(xc_fixed_density("CH3 UKS wB97X-V, fixed D", c.mol, "wb97x-v", {ru.wfn.D[0], ru.wfn.D[1]}, 2) < 1e-8);
+  }
+  // 2) against pyscf 2.15.1 on DUSK's own grids (tools/gen_pyscf_gradient_refs.py --dusk-grid 3,1: grid 3 and VV10 grid 1,
+  // the defaults), with and without the grid response. Measured 2026-12-18: 1.3e-9 (CH3 UKS, grid response), 1.7e-10
+  // without; on grid 2 / VV10 grid 2 1.5e-9 and 1.7e-10
+  struct P {
+    const char* id;
+    Job j;
+  };
+  const std::vector<P> py = {
+      {"water_svp_vv10", {water_d(), "def2-svp", gopt("vv10", false, 3)}},
+      {"water_svp_wb97x-v", {water_d(), "def2-svp", gopt("wb97x-v", false, 3)}},
+      {"water_svp_b97m-v", {water_d(), "def2-svp", gopt("b97m-v", false, 3)}},
+      {"water_svp_wb97m-v", {water_d(), "def2-svp", gopt("wb97m-v", false, 3)}},
+      {"ar2_svp_vv10", {ar2_d(), "def2-svp", gopt("vv10", false, 3)}},
+      {"ch3_svp_wb97x-v_uks", {ch3_d(), "def2-svp", gopt("wb97x-v", true, 3)}},
+  };
+  for (const P& c : py) {
+    check_pyscf(std::string(c.id) + "_dusk3x1_gr1", c.j, 1e-8, 1e-8, true);
+    check_pyscf(std::string(c.id) + "_dusk3x1_gr0", c.j, 1e-8, 1e-4, false);
+  }
+  // 3) the SCF gradient against finite differences of the SCF energy (grid 1, VV10 grid 1)
+  struct C {
+    const char* what;
+    Job j;
+  };
+  const std::vector<C> cases = {
+      {"water VV10", {water_d(), "def2-svp", gopt("vv10", false, 1)}},
+      {"water B97M-V", {water_d(), "def2-svp", gopt("b97m-v", false, 1)}},
+      {"water wB97M-V", {water_d(), "def2-svp", gopt("wb97m-v", false, 1)}},
+      {"Ar2 VV10 (3.76 A)", {ar2_d(), "def2-svp", gopt("vv10", false, 1)}},
+      {"CH3 UKS wB97X-V", {ch3_d(), "def2-svp", gopt("wb97x-v", true, 1)}},
+  };
+  for (const C& c : cases) {
+    const Matrix g = gradient(c.j);
+    CHECK(std::abs(fd_check(std::string(c.what) + "/def2-SVP, grid 1", c.j, g, 1)) < 2e-7);
+    const double fs = force_sum(g);
+    MESSAGE(std::string(c.what), ": |sum of forces| with grid response ", fs);
+    CHECK(fs < 1e-8);
+  }
+}
+
 TEST_CASE("gradient: unsupported combinations throw") {
   const Molecule mol = water();
   {
@@ -468,8 +575,8 @@ TEST_CASE("gradient: unsupported combinations throw") {
     REQUIRE(r.converged);
     CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);
   }
-  for (const char* method : {"wb97x-v", "scan-l"}) {  // VV10, laplacian: terms the XC gradient does not have
-    SCF scf(mol, load_basis(mol, "sto-3g"), gopt(method));
+  {  // laplacian functionals: a term the XC gradient does not have (VV10 has one: "gradient: VV10 functionals ...")
+    SCF scf(mol, load_basis(mol, "sto-3g"), gopt("scan-l"));
     const Result r = scf.run();
     REQUIRE(r.converged);
     CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);

@@ -27,7 +27,7 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
 ## CI on GitHub (postponed by Lukas on 2026-11-28, planned for Monday 2026-11-30)
 
 State: `.github/workflows/ci.yml` (Windows, Linux, macOS; fast tests; toolchain, BITE and object files cached)
-is written and has never run. Its triggers are reduced to the manual one so that nothing fails meanwhile.
+is written and has never run (its triggers are `push` to main, `pull_request` and the manual one; BITE is the submodule `extern/bite-src`, no separate checkout).
 
 1. Create the secret `BITE_DEPLOY_KEY` (BITE is private; needs admin rights on both repositories), in PowerShell:
 
@@ -36,12 +36,11 @@ is written and has never run. Its triggers are reduced to the manual one so that
        Get-Content -Raw $env:TEMP\bite_deploy | gh secret set BITE_DEPLOY_KEY --repo RealUranar/DUSK
        Remove-Item $env:TEMP\bite_deploy, $env:TEMP\bite_deploy.pub
 
-2. Put the `push` (main) and `pull_request` triggers back into `ci.yml` (the manual trigger alone only works
-   once the file is on `main`) and let the three jobs run on a pull request.
+2. (Done: the `push` and `pull_request` triggers are in `ci.yml`.) Let the three jobs run on a pull request.
 3. Expect fixes on the first runs. Never executed so far: the `toolchain` and `bite` steps of `tools/build.sh`
    from scratch, the whole Windows job (Git Bash inside the Visual Studio environment, ccache with clang-cl),
    everything on macOS. Check the cache sizes against GitHub's 10 GB per repository (static MKL is large).
-4. `BITE_REF` in `ci.yml` pins the BITE commit (now `eb8e903`); read BITE's `docs/breaking-changes.md` before
+4. The BITE commit is the one the submodule `extern/bite-src` points to (`BITE_REF` is gone); read BITE's `docs/breaking-changes.md` before
    moving it.
 
 ## macOS with Accelerate (wish of Lukas, 2026-11-28; goes with the CI work, macOS is only tested there)
@@ -78,7 +77,7 @@ molecules, tested, no tuning:
    Unrelaxed CCSD(T) density: DONE 2026-12-01 (issue #3, `CCOptions::triples_density`, RHF and UHF, frozen core;
    pyscf `make_rdm1` definition, see `docs/HANDOVER.md`).
    MP3 / MP4(SDQ) / MP4 energies and unrelaxed densities: DONE 2026-12-02 (530aece, issue #4, ORCA AutoCI
-   references in `tests/ref/orca_mpn.json`). STILL OPEN here: a frozen-core density check.
+   references in `tests/ref/orca_mpn.json`). Frozen-core density check: DONE (field-derivative test with `.frozen_core = nfc` in `tests/test_mpn.cpp`).
    Relaxed CCSD and CCSD(T) densities: DONE 2026-12-01 (`CCOptions::relaxed_density`, `src/post/cc_relaxed.cpp`,
    finite-field check 2e-9 a.u., see `docs/HANDOVER.md`).
 3. The SCF settings of the XCW input: mostly covered already (NoSpherA2 session, 2026-11-30). Its backend maps
@@ -103,7 +102,7 @@ molecules, tested, no tuning:
    racing with `load_basis` (open work item 7 in the handover).
 
 Integrals for these, checked by the BITE session against its headers on 2026-11-30: the shell-quartet block
-`Engine::coulomb(a, b, c, d, omega)` for the MO transformation (no whole-tensor `mo_eri` driver exists);
+`Engine::coulomb(a, b, c, d, omega)` and the whole-tensor driver `bite::mo_eri` (`drivers.hpp` 195) for the MO transformation;
 `bite::nuclear_charge_deriv(basis, charges, D, out)` gives the density-contracted derivative of the point
 potential with respect to the point, i.e. the electric field for the CE polarisation (check the sign once against
 a finite difference). Also in BITE (corrected 2026-12-14; the line said "not in BITE"): Fourier integrals
@@ -131,7 +130,7 @@ Details and source: open work item 12 in `docs/HANDOVER.md`.
 
 Not merged. Its default `soscf = true` costs 17 to 31 % SCF time for PBE and B3LYP (`docs/performance-cluster.md`).
 Direction given by Lukas on 2026-11-29: keep it in, with the slower solver behind an optional keyword. To do:
-merge into `main` with `soscf = false` as the default (`Options::soscf` exists), adjust the tests that pin the
+(Done: merged with `soscf = false`, `include/dusk/options.hpp` 103.) Merge into `main` with `soscf = false` as the default (`Options::soscf` exists), adjust the tests that pin the
 iteration counts of the new default, 14/14 on the cluster and on Windows. The review is the local file
 `docs/review-nosphera2-solver.md` (not committed: it should not reach GitHub without Lukas's word).
 
@@ -141,7 +140,7 @@ Still open: larger molecules (gly15), the `stored` and `direct` modes, the OpenB
 (no NoSpherA2 binary on the cluster), and the 1 to 2 % that `nosphera2-solver` with `soscf` off lost on sucrose
 on one node and not on the other. RI-K on BITE's `half_transform_pairs` (open work item 2 in `docs/HANDOVER.md`) was tried on 2026-11-29 against
 BITE 808ff6a and needs 4.5 to 5.2 times the SCF time of the present direct path (`docs/performance-cluster.md`, section 4;
-local branch `rik-pairs`, not merged). Lukas asked BITE on 2026-11-29 to delete that function: remove the branch. The Q-range `b_tensor_pairs` saves memory only.
+branch `rik-pairs`, not merged and deleted since, `docs/HANDOVER.md` 334). Lukas asked BITE on 2026-11-29 to delete that function. The Q-range `b_tensor_pairs` saves memory only.
 The Windows install of BITE is still the old one; DUSK passes 14/14 against 808ff6a on Linux.
 
 Do not delete or change `~/source/dusk-linux/llvm` and `~/source/dusk-linux/env` on AKL007: BITE's Linux build

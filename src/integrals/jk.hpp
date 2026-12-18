@@ -20,6 +20,7 @@ namespace dusk {
 struct OneElectron {
   Matrix S, T, V;  ///< overlap, kinetic, nuclear attraction (minus sign included)
 };
+/// With Options::relativity == X2C, T is the sfX2C-1e Hamiltonian minus V (T + V = h_X2C; src/x2c/x2c.hpp).
 OneElectron one_electron(const bite::Basis& basis, std::span<const bite::PointCharge> nuclei, const Options& opt);
 
 class JKBuilder {

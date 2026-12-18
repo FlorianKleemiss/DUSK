@@ -3,8 +3,12 @@
 // derivatives (adjoint pass), so no second set of equations has to be typed in.
 #pragma once
 
+#include <algorithm>
+#include <cstdio>
+#include <exception>
 #include <functional>
 #include <cstddef>
+#include <iterator>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -16,6 +20,7 @@
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 #include "core/timer.hpp"
 
 namespace dusk::tn {
@@ -34,31 +39,124 @@ struct Tensor {
 // reused memory (2026-12-05), and every iteration of the tape frees and allocates the same sizes again. Inside a
 // PoolScope (cc(), mpn()) buffers of at least kPoolMin doubles that the tape frees are kept and handed out again by
 // take(); the last scope to end frees them. Outside every scope take() and give() allocate and free as before.
-// shortcut: the pool has no cap and Options::memory_mb does not count it (benzene def2-SVP CCSD(T): process peak 3.0 ->
-// 3.4 GB); cap it from memory_mb when a run close to the limit runs out of memory.
+// The pooled bytes have a cap (pool_budget: from Options::memory_mb, set by cc() and mpn() once they know what they
+// hold; 0 before that); a buffer given back that would pass it is freed instead. pool_trim() frees pooled buffers before
+// a stage that does not use the tape ((T)), so that stage gets what memory_mb leaves. pool_stats() has the peak of the
+// last run. The pool is one per process: calls on several threads at once (two SCF objects) share it, and its cap is
+// the smallest cap of the scopes open on any thread, so no call's pool passes that call's budget.
 inline constexpr std::size_t kPoolMin = 32768;  // 256 KB
+inline constexpr double kNoCap = 1e300;
+struct PoolStats {
+  double bytes = 0;      ///< pooled (free) bytes now
+  double peak = 0;       ///< largest pooled bytes since the first of the open scopes began (kept after they end)
+  double cap = kNoCap;   ///< pooled bytes allowed now (kNoCap: no cap)
+  double cap_min = kNoCap;  ///< smallest cap pool_budget set since the first of the open scopes began
+};
+struct PoolScope;
 struct Pool {
   std::mutex m;
   std::multimap<std::size_t, std::vector<double>> free;  // by size
-  int scopes = 0;
+  std::vector<const PoolScope*> open;  // the open scopes of every thread
+  PoolStats s;
 };
 inline Pool& pool() {
   static Pool p;
   return p;
 }
+/// the innermost open PoolScope of this thread (nullptr: none)
+inline PoolScope*& pool_current() {
+  thread_local PoolScope* p = nullptr;
+  return p;
+}
+/// frees pooled buffers, the largest first, until at most `bytes` stay pooled (lock held; the freed ones go to drop)
+inline void pool_trim_locked(Pool& P, double bytes, std::vector<std::vector<double>>& drop) {
+  while (P.s.bytes > bytes && !P.free.empty()) {
+    auto it = std::prev(P.free.end());
+    P.s.bytes -= 8.0 * double(it->first);
+    drop.push_back(std::move(it->second));
+    P.free.erase(it);
+  }
+}
+/// Pool use within its scope; the open scopes share the buffers, the last to end frees them. Each scope has its own
+/// cap: `cap` until pool_budget (on the scope's thread) sets it. The pool's cap is the smallest of the open scopes'
+/// caps, so a nested scope only lowers it, and it is right again when a scope ends, in whatever order scopes on
+/// different threads end. A scope ends on the thread that opened it (a local variable). verbosity >= 2
+/// (Options::verbosity): the last scope to end prints the pool's peak and cap.
 struct PoolScope {
-  PoolScope() {
-    std::lock_guard<std::mutex> l(pool().m);
-    ++pool().scopes;
+  explicit PoolScope(int verbosity = 0, double cap = kNoCap) : cap_(cap), verbosity_(verbosity), prev_(pool_current()) {
+    std::vector<std::vector<double>> over;  // freed outside the lock
+    Pool& P = pool();
+    std::lock_guard<std::mutex> l(P.m);
+    if (P.open.empty()) P.s = PoolStats{};
+    P.open.push_back(this);
+    P.s.cap = std::min(P.s.cap, cap_);
+    pool_trim_locked(P, P.s.cap, over);
+    pool_current() = this;
   }
   ~PoolScope() {
     std::multimap<std::size_t, std::vector<double>> drop;  // freed outside the lock
-    std::lock_guard<std::mutex> l(pool().m);
-    if (--pool().scopes == 0) drop.swap(pool().free);
+    std::vector<std::vector<double>> over;
+    Pool& P = pool();
+    std::unique_lock<std::mutex> l(P.m);
+    P.open.erase(std::find(P.open.begin(), P.open.end(), this));
+    P.s.cap = cap_of_open(P);
+    const bool last = P.open.empty();
+    if (last) drop.swap(P.free), P.s.bytes = 0;
+    else pool_trim_locked(P, P.s.cap, over);
+    const PoolStats s = P.s;
+    l.unlock();
+    pool_current() = prev_;
+    if (last && verbosity_ >= 2 && std::uncaught_exceptions() == 0) {
+      if (s.cap_min < kNoCap)
+        std::printf("     post-HF tape pool: peak %.1f MB, cap %.1f MB (half of what memory_mb leaves)\n", s.peak / 1048576.0,
+                    s.cap_min / 1048576.0);
+      else
+        std::printf("     post-HF tape pool: peak %.1f MB, no cap\n", s.peak / 1048576.0);
+    }
   }
   PoolScope(const PoolScope&) = delete;
   PoolScope& operator=(const PoolScope&) = delete;
+  /// the smallest cap of the open scopes (lock held; kNoCap: none open)
+  static double cap_of_open(const Pool& P) {
+    double c = kNoCap;
+    for (const PoolScope* q : P.open) c = std::min(c, q->cap_);
+    return c;
+  }
+
+ private:
+  friend void pool_budget(double, double);
+  mutable double cap_;  // pool_budget sets it, also for a const scope
+  int verbosity_;
+  PoolScope* prev_;  // this thread's innermost scope before this one
 };
+/// Counts the pool against memory_mb: caps the pooled bytes at half of what `memory_bytes` (Options::memory_mb in
+/// bytes) leaves after `held_bytes` (what the caller keeps: integral blocks, amplitudes, denominators); the other half
+/// is for the tape's live intermediates. Sets the cap of this thread's innermost PoolScope (until it ends; no scope open
+/// on this thread: nothing) and frees what is over the pool's cap.
+// shortcut: half and half is a guess, the live intermediates are not measured; it bounds the pool, it does not
+// guarantee the whole run fits memory_mb (the SCF's own holdings are not counted either)
+inline void pool_budget(double memory_bytes, double held_bytes) {
+  std::vector<std::vector<double>> drop;
+  const PoolScope* const sc = pool_current();
+  if (!sc) return;
+  Pool& P = pool();
+  std::lock_guard<std::mutex> l(P.m);
+  sc->cap_ = std::max(0.0, memory_bytes - held_bytes) / 2;
+  P.s.cap_min = std::min(P.s.cap_min, sc->cap_);
+  P.s.cap = PoolScope::cap_of_open(P);
+  pool_trim_locked(P, P.s.cap, drop);
+}
+/// frees pooled buffers until at most `bytes` stay pooled (the cap is unchanged)
+inline void pool_trim(double bytes = 0) {
+  std::vector<std::vector<double>> drop;
+  Pool& P = pool();
+  std::lock_guard<std::mutex> l(P.m);
+  pool_trim_locked(P, bytes, drop);
+}
+inline PoolStats pool_stats() {
+  std::lock_guard<std::mutex> l(pool().m);
+  return pool().s;
+}
 /// n doubles, a recycled buffer of that size when the pool has one; zero = false: its old contents are left (for an
 /// output that is written whole)
 inline std::vector<double> take(std::size_t n, bool zero = true) {
@@ -69,6 +167,7 @@ inline std::vector<double> take(std::size_t n, bool zero = true) {
     if (it != P.free.end()) {
       std::vector<double> x = std::move(it->second);
       P.free.erase(it);
+      P.s.bytes -= 8.0 * double(n);
       l.unlock();
       if (zero) std::fill(x.begin(), x.end(), 0.0);
       return x;
@@ -76,13 +175,17 @@ inline std::vector<double> take(std::size_t n, bool zero = true) {
   }
   return std::vector<double>(n, 0.0);
 }
-/// hand a buffer that is no longer needed to the pool (inside a PoolScope; otherwise it is freed)
+/// hand a buffer that is no longer needed to the pool (inside a PoolScope and within the cap; otherwise it is freed)
 inline void give(std::vector<double>&& x) {
   if (x.capacity() < kPoolMin) return;
   std::vector<double> drop = std::move(x);
   Pool& P = pool();
   std::lock_guard<std::mutex> l(P.m);
-  if (P.scopes > 0) P.free.emplace(drop.size(), std::move(drop));
+  const double b = 8.0 * double(drop.size());
+  if (!P.open.empty() && drop.size() >= kPoolMin && P.s.bytes + b <= P.s.cap) {
+    P.s.bytes += b, P.s.peak = std::max(P.s.peak, P.s.bytes);
+    P.free.emplace(drop.size(), std::move(drop));
+  }
 }
 /// a copy of x in a buffer from take()
 inline std::vector<double> copy_of(const std::vector<double>& x) {
@@ -99,20 +202,33 @@ inline Tensor make(std::vector<std::size_t> dim, double v = 0.0) {
   return t;
 }
 
-/// x *= a and y += a x, threaded for large vectors.
+/// x *= a and y += a x, threaded for large vectors; one exception guard per chunk of kElemChunk elements.
+inline constexpr std::ptrdiff_t kElemChunk = 32768;
 inline void scale(std::vector<double>& x, double a) {
   if (a == 1.0) return;
   double* p = x.data();
   const std::ptrdiff_t n = (std::ptrdiff_t)x.size();
+  OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144)
-  for (std::ptrdiff_t i = 0; i < n; ++i) p[i] *= a;
+  for (std::ptrdiff_t c = 0; c < (n + kElemChunk - 1) / kElemChunk; ++c) ex.run([&] {
+    omp_fault_point(9);
+    const std::ptrdiff_t hi = std::min(n, (c + 1) * kElemChunk);
+    for (std::ptrdiff_t i = c * kElemChunk; i < hi; ++i) p[i] *= a;
+  });
+  ex.rethrow();
 }
 inline void axpy(double a, const std::vector<double>& x, std::vector<double>& y) {
   const double* px = x.data();
   double* py = y.data();
   const std::ptrdiff_t n = (std::ptrdiff_t)y.size();
+  OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144)
-  for (std::ptrdiff_t i = 0; i < n; ++i) py[i] += a * px[i];
+  for (std::ptrdiff_t c = 0; c < (n + kElemChunk - 1) / kElemChunk; ++c) ex.run([&] {
+    omp_fault_point(9);
+    const std::ptrdiff_t hi = std::min(n, (c + 1) * kElemChunk);
+    for (std::ptrdiff_t i = c * kElemChunk; i < hi; ++i) py[i] += a * px[i];
+  });
+  ex.rethrow();
 }
 
 /// Result C with axes in the order `to`; `from` labels the axes of A. C(to) = A(from).
@@ -166,8 +282,10 @@ inline Tensor permute(const Tensor& A, const std::string& from, const std::strin
       if (k != q) ax[na++] = k, outer *= dim[k];
     constexpr std::size_t T = 16;
     const std::size_t nx = dim[r - 1], ny = dim[q], nty = (ny + T - 1) / T, oq = os[q];
+    OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144)
-    for (std::ptrdiff_t w = 0; w < (std::ptrdiff_t)(outer * nty); ++w) {
+    for (std::ptrdiff_t w = 0; w < (std::ptrdiff_t)(outer * nty); ++w) ex.run([&] {
+      omp_fault_point(10);
       std::size_t rest = (std::size_t)w / nty, bi = 0, bo = 0;
       for (std::size_t k = na; k-- > 0;) {
         const std::size_t x = rest % dim[ax[k]];
@@ -183,13 +301,16 @@ inline Tensor permute(const Tensor& A, const std::string& from, const std::strin
           for (std::size_t x = x0; x < x1; ++x) dst[x] = src[x * ls];
         }
       }
-    }
+    });
+    ex.rethrow();
     return C;
   }
   // one slab per value of the first output axis; inside it an odometer over the axes between the first and the last
   const std::size_t slab = n / dim[0];
+  OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144 && dim[0] > 1)
-  for (std::ptrdiff_t s = 0; s < (std::ptrdiff_t)dim[0]; ++s) {
+  for (std::ptrdiff_t s = 0; s < (std::ptrdiff_t)dim[0]; ++s) ex.run([&] {
+    omp_fault_point(10);
     std::size_t idx[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     std::size_t off = (std::size_t)s * cs[0];
     const std::size_t o0 = (std::size_t)s * slab;
@@ -204,7 +325,8 @@ inline Tensor permute(const Tensor& A, const std::string& from, const std::strin
         idx[k] = 0;
       }
     }
-  }
+  });
+  ex.rethrow();
   return C;
 }
 
@@ -433,6 +555,12 @@ struct Tape {
     nograd.resize(v.size(), 0);
     nograd.back() = !grad;
     return static_cast<int>(v.size()) - 1;
+  }
+  /// bytes of the values held (every variable; after the constants are loaded: the integral blocks in memory)
+  double bytes() const {
+    double b = 0;
+    for (const Tensor& x : v) b += 8.0 * double(x.d.size());
+    return b;
   }
   /// forget everything recorded after the first `base` variables (the constants)
   void reset(std::size_t base) {
