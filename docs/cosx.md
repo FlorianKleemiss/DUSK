@@ -19,6 +19,13 @@ integral screening.
 A non-symmetric density (`JKBuilder::build_nonsymmetric`, response and TDDFT) gets K[D] = (K~[D] + K~[D^T]^T) / 2,
 which reduces to the symmetric formula for D = D^T and keeps K[D]^T = K[D^T] as the exact exchange does.
 
+Response products (the Hessian-vector products of `FockModel::response` and `response_products`: second-order SCF,
+stability, TDDFT, Z-vector) use K without the overlap fit (P = 1) through `JKBuilder::set_response_mode`. The fitted K is
+not self-adjoint as a map of D: sum D1 . K[D2] - sum D2 . K[D1] is about 5e-4 of the value (water, pyscf's grid), the size
+of the COSX error, while P = 1 is exactly self-adjoint (X W X on both sides). With the fitted K the TDDFT Davidson, which
+assumes symmetric A and A +- B, did not converge in 100 iterations (water def2-SVP, HF and B3LYP, TDA and RPA); with P = 1
+it takes as many iterations as with exact K. Fock builds and the exact step change of the line search keep the fit.
+
 J is not semi-numerical: RI-J when an auxiliary basis was set (`SCF::set_aux_basis`), else the four-index J that
 `JKMethod::Auto` would pick without one (Stored if it fits `memory_mb`, else Direct; spill as there). The builder of the
 short-range K of a range-separated hybrid (omega != 0) has no J builder (FockModel asks it for K only).
@@ -61,7 +68,8 @@ molecule goes to `make_cosx`. Callers without a molecule (the exact builders of 
 exact integrals) get the four-index builder `Auto` would give without an auxiliary basis. `FockModel` passes the
 molecule, so the SCF, its second-order steps, stability analysis and the response/TDDFT products all use COSX K.
 
-Refusals: `SCF::gradient` with `jk = COSX` (std::invalid_argument, "... has no gradient yet"); the correlated
+Refusals: `SCF::set_jk_builder` with `jk = COSX` (std::invalid_argument at run(), as for RI: the host's builder
+would replace COSX); `SCF::gradient` with `jk = COSX` (std::invalid_argument, "... has no gradient yet"); the correlated
 methods that refuse an RI reference (mp2, cc, df_correlation, local_correlation) refuse a COSX reference the same way
 (their exact integrals do not match a COSX Fock operator).
 

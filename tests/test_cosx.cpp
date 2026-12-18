@@ -13,6 +13,7 @@
 #include "core/linalg.hpp"
 #include "cosx/cosx.hpp"
 #include "dusk/mp2.hpp"
+#include "dusk/tddft.hpp"
 #include "integrals/jk.hpp"
 
 using namespace dusk;
@@ -235,6 +236,62 @@ TEST_CASE("cosx: range-separated exchange (wB97X) and RI-J with COSX, water def2
   CHECK(rri.converged);
   CHECK(std::abs(rri.energy - rh.energy) <= 1e-4);
 
+  // a host J/K builder would bypass COSX: refused as for RI
+  SCF hooked(mol, basis, h);
+  hooked.set_jk_builder([](const Matrix*, int, Matrix*, Matrix*) {});
+  CHECK_THROWS_AS(hooked.run(), std::invalid_argument);
   h.cosx_grid_level = 6;
   CHECK_THROWS_AS(SCF(mol, basis, h).run(), std::invalid_argument);
+}
+
+TEST_CASE("cosx: response products are self-adjoint; TDDFT Davidson and Z-vector converge, water def2-SVP HF and B3LYP") {
+  // The overlap-fitted K is not self-adjoint (sum D1 . K[D2] - sum D2 . K[D1] about 5e-4 of it on pyscf's water grid),
+  // which left the Davidson unconverged after 100 iterations; response mode drops the fit (P = 1, exactly self-adjoint).
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = tight();
+  o.jk = JKMethod::COSX;
+  const auto cx = make_jk(basis, nullptr, o, 0.0, &mol);
+  std::mt19937 rng(11);
+  const std::size_t n = basis.nbf();
+  const Matrix D1 = random_matrix(n, rng, true), D2 = random_matrix(n, rng, true);
+  auto asym = [&]() {
+    std::vector<Matrix> K;
+    cx->build({D1, D2}, nullptr, &K);
+    return std::abs(la::dot(D1, K[1]) - la::dot(D2, K[0])) / std::abs(la::dot(D1, K[1]));
+  };
+  const double fitted = asym();
+  double response = 0;
+  {
+    const ResponseModeScope rm{cx.get()};
+    response = asym();
+  }
+  MESSAGE("relative asymmetry of K: fitted ", fitted, ", response mode ", response);
+  CHECK(fitted > 1e-8);  // the reason for response mode
+  CHECK(response <= 1e-12);
+  CHECK(std::abs(asym() - fitted) == 0.0);  // the scope restores the fitted K
+
+  for (const std::string method : {"hf", "b3lyp"}) {
+    Options ox = tight();
+    ox.method = o.method = method;
+    SCF sx(mol, basis, ox), sc(mol, basis, o);
+    const Result rx = sx.run(), rc = sc.run();
+    REQUIRE(rc.converged);
+    for (TDKind kind : {TDKind::TDA, TDKind::RPA}) {
+      TDOptions t;
+      t.nroots = 3;
+      t.kind = kind;
+      t.solver = TDSolver::Davidson;
+      t.relaxed = true;
+      const TDResult ex = tddft(sx, rx, t);
+      TDResult cr;
+      REQUIRE_NOTHROW(cr = tddft(sc, rc, t));
+      REQUIRE(cr.states.size() == 3);
+      MESSAGE(method, (kind == TDKind::TDA ? " TDA" : " RPA"), ": Davidson iterations ", cr.iterations, " (exact K ",
+              ex.iterations, "), w1 COSX - exact ", cr.states[0].energy - ex.states[0].energy);
+      // measured 2026-12-18: |w(COSX) - w(exact)| <= 4.3e-6 Eh (level 1), iterations as with exact K
+      for (int k = 0; k < 3; ++k) CHECK(std::abs(cr.states[k].energy - ex.states[k].energy) <= 5e-5);
+      CHECK(cr.iterations <= ex.iterations + 3);
+    }
+  }
 }

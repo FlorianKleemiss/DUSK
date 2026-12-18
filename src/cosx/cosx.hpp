@@ -29,6 +29,10 @@ class CosxBuilder final : public JKBuilder {
   /// K[D] = (K~[D] + K~[D^T]^T) / 2 (= build() for a symmetric D; K[D]^T = K[D^T]); J of the symmetric part.
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
 
+  /// On: K without the overlap fit (P = 1). The fitted K is not self-adjoint as a map of D (sum D1 . K[D2] !=
+  /// sum D2 . K[D1] at the level of the COSX error), which stalls the Davidson of TDDFT; P = 1 is exactly self-adjoint.
+  void set_response_mode(bool on) override { response_ = on; }
+
   std::size_t npoints() const { return w_.size(); }
   /// The point-potential plan: bytes held, shell pairs, pairs with kept data (the rest is rebuilt per call).
   std::size_t plan_bytes() const { return plan_.memory_bytes(); }
@@ -48,6 +52,7 @@ class CosxBuilder final : public JKBuilder {
   int threads_;
   std::size_t batch_;
   bool fit_;
+  bool response_ = false;
   Matrix P_;
   bite::PointPotentialPlan plan_;
   std::unique_ptr<JKBuilder> j_;

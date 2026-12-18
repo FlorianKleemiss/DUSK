@@ -13,10 +13,15 @@ covers it. Commits and branches in brackets.
   correlation refuse a COSX reference; the C interface has no COSX value. On pyscf's own sgX grid (pyscf 2.15.1
   `get_jk_favorj`, overlap fit on and off) HF energies agree to 3e-12 Eh and B3LYP COSX-minus-exact to 1.1e-11 Eh
   (test "cosx: HF and B3LYP energies against pyscf sgx on its grid ..."). Against exact K at level 1: water HF 1.3e-6,
-  alanine HF 8.6e-5, sucrose HF 1.2e-4 / B3LYP 2.7e-5 Eh (largest); level 2: alanine 2.0e-7 (test "cosx: error against
-  exact K shrinks with the grid ..."; also "cosx: builder is linear ..." and "cosx: range-separated exchange (wB97X)
+  alanine HF 8.6e-5, sucrose HF 1.2e-4 / B3LYP 2.7e-5 Eh (largest); level 2: alanine 2.0e-7 (test "slow-cosx: error
+  against exact K shrinks with the grid ..."; also "cosx: builder is linear ..." and "cosx: range-separated exchange (wB97X)
   ..."). Not faster than RI-K at these sizes: sucrose def2-SVP HF, 16 threads, n = 3: RI-J + COSX 93.9 s [88.6, 99.2],
   RI-JK 10.3 s [9.3, 11.3], integral-direct 91.3 s [78.7, 103.8]; 94 % of the COSX time is bite's contraction. [f5-cosx]
+- COSX response products (second-order SCF, stability, TDDFT, Z-vector) use K without the overlap fit
+  (`JKBuilder::set_response_mode`): the fitted K is not self-adjoint and the TDDFT Davidson did not converge with it
+  (water HF/B3LYP, TDA/RPA, 100 iterations); now as many iterations as exact K, excitation energies within 4.3e-6 Eh.
+  `set_jk_builder` with `jk = COSX` is refused as with RI (test "cosx: response products are self-adjoint; TDDFT ...",
+  "cosx: range-separated exchange ..."). [f5-cosx review]
 
 ## 2026-12-15
 

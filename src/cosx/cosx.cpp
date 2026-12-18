@@ -99,7 +99,7 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
 CosxBuilder::~CosxBuilder() = default;
 
 Matrix CosxBuilder::left(const Matrix& D, bool transposed) const {
-  if (fit_) return la::gemm(P_, false, D, transposed);
+  if (fit_ && !response_) return la::gemm(P_, false, D, transposed);
   if (!transposed) return D;
   Matrix t(D.cols, D.rows);
   for (std::size_t i = 0; i < D.rows; ++i)

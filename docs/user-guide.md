@@ -337,7 +337,8 @@ scf.set_aux_basis(dusk::load_basis(mol, "def2-universal-jkfit"));   // optional:
 ```
 
 For HF, global and range-separated hybrids (the short-range K too), RHF and UHF; the SCF, second-order steps, stability
-analysis and the response / TDDFT products all use the COSX K. Not covered: `SCF::gradient` throws (no COSX gradient
+analysis and the response / TDDFT products all use the COSX K (response products without the overlap fit, which is
+not self-adjoint: docs/cosx.md). Not covered: `SCF::gradient` throws (no COSX gradient
 yet), MP2 / MPn / CC / local correlation refuse a COSX reference (as an RI one), the C interface has no COSX value.
 `dusk_cli`: `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
 

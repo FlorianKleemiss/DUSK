@@ -6,6 +6,9 @@
 #include <span>
 #include <vector>
 
+#include <initializer_list>
+#include <vector>
+
 #include <bite/basis.hpp>
 
 #include "dusk/matrix.hpp"
@@ -47,6 +50,28 @@ class JKBuilder {
   /// ExecOptions::nonsymmetric_k: K[D] = K[(D + D^T)/2] + K[(D - D^T)/2], the second part antisymmetric). Builders
   /// that cannot (the host callback of SCF::set_jk_builder) throw std::invalid_argument.
   virtual void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K);
+  /// Response products (the Hessian-vector products of FockModel::response, response_products: second-order SCF,
+  /// stability, TDDFT, Z-vector) assume a self-adjoint K super-operator, sum D1 . K[D2] = sum D2 . K[D1]. A builder whose
+  /// K is not (COSX with the overlap fit) builds a self-adjoint variant while this is on. Default: nothing changes.
+  virtual void set_response_mode(bool on) { (void)on; }
+};
+
+/// set_response_mode(true) on the given builders (null skipped) for the scope.
+class ResponseModeScope {
+ public:
+  explicit ResponseModeScope(std::initializer_list<JKBuilder*> b) : b_(b) {
+    for (JKBuilder* x : b_)
+      if (x) x->set_response_mode(true);
+  }
+  ~ResponseModeScope() {
+    for (JKBuilder* x : b_)
+      if (x) x->set_response_mode(false);
+  }
+  ResponseModeScope(const ResponseModeScope&) = delete;
+  ResponseModeScope& operator=(const ResponseModeScope&) = delete;
+
+ private:
+  std::vector<JKBuilder*> b_;
 };
 
 /// `aux` is the density-fitting basis or null. JKMethod::RI without `aux` throws std::invalid_argument. Stored integrals
