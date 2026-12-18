@@ -5,6 +5,17 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- DFT and the SAD guess beyond Rn (Z <= 118; before, `make_grid` and SAD refused Z > 86). Bragg radii of Fr-Og are
+  pyscf's; Fr-Og have their own radial counts, 110 / 130 / 150 / 170 / 250 on levels 1 to 5, from the radial error of
+  Ra and No (docs/crosscheck.md, "Grid beyond Rn": the Cs-Rn counts would leave Ra 4.3e-5 Eh on level 1 and 1.3e-8 on
+  level 5). SAD: Madelung order to 7p with the ground configurations of Ac, Th, Pa, U, Np, Cm, Lr; an atom kind with
+  150 or more basis functions runs its atomic SCF with all threads (one thread made Ra in dyall-v2z take minutes; no
+  shipped basis reaches 150, so other guesses are unchanged). No basis or ECP beyond Rn is shipped (give a file).
+  Tests "dft: grid and SAD for Z = 87-103, against pyscf" (Ra and ThH4, CRENBL ECP, against pyscf on DUSK's grid
+  rebuilt in pyscf: 4.9e-13 and 4.6e-12 Eh), "slow-dft: all-electron Ra against pyscf on DUSK's grid, levels 3 and 5"
+  (dyall-v2z, non-relativistic), "slow-dft: SAD guess for every element Fr-Lr ...", "ecp: DFT grid exists for every
+  element up to Og, none beyond" (was: up to Rn). [f8a-dft-heavy-z]
+
 - Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
   rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
   (`XC::analytic_kernel()` says which; laplacian meta-GGAs and a libxc without fxc keep the central difference). Used
