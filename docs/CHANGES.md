@@ -10,8 +10,8 @@ covers it. Commits and branches in brackets.
   before (T). Benzene def2-SVP CCSD(T) at `memory_mb` 2092: process peak 3287 -> 2906 MB (pool 772 MB, cap 793 MB),
   2.2 % [1.5, 2.8] slower (n = 5, 8 threads); at the default 8000 MB unchanged (3448 MB, pool 1587 MB, time 0.997
   [0.987, 1.008]). MP4 water dimer: 1564 -> 1495 MB, time unchanged. Energies identical to the printed digits.
-  `verbosity` >= 2 prints the pool's peak and cap. Test "cc: the tape pool stays within memory_mb"
-  (tests/test_tape.cpp). [c6a-tape-pool-memory]
+  `verbosity` >= 2 prints the pool's peak and cap. Calls on several threads at once share the pool under the smallest
+  of their caps. Test "cc: the tape pool stays within memory_mb" (tests/test_tape.cpp). [c6a-tape-pool-memory]
 - An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
   reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
   a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).

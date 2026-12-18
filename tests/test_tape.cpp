@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <future>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "doctest.h"
@@ -163,6 +166,34 @@ TEST_CASE("cc: the tape pool stays within memory_mb") {
     CHECK(s.bytes == 0);
     CHECK(s.peak == 3 * b);
     CHECK(s.cap_min == 3 * b);
+
+    // two calls on two threads whose scopes do not nest (A opens first, ends first): the pool's cap is the smaller of
+    // the two budgets while both are open and B's own budget after A ended (a cap restored per scope gave no cap here)
+    double both = 0, after_a = 0, bytes_b = 0;
+    {
+      std::optional<tn::PoolScope> a;
+      a.emplace(0, 0.0);
+      tn::pool_budget(10 * b, 4 * b);  // A: 3 buffers
+      std::promise<void> b_budget, a_ended;
+      std::thread t([&, a_gone = a_ended.get_future()]() mutable {
+        const tn::PoolScope sb(0, 0.0);
+        tn::pool_budget(20 * b, 4 * b);  // B: 8 buffers
+        b_budget.set_value();
+        a_gone.wait();
+        after_a = tn::pool_stats().cap;
+        for (int k = 0; k < 10; ++k) tn::give(std::vector<double>(n));
+        bytes_b = tn::pool_stats().bytes;
+      });
+      b_budget.get_future().wait();
+      both = tn::pool_stats().cap;
+      a.reset();
+      a_ended.set_value();
+      t.join();
+    }
+    CHECK(both == 3 * b);
+    CHECK(after_a == 8 * b);
+    CHECK(bytes_b == 8 * b);
+    CHECK(tn::pool_stats().bytes == 0);
   }
 
   struct Case {

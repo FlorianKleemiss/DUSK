@@ -40,24 +40,32 @@ struct Tensor {
 // PoolScope (cc(), mpn()) buffers of at least kPoolMin doubles that the tape frees are kept and handed out again by
 // take(); the last scope to end frees them. Outside every scope take() and give() allocate and free as before.
 // The pooled bytes have a cap (pool_budget: from Options::memory_mb, set by cc() and mpn() once they know what they
-// hold; 0 before that); a buffer given back that would pass it is freed instead. pool_trim() frees pooled buffers before a stage that
-// does not use the tape ((T)), so that stage gets what memory_mb leaves. pool_stats() has the peak of the last run.
+// hold; 0 before that); a buffer given back that would pass it is freed instead. pool_trim() frees pooled buffers before
+// a stage that does not use the tape ((T)), so that stage gets what memory_mb leaves. pool_stats() has the peak of the
+// last run. The pool is one per process: calls on several threads at once (two SCF objects) share it, and its cap is
+// the smallest cap of the scopes open on any thread, so no call's pool passes that call's budget.
 inline constexpr std::size_t kPoolMin = 32768;  // 256 KB
 inline constexpr double kNoCap = 1e300;
 struct PoolStats {
   double bytes = 0;      ///< pooled (free) bytes now
-  double peak = 0;       ///< largest pooled bytes since the outermost PoolScope began (kept after it ends)
+  double peak = 0;       ///< largest pooled bytes since the first of the open scopes began (kept after they end)
   double cap = kNoCap;   ///< pooled bytes allowed now (kNoCap: no cap)
-  double cap_min = kNoCap;  ///< smallest cap set since the outermost PoolScope began
+  double cap_min = kNoCap;  ///< smallest cap pool_budget set since the first of the open scopes began
 };
+struct PoolScope;
 struct Pool {
   std::mutex m;
   std::multimap<std::size_t, std::vector<double>> free;  // by size
-  int scopes = 0;
+  std::vector<const PoolScope*> open;  // the open scopes of every thread
   PoolStats s;
 };
 inline Pool& pool() {
   static Pool p;
+  return p;
+}
+/// the innermost open PoolScope of this thread (nullptr: none)
+inline PoolScope*& pool_current() {
+  thread_local PoolScope* p = nullptr;
   return p;
 }
 /// frees pooled buffers, the largest first, until at most `bytes` stay pooled (lock held; the freed ones go to drop)
@@ -69,30 +77,35 @@ inline void pool_trim_locked(Pool& P, double bytes, std::vector<std::vector<doub
     P.free.erase(it);
   }
 }
-/// Pool use within its scope; nested scopes share the outermost one's buffers. Each scope restores the cap it found.
-/// cap: pooled bytes allowed until pool_budget sets them (a nested scope only lowers the cap). verbosity >= 2
-/// (Options::verbosity): the outermost scope prints the pool's peak and cap when it ends.
+/// Pool use within its scope; the open scopes share the buffers, the last to end frees them. Each scope has its own
+/// cap: `cap` until pool_budget (on the scope's thread) sets it. The pool's cap is the smallest of the open scopes'
+/// caps, so a nested scope only lowers it, and it is right again when a scope ends, in whatever order scopes on
+/// different threads end. A scope ends on the thread that opened it (a local variable). verbosity >= 2
+/// (Options::verbosity): the last scope to end prints the pool's peak and cap.
 struct PoolScope {
-  explicit PoolScope(int verbosity = 0, double cap = kNoCap) : verbosity_(verbosity) {
+  explicit PoolScope(int verbosity = 0, double cap = kNoCap) : cap_(cap), verbosity_(verbosity), prev_(pool_current()) {
     std::vector<std::vector<double>> over;  // freed outside the lock
     Pool& P = pool();
     std::lock_guard<std::mutex> l(P.m);
-    if (P.scopes++ == 0) P.s = PoolStats{};
-    cap_ = P.s.cap;
-    P.s.cap = std::min(P.s.cap, cap);
+    if (P.open.empty()) P.s = PoolStats{};
+    P.open.push_back(this);
+    P.s.cap = std::min(P.s.cap, cap_);
     pool_trim_locked(P, P.s.cap, over);
+    pool_current() = this;
   }
   ~PoolScope() {
     std::multimap<std::size_t, std::vector<double>> drop;  // freed outside the lock
     std::vector<std::vector<double>> over;
     Pool& P = pool();
     std::unique_lock<std::mutex> l(P.m);
-    P.s.cap = cap_;
-    const bool last = --P.scopes == 0;
+    P.open.erase(std::find(P.open.begin(), P.open.end(), this));
+    P.s.cap = cap_of_open(P);
+    const bool last = P.open.empty();
     if (last) drop.swap(P.free), P.s.bytes = 0;
     else pool_trim_locked(P, P.s.cap, over);
     const PoolStats s = P.s;
     l.unlock();
+    pool_current() = prev_;
     if (last && verbosity_ >= 2 && std::uncaught_exceptions() == 0) {
       if (s.cap_min < kNoCap)
         std::printf("     post-HF tape pool: peak %.1f MB, cap %.1f MB (half of what memory_mb leaves)\n", s.peak / 1048576.0,
@@ -103,23 +116,34 @@ struct PoolScope {
   }
   PoolScope(const PoolScope&) = delete;
   PoolScope& operator=(const PoolScope&) = delete;
+  /// the smallest cap of the open scopes (lock held; kNoCap: none open)
+  static double cap_of_open(const Pool& P) {
+    double c = kNoCap;
+    for (const PoolScope* q : P.open) c = std::min(c, q->cap_);
+    return c;
+  }
 
  private:
-  double cap_;
+  friend void pool_budget(double, double);
+  mutable double cap_;  // pool_budget sets it, also for a const scope
   int verbosity_;
+  PoolScope* prev_;  // this thread's innermost scope before this one
 };
 /// Counts the pool against memory_mb: caps the pooled bytes at half of what `memory_bytes` (Options::memory_mb in
 /// bytes) leaves after `held_bytes` (what the caller keeps: integral blocks, amplitudes, denominators); the other half
-/// is for the tape's live intermediates. Applies inside a PoolScope (until that scope ends), frees what is over the cap.
+/// is for the tape's live intermediates. Sets the cap of this thread's innermost PoolScope (until it ends; no scope open
+/// on this thread: nothing) and frees what is over the pool's cap.
 // shortcut: half and half is a guess, the live intermediates are not measured; it bounds the pool, it does not
 // guarantee the whole run fits memory_mb (the SCF's own holdings are not counted either)
 inline void pool_budget(double memory_bytes, double held_bytes) {
   std::vector<std::vector<double>> drop;
+  const PoolScope* const sc = pool_current();
+  if (!sc) return;
   Pool& P = pool();
   std::lock_guard<std::mutex> l(P.m);
-  if (P.scopes == 0) return;
-  P.s.cap = std::max(0.0, memory_bytes - held_bytes) / 2;
-  P.s.cap_min = std::min(P.s.cap_min, P.s.cap);
+  sc->cap_ = std::max(0.0, memory_bytes - held_bytes) / 2;
+  P.s.cap_min = std::min(P.s.cap_min, sc->cap_);
+  P.s.cap = PoolScope::cap_of_open(P);
   pool_trim_locked(P, P.s.cap, drop);
 }
 /// frees pooled buffers until at most `bytes` stay pooled (the cap is unchanged)
@@ -158,7 +182,7 @@ inline void give(std::vector<double>&& x) {
   Pool& P = pool();
   std::lock_guard<std::mutex> l(P.m);
   const double b = 8.0 * double(drop.size());
-  if (P.scopes > 0 && drop.size() >= kPoolMin && P.s.bytes + b <= P.s.cap) {
+  if (!P.open.empty() && drop.size() >= kPoolMin && P.s.bytes + b <= P.s.cap) {
     P.s.bytes += b, P.s.peak = std::max(P.s.peak, P.s.bytes);
     P.free.emplace(drop.size(), std::move(drop));
   }
