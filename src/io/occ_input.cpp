@@ -279,7 +279,7 @@ const std::map<std::string, const char*> kIgnored = {
     {"output", "DUSK's reader writes no files (dusk/io.hpp: write_json, write_molden)"},
     {"chelpg", "no CHELPG charges in DUSK"},
     {"solvent_file", "no solvent surface without a solvent"},
-    {"solvent_radii_scaling", "no solvent model in DUSK"},
+    {"solvent_radii_scaling", "the reader takes no occ solvent (SMD); see Options::solvent for DUSK's PCM"},
     {"xdm_a1", "no XDM dispersion in DUSK"},
     {"xdm_a2", "no XDM dispersion in DUSK"},
     {"use_direct_df_kernels", "a performance switch of occ; Options::jk and Options::memory_mb are DUSK's"},
@@ -428,7 +428,7 @@ Input build(const std::string& text, const std::string& label, const std::filesy
   if (const auto v = r.string("point_charge_file"); v && !v->s.empty())
     r.fail(v->line, "scf.point_charge_file is not supported by the reader: add dusk::point_charges (dusk/perturbation.hpp) to the SCF");
   if (const auto v = r.string("solvent_name"); v && !v->s.empty())
-    r.fail(v->line, "scf.solvent_name is not supported: DUSK has no solvent model");
+    r.fail(v->line, "scf.solvent_name is not supported: occ's solvation (SMD) is not DUSK's PCM (set Options::solvent, docs/pcm.md)");
   if (const auto v = r.boolean("xdm"); v && v->b) r.fail(v->line, "scf.xdm is not supported: DUSK has no XDM dispersion correction");
   if (const auto v = r.boolean("frequencies"); v && v->b) r.fail(v->line, "scf.frequencies is not supported: DUSK has no nuclear derivatives");
 
