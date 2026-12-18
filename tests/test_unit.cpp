@@ -1,6 +1,8 @@
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <thread>
+#include <vector>
 #include <atomic>
 #include <stdexcept>
 #include <string>
@@ -220,6 +222,75 @@ TEST_CASE("unit: blas::set_num_threads leaves the gemm result unchanged") {
     CHECK(d < 1e-12);
   }
 }
+
+TEST_CASE("unit: blas::ThreadScope restores the count; threaded gemm between OpenMP regions gives the same result") {
+  const std::size_t n = 300;  // large enough for a threaded OpenBLAS / MKL gemm
+  Matrix A(n, n), B(n, n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) A(i, j) = std::sin(0.3 * i + j), B(i, j) = std::cos(0.7 * i - 0.1 * j);
+  Matrix ref(n, n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t k = 0; k < n; ++k)
+      for (std::size_t j = 0; j < n; ++j) ref(i, j) += A(i, k) * B(k, j);
+  blas::set_num_threads(4);
+#if defined(DUSK_OPENBLAS_THREADS)
+  const int before = openblas_get_num_threads();
+#endif
+  for (int round = 0; round < 3; ++round) {
+    {
+      blas::ThreadScope one(1);  // serial gemms inside the region below
+#pragma omp parallel for num_threads(4)
+      for (int r = 0; r < 8; ++r) A(r, 0) += 0.0;
+    }
+    const Matrix C = la::gemm(A, false, B, false);  // threaded, between two regions
+    double d = 0;
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) d = std::max(d, std::abs(C(i, j) - ref(i, j)));
+    CHECK(d < 1e-10);
+  }
+#if defined(DUSK_OPENBLAS_THREADS)
+  CHECK(openblas_get_num_threads() == before);
+#endif
+}
+
+#if defined(DUSK_OPENBLAS_CALLBACK)
+namespace {
+std::atomic<int> g_jobs_in{0}, g_jobs_done{0}, g_jobs_stuck{0};
+// a job that, like OpenBLAS's level-3 jobs, waits until every job of the call has started (10 s cap instead of a hang)
+void meet_all(int, void* data, int numjobs) {
+  static_cast<int*>(data)[0] = 1;
+  ++g_jobs_in;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (g_jobs_in.load() < numjobs)
+    if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) {
+      ++g_jobs_stuck;
+      break;
+    }
+  ++g_jobs_done;
+}
+}  // namespace
+
+TEST_CASE("unit: OpenBLAS jobs on OpenMP threads run concurrently, also from inside a parallel region") {
+  for (bool nested : {false, true}) {
+    const int numjobs = 6;
+    std::vector<int> flags(numjobs * 4, 0);  // jobdata of 4 ints each
+    g_jobs_in = 0, g_jobs_done = 0, g_jobs_stuck = 0;
+    auto run = [&] {
+      blas::detail::openblas_jobs_on_openmp(1, &meet_all, numjobs, 4 * sizeof(int), flags.data(), numjobs);
+    };
+    if (nested) {
+#pragma omp parallel num_threads(2)
+#pragma omp single
+      run();
+    } else {
+      run();
+    }
+    CHECK(g_jobs_done.load() == numjobs);
+    CHECK(g_jobs_stuck.load() == 0);
+    for (int i = 0; i < numjobs; ++i) CHECK(flags[4 * i] == 1);
+  }
+}
+#endif
 
 TEST_CASE("unit: lstsq refuses a non-finite matrix before calling dgelss (no MKL error line) and a finite system solves") {
   Matrix B(3, 2);
