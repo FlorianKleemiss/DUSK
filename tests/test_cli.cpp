@@ -16,6 +16,7 @@
 #include "doctest.h"
 
 #include "common.hpp"
+#include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 
 using namespace dusk;
@@ -129,6 +130,26 @@ TEST_CASE("cli: gradient equals SCF::gradient") {
   const std::vector<double> gv = numbers(c.json.substr(from), "", "gradient", static_cast<int>(3 * w.atoms.size()));
   for (std::size_t a = 0; a < w.atoms.size(); ++a)
     for (int k = 0; k < 3; ++k) CHECK(std::abs(gv[3 * a + k] - g(a, k)) < kTol);
+}
+
+TEST_CASE("cli: task=opt gives the minimum of dusk::optimize") {
+  const Molecule w = read_xyz(geom_water());
+  Options o = tight();
+  o.threads = 1;
+  const OptResult r = optimize(w, "sto-3g", o);
+  REQUIRE(r.converged);
+  REQUIRE(r.evaluations > 2);  // the start is not the minimum: the key must matter
+  auto args = base("hf", "sto-3g");
+  args.push_back("task=opt");
+  const Run c = cli(args, "opt");
+  CHECK(c.exit == 0);
+  CHECK(c.json.find("\"converged\": true", c.json.find("\"optimization\"")) != std::string::npos);
+  CHECK(static_cast<int>(numbers(c.json, "\"optimization\"", "evaluations", 1)[0]) == r.evaluations);
+  CHECK(std::abs(numbers(c.json, "\"optimization\"", "energy", 1)[0] - r.energy) < kTol);
+  CHECK(std::abs(numbers(c.json, "\"scf\"", "energy", 1)[0] - r.energy) < kTol);  // the SCF runs at the minimum
+  const std::vector<double> xyz = numbers(c.json, "\"optimization\"", "final_geometry", static_cast<int>(3 * w.atoms.size()));
+  for (std::size_t a = 0; a < w.atoms.size(); ++a)
+    for (int k = 0; k < 3; ++k) CHECK(std::abs(xyz[3 * a + k] * bite::bohr_per_angstrom - r.molecule.atoms[a].position[k]) < 1e-8);
 }
 
 TEST_CASE("cli: error paths give exit code 2 and an error message") {

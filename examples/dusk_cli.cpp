@@ -14,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -33,6 +34,7 @@
 #include "dusk/local.hpp"
 #include "dusk/mp2.hpp"
 #include "dusk/mpn.hpp"
+#include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 #include "dusk/solvent.hpp"
 #include "dusk/tddft.hpp"
@@ -72,6 +74,19 @@ std::string obj(const Obj& o) {
   std::string r = "{";
   for (std::size_t i = 0; i < o.size(); ++i) r += (i ? ", " : "") + str(o[i].first) + ": " + o[i].second;
   return r + "}";
+}
+
+// XYZ text (angstrom) of a molecule
+std::string xyz_text(const dusk::Molecule& m, const std::string& comment) {
+  std::string t = std::to_string(m.atoms.size()) + "\n" + comment + "\n";
+  char b[96];
+  for (const auto& a : m.atoms) {
+    std::snprintf(b, sizeof b, "%-3s %18.10f %18.10f %18.10f\n", std::string(bite::element_symbol(a.Z)).c_str(),
+                  a.position[0] / bite::bohr_per_angstrom, a.position[1] / bite::bohr_per_angstrom,
+                  a.position[2] / bite::bohr_per_angstrom);
+    t += b;
+  }
+  return t;
 }
 
 // ---- input ----------------------------------------------------------------------------------------------------------
@@ -389,8 +404,30 @@ int run(Keys& K) {
   const std::string td_dens = K.choice("td_density", "none", {"none", "unrelaxed", "relaxed", "both"});
   tdo.relaxed = td_dens == "relaxed" || td_dens == "both";
 
+  // geometry optimisation (dusk/opt.hpp, docs/geomopt.md)
+  const bool optimise = K.choice("task", "energy", {"energy", "opt"}) == "opt";
+  dusk::OptOptions oo;
+  const std::string opt_conv = K.choice("opt_convergence", "normal", {"normal", "tight", "loose"});
+  if (opt_conv == "tight") oo.convergence = dusk::OptConvergence::tight();
+  if (opt_conv == "loose") oo.convergence = dusk::OptConvergence::loose();
+  oo.convergence.energy = K.d("opt_energy", oo.convergence.energy);
+  oo.convergence.grms = K.d("opt_grms", oo.convergence.grms);
+  oo.convergence.gmax = K.d("opt_gmax", oo.convergence.gmax);
+  oo.convergence.drms = K.d("opt_drms", oo.convergence.drms);
+  oo.convergence.dmax = K.d("opt_dmax", oo.convergence.dmax);
+  oo.coordinates = K.choice("opt_coordinates", "redundant", {"redundant", "cartesian"}) == "cartesian"
+                       ? dusk::OptCoordinates::Cartesian : dusk::OptCoordinates::Redundant;
+  oo.max_steps = K.i("opt_max_steps", oo.max_steps);
+  oo.trust = K.d("opt_trust", oo.trust);
+  oo.trust_max = std::max(oo.trust_max, oo.trust);
+  oo.grid_response = grid_response;
+  oo.verbosity = o.verbosity;
+  const std::string opt_xyz = K.s("opt_xyz"), opt_trajectory = K.s("opt_trajectory");
+
   for (const auto& [k, v] : K.kv)
     if (k.rfind("td_", 0) == 0 && td == "none") fail("'" + k + "' needs td=tda or td=rpa");
+  for (const auto& [k, v] : K.kv)
+    if (k.rfind("opt_", 0) == 0 && !optimise) fail("'" + k + "' needs task=opt");
   for (const auto& [k, v] : K.kv)
     if (k.rfind("solvent_", 0) == 0 && k != "solvent_name" && k != "solvent_eps" && !o.solvent.active())
       fail("'" + k + "' needs solvent_name= or solvent_eps=");
@@ -408,8 +445,8 @@ int run(Keys& K) {
   if (dusk::is_double_hybrid(o.method)) {
     // shortcut: no post methods, densities or gradient on a double hybrid (post=mp2 would be the unscaled KS-MP2),
     // add them with double-hybrid gradients and relaxed densities
-    if (!post.empty() || want_gradient || dens != "none")
-      fail(o.method + ": a double hybrid takes no post methods, densities or gradient here");
+    if (!post.empty() || want_gradient || dens != "none" || optimise)
+      fail(o.method + ": a double hybrid takes no post methods, densities, gradient or task=opt here");
     std::string bare = lower(o.method);
     std::erase_if(bare, [](char c) { return c == '-' || c == '_'; });
     if (dispersion != "none" && bare == "revdsdpbep86d4") fail(o.method + " includes its D4 already (dispersion=none)");
@@ -417,6 +454,7 @@ int run(Keys& K) {
     if (dispersion == "d4" && bare == "dsdpbep86" && !K.has("d4_functional"))
       fail(o.method + ": give d4_functional= (dftd4's dsdpbep86 set may belong to another DSD-PBEP86 parametrisation)");
   }
+  if (optimise && dispersion == "d4") fail("task=opt: D4 has no gradient here (dispersion=d3bj or d3zero)");
   for (const auto& t : post) {  // densities a method cannot give are refused, not skipped
     if (dens == "none") break;
     if (t.rfind("df-", 0) == 0) fail(t + ": energies only, no density (density=none)");
@@ -432,11 +470,6 @@ int run(Keys& K) {
   if (units == "bohr")
     for (auto& a : mol.atoms)
       for (auto& x : a.position) x /= bite::bohr_per_angstrom;
-  const bite::Basis basis = dusk::load_basis(mol, basis_name);
-  dusk::SCF scf(mol, basis, o);
-  if (lower(ecp_name) != "none") scf.set_ecp(dusk::load_ecp(mol, lower(ecp_name) == "auto" ? basis_name : ecp_name));
-  if (lower(aux_name) != "none") scf.set_aux_basis(aux_by_name(mol, basis, aux_name));
-  if (!field.empty()) scf.add_perturbation(dusk::electric_field(scf, {field[0], field[1], field[2]}), 1.0);
   std::vector<bite::PointCharge> pcs;
   for (std::size_t k = 0; k < pc_inline.size(); k += 4)
     pcs.push_back({pc_inline[k], {pc_inline[k + 1] * to_bohr, pc_inline[k + 2] * to_bohr, pc_inline[k + 3] * to_bohr}});
@@ -454,7 +487,63 @@ int run(Keys& K) {
       pcs.push_back({q, {x * to_bohr, y * to_bohr, z * to_bohr}});
     }
   }
-  const std::size_t pc_term = pcs.empty() ? 0 : scf.add_perturbation(dusk::point_charges(scf, pcs), 1.0);
+  // the SCF of a geometry: basis, ECP, auxiliary basis and the external terms on these atoms
+  std::size_t pc_term = 0;
+  auto build = [&](const dusk::Molecule& at) {
+    const bite::Basis b = dusk::load_basis(at, basis_name);
+    dusk::SCF s(at, b, o);
+    if (lower(ecp_name) != "none") s.set_ecp(dusk::load_ecp(at, lower(ecp_name) == "auto" ? basis_name : ecp_name));
+    if (lower(aux_name) != "none") s.set_aux_basis(aux_by_name(at, b, aux_name));
+    if (!field.empty()) s.add_perturbation(dusk::electric_field(s, {field[0], field[1], field[2]}), 1.0);
+    if (!pcs.empty()) pc_term = s.add_perturbation(dusk::point_charges(s, pcs), 1.0);
+    return s;
+  };
+
+  // ---- geometry optimisation: everything below runs at the final geometry ----
+  Obj opt_out;
+  bool opt_converged = true;
+  std::optional<dusk::Wavefunction> opt_wfn;
+  if (optimise) {
+    std::ofstream traj;
+    if (!opt_trajectory.empty()) {
+      traj.open(opt_trajectory);
+      if (!traj) fail("cannot write opt_trajectory '" + opt_trajectory + "'");
+    }
+    oo.on_step = [&](const dusk::OptStep& st) {
+      if (!traj.is_open()) return;
+      char c[160];
+      std::snprintf(c, sizeof c, "step %d E = %.10f grms = %.3e gmax = %.3e%s", st.step, st.energy, st.grms, st.gmax,
+                    st.rejected ? " rejected" : "");
+      traj << xyz_text(st.molecule, c) << std::flush;
+    };
+    dusk::EnergyGradientFunction add;
+    if (dispersion == "d3bj" || dispersion == "d3zero")
+      add = [&](const dusk::Molecule& at) {
+        const dusk::D3Result d = dusk::d3_dispersion(at, d3_params, true);
+        return dusk::EnergyGradient{d.energy, d.gradient};
+      };
+    const dusk::OptResult opt = dusk::optimize_scf(mol, build, oo, add);
+    opt_converged = opt.converged;
+    mol = opt.molecule;
+    if (opt.scf) opt_wfn = opt.scf->wfn;
+    std::vector<double> e, gr, gm;
+    int rejected = 0;
+    for (const auto& st : opt.trajectory) e.push_back(st.energy), gr.push_back(st.grms), gm.push_back(st.gmax), rejected += st.rejected;
+    std::string geo = "[";
+    for (std::size_t a = 0; a < mol.atoms.size(); ++a)
+      geo += (a ? ", " : "") + arr3({mol.atoms[a].position[0] / bite::bohr_per_angstrom, mol.atoms[a].position[1] / bite::bohr_per_angstrom,
+                                    mol.atoms[a].position[2] / bite::bohr_per_angstrom});
+    opt_out = {{"converged", boolean(opt.converged)}, {"message", str(opt.message)}, {"evaluations", num(opt.evaluations)},
+               {"rejected_steps", num(rejected)}, {"cartesian", boolean(opt.cartesian)}, {"energy", num(opt.energy)},
+               {"energies", arr(e)}, {"grms", arr(gr)}, {"gmax", arr(gm)}, {"final_geometry", geo + "]"}};
+    if (!opt_xyz.empty()) {
+      std::ofstream f(opt_xyz);
+      if (!(f << xyz_text(mol, "dusk_cli task=opt, E = " + num(opt.energy)))) fail("cannot write opt_xyz '" + opt_xyz + "'");
+    }
+  }
+  const bite::Basis basis = dusk::load_basis(mol, basis_name);
+  dusk::SCF scf = build(mol);
+  if (opt_wfn) scf.set_guess(*opt_wfn);
 
   // ---- SCF ----
   const dusk::Result r = scf.run();
@@ -506,6 +595,7 @@ int run(Keys& K) {
              {"nbf", num(r.wfn.nbf)},
              {"nmo", num(r.wfn.nmo)},
              {"scf", obj(scf_out)}};
+  if (optimise) res.push_back({"optimization", obj(opt_out)});
 
   double e_method = r.energy;  // the SCF energy, or the double-hybrid total
   if (dusk::is_double_hybrid(o.method)) {
@@ -651,7 +741,7 @@ int run(Keys& K) {
     std::ofstream f(out);
     if (!(f << json)) fail("cannot write out='" + out + "'");
   }
-  return r.converged ? 0 : 1;
+  return r.converged && opt_converged ? 0 : 1;
 }
 
 }  // namespace

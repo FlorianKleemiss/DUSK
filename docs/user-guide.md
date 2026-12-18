@@ -1018,7 +1018,8 @@ Keys that are read:
 Refused with an error (they would change the result and DUSK has no counterpart): `scf.solvent_name` (occ's
 solvation is SMD; DUSK's PCM, `Options::solvent`, lacks its non-electrostatic terms),
 `scf.xdm = true`, a nonzero `scf.orbital_smearing_sigma`, `scf.point_charge_file` (add `dusk::point_charges` to
-the SCF instead), `scf.frequencies = true`, a `driver` other than `energy`, the methods `ghf`, `rohf`, `mp2`,
+the SCF instead), `scf.frequencies = true`, a `driver` other than `energy` (for `opt` the message names
+`dusk::optimize(read_occ_input(file))`, section 12), the methods `ghf`, `rohf`, `mp2`,
 `ccsd`, `ccsd(t)` (run the SCF, then section 8), every table other than `[scf]` (`[pair]`, `[cube]`, ...), and
 every key that occ's reader does not know: a misspelt key stops the run instead of silently changing it. The same
 keys set to their "off" value (`xdm = false`, an empty `solvent_name`) are accepted.
@@ -1169,6 +1170,65 @@ quadrature, not the formulas; pyscf on (200, 1454) is off its own (400, 5810) re
 PBE, B3LYP and LDA are an order of magnitude less sensitive (6e-8 or better at level 5 against pyscf on (150, 974)).
 There is no grid finer than level 5.
 
+### Geometry optimisation (2026-12-18)
+
+`include/dusk/opt.hpp` minimises the energy over the nuclear positions on these gradients (minima only; no
+transition states, constraints or scans). docs/geomopt.md has the algorithm, the thresholds and the tests.
+
+```cpp
+#include <dusk/opt.hpp>
+
+dusk::Options o;
+o.method = "pbe";
+o.convergence = dusk::Convergence::tight();           // the gradient is as exact as the SCF is converged
+dusk::OptResult r = dusk::optimize(dusk::read_xyz("water.xyz"), "def2-svp", o);
+r.converged; r.energy; r.molecule;                    // the minimum, positions in bohr
+r.trajectory[k].energy; r.trajectory[k].grms;         // every evaluation; r.scf: the SCF result at the minimum
+
+dusk::OptOptions oo;                                  // geomeTRIC's default criteria (OptConvergence)
+oo.convergence = dusk::OptConvergence::tight();
+oo.on_step = [](const dusk::OptStep& s) { std::printf("%d %.10f\n", s.step, s.energy); };
+// any SCF set-up: auxiliary basis, ECP, point charges ... built anew for every geometry
+dusk::OptResult q = dusk::optimize_scf(mol, [&](const dusk::Molecule& m) {
+  dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), o);
+  scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
+  return scf;
+}, oo, [](const dusk::Molecule& m) {                  // optional: an energy added to the SCF's (D3 here)
+  const auto d = dusk::d3_dispersion(m, dusk::d3_parameters("pbe", dusk::D3Damping::bj), true);
+  return dusk::EnergyGradient{d.energy, d.gradient};
+});
+// any energy at all: dusk::optimize(mol, [](const dusk::Molecule& m) { return dusk::EnergyGradient{E, g}; }, oo);
+```
+
+Overloads: `optimize(mol, basis name, Options)` (ECP of the basis applied as `dusk_cli`'s `ecp=auto`),
+`optimize(Input)` (`make_scf` at every geometry; model terms are refused, build them in an `SCFFactory`),
+`optimize_scf(mol, factory, OptOptions, add)` and `optimize(mol, energy-and-gradient function, OptOptions)`. Every
+geometry gets a new `SCF` object whose `run()` starts from the previous geometry's orbitals (Loewdin-orthonormalised in
+the new overlap). A method whose gradient throws (ROHF, X2C, COSX, laplacian functionals, a J/K callback, an
+unconverged SCF) throws from the optimiser; a solvent model with a gradient works through `optimize_scf` once it exists.
+
+Coordinates: redundant internals (bonds, angles, dihedrals, out-of-plane) with a Lindh model Hessian, BFGS updates and
+RFO steps in a trust radius; Cartesian coordinates (`OptCoordinates::Cartesian`) on request and automatically when the
+internals do not span the molecule (linear chains), a step cannot be back-transformed, or the energy is not invariant
+to overall translation and rotation (an external field, point charges). `OptResult::message` says why.
+
+Against pyscf 2.15.1 + geomeTRIC 1.1.1 from the same starts, def2-SVP, DUSK with the default criteria, the reference
+minimum with very tight ones (pyscf on DUSK's grid with the grid response, so both minimise the same energy):
+
+| molecule, method | evaluations DUSK / geomeTRIC | E(DUSK) - E_min | RMSD to the reference minimum |
+|---|---|---|---|
+| water HF | 6 / 5 | 3.0e-10 Eh | 1.3e-5 bohr |
+| water PBE | 5 / 4 | 4.5e-8 Eh | 4.1e-4 bohr |
+| ethanol HF | 8 / 8 | 5.4e-9 Eh | 8.4e-5 bohr |
+| hydrogen peroxide HF (soft torsion) | 6 / 8 | 3.7e-8 Eh | 1.2e-3 bohr |
+| ethanol PBE (slow) | 7 / 9 | 9.1e-8 Eh (2.0e-6 against pyscf's orientation) | 1.3e-3 bohr |
+| ethanol PBE, tight criteria (slow) | 10 / - | -2.3e-9 Eh | 8.1e-5 bohr |
+| n-butane HF, gauche (slow) | 9 / 10 | 9.9e-9 Eh | 8.3e-4 bohr |
+
+E_min of a DFT case is DUSK's energy of the reference structure superimposed onto DUSK's final one: a DFT grid is
+not invariant to rotations of the molecule, and the same structure in pyscf's orientation differs by up to 2e-6 Eh
+(ethanol PBE, grid level 3). For HF it is pyscf's energy.
+
 ## 13. Command-line driver
 
 `dusk_cli` (`examples/dusk_cli.cpp`, built next to `run_scf`) runs any calculation of the sections above without
@@ -1184,7 +1244,7 @@ Arguments are `key=value` pairs and input files (any argument without `=`): line
 A key on the command line overrides the same key of a file. Keys are case-insensitive, choice values too. An unknown
 key, a key given twice in one source, a number that does not parse completely, an integer key with a fraction, a
 choice outside its list, or a density a method cannot give is an error: nothing is computed, so a typo never changes a
-calculation. Exit code 0: done; 1: the SCF did not converge (the JSON is written, `scf.converged` is false; with
+calculation. Exit code 0: done; 1: the SCF (or with `task=opt` the optimisation) did not converge (the JSON is written, `scf.converged` is false; with
 `post` or `gradient` the run ends in error 2 instead, since those refuse an unconverged reference); 2: error, the output is then `{"error": "<message>"}` and the message also goes to
 stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradient of a ROHF run) arrive the same way.
 
@@ -1221,6 +1281,21 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 | `solvent_name`, `solvent_eps` | name of `dusk::solvent_names()` (none), dielectric constant (0 = from the name) | implicit solvent (docs/pcm.md); either switches it on |
 | `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius` | `cpcm` \| `iefpcm` \| `cosmo` (`cpcm`), 50 \| 110 \| 194 \| 302 \| 434 \| 1454 (302), factor on the Bondi radii (1.2), angstrom (0) | need `solvent_name` or `solvent_eps` |
 | `verbosity` | 0 (default): silent. The SCF prints to stdout, so with 1 or 2 give `out=` to keep the JSON apart |
+
+**Geometry optimisation** (section 12, "Geometry optimisation"; docs/geomopt.md)
+
+| key | values (default) | |
+|---|---|---|
+| `task` | `energy` \| `opt` (`energy`) | `opt`: optimise first (`optimize_scf`), then everything else of the run (properties, `gradient`, `post`, `td`, `molden`) at the final geometry; every other `opt_` key needs it |
+| `opt_convergence` | `normal` \| `tight` \| `loose` (`normal`) | geomeTRIC's GAU, GAU_TIGHT, GAU_LOOSE (`OptConvergence`) |
+| `opt_energy`, `opt_grms`, `opt_gmax`, `opt_drms`, `opt_dmax` | numbers (of the preset) | override one criterion; hartree, hartree/bohr, bohr |
+| `opt_coordinates` | `redundant` \| `cartesian` (`redundant`) | `OptCoordinates` |
+| `opt_max_steps` (100), `opt_trust` (0.3) | | `OptOptions::max_steps`, initial trust radius |
+| `opt_xyz` | path (none) | the final geometry (XYZ, angstrom) |
+| `opt_trajectory` | path (none) | every evaluated geometry (multi-frame XYZ; step, energy, grms, gmax in the comment line) |
+
+With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into the optimised energy; `dispersion=d4`
+(no gradient) and double hybrids are refused; `grid_response` and `verbosity` (one line per step) apply.
 
 **Terms, properties, output**
 
@@ -1290,6 +1365,9 @@ A UHF reference sets `open_shell` of the DF and local methods.
   `e_triples`, `e_total`, `n_lno`, `nvir`. `e_total` of `df-ccsd(t)` is `e_hf + e_ccsd + e_triples`, of `lccsd(t)`
   `e_hf + e_ccsd_corrected + e_triples`. With `density`, `densities.unrelaxed` / `densities.relaxed` hold `dipole`,
   `mulliken_charges` and `electrons` (Tr DS) of that density;
+- `optimization` (`task=opt`): `converged`, `message`, `evaluations`, `rejected_steps`, `cartesian`, `energy` (the
+  optimised energy, D3 included), `energies`, `grms`, `gmax` (one per evaluation) and `final_geometry` (angstrom);
+  every other entry belongs to the final geometry;
 - `excited_states`: `kind`, `spin` (`singlet`, `triplet` or `unrestricted`), `solver` (`dense` or `davidson`), `pairs`,
   `iterations`, `products`, and `states`, one object per root: `energy`, `energy_ev`, `oscillator_strength`,
   `transition_dipole`; with `td_density`, `difference_densities.unrelaxed` / `.relaxed` hold the changes of `dipole`
@@ -1299,7 +1377,7 @@ A UHF reference sets `open_shell` of the DF and local methods.
 Every dipole is nuclear (effective charges) plus electronic, about the origin of the coordinates, so it depends on the
 origin for a charged molecule; the field is about the same origin.
 
-Not covered: `Guess::Read` and restarts, scans, ROHF densities after post-HF (the library refuses), the CE
+Not covered: `Guess::Read` and restarts, scans, transition states, ROHF densities after post-HF (the library refuses), the CE
 polarisation (two monomers), localised orbitals on their own, Hessian-DF and the remaining solver options of
 `options.hpp` (`adiis`, `confirm_convergence`, `soscf_start`, ...): those need the C++ API.
 
