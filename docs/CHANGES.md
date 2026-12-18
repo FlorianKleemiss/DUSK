@@ -5,6 +5,27 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- Geometry optimisation (minima), new header `dusk/opt.hpp`: `optimize(molecule, basis, Options)`, `optimize(Input)`,
+  `optimize_scf(molecule, SCFFactory, OptOptions, add)` (any SCF set-up, plus an added energy such as D3) and
+  `optimize(molecule, energy-and-gradient function)` (any energy, e.g. a solvent model once it has a gradient). BFGS with
+  RFO steps in a trust radius, redundant internal coordinates (bonds, angles, dihedrals, out-of-plane) with a Lindh model
+  Hessian; Cartesian coordinates on request or when the internals fail or the energy is not rotation/translation
+  invariant (field, point charges). geomeTRIC's convergence criteria (`OptConvergence::normal()/tight()/loose()`).
+  Every geometry is a new SCF warm-started from the previous orbitals. Methods without gradients (ROHF, X2C, COSX, ...)
+  throw. Against pyscf 2.15.1 + geomeTRIC 1.1.1 (`tools/gen_opt_refs.py`, `tests/ref/opt_pyscf.inc`, def2-SVP, same
+  starts): water HF / PBE, ethanol HF, hydrogen peroxide HF end within 4.5e-8 Eh of the tightly converged
+  reference minima (RMSD at most 1.2e-3 bohr) in 6 / 5 / 8 / 6 gradient evaluations (geomeTRIC 5 / 4 / 8 / 8). Tests "opt: water HF and PBE/def2-SVP reach pyscf's minimum", "opt: ethanol HF/def2-SVP ...",
+  "opt: hydrogen peroxide HF/def2-SVP (soft torsion) ...",
+  "opt: Wilson B matrix against finite differences ...", "opt: a Lennard-Jones cluster ...", "opt: water in an
+  electric field ...", "opt: Cartesian coordinates ...", "opt: optimize(Input) ...", "opt: methods without gradients
+  throw ..." (new suite `opt`, fast part ~3 s). docs/geomopt.md, user-guide section 12. [f4-geomopt]
+- `dusk_cli task=opt` optimises, then runs the rest of the job at the final geometry; keys `opt_convergence`,
+  `opt_energy`, `opt_grms`, `opt_gmax`, `opt_drms`, `opt_dmax`, `opt_coordinates`, `opt_max_steps`, `opt_trust`,
+  `opt_xyz`, `opt_trajectory`, JSON `optimization`; D3 enters the optimised energy, D4 and double hybrids are refused;
+  exit code 1 when the optimisation did not converge (before: every `opt_` key was an unknown key). Checked by hand
+  (water HF: the library's minimum to 1e-12 Eh; PBE-D3(BJ) and a field: converged, final |g| below the criteria); no
+  ctest drives `dusk_cli`. The occ reader still refuses `driver = "opt"`, its message now names `dusk::optimize`.
+  [f4-geomopt]
 - `examples/python_ctypes/`: `dusk_ctypes.py` (ctypes over the `DUSK_SHARED=ON` library, structs with `struct_size`,
   numpy optional) and `run_water.py` (water HF, PBE, gradient, callback). ctest `python` (label fast, ~10 s) runs it with the
   python CMake finds against `tests/ref/python_water.txt` (energies 1e-10, gradient 1e-8); it needs a shared library (a
