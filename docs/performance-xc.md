@@ -266,6 +266,35 @@ fall-back to a full pass once the bound passes 1e-9 (water PBE, steps of 1e-7: a
 with `incremental_fock` true against false (RI and stored J/K; RKS water PBE, UKS methyl r2SCAN; tolerance 1e-9 Eh,
 measured <= 1.1e-13, equal iterations).
 
+## P1 XC kernels (2026-12-18, branch claude/p1-xc-kernels)
+
+Profile first (gperftools, start of the branch = claude/integration 2770e93, sucrose def2-SVP PBE RI, 4 threads,
+default `memory_mb` 8000): XC blocks 18.2 of 23.9 s wall; per-stage CPU ao_values 19.2 s, density 28.5 s (self time of
+`densities` 13.2 % of all samples, plus its dgemm), libxc 3.3 s, Vxc assembly 17.8 s. ao_values is spent at all only
+because the AO cache was all or nothing: sucrose needs 3 GB, the budget is `memory_mb / 4` = 2 GB, so no block was
+cached. The Becke partition (`becke_s`) is 2.3 %: already screened by distance (nearest atoms first), left alone.
+
+A/B: `scripts/ab.sh`, each candidate against the commit before it, n = 5 paired rounds, 23 threads, RI
+(def2-universal-jkfit), grid 3, tight convergence, shared 46-cpu node (no exclusive node within 1 h; load ~50), ratio
+new/old of wall_run with 95 % interval. Cases `xck-sucrose-pbe-svp`, `xck-sucrose-r2scan-tzvp`, `xck-gly15-pbe-svp`.
+
+| candidate (commit) | sucrose SVP PBE | sucrose TZVP r2SCAN | gly15 SVP PBE | kept |
+|---|---|---|---|---|
+| simd reductions in `densities` (66b6284) | 0.954 [0.932, 0.978] | 0.985 [0.978, 0.992] | 0.960 [0.951, 0.969] | yes |
+| AO cache per block within the budget (81905e1) | 0.928 [0.914, 0.944] | 0.991 [0.979, 1.004] | 0.978 [0.971, 0.986] | yes |
+| D gather by contiguous runs (6429752) | 1.002 [0.993, 1.011] | 0.995 [0.977, 1.013] | 1.003 [0.992, 1.015] | no (reverted) |
+| >= 4 blocks per thread per Vxc chunk (c29a42b, A/B 6a09181) | 0.986 [0.968, 1.004] | 0.789 [0.774, 0.805] | 0.992 [0.982, 1.003] | yes |
+| 8 instead of 4 blocks per thread (A/B be6e7db against 6a09181) | 0.963 [0.951, 0.975] | 0.964 [0.947, 0.981] | 1.007 [0.978, 1.036] | yes |
+
+Energies: the simd reductions change the summation order (max |dE| 5.5e-11 Eh, gly15); the other changes are bit
+identical (|dE| = 0). Iterations equal, start against final (single tight runs, 23 threads): 16 / 15 / 19.
+Product of the kept ratios: sucrose SVP PBE about 0.84, sucrose TZVP r2SCAN about 0.74, gly15 PBE about 0.94.
+The chunk change is the large one for def2-TZVP: 64 MB of block triangles were about 11 blocks for 23 threads, so
+every chunk's two barriers left half the threads idle; def2-SVP blocks are small enough that 64 MB already held about
+5 per thread. Not done: an AO-cache budget shared with the J/K builder (`memory_mb` less the RI tensor instead of a
+fixed quarter; sucrose's B is 1.6 GB of the 6 GB it may use) - it changes how much of `memory_mb` DFT may take
+alongside the response and Hessian builders, so it needs its own review. Raw data: `bench/20261218-*-p1-*` on AKL007.
+
 ## Needed from bite
 
 - (2026-12-04: not needed any more for incremental XC, see (C): the a posteriori maxima over the block's own points

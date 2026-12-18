@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- Faster XC grid work (same results; E_xc and Vxc bit-identical except for the reordered dot products of the density,
+  converged energies within 1e-10 Eh): the AO cache of the KS grid (a quarter of `memory_mb`) now keeps every grid
+  block that fits instead of nothing when the whole grid does not fit (sucrose def2-SVP at the default `memory_mb`:
+  2 of 3 GB cached, before none; memory stays within the same quarter); the density contractions are vectorised;
+  the Vxc accumulation chunks hold at least 8 grid blocks per thread when their buffers fit half of the AO cache's
+  quarter of `memory_mb` (8 x threads x 16 nb^2 bytes, nb = the functions reaching a block; they are counted there
+  before the AO cache, and a chunk still holds up to 64 MB below that). A/B and numbers: docs/performance-xc.md,
+  section "P1 XC kernels". Tests "dft: AO cache and thread count do not change E_xc, Vxc or the response" (now also
+  with a budget that caches part of the grid) and the `dft`, `response`, `tddft`, `gradient` suites. [p1-xc-kernels]
 - Geometry optimisation (minima), new header `dusk/opt.hpp`: `optimize(molecule, basis, Options)`, `optimize(Input)`,
   `optimize_scf(molecule, SCFFactory, OptOptions, add)` (any SCF set-up, plus an added energy such as D3) and
   `optimize(molecule, energy-and-gradient function)` (any energy, e.g. a solvent model once it has a gradient). BFGS with

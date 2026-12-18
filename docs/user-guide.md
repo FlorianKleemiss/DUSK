@@ -264,7 +264,11 @@ bound exceeds 1e-9 (100 times below the commutator threshold of `Convergence::ti
 moved by less than 1e-9 Eh on the systems checked: up to 5e-10 Eh on gly15 at the default convergence, below 1e-10 Eh
 at `Convergence::tight()` ([performance-xc.md](performance-xc.md), section (C)); the difference comes from the
 convergence path, not from a systematic error. The incremental state (the potential at every grid point and the last
-Vxc, e.g. about 50 MB for gly15 def2-SVP PBE) is taken out of the AO cache's quarter of `memory_mb`.
+Vxc, e.g. about 50 MB for gly15 def2-SVP PBE) is taken out of the AO cache's quarter of `memory_mb`, and so are the
+Vxc accumulation buffers (up to half of what is left; 8 grid blocks per thread). The AO cache
+(values and gradients of the basis functions on the grid, kept across SCF iterations) caches as many grid blocks as
+fit that quarter; the others are recomputed in every XC pass, so a larger `memory_mb` makes DFT iterations faster
+when the grid does not fit (sucrose def2-SVP needs about 3 GB, def2-TZVP more).
 `incremental_fock = false` switches it off together with the incremental J/K builds and keeps no such state.
 
 ### Double hybrids (2026-12-04)
