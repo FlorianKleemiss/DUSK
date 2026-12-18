@@ -244,7 +244,37 @@ TEST_CASE("cosx: range-separated exchange (wB97X) and RI-J with COSX, water def2
   CHECK_THROWS_AS(SCF(mol, basis, h).run(), std::invalid_argument);
 }
 
-TEST_CASE("cosx: response products are self-adjoint; TDDFT Davidson and Z-vector converge, water def2-SVP HF and B3LYP") {
+// TDDFT with exact K and with COSX K (default overlap fit) on water def2-SVP: Davidson TDA and RPA, 3 roots; `relaxed`
+// adds the Z-vector solve to the RPA run
+static void tddft_against_exact(const std::string& method, bool relaxed) {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options ox = tight();
+  ox.method = method;
+  Options o = ox;
+  o.jk = JKMethod::COSX;
+  SCF sx(mol, basis, ox), sc(mol, basis, o);
+  const Result rx = sx.run(), rc = sc.run();
+  REQUIRE(rc.converged);
+  for (TDKind kind : {TDKind::TDA, TDKind::RPA}) {
+    TDOptions t;
+    t.nroots = 3;
+    t.kind = kind;
+    t.solver = TDSolver::Davidson;
+    t.relaxed = relaxed && kind == TDKind::RPA;
+    const TDResult ex = tddft(sx, rx, t);
+    TDResult cr;
+    REQUIRE_NOTHROW(cr = tddft(sc, rc, t));
+    REQUIRE(cr.states.size() == 3);
+    MESSAGE(method, (kind == TDKind::TDA ? " TDA" : " RPA"), ": Davidson iterations ", cr.iterations, " (exact K ",
+            ex.iterations, "), w1 COSX - exact ", cr.states[0].energy - ex.states[0].energy);
+    // measured 2026-12-18: |w(COSX) - w(exact)| <= 4.3e-6 Eh (level 1), iterations as with exact K
+    for (int k = 0; k < 3; ++k) CHECK(std::abs(cr.states[k].energy - ex.states[k].energy) <= 5e-5);
+    CHECK(cr.iterations <= ex.iterations + 3);
+  }
+}
+
+TEST_CASE("cosx: response products are self-adjoint; TDDFT Davidson and Z-vector converge, water def2-SVP HF") {
   // The overlap-fitted K is not self-adjoint (sum D1 . K[D2] - sum D2 . K[D1] about 5e-4 of it on pyscf's water grid),
   // which left the Davidson unconverged after 100 iterations; response mode drops the fit (P = 1, exactly self-adjoint).
   const Molecule mol = water();
@@ -270,28 +300,9 @@ TEST_CASE("cosx: response products are self-adjoint; TDDFT Davidson and Z-vector
   CHECK(fitted > 1e-8);  // the reason for response mode
   CHECK(response <= 1e-12);
   CHECK(std::abs(asym() - fitted) == 0.0);  // the scope restores the fitted K
+  tddft_against_exact("hf", true);
+}
 
-  for (const std::string method : {"hf", "b3lyp"}) {
-    Options ox = tight();
-    ox.method = o.method = method;
-    SCF sx(mol, basis, ox), sc(mol, basis, o);
-    const Result rx = sx.run(), rc = sc.run();
-    REQUIRE(rc.converged);
-    for (TDKind kind : {TDKind::TDA, TDKind::RPA}) {
-      TDOptions t;
-      t.nroots = 3;
-      t.kind = kind;
-      t.solver = TDSolver::Davidson;
-      t.relaxed = true;
-      const TDResult ex = tddft(sx, rx, t);
-      TDResult cr;
-      REQUIRE_NOTHROW(cr = tddft(sc, rc, t));
-      REQUIRE(cr.states.size() == 3);
-      MESSAGE(method, (kind == TDKind::TDA ? " TDA" : " RPA"), ": Davidson iterations ", cr.iterations, " (exact K ",
-              ex.iterations, "), w1 COSX - exact ", cr.states[0].energy - ex.states[0].energy);
-      // measured 2026-12-18: |w(COSX) - w(exact)| <= 4.3e-6 Eh (level 1), iterations as with exact K
-      for (int k = 0; k < 3; ++k) CHECK(std::abs(cr.states[k].energy - ex.states[k].energy) <= 5e-5);
-      CHECK(cr.iterations <= ex.iterations + 3);
-    }
-  }
+TEST_CASE("slow-cosx: TDDFT Davidson and Z-vector with COSX products, water def2-SVP B3LYP") {
+  tddft_against_exact("b3lyp", true);
 }

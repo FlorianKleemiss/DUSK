@@ -88,4 +88,4 @@ RI-J + COSX 93.9 s, RI-JK 10.3 s, integral-direct 91.3 s; 94 % of the COSX time 
 
 "cosx: HF and B3LYP energies against pyscf sgx on its grid ...", "cosx: builder is linear ...", "cosx: range-separated
 exchange ...", "cosx: response products are self-adjoint; TDDFT ..." (fast, `ctest -R cosx`); "slow-cosx: error against
-exact K shrinks with the grid ..." (`ctest -L slow`). tests/test_cosx.cpp; references by tools/gen_cosx_refs.py.
+exact K shrinks with the grid ...", "slow-cosx: TDDFT ... B3LYP" (`ctest -L slow`). tests/test_cosx.cpp; references by tools/gen_cosx_refs.py.
