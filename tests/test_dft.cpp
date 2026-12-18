@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,8 @@
 #include "core/linalg.hpp"
 #include "dft/grid.hpp"
 #include "dft/xc.hpp"
+#include "dusk/ecp.hpp"
+#include "guess/sad.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -144,10 +147,10 @@ TEST_CASE("dft: weight cutoff is divided by Z^3 beyond Ne only") {
 TEST_CASE("dft: radial points per row and level") {
   // the level's radial count of one atom per row (docs/conventions.md): a grid with that count given explicitly is the
   // same grid (pruning goes by r, not by the count)
-  const int Zs[6] = {1, 10, 18, 36, 54, 80};
-  const int nrad[5][6] = {{30, 40, 50, 50, 70, 90}, {45, 60, 70, 70, 90, 110}, {60, 75, 90, 90, 110, 130},
-                          {90, 110, 130, 130, 130, 150}, {150, 150, 200, 200, 200, 200}};
-  for (int row = 0; row < 6; ++row) {
+  const int Zs[7] = {1, 10, 18, 36, 54, 80, 90};
+  const int nrad[5][7] = {{30, 40, 50, 50, 70, 90, 110}, {45, 60, 70, 70, 90, 110, 130}, {60, 75, 90, 90, 110, 130, 150},
+                          {90, 110, 130, 130, 130, 150, 170}, {150, 150, 200, 200, 200, 200, 250}};
+  for (int row = 0; row < 7; ++row) {
     const Molecule m = make_mol({{Zs[row], {0, 0, 0}}}, 0, Zs[row] % 2 + 1);
     for (int level = 1; level <= 5; ++level) {
       const std::size_t n = dft::make_grid(m, level, 0).size();
@@ -156,6 +159,83 @@ TEST_CASE("dft: radial points per row and level") {
       CHECK(n == dft::make_grid(m, level, 0, nrad[level - 1][row]).size());
       CHECK(n != dft::make_grid(m, level, 0, nrad[level - 1][row] + 10).size());
     }
+  }
+}
+
+namespace {
+
+// tests/ref/heavy_z.gbs: pyscf's dyall-v2z (uncontracted, all-electron) for Fr-Lr and def2-SVP for H;
+// tests/ref/heavy_z_ecp.gbs: pyscf's CRENBL basis and ECP (78 core electrons) for Ra and Th and def2-SVP for H. Both
+// written by tools/heavy_z_refs.py. The all-electron cases are run non-relativistically: they test the grid and the
+// SAD guess beyond Rn, not actinide chemistry (that needs X2C).
+std::string heavy_z_file(const char* name) {
+  const char* env = std::getenv("DUSK_REF_DIR");
+  return ((env ? std::filesystem::path(env) : std::filesystem::path(DUSK_TEST_DIR) / "ref") / name).string();
+}
+std::string heavy_z_gbs() { return heavy_z_file("heavy_z.gbs"); }
+
+Molecule thh4() {  // Td, Th-H 2.03 A
+  const double a = 2.03 / std::sqrt(3.0);
+  return make_mol({{90, {0, 0, 0}}, {1, {a, a, a}}, {1, {a, -a, -a}}, {1, {-a, a, -a}}, {1, {-a, -a, a}}});
+}
+
+// PBE on grid `level` against pyscf (references: tools/heavy_z_refs.py pyscf, cases ra[_ecp]:L and thh4[_ecp]:L, which
+// rebuild DUSK's grid of that level in pyscf: the same Mura-Knowles radial points, Lebedev rule per radial shell and
+// Becke partition with the same Bragg radii and Treutler adjustment; only DUSK's weight cutoff, 1e-15 / Z^3, differs).
+// Also: the SAD guess needs no fallback and has the electron count, the grid integrates the converged density to N.
+void heavy_z_case(const std::string& name, const Molecule& mol, bool ecp, int level, double e_pyscf, double n_tol) {
+  CAPTURE(name);
+  CAPTURE(level);
+  const std::string file = ecp ? heavy_z_file("heavy_z_ecp.gbs") : heavy_z_gbs();
+  const auto basis = load_basis(mol, file);
+  SCF scf(mol, basis, ks("pbe", level));
+  std::vector<bite::EcpCenter> pot;
+  if (ecp) scf.set_ecp(pot = load_ecp(mol, file));
+  const int n = scf.molecule().nelectrons();
+  std::vector<int> fallback;
+  const Matrix D0 = sad_density(scf.molecule(), basis, scf.options(), pot, &fallback);
+  CHECK(fallback.empty());
+  CHECK(std::abs(la::dot(D0, scf.overlap()) - n) < 1e-9);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  dft::XC xc(scf.molecule(), basis, "pbe", level, 0);
+  std::vector<Matrix> V;
+  xc.evaluate({r.wfn.D[0]}, V);
+  char line[200];
+  std::snprintf(line, sizeof line, "E = %.10f, E - E(pyscf) = %.2e, N(grid) - N = %.2e, %zu points, %d iterations", r.energy,
+                r.energy - e_pyscf, xc.electrons() - n, xc.grid().size(), r.iterations);
+  MESSAGE(name, " PBE level ", level, ": ", line);
+  CHECK(std::abs(r.energy - e_pyscf) < 1e-8);
+  CHECK(std::abs(xc.electrons() - n) < n_tol);
+}
+
+}  // namespace
+
+TEST_CASE("dft: grid and SAD for Z = 87-103, against pyscf") {
+  // CRENBL ECP (Ra: 7s2 and the 6s 6p shells; Th: 6d2 7s2 by the SAD exceptions), level 3
+  heavy_z_case("Ra, ECP", make_mol({{88, {0, 0, 0}}}), true, 3, -24.07086665920845, 1e-6);
+  heavy_z_case("ThH4, ECP", thh4(), true, 3, -38.16759016817895, 1e-4);
+}
+
+TEST_CASE("slow-dft: all-electron Ra against pyscf on DUSK's grid, levels 3 and 5") {
+  heavy_z_case("Ra", make_mol({{88, {0, 0, 0}}}), false, 3, -23098.165440718985, 1e-6);
+  heavy_z_case("Ra", make_mol({{88, {0, 0, 0}}}), false, 5, -23098.165440644658, 1e-6);
+}
+
+TEST_CASE("slow-dft: SAD guess for every element Fr-Lr, all-electron dyall-v2z (no fallback)") {
+  for (int Z = 87; Z <= 103; ++Z) {
+    const Molecule m = make_mol({{Z, {0, 0, 0}}}, 0, Z % 2 + 1);
+    const auto basis = load_basis(m, heavy_z_gbs());
+    std::vector<int> fallback;
+    const auto t0 = std::chrono::steady_clock::now();
+    const Matrix D = sad_density(m, basis, tight(), {}, &fallback);
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    SCF scf(m, basis, tight());
+    const double tr = la::dot(D, scf.overlap());
+    CAPTURE(Z);
+    MESSAGE("Z = ", Z, ": tr(DS) - Z = ", tr - Z, ", fallback ", fallback.size(), ", ", s, " s");
+    CHECK(std::abs(tr - Z) < 1e-9);
+    CHECK(fallback.empty());
   }
 }
 
