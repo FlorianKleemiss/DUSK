@@ -96,7 +96,7 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
-| `ri_mixed_precision` | true | RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision |
+| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices stay in the DIIS subspace (damped or slowly converging runs: 1-2 more iterations) and the energies of those iterations (iteration callback) carry errors up to ~3e-5 Eh |
 
 For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points leave 2.3e-5 Eh on water, 400 points are within
 1e-8 Eh of pyscf's converged grid (r2SCAN and the GGAs do not need it).

@@ -172,7 +172,10 @@ struct Options {
   /// iterations whose previous commutator is above max(1e-4, 100 x convergence.commutator), and in the first iteration of
   /// a run without start orbitals. Later iterations are double precision from a full build and a single-precision
   /// iteration never ends the run, so the converged energy is that of the double path (to its convergence).
-  bool ri_mixed_precision = true;
+  /// Off by default: the single-precision Fock matrices stay in the DIIS subspace and hold the commutator at ~5e-7
+  /// until they leave it (damped water/stretched N2: 1-2 more iterations), and the energies of those iterations
+  /// (iteration callback, the energy-rise checks of the DIIS ladder) are off by up to 3e-5 Eh (FeCl4- def2-SVP).
+  bool ri_mixed_precision = false;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };

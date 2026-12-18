@@ -5,13 +5,16 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
-- RI-K in single precision in the early SCF iterations (`Options::ri_mixed_precision`, default on; JKBuilder::set_low_precision):
+- RI-K in single precision in the early SCF iterations (`Options::ri_mixed_precision`, opt-in, default off; JKBuilder::set_low_precision):
   with B in core, DIIS iterations whose previous commutator is above max(1e-4, 100 x the commutator threshold) (and the
   first iteration of a cold start) gather B as float and run the half-transform as sgemm and K as ssyrk; a
   single-precision iteration never ends the run and the next double build is a full one, so the converged energy is the
   double path's (tight convergence, sucrose and gly15 def2-SVP HF/B3LYP and a damped incremental run: same iteration
   counts, |dE| <= 2.1e-10 Eh, below DUSK's energy resolution at |E| = 1300-3200 Eh). Whole SCF 0.88-0.97x on sucrose /
-  gly15 def2-SVP HF and B3LYP, 23 threads (docs/performance-rijk.md). Tests "jk: RI-K in single precision against double: ..." and
+  gly15 def2-SVP HF and B3LYP, 23 threads (docs/performance-rijk.md). Off by default after review: the single-precision
+  Fock matrices stay in the DIIS subspace (damped water, stretched N2: 1-2 more iterations, commutator held at ~5e-7) and
+  the energies of those iterations are off by up to 3e-5 Eh (FeCl4-), which the iteration callback and the energy-rise
+  checks of the DIIS ladder see; without the option nothing changes. Tests "jk: RI-K in single precision against double: ..." and
   "jk: Options::ri_mixed_precision ends at the double-precision energy: ..." (tests/test_jk.cpp). [p2-rik-dgemm]
 
 - An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
