@@ -3,6 +3,20 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-18
+
+- Scalar-relativistic all-electron SCF: `Options::relativity = Relativity::X2C` (new enum in `dusk/options.hpp`) replaces
+  T + V by the spin-free X2C-1e Hamiltonian (decontracted basis, modified Dirac equation with bite's `pnucp`, projected
+  back; `src/x2c/x2c.cpp`, docs/x2c.md), for HF and every functional, RHF and UHF; `Options::light_speed` (pyscf's
+  137.03599967994). Against pyscf 2.15.1 `sfx2c1e()` on HBr, AgH, HI (DZP-DKH, `tests/ref/dzp-dkh.gbs`; HF, PBE on
+  matched grids) and HI+ UHF at most 3.4e-10 Eh (relativistic shifts -40 to -266 Eh). Refused: X2C with ECPs (either
+  order), `SCF::gradient` (BITE has no `pnucp` derivative), `light_speed` not finite and > 0. Changing `relativity` or
+  `light_speed` on an SCF object rebuilds H. `dusk_cli` keys `relativity=none|x2c`, `light_speed`. Not in the C API
+  struct. Default `None`: nothing changes for existing callers. Tests "x2c: HF and PBE energies against pyscf sfx2c1e
+  (HBr, AgH, HI; HI+ UHF)", "x2c: large c gives the non-relativistic energy ...", "x2c: general and segmented
+  contractions give the same Hamiltonian ...", "x2c: refusals (ECP atoms, gradient, light_speed)"; new ctest entry
+  `x2c`. [f1-x2c]
+
 ## 2026-12-15
 
 - `tddft` Davidson: corrections go to every guess root (at least `nroots` + 3), only the lowest `nroots` must converge.

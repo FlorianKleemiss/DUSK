@@ -971,7 +971,7 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    `dusk_nuclear_gradient`, `src/scf/gradient.cpp`, `XC::gradient`, user guide section 12; BITE calls
    `coulomb_4c_gradient`, `coulomb_3c_gradient`, `coulomb_2c_gradient`, `DerivEngine::coulomb` for (mu nu|P),
    `coulomb_2c_deriv`), gradients of VV10 and laplacian functionals and of a run with `set_jk_builder` (both throw),
-   second derivatives, X2C (`pnucp`), semi-numerical exchange/COSX (`contract_point_potential`),
+   second derivatives, X2C gradients (the sfX2C-1e energy exists since 2026-12-18: `Options::relativity`, docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
    double hybrids (not detected: they would run without the MP2 part), `nl_grid_level` in the C API (it uses the
    default), a shared-library build (needed for Python ctypes), Fortran bindings, install rules
    (`find_package(dusk)`).
