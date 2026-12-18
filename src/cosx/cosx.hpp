@@ -1,0 +1,67 @@
+// Internal: semi-numerical exchange (COSX / sgX, Neese et al. 2009; overlap fit Izsak and Neese 2011) as a J/K builder.
+// docs/cosx.md has the formulas and the API.
+#pragma once
+
+#include <memory>
+#include <vector>
+
+#include <bite/drivers.hpp>
+#include <bite/point_potential.hpp>
+
+#include "dusk/scf.hpp"
+#include "integrals/jk.hpp"
+
+namespace dusk {
+
+/// K on a grid: K~ = X^T (A . (W X P D)), K = (K~ + K~^T) / 2 (P = S_n^-1 S with Options::cosx_overlap_fit, else 1);
+/// J from the builder `j`. Linear in D. The basis must outlive the builder.
+class CosxBuilder final : public JKBuilder {
+ public:
+  /// points: 3 per point (bohr); weights: one per point (any sign, zero allowed). j: the J builder, null if J is never
+  /// requested (then a build asking for J throws std::logic_error). omega: the operator as in bite::ExecOptions.
+  /// Throws std::invalid_argument for sizes that do not match, std::runtime_error if the grid overlap S_n is singular
+  /// (overlap fit only).
+  CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights, const Options& opt,
+              double omega, std::unique_ptr<JKBuilder> j);
+  ~CosxBuilder() override;
+
+  void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
+  /// K[D] = (K~[D] + K~[D^T]^T) / 2 (= build() for a symmetric D; K[D]^T = K[D^T]); J of the symmetric part.
+  void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
+
+  /// On: K without the overlap fit (P = 1). The fitted K is not self-adjoint as a map of D (sum D1 . K[D2] !=
+  /// sum D2 . K[D1] at the level of the COSX error), which stalls the Davidson of TDDFT; P = 1 is exactly self-adjoint.
+  void set_response_mode(bool on) override { response_ = on; }
+
+  std::size_t npoints() const { return w_.size(); }
+  /// The point-potential plan: bytes held, shell pairs, pairs with kept data (the rest is rebuilt per call).
+  std::size_t plan_bytes() const { return plan_.memory_bytes(); }
+  std::size_t plan_pairs() const { return plan_.num_pairs(); }
+  std::size_t plan_cached_pairs() const { return plan_.cached_pairs(); }
+
+ private:
+  /// Kt[i] = X^T (A . (W X Dl[i])) for every left factor Dl[i] (nbf x nbf, already multiplied by P).
+  void ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt) const;
+  /// The left factors P D (or D) of the densities, D^T too when transposed.
+  Matrix left(const Matrix& D, bool transposed) const;
+  void j_build(const std::vector<Matrix>& D, std::vector<Matrix>* J, bool nonsymmetric);
+
+  const bite::Basis& basis_;
+  std::vector<double> xyz_, w_;
+  bite::ExecOptions exec_;
+  int threads_;
+  std::size_t batch_;
+  bool fit_;
+  bool response_ = false;
+  Matrix P_;
+  bite::PointPotentialPlan plan_;
+  std::unique_ptr<JKBuilder> j_;
+};
+
+/// The COSX builder of Options::jk = COSX: the DFT grid of Options::cosx_grid_level (dft::make_grid) and, for omega == 0,
+/// a J builder: RI-J with `aux`, else the four-index builder JKMethod::Auto gives without an auxiliary basis.
+/// For omega != 0 no J builder (FockModel asks only for the short-range K).
+std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
+                                     const Options& opt, double omega);
+
+}  // namespace dusk

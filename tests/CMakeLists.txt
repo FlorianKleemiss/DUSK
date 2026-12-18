@@ -29,7 +29,7 @@ if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${bite_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:dusk_tests>")
 endif()
 # one ctest entry per doctest name prefix: a test case named "jk: ..." runs in entry "jk"
-foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref)
+foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx)
   add_test(NAME ${suite} COMMAND dusk_tests -tc=${suite}*)
   set_tests_properties(${suite} PROPERTIES LABELS fast)
 endforeach()
