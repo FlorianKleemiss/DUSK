@@ -1,0 +1,238 @@
+// COSX (semi-numerical exchange, src/cosx): pyscf sgX on its own grid, the error against exact K, builder properties.
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <random>
+#include <sstream>
+#include <string>
+
+#include "doctest.h"
+
+#include "common.hpp"
+#include "core/linalg.hpp"
+#include "cosx/cosx.hpp"
+#include "dusk/mp2.hpp"
+#include "integrals/jk.hpp"
+
+using namespace dusk;
+using namespace testing_dusk;
+
+namespace {
+
+#include "ref/cosx_pyscf.inc"
+
+struct PointSet {
+  std::vector<double> xyz, w;
+};
+
+// tests/ref/cosx_water_grid.txt (tools/gen_cosx_refs.py): pyscf's sgX grid of water, x y z w in bohr
+PointSet pyscf_grid() {
+  std::ifstream in(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "cosx_water_grid.txt");
+  REQUIRE(in.good());
+  PointSet g;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::istringstream s(line);
+    double x, y, z, w;
+    s >> x >> y >> z >> w;
+    REQUIRE(!s.fail());
+    g.xyz.insert(g.xyz.end(), {x, y, z});
+    g.w.push_back(w);
+  }
+  return g;
+}
+
+// SCF::set_jk_builder callback: COSX K on the given points, exact (integral-direct) J
+JKCallback cosx_hook(const bite::Basis& basis, const Options& o, const PointSet& g) {
+  Options e = o;
+  e.jk = JKMethod::Direct;
+  auto jk = std::make_shared<CosxBuilder>(basis, g.xyz, g.w, o, 0.0, make_jk(basis, nullptr, e));
+  return [jk](const Matrix* D, int nd, Matrix* J, Matrix* K) {
+    std::vector<Matrix> d(D, D + nd), j, k;
+    jk->build(d, &j, K ? &k : nullptr);
+    for (int s = 0; s < nd; ++s) {
+      J[s] = j[s];
+      if (K) K[s] = k[s];
+    }
+  };
+}
+
+double max_diff(const Matrix& A, const Matrix& B) {
+  double m = 0;
+  for (std::size_t i = 0; i < A.a.size(); ++i) m = std::max(m, std::abs(A.a[i] - B.a[i]));
+  return m;
+}
+
+Matrix transpose(const Matrix& A) {
+  Matrix t(A.cols, A.rows);
+  for (std::size_t i = 0; i < A.rows; ++i)
+    for (std::size_t j = 0; j < A.cols; ++j) t(j, i) = A(i, j);
+  return t;
+}
+
+Matrix random_matrix(std::size_t n, std::mt19937& rng, bool symmetric) {
+  std::uniform_real_distribution<double> u(-0.5, 0.5);
+  Matrix m(n, n);
+  for (double& x : m.a) x = u(rng);
+  if (symmetric)
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < i; ++j) m(i, j) = m(j, i);
+  return m;
+}
+
+}  // namespace
+
+TEST_CASE("cosx: HF and B3LYP energies against pyscf sgx on its grid, water def2-SVP, overlap fit on and off") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const PointSet g = pyscf_grid();
+  REQUIRE(g.w.size() == 2158);
+  Options o = tight();
+  o.convergence.energy = 1e-10;
+  Options ox = o;
+  ox.jk = JKMethod::Direct;
+  const double hf_exact = SCF(mol, basis, ox).run().energy;
+  CHECK(std::abs(hf_exact - cosx_ref_hf_exact) <= 1e-9);  // same basis and geometry as pyscf
+  ox.method = o.method = "b3lyp";
+  const double b3_exact = SCF(mol, basis, ox).run().energy;
+  for (bool fit : {true, false}) {
+    o.cosx_overlap_fit = fit;
+    o.method = "hf";
+    SCF hf(mol, basis, o);
+    hf.set_jk_builder(cosx_hook(basis, o, g));
+    const Result r = hf.run();
+    o.method = "b3lyp";
+    SCF b3(mol, basis, o);
+    b3.set_jk_builder(cosx_hook(basis, o, g));
+    const Result rb = b3.run();
+    const double ref_hf = fit ? cosx_ref_hf_fit : cosx_ref_hf_nofit, ref_b3 = fit ? cosx_ref_b3lyp_fit : cosx_ref_b3lyp_nofit;
+    MESSAGE("overlap fit ", fit, ": HF ", r.energy, " - pyscf ", r.energy - ref_hf, " (COSX - exact ", r.energy - hf_exact,
+            "); B3LYP COSX - exact ", rb.energy - b3_exact, " - pyscf's ", rb.energy - b3_exact - ref_b3);
+    CHECK(r.converged);
+    CHECK(rb.converged);
+    CHECK(std::abs(r.energy - ref_hf) <= 1e-8);
+    CHECK(std::abs(rb.energy - b3_exact - ref_b3) <= 1e-8);
+  }
+}
+
+TEST_CASE("cosx: error against exact K shrinks with the grid, water levels 1-5 and alanine levels 1-2, def2-SVP, HF and B3LYP") {
+  // E(COSX) - E(exact K) is not monotonic in the level (water HF: level 4 above level 3; alanine HF: level 3, 4e-6,
+  // above level 2, 2e-7; 2026-12-18), so the checks compare levels far apart. Alanine levels 3-5 take minutes.
+  const std::filesystem::path geom = std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom";
+  for (const char* name : {"water", "alanine"}) {
+    const Molecule mol = read_xyz(geom / (std::string(name) + ".xyz"));
+    const bite::Basis basis = load_basis(mol, "def2-svp");
+    const bool small = std::string(name) == "water";
+    for (const char* method : {"hf", "b3lyp"}) {
+      Options o = tight();
+      o.method = method;
+      const double e0 = SCF(mol, basis, o).run().energy;
+      o.jk = JKMethod::COSX;
+      double err[6] = {};
+      for (int level = 1; level <= (small ? 5 : 2); ++level) {
+        o.cosx_grid_level = level;
+        const Result r = SCF(mol, basis, o).run();
+        CHECK(r.converged);
+        err[level] = r.energy - e0;
+        MESSAGE(name, " ", method, " level ", level, ": E(COSX) - E(exact) ", err[level]);
+      }
+      // measured: water HF 1.3e-6 / 2.5e-7 / 6.6e-8 / 1.0e-7 / 1.0e-10, B3LYP 4.7e-7 / 4.9e-8 / 1.3e-8 / 2.1e-8 / 4.9e-12;
+      // alanine HF 8.6e-5 / 2.0e-7, B3LYP 1.7e-5 / 4.0e-8
+      CHECK(std::abs(err[1]) <= (small ? 3e-6 : 2e-4));
+      CHECK(std::abs(err[2]) <= (small ? 5e-7 : 5e-7));
+      CHECK(std::abs(err[2]) < 0.25 * std::abs(err[1]));
+      if (small) {
+        CHECK(std::abs(err[3]) < 0.5 * std::abs(err[1]));
+        CHECK(std::abs(err[5]) <= 1e-9);
+      }
+    }
+  }
+}
+
+TEST_CASE("cosx: builder is linear, K symmetric, non-symmetric K transposes, J exact, UHF of a closed shell is RHF") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = tight();
+  o.jk = JKMethod::COSX;
+  const std::size_t n = basis.nbf();
+  const auto cx = make_jk(basis, nullptr, o, 0.0, &mol);
+  REQUIRE(dynamic_cast<CosxBuilder*>(cx.get()));
+  Options od = o;
+  od.jk = JKMethod::Direct;
+  const auto ex = make_jk(basis, nullptr, od);
+  // without the molecule: the four-index builder
+  CHECK(dynamic_cast<CosxBuilder*>(make_jk(basis, nullptr, o).get()) == nullptr);
+
+  std::mt19937 rng(7);
+  const Matrix D1 = random_matrix(n, rng, true), D2 = random_matrix(n, rng, true), N = random_matrix(n, rng, false);
+  std::vector<Matrix> J, K, Jx, Kx, K12;
+  cx->build({D1, D2}, &J, &K);
+  ex->build({D1, D2}, &Jx, &Kx);
+  CHECK(max_diff(J[0], Jx[0]) <= 1e-12);
+  CHECK(max_diff(K[0], transpose(K[0])) == 0.0);
+  MESSAGE("random density: max |K(COSX) - K(exact)| ", max_diff(K[0], Kx[0]), ", max |K| ", la::maxabs(Kx[0]));
+  Matrix L = D1;
+  for (std::size_t i = 0; i < L.a.size(); ++i) L.a[i] = 0.3 * D1.a[i] - 1.7 * D2.a[i];
+  cx->build({L}, nullptr, &K12);
+  Matrix Kl = K[0];
+  for (std::size_t i = 0; i < Kl.a.size(); ++i) Kl.a[i] = 0.3 * K[0].a[i] - 1.7 * K[1].a[i];
+  // linear up to the density screening of bite's contraction (|A| |F| < integral_threshold dropped): 5.7e-12 measured
+  CHECK(max_diff(K12[0], Kl) <= 1e-10);
+  // non-symmetric: K[N]^T = K[N^T]; a symmetric density gives build()'s K
+  std::vector<Matrix> Kn, Knt, Ks;
+  cx->build_nonsymmetric({N}, nullptr, &Kn);
+  cx->build_nonsymmetric({transpose(N)}, nullptr, &Knt);
+  cx->build_nonsymmetric({D1}, nullptr, &Ks);
+  CHECK(max_diff(transpose(Kn[0]), Knt[0]) <= 1e-13 * la::maxabs(Kn[0]));
+  CHECK(max_diff(Ks[0], K[0]) <= 1e-13 * la::maxabs(K[0]));
+
+  const Result rhf = SCF(mol, basis, o).run();
+  Options ou = o;
+  ou.reference = Reference::Unrestricted;
+  const Result ruhf = SCF(mol, basis, ou).run();
+  CHECK(rhf.converged);
+  CHECK(ruhf.converged);
+  CHECK(std::abs(ruhf.energy - rhf.energy) <= 1e-9);
+  // second-order steps (response products through the COSX builder) reach the DIIS energy
+  Options o2 = o;
+  o2.second_order = SecondOrder::On;
+  const Result r2 = SCF(mol, basis, o2).run();
+  CHECK(r2.converged);
+  CHECK(std::abs(r2.energy - rhf.energy) <= 1e-9);
+}
+
+TEST_CASE("cosx: range-separated exchange (wB97X) and RI-J with COSX, water def2-SVP; refusals") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = tight();
+  o.method = "wb97x";
+  const double e0 = SCF(mol, basis, o).run().energy;
+  o.jk = JKMethod::COSX;
+  o.cosx_grid_level = 2;
+  SCF scf(mol, basis, o);
+  const Result r = scf.run();
+  MESSAGE("wB97X level 2: E(COSX) - E(exact) ", r.energy - e0);
+  CHECK(r.converged);
+  CHECK(std::abs(r.energy - e0) <= 1e-4);
+  CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);
+
+  // RI-J + COSX K against RI-J + exact K is the COSX error alone: equal to the four-index-J case within the RI error
+  Options h = tight();
+  const double hf0 = SCF(mol, basis, h).run().energy;
+  h.jk = JKMethod::COSX;
+  h.cosx_grid_level = 2;
+  SCF hf(mol, basis, h);
+  const Result rh = hf.run();
+  CHECK_THROWS_AS(mp2(hf, rh), std::invalid_argument);
+  SCF hri(mol, basis, h);
+  hri.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
+  const Result rri = hri.run();
+  MESSAGE("HF level 2: COSX ", rh.energy - hf0, ", RI-J + COSX ", rri.energy - hf0);
+  CHECK(rri.converged);
+  CHECK(std::abs(rri.energy - rh.energy) <= 1e-4);
+
+  h.cosx_grid_level = 6;
+  CHECK_THROWS_AS(SCF(mol, basis, h).run(), std::invalid_argument);
+}

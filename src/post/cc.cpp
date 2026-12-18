@@ -549,7 +549,7 @@ double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, c
 
 SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* who, MOIntegrals* keep_mo) {
   if (scf.options().method != "hf") throw std::invalid_argument(std::string(who) + ": the reference must be Hartree-Fock");
-  if (scf.options().jk == JKMethod::RI) throw std::invalid_argument(std::string(who) + ": the reference must use exact integrals, not RI");
+  if ((scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument(std::string(who) + ": the reference must use exact integrals, not RI or COSX");
   if (w.restricted_open) throw std::invalid_argument(std::string(who) + ": restricted open-shell references are not supported");
   if (nfc < 0 || nfc > std::min(w.nalpha, w.nbeta)) throw std::invalid_argument(std::string(who) + ": bad number of frozen core orbitals");
   const int n = static_cast<int>(w.nmo);
@@ -653,7 +653,7 @@ Matrix semicanonical(const Tensor& f, const std::vector<int>& spin, Vec& e) {
 CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   const Wavefunction& w = hf.wfn;
   if (scf.options().method != "hf") throw std::invalid_argument("cc: the reference must be Hartree-Fock");
-  if (scf.options().jk == JKMethod::RI) throw std::invalid_argument("cc: the reference must use exact integrals, not RI");
+  if ((scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("cc: the reference must use exact integrals, not RI or COSX");
   if (w.restricted_open) throw std::invalid_argument("cc: restricted open-shell references are not supported");
   if (!hf.converged) throw std::invalid_argument("cc: the SCF did not converge");
   const tn::PoolScope pool;  // the tape's tensors reuse their buffers from one iteration to the next

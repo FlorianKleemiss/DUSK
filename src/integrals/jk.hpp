@@ -9,6 +9,7 @@
 #include <bite/basis.hpp>
 
 #include "dusk/matrix.hpp"
+#include "dusk/scf.hpp"
 #include "dusk/options.hpp"
 
 namespace dusk {
@@ -53,8 +54,10 @@ class JKBuilder {
 /// then integral-direct. Both bases must outlive the builder.
 /// omega selects the operator as in bite::ExecOptions: 0 = 1/r, > 0 erf(omega r)/r, < 0 erfc(|omega| r)/r
 /// (range-separated exchange); a builder for omega != 0 is always integral-direct.
+/// JKMethod::COSX needs the molecule (its grid): with `mol` the COSX builder (src/cosx), without it the four-index
+/// builder Auto gives without an auxiliary basis (the exact builders of SAD and post-HF code pass none).
 std::unique_ptr<JKBuilder> make_jk(const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
-                                   double omega = 0.0);
+                                   double omega = 0.0, const Molecule* mol = nullptr);
 
 /// Adapter for the host callback of SCF::set_jk_builder (contract: JKCallback in dusk/scf.hpp). Never prefers orbitals,
 /// so incremental builds and difference densities arrive as described there. Throws std::invalid_argument for more

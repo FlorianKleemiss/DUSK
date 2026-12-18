@@ -20,8 +20,10 @@ A non-symmetric density (`JKBuilder::build_nonsymmetric`, response and TDDFT) ge
 which reduces to the symmetric formula for D = D^T and keeps K[D]^T = K[D^T] as the exact exchange does.
 
 J is not semi-numerical: RI-J when an auxiliary basis was set (`SCF::set_aux_basis`), else the four-index J that
-`JKMethod::Auto` would pick without one (Stored if it fits `memory_mb`, else Direct; spill as there). That builder is
-made on the first build that asks for J (the short-range K of a range-separated hybrid never does).
+`JKMethod::Auto` would pick without one (Stored if it fits `memory_mb`, else Direct; spill as there). The builder of the
+short-range K of a range-separated hybrid (omega != 0) has no J builder (FockModel asks it for K only).
+Shortcut: RI-J is DUSK's RIBuilder asked for J only, so it still sets up the three-index tensor B that RI-K would use
+(memory and set-up time of RI-JK; a J-only fit would need only (mn|P) contractions).
 
 ## API
 
@@ -42,14 +44,14 @@ COSX (value 4 is refused like any value out of range); `dusk_cli` key `jk=cosx`,
     namespace dusk {
     class CosxBuilder final : public JKBuilder {
      public:
-      // points: 3 per point (bohr), weights: one per point. j: the J builder (may be null when J is never asked for).
+      // points: 3 per point (bohr), weights: one per point. j: the J builder (null: a build asking for J throws).
       CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights, const Options& opt,
                   double omega, std::unique_ptr<JKBuilder> j);
       void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
       void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
       std::size_t npoints() const;
     };
-    // The grid of Options::cosx_grid_level (dft::make_grid) and the J builder described above.
+    // The grid of Options::cosx_grid_level (dft::make_grid) and the J builder described above (none for omega != 0).
     std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
                                          const Options& opt, double omega);
     }
@@ -59,7 +61,7 @@ molecule goes to `make_cosx`. Callers without a molecule (the exact builders of 
 exact integrals) get the four-index builder `Auto` would give without an auxiliary basis. `FockModel` passes the
 molecule, so the SCF, its second-order steps, stability analysis and the response/TDDFT products all use COSX K.
 
-Refusals: `SCF::gradient` with `jk = COSX` (std::invalid_argument, "COSX gradient not implemented"); the correlated
+Refusals: `SCF::gradient` with `jk = COSX` (std::invalid_argument, "... has no gradient yet"); the correlated
 methods that refuse an RI reference (mp2, cc, df_correlation, local_correlation) refuse a COSX reference the same way
 (their exact integrals do not match a COSX Fock operator).
 

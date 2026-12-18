@@ -1,0 +1,216 @@
+#include "cosx/cosx.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+
+#include <omp.h>
+
+#include <bite/grid.hpp>
+
+#include "core/blas.hpp"
+#include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
+#include "core/timer.hpp"
+#include "dft/grid.hpp"
+
+namespace dusk {
+namespace {
+
+bite::ExecOptions cosx_exec(const Options& opt, double omega) {
+  bite::ExecOptions e;
+  e.nthreads = opt.threads;
+  e.screening.threshold = opt.integral_threshold;
+  e.omega = omega;
+  return e;
+}
+
+// the plan's pair data within a quarter of memory_mb (bite rebuilds the pairs beyond it per call, same results)
+std::size_t plan_budget(const Options& opt) { return static_cast<std::size_t>(0.25 * opt.memory_mb * 1048576.0); }
+
+// points per batch: X, F and G (npts x nbf each) within an eighth of memory_mb, 64 .. 8192
+std::size_t batch_points(const Options& opt, std::size_t nbf) {
+  const double per_point = 3.0 * 8.0 * (double)std::max<std::size_t>(nbf, 1);
+  const double n = 0.125 * opt.memory_mb * 1048576.0 / per_point;
+  return static_cast<std::size_t>(std::clamp(n, 64.0, 8192.0));
+}
+
+// BLAS threads of this thread set to opt.threads for the scope (0: left alone)
+struct BlasThreads {
+  explicit BlasThreads(int n) : n_(n), old_(n > 0 ? blas::set_num_threads_local(n) : 0) {}
+  ~BlasThreads() {
+    if (n_ > 0) blas::set_num_threads_local(old_);
+  }
+  int n_, old_;
+};
+
+// AO values of points [p0, p0 + np) into X (np x nbf, row-major), threads over chunks of 64 points
+void ao_rows(const bite::Basis& basis, const double* xyz, std::size_t np, double* X, int threads) {
+  constexpr std::size_t kChunk = 64;
+  const std::size_t n = basis.nbf(), nc = (np + kChunk - 1) / kChunk;
+  OmpExceptions ex;
+#pragma omp parallel for num_threads(threads) schedule(dynamic)
+  for (std::ptrdiff_t c = 0; c < (std::ptrdiff_t)nc; ++c)
+    ex.run([&] {
+      const std::size_t a = (std::size_t)c * kChunk, m = std::min(kChunk, np - a);
+      bite::ao_values(basis, m, xyz + 3 * a, 0, X + a * n);
+    });
+  ex.rethrow();
+}
+
+}  // namespace
+
+CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights,
+                         const Options& opt, double omega, std::unique_ptr<JKBuilder> j)
+    : basis_(basis),
+      xyz_(std::move(points)),
+      w_(std::move(weights)),
+      exec_(cosx_exec(opt, omega)),
+      threads_(opt.threads > 0 ? opt.threads : omp_get_max_threads()),
+      batch_(batch_points(opt, basis.nbf())),
+      fit_(opt.cosx_overlap_fit),
+      plan_(basis, false, cosx_exec(opt, 0.0), plan_budget(opt)),
+      j_(std::move(j)) {
+  if (xyz_.size() != 3 * w_.size()) throw std::invalid_argument("CosxBuilder: 3 coordinates per weight expected");
+  if (!fit_) return;
+  Timer tm("cosx_overlap_fit");
+  BlasThreads bt(opt.threads);
+  // S_n = X^T W X over the grid; P = S_n^-1 S
+  const std::size_t n = basis_.nbf(), np = w_.size();
+  Matrix Sn(n, n);
+  std::vector<double> X(batch_ * n), WX(batch_ * n);
+  for (std::size_t p0 = 0; p0 < np; p0 += batch_) {
+    const std::size_t nb = std::min(batch_, np - p0);
+    ao_rows(basis_, &xyz_[3 * p0], nb, X.data(), threads_);
+    for (std::size_t g = 0; g < nb; ++g)
+      for (std::size_t m = 0; m < n; ++m) WX[g * n + m] = w_[p0 + g] * X[g * n + m];
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)n, (int)n, (int)nb, 1.0, X.data(), (int)n, WX.data(), (int)n,
+                1.0, Sn.data(), (int)n);
+  }
+  bite::ExecOptions e = cosx_exec(opt, 0.0);
+  P_ = Matrix(n, n);
+  P_.a = bite::overlap(basis_, e);
+  if (blas::gesv((int)n, Sn.data(), P_.data()) != 0)
+    throw std::runtime_error("COSX overlap fit: the overlap on the grid is singular (raise cosx_grid_level or set "
+                             "cosx_overlap_fit = false)");
+}
+
+CosxBuilder::~CosxBuilder() = default;
+
+Matrix CosxBuilder::left(const Matrix& D, bool transposed) const {
+  if (fit_) return la::gemm(P_, false, D, transposed);
+  if (!transposed) return D;
+  Matrix t(D.cols, D.rows);
+  for (std::size_t i = 0; i < D.rows; ++i)
+    for (std::size_t j = 0; j < D.cols; ++j) t(j, i) = D(i, j);
+  return t;
+}
+
+void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt) const {
+  const std::size_t n = basis_.nbf(), np = w_.size(), nd = Dl.size();
+  Kt.assign(nd, Matrix(n, n));
+  if (n == 0) return;
+  BlasThreads bt(exec_.nthreads);
+  std::vector<double> X(batch_ * n), F(batch_ * n), G(batch_ * n);
+  for (std::size_t p0 = 0; p0 < np; p0 += batch_) {
+    const std::size_t nb = std::min(batch_, np - p0);
+    const double* pts = &xyz_[3 * p0];
+    {
+      Timer tm("cosx_ao");
+      ao_rows(basis_, pts, nb, X.data(), threads_);
+    }
+    for (std::size_t s = 0; s < nd; ++s) {
+      {
+        Timer tm("cosx_dgemm");
+        // F = W X (P D)
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)nb, (int)n, (int)n, 1.0, X.data(), (int)n,
+                    Dl[s].data(), (int)n, 0.0, F.data(), (int)n);
+        for (std::size_t g = 0; g < nb; ++g) {
+          const double w = w_[p0 + g];
+          double* f = &F[g * n];
+          for (std::size_t m = 0; m < n; ++m) f[m] *= w;
+        }
+      }
+      {
+        Timer tm("cosx_potential");
+        // G[g][v] = sum_t A_g[v][t] F[g][t]
+        bite::contract_point_potential(plan_, nb, pts, F.data(), G.data(), exec_);
+      }
+      Timer tm("cosx_dgemm");
+      // K~ += X^T G
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)n, (int)n, (int)nb, 1.0, X.data(), (int)n, G.data(),
+                  (int)n, 1.0, Kt[s].data(), (int)n);
+    }
+  }
+}
+
+void CosxBuilder::j_build(const std::vector<Matrix>& D, std::vector<Matrix>* J, bool nonsymmetric) {
+  if (!J) return;
+  if (!j_) throw std::logic_error("CosxBuilder: J requested from a builder without a J builder");
+  if (!nonsymmetric) {
+    j_->build(D, J, nullptr);
+    return;
+  }
+  // J depends on the symmetric part only
+  std::vector<Matrix> Ds(D);
+  for (Matrix& d : Ds)
+    for (std::size_t i = 0; i < d.rows; ++i)
+      for (std::size_t j = 0; j < i; ++j) d(i, j) = d(j, i) = 0.5 * (d(i, j) + d(j, i));
+  j_->build(Ds, J, nullptr);
+}
+
+void CosxBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
+  j_build(D, J, false);
+  if (!K) return;
+  Timer tm("cosx_k");
+  const std::size_t n = basis_.nbf();
+  std::vector<Matrix> Dl, Kt;
+  for (const Matrix& d : D) Dl.push_back(left(d, false));
+  ktilde(Dl, Kt);
+  K->assign(D.size(), Matrix(n, n));
+  for (std::size_t s = 0; s < D.size(); ++s)
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) (*K)[s](i, j) = 0.5 * (Kt[s](i, j) + Kt[s](j, i));
+}
+
+void CosxBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
+  j_build(D, J, true);
+  if (!K) return;
+  Timer tm("cosx_k");
+  const std::size_t n = basis_.nbf();
+  std::vector<Matrix> Dl, Kt;
+  for (const Matrix& d : D) {
+    Dl.push_back(left(d, false));
+    Dl.push_back(left(d, true));
+  }
+  ktilde(Dl, Kt);
+  K->assign(D.size(), Matrix(n, n));
+  for (std::size_t s = 0; s < D.size(); ++s)
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) (*K)[s](i, j) = 0.5 * (Kt[2 * s](i, j) + Kt[2 * s + 1](j, i));
+}
+
+std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
+                                     const Options& opt, double omega) {
+  if (opt.cosx_grid_level < 1 || opt.cosx_grid_level > 5)
+    throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(opt.cosx_grid_level));
+  dft::Grid g;
+  {
+    Timer tm("cosx_grid");
+    g = dft::make_grid(mol, opt.cosx_grid_level, opt.threads);
+  }
+  std::unique_ptr<JKBuilder> j;
+  if (omega == 0) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
+    Options o = opt;
+    o.jk = aux ? JKMethod::RI : JKMethod::Auto;
+    j = make_jk(basis, aux, o, 0.0);
+  }
+  if (opt.verbosity >= 2)
+    std::printf("     COSX exchange%s: %zu grid points (level %d), overlap fit %s, J %s\n", omega != 0 ? " (range-separated)" : "",
+                g.size(), opt.cosx_grid_level, opt.cosx_overlap_fit ? "on" : "off",
+                omega != 0 ? "not built" : aux ? "RI" : "four-index");
+  return std::make_unique<CosxBuilder>(basis, std::move(g.xyz), std::move(g.w), opt, omega, std::move(j));
+}
+
+}  // namespace dusk

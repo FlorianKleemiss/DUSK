@@ -12,7 +12,10 @@ enum class JKMethod {
   Direct,  ///< integral-direct four-centre J/K (bite::build_jk)
   Stored,  ///< four-centre integrals held in memory; over memory_mb on disk (spill), else integral-direct
   RI,      ///< density fitting; needs an auxiliary basis (SCF::set_aux_basis)
-  Auto     ///< RI if an auxiliary basis was given, else Stored (in memory if it fits memory_mb, else as for Stored)
+  Auto,    ///< RI if an auxiliary basis was given, else Stored (in memory if it fits memory_mb, else as for Stored)
+  /// Semi-numerical exchange (chain of spheres, sgX; docs/cosx.md): K on the grid of cosx_grid_level; J by RI-J with an
+  /// auxiliary basis, else four-index as Auto without one. Energies only: SCF::gradient throws.
+  COSX
 };
 enum class Guess { Core, SAD, SmallBasis, Read };
 /// What a builder does with data that does not fit Options::memory_mb but could be kept on disk (in scratch_dir).
@@ -168,6 +171,11 @@ struct Options {
   /// energy error about 1e-6 Eh, water PBE 1.4e-6 Eh); J and K accumulate in double. The environment variable
   /// DUSK_RI_SINGLE (any value) switches it on as well and overrides a false here. Off by default.
   bool ri_single_precision = false;
+  /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
+  int cosx_grid_level = 1;
+  /// JKMethod::COSX: overlap fit (Izsak and Neese 2011, ORCA's and pyscf's default): the density side of K uses
+  /// P = S_n^-1 S, S_n the overlap summed on the grid; false: P = 1. docs/cosx.md.
+  bool cosx_overlap_fit = true;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };
