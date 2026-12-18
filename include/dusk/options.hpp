@@ -26,6 +26,11 @@ enum class SecondOrder {
   Auto,  ///< switch to the trust-region augmented-Hessian solver when DIIS stalls or oscillates
   On     ///< second-order from the first iteration
 };
+/// One-electron Hamiltonian (docs/x2c.md).
+enum class Relativity {
+  None,  ///< non-relativistic T + V
+  X2C    ///< spin-free exact two-component, one-electron variant (sfX2C-1e, as pyscf's sfx2c1e()); all-electron only
+};
 
 /// All five must hold for convergence (the criteria of NoSpherA2's SCF_solver).
 struct Convergence {
@@ -141,6 +146,14 @@ struct Options {
   double full_rebuild_drop = 0.0;
   double integral_threshold = 1e-12;   ///< Schwarz/density screening threshold handed to bite
   double linear_dependence = 1e-7;     ///< overlap eigenvalues below this are projected out (canonical orthogonalisation)
+
+  /// Relativity::X2C replaces T + V by the sfX2C-1e Hamiltonian (two-electron terms stay non-relativistic; point
+  /// nuclei; no picture-change correction of properties). Refused with ECPs and by SCF::gradient. Not available
+  /// through the C API struct.
+  Relativity relativity = Relativity::None;
+  /// Speed of light (atomic units) of Relativity::X2C, pyscf's value (CODATA 2014). Finite and > 0; rounding in the
+  /// X2C decoupling grows as c^2 (docs/x2c.md), so very large values do not reproduce the non-relativistic limit.
+  double light_speed = 137.03599967994;
 
   int grid_level = 3;              ///< DFT grid, 1 (coarse) .. 5 (reference)
   /// DFT grid: radial points per atom instead of the level's count (60 / 75 / 90 at level 3, 150 / 150 / 200 at level 5);
