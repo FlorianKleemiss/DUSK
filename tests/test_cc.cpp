@@ -2,7 +2,11 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
+#include <omp.h>
+#include <stdexcept>
+#include <vector>
 
 #include "doctest.h"
 
@@ -10,6 +14,7 @@
 
 #include "common.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 #include "dusk/cc.hpp"
 
 using namespace dusk;
@@ -191,4 +196,49 @@ TEST_CASE("cc: HeH+ density dipole is the finite-difference derivative of the CC
   const double d1 = central(1e-3), d2 = central(5e-4), fd = (4 * d2 - d1) / 3;
   std::printf("cc PRINT HeH+ dipole z: density %.10f, FD(h=1e-3) %.10f, FD(5e-4) %.10f, Richardson %.10f, diff %.2e\n", mu, d1, d2, fd, mu - fd);
   CHECK(std::abs(mu - fd) < kFdTol);
+}
+
+// C2c: the OpenMP loops of the coupled-cluster integral blocks (spin-orbital MO block, closed-shell packed (ac|bd) and its
+// application, UHF MO block cut and streamed slices): a fault injected into one iteration reaches the caller, and the next
+// call is clean. Fault sites 11-15; STO-3G keeps the runs short.
+TEST_CASE("unit: an exception in a coupled-cluster OpenMP region reaches the caller, 1 and 2 threads") {
+  const int nthreads0 = omp_get_max_threads();
+  const Molecule w = water_mol(), oh = make_mol({{8, {0, 0, 0}}, {1, {0, 0, 0.9697}}}, 0, 2);
+  SCF scf_r(w, load_basis(w, "sto-3g"), conv(false)), scf_u(oh, load_basis(oh, "sto-3g"), conv(true));
+  const Result hf_r = scf_r.run(), hf_u = scf_u.run();
+  REQUIRE(hf_r.converged);
+  REQUIRE(hf_u.converged);
+  struct Site {
+    int id;
+    std::function<void()> f;
+  };
+  const std::vector<Site> sites = {
+      {11, [&] { cc(scf_r, hf_r, {.density = false, .spin_adapted = false}); }},  // spin-orbital blocks
+      {12, [&] { cc(scf_r, hf_r, {.density = false}); }},                         // closed-shell packed (ac|bd)
+      {13, [&] { cc(scf_r, hf_r, {.density = false}); }},                         // and its application
+      {14, [&] { cc(scf_u, hf_u, {.density = false}); }},                         // UHF blocks cut from the MO integrals
+      {15,                                                                        // UHF streamed slices (memory_mb tiny)
+       [&] {
+         const double mb = scf_u.options().memory_mb;
+         scf_u.options().memory_mb = 0.01;
+         try {
+           cc(scf_u, hf_u, {.density = false});
+         } catch (...) {
+           scf_u.options().memory_mb = mb;
+           throw;
+         }
+         scf_u.options().memory_mb = mb;
+       }}};
+  for (const Site& s : sites)
+    for (const int threads : {1, 2}) {
+      CAPTURE(s.id);
+      CAPTURE(threads);
+      omp_set_num_threads(threads);
+      omp_fault_site = s.id;
+      CHECK_THROWS_WITH_AS(s.f(), "injected OpenMP fault", std::runtime_error);
+      omp_fault_site = 0;
+      CHECK_NOTHROW(s.f());
+    }
+  omp_fault_site = 0;
+  omp_set_num_threads(nthreads0);
 }

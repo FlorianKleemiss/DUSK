@@ -574,8 +574,10 @@ SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* w
     for (int k = 0; k < 4; ++k) off[k] = types[k] == 'o' ? 0 : no, dim[k] = types[k] == 'o' ? no : nv;
     Tensor t = tn::make({dim[0], dim[1], dim[2], dim[3]});
     const std::size_t slab = dim[1] * dim[2] * dim[3];
+    OmpExceptions exb;
 #pragma omp parallel for schedule(static) if (t.d.size() >= 262144)
-    for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)dim[0]; ++pp) {
+    for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)dim[0]; ++pp) exb.run([&] {
+      omp_fault_point(11);
       const SpinOrbital& P = so[off[0] + (std::size_t)pp];
       double* out = t.d.data() + (std::size_t)pp * slab;
       for (std::size_t q = 0; q < dim[1]; ++q)
@@ -587,7 +589,8 @@ SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* w
             if (P.spin == S.spin && Q.spin == R.spin) x -= mo(P.spin, Q.spin, P.mo, S.mo, Q.mo, R.mo);
             *out++ = x;
           }
-    }
+    });
+    exb.rethrow();
     return t;
   };
   r.oovv = block("oovv"), r.ooov = block("ooov"), r.ovvv = block("ovvv"), r.vovv = block("vovv"), r.vvvv = block("vvvv");
