@@ -65,6 +65,8 @@ covers it. Commits and branches in brackets.
 - An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
   reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
   a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).
+- The same for the OpenMP loops of the coupled-cluster integral blocks and the closed-shell (ac|bd) packing (fault sites 11-15).
+  Test "unit: an exception in a coupled-cluster OpenMP region reaches the caller, 1 and 2 threads" (tests/test_cc.cpp).
 
 - Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
   rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
