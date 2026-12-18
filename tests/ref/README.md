@@ -118,6 +118,15 @@ initialisers by `tests/test_dh.cpp`; tolerances and results in `docs/double-hybr
 2026-12-05, `gen_dh_refs.py --p86vwn`, pyscf only, `/home/lukas/agent-work/dusk/2026-12-04_double-hybrid/p86vwn`): the
 same pyscf runs with ORCA's P86 (`gga_c_p86vwn`) in place of `gga_c_p86`, compared with the ORCA columns of
 `dh_refs.inc`.
+## Chemical core (`chemcore_counts.inc`, `dh_chemcore.inc`, 2026-12-18)
+
+`tools/gen_chemcore_refs.py` (docstring) with pyscf 2.15.1 on AKL007 (counts on the head node, the two B2PLYP runs in
+Slurm job 2673051, 4 threads). `chemcore_counts.inc`: `pyscf.data.elements.chemcore` of one atom per Z = 0 .. 86,
+all-electron and with pyscf's def2-SVP ECP (Ce-Lu: pyscf has none, a dummy ECP with the core electrons of
+`data/basis/def2-svp.gbs`), and those ECP electrons; read by "mp2: chemical_core counts against pyscf". `dh_chemcore.inc`:
+B2PLYP/def2-SVP HBr (`geom/hbr.xyz`, experimental r = 1.4145 A) and HI (def2 ECP on I), SCF part and unscaled MP2 parts
+with frozen = `chemcore(mol)`, grid as `dh_refs.inc`; read by "dh: automatic frozen core beyond Ar and with ECPs
+against pyscf".
 ## CASCI / full CI (`ci_pyscf.inc`, 7 cases, 2026-12-04, issue #42)
 Written by `tools/gen_ci_refs.py` (pyscf 2.15.1 `mcscf.CASCI` with `fci.direct_spin1`; its docstring gives the definition, the
 orbital-phase rule and what is stored); included as C++ initialisers by `tests/test_ci.cpp`. Tolerances fixed before the first

@@ -278,6 +278,8 @@ int run(Keys& K) {
   const std::string guess = K.choice("guess", "sad", {"sad", "core", "smallbasis"});
   o.guess = guess == "core" ? dusk::Guess::Core : guess == "smallbasis" ? dusk::Guess::SmallBasis : dusk::Guess::SAD;
   o.guess_basis = K.s("guess_basis", o.guess_basis);
+  o.relativity = K.choice("relativity", "none", {"none", "x2c"}) == "x2c" ? dusk::Relativity::X2C : dusk::Relativity::None;
+  o.light_speed = K.d("light_speed", o.light_speed);
   const std::string preset = K.choice("convergence", "normal", {"normal", "sloppy", "tight", "nosphera2"});
   if (preset == "sloppy") o.convergence = dusk::Convergence::sloppy();
   if (preset == "tight") o.convergence = dusk::Convergence::tight();
