@@ -962,8 +962,8 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
 6. **Robustness**: two centres 0.05 A apart (forced linear dependence) do not converge in 100 iterations;
    UHF has no instability following (stretched water lands on a saddle, lowest Hessian eigenvalue -0.61).
 7. **Review leftovers** (`docs/review-round2.md`, section "left"): exceptions inside OpenMP regions terminate the
-   process; per-thread RI-K buffers are not counted against `memory_mb`; the SAD density cache is keyed by Z
-   only; `set_basis_directory` races with `load_basis`; under the second-order solver `level_shift`, `damping`
+   process (done: `src/core/omp_exceptions.hpp`); per-thread RI-K buffers are not counted against `memory_mb`; the SAD density cache is keyed by Z
+   only (done: keyed by Z, shells and ECP, `src/guess/sad.cpp` 203-207); `set_basis_directory` races with `load_basis` (done: `basis_dir_mutex`, `src/core/molecule.cpp` 74-89); under the second-order solver `level_shift`, `damping`
    and the DIIS options are ignored silently; `electric_field`/`point_charges` created before `set_ecp` use Z
    instead of the effective charge.
 8. **Not implemented**, with what BITE already offers for it: nuclear gradients of ROHF, of a run with a
@@ -999,8 +999,8 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    value is the unconverged one; the test reports the case and does not assert it. r2SCAN is fine.
 11. **Found by the tests of 2026-11-29, left as they are** (from the reports of the agents that wrote the tests;
    the numbers were not re-measured): `la::eigh` of a matrix with NaN returns NaN
-   eigenvalues without an error (no check for non-finite input); single-precision storage of the RI tensor is
-   switched on only by the environment variable `DUSK_RI_SINGLE`, not by an option (1.4e-6 Eh on water PBE);
+   eigenvalues without an error (now throws, `src/core/linalg.cpp` 55); single-precision storage of the RI tensor is
+   switched on only by the environment variable `DUSK_RI_SINGLE`, not by an option (now also `Options::ri_single_precision`, `options.hpp` 170; 1.4e-6 Eh on water PBE);
    `JKBuilder::build_occ`'s base version (`src/integrals/jk.hpp` 28-31), `scf.cpp` 296 and
    `Soscf::last_gradient` are never called; TiO triplet from a core guess with ADIIS off and no rescue converges
    to -923.0223 Eh, 0.07 Eh above the ground state (-923.0940). Measured: N2 at 2.2 A, UHF with
