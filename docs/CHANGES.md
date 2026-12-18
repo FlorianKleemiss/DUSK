@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- Nuclear gradients of VV10 functionals (`vv10`, `lc-vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, any libxc name with a VV10
+  term; RKS and UKS): `SCF::gradient` no longer throws for them. `XC::gradient` adds the Pulay term of the VV10
+  potential on the VV10 grid and, with `grid_response` (the default), the response of that grid: points moving with
+  their atoms (through the density and the distances in the kernel) and its Becke weights. Cost: one more pass over
+  the pairs of VV10 points. Test "gradient: VV10 functionals against pyscf and finite differences": against pyscf
+  2.15.1 run on DUSK's own grids (new `tools/gen_pyscf_gradient_refs.py --dusk-grid 3,1`, rows `*_dusk3x1_*` in
+  `tests/ref/pyscf_gradients.inc`) within 1.3e-9 Eh/bohr with and 1.7e-10 without grid response (water vv10, wB97X-V,
+  B97M-V, wB97M-V; Ar2 vv10; CH3 UKS wB97X-V); five-point finite differences of the SCF energy (grid 1) within 2.1e-10;
+  dE_xc/dR at a fixed density within 1.3e-11; force sums 1e-14. Laplacian functionals still throw. [f3-vv10-gradient]
 - `dusk::chemical_core(molecule)` / `(molecule, ecp centres)` / `(Z, ecp electrons)`: the frozen-core count as pyscf's
   `chemcore` for Z 0-118, ECP cores subtracted (an ECP larger than the chemical core leaves 0). `double_hybrid`'s automatic
   frozen core uses it: works beyond Ar and with ECPs (before: threw beyond Ar), and Li/Be now freeze 0, Na/Mg 1 orbital
