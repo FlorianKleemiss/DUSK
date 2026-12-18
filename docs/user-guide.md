@@ -96,6 +96,7 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
+| `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
 For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points leave 2.3e-5 Eh on water, 400 points are within
 1e-8 Eh of pyscf's converged grid (r2SCAN and the GGAs do not need it).
@@ -330,6 +331,35 @@ linear-response products (`response_products`, section 14) take AO trial matrice
 dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"));
 scf.set_ecp(dusk::load_ecp(mol, "def2-svp"));   // before run(); a no-op for an all-electron basis
 ```
+
+### Scalar relativity without ECPs: X2C (2026-12-18)
+
+For all-electron bases, `Options::relativity = dusk::Relativity::X2C` replaces the one-electron Hamiltonian T + V by the
+spin-free exact two-component one (sfX2C-1e), as pyscf's `scf.RHF(mol).sfx2c1e()` with its defaults: the basis is
+decontracted (per atom and l one primitive per distinct exponent), the modified Dirac equation is solved there with
+bite's `pnucp` integrals, and the decoupled electronic Hamiltonian is projected back onto the contracted functions.
+J, K and XC stay non-relativistic; point nuclei; HF and any functional, restricted or unrestricted.
+
+```cpp
+const dusk::Molecule mol = dusk::read_xyz("hi.xyz");
+dusk::Options opt;
+opt.relativity = dusk::Relativity::X2C;
+dusk::SCF scf(mol, dusk::load_basis(mol, "my-all-electron-basis.gbs"), opt);   // e.g. DZP-DKH, x2c-SVPall, dyall
+dusk::Result r = scf.run();   // HI DZP-DKH HF: -7107.69563336 Eh (non-relativistic -6841.98593483)
+```
+
+- Use a basis made for relativistic all-electron work (DKH or X2C contractions); a non-relativistic contraction
+  (cc-pVXZ, def2 without ECP) misses the contracted core. The bundled def2 files carry ECPs for Rb-Rn: X2C with ECP atoms
+  is refused (`std::invalid_argument`, in either order of `set_ecp` and the option).
+- Agreement with pyscf 2.15.1 `sfx2c1e()` (same basis file, HBr, AgH, HI; HF, PBE on matched converged grids, HI+ UHF):
+  at most 3.4e-10 Eh. Tests "x2c: ..." (`tests/test_x2c.cpp`).
+- Not covered: `SCF::gradient` throws (BITE has no derivative of `pnucp`), no picture-change correction of properties
+  (dipoles, densities on grids and Molden files are those of the transformed orbitals), external point charges and
+  fields stay non-relativistic, the C API struct has no field for it.
+- Cost: a dense eigenproblem of twice the number of decontracted functions, once per SCF object and change of geometry (HI in DZP-DKH: 53 contracted, 118 decontracted functions, a 236 x 236 eigenproblem).
+- `light_speed` changes c, for tests: the rounding of the decoupling grows as c^2, so c far above 1e4 does not give the
+  non-relativistic limit back (pyscf behaves the same; docs/x2c.md).
+- `dusk_cli`: `relativity=x2c`, `light_speed=<c>`.
 
 ## 7. External fields and other perturbations
 
@@ -1100,6 +1130,7 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 | `second_order` | `off` \| `auto` \| `on` (`auto`) |
 | `soscf`, `stability_check` | true/false (false); also accepted: 1/0, yes/no, on/off |
 | `integral_threshold` (1e-12), `linear_dependence` (1e-7) | |
+| `relativity` | `none` \| `x2c` (`none`): sfX2C-1e for all-electron bases (section 6); `light_speed` (137.03599967994) |
 | `grid` (3), `radial_points` (0 = from the level), `nl_grid` (0 = two below `grid`) | DFT grids |
 | `memory_mb` (8000), `scratch_dir` (cwd), `threads` (0 = OpenMP default), `ri_single_precision` (false) | |
 | `verbosity` | 0 (default): silent. The SCF prints to stdout, so with 1 or 2 give `out=` to keep the JSON apart |

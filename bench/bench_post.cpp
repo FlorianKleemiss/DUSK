@@ -9,6 +9,7 @@
 //            s_cc_<stage>  inclusive seconds of the stages of cc(): integrals (AO integrals, MO transformation, blocks),
 //            amplitudes, triples, lambda, density (assembly of the AO density from the last Lambda pass)
 //   peak_mb  peak resident memory of the process
+//   pool_peak_mb, pool_cap_mb  most bytes the tape's buffer pool held during cc() / mpn() and its cap (-1: none)
 // Threads: OMP_NUM_THREADS / MKL_NUM_THREADS of the environment. BENCH_MEMORY_MB, BENCH_SPILL, BENCH_SCRATCH: the
 // post-HF memory limit (Options::memory_mb, spill, scratch_dir), applied after the SCF.
 #include "proc.hpp"
@@ -125,6 +126,8 @@ int main(int argc, char** argv) {
     double ws = 0, commit = 0;
     proc_peak_mb(ws, commit);
     std::printf(" wall=%.3f peak_mb=%.0f", wall, ws);
+    const tn::PoolStats ps = tn::pool_stats();  // the buffer pool of the last cc() / mpn() call (cap -1: none)
+    std::printf(" pool_peak_mb=%.1f pool_cap_mb=%.1f", ps.peak / 1048576.0, ps.cap_min < tn::kNoCap ? ps.cap_min / 1048576.0 : -1.0);
     for (const auto& e : tab.entries()) std::printf(" t_%s=%.3f", e.name, e.excl);
     for (const auto& e : tab.entries())  // the stages of cc(), everything inside them included
       if (std::strncmp(e.name, "cc_", 3) == 0) std::printf(" s_%s=%.3f", e.name, e.incl);

@@ -5,6 +5,17 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- `cc()` and `mpn()` count the tape's buffer pool against `memory_mb`: the pooled (freed, kept for reuse) buffers are
+  capped at half of what `memory_mb` leaves after the blocks, amplitudes and denominators the call holds, and freed
+  before (T). Benzene def2-SVP CCSD(T) at `memory_mb` 2092: process peak 3287 -> 2906 MB (pool 772 MB, cap 793 MB),
+  2.2 % [1.5, 2.8] slower (n = 5, 8 threads); at the default 8000 MB unchanged (3448 MB, pool 1587 MB, time 0.997
+  [0.987, 1.008]). MP4 water dimer: 1564 -> 1495 MB, time unchanged. Energies identical to the printed digits.
+  `verbosity` >= 2 prints the pool's peak and cap. Calls on several threads at once share the pool under the smallest
+  of their caps. Test "cc: the tape pool stays within memory_mb" (tests/test_tape.cpp). [c6a-tape-pool-memory]
+- An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
+  reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
+  a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).
+
 - Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
   rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
   (`XC::analytic_kernel()` says which; laplacian meta-GGAs and a libxc without fxc keep the central difference). Used
@@ -29,6 +40,33 @@ covers it. Commits and branches in brackets.
   five times, 149 s); with `-no_cpu_itensor_fp32` it converges in 8 iterations (dE 1e-11, commutator 2e-11, 5 s).
   No DUSK change; a NoSpherA2 patch that makes double the CPU default is proposed for the NoSpherA2 patch series.
   Test "slow-perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)" (about 20 s, so in the slow set; bit-identity holds per thread count, 1 vs all threads agree to 1e-12 only). [c1-xcw-jitter]
+- `la::lstsq` refuses a NaN or Inf matrix with "lstsq: the matrix has a NaN or infinite element" before calling dgelss
+  (same message for every BLAS). The "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line in the fast set's output came from
+  the unit test that passes a NaN on purpose; it is gone. Test "unit: lstsq refuses a non-finite matrix before calling
+  dgelss (no MKL error line) and a finite system solves".
+- Scalar-relativistic all-electron SCF: `Options::relativity = Relativity::X2C` (new enum in `dusk/options.hpp`) replaces
+  T + V by the spin-free X2C-1e Hamiltonian (decontracted basis, modified Dirac equation with bite's `pnucp`, projected
+  back; `src/x2c/x2c.cpp`, docs/x2c.md), for HF and every functional, RHF and UHF; `Options::light_speed` (pyscf's
+  137.03599967994). Against pyscf 2.15.1 `sfx2c1e()` on HBr, AgH, HI (DZP-DKH, `tests/ref/dzp-dkh.gbs`; HF, PBE on
+  matched grids) and HI+ UHF at most 3.4e-10 Eh (relativistic shifts -40 to -266 Eh). Refused: X2C with ECPs (either
+  order), `SCF::gradient` (BITE has no `pnucp` derivative), `light_speed` not finite and > 0. Changing `relativity` or
+  `light_speed` on an SCF object rebuilds H. `dusk_cli` keys `relativity=none|x2c`, `light_speed`. Not in the C API
+  struct. Default `None`: nothing changes for existing callers. Tests "x2c: HF and PBE energies against pyscf sfx2c1e
+  (HBr, AgH, HI; HI+ UHF)", "x2c: large c gives the non-relativistic energy ...", "x2c: general and segmented
+  contractions give the same Hamiltonian ...", "x2c: refusals (ECP atoms, gradient, light_speed)"; new ctest entry
+  `x2c`. [f1-x2c]
+- C API (`dusk.h`, ABI-compatible: fields appended, older `struct_size` keeps working): `dusk_options` gains
+  `nl_grid_level`, `grid_radial_points` and `hessian_df`; new `dusk_set_hessian_aux_basis(scf, "auto"|name)` (the auxiliary
+  basis `hessian_df` needs). Double-hybrid methods (`b2plyp`, ...) are no longer refused by `dusk_set_options`: `dusk_run`
+  adds the MP2 part (`dusk::double_hybrid`, exact integrals) and `dusk_result` gains `double_hybrid`, `frozen_core`, `e_scf`,
+  `e_mp2_os`, `e_mp2_ss`, `e_pt2`, `e_dispersion`; `energy` is then the double-hybrid total (an old `dusk_result` struct
+  gets the energy and nothing beyond its size). The refusal check in "capi: dusk_set_ecp, dusk_set_options and dusk_get_dims
+  argument checks" now checks acceptance instead (the refusal is what this change removes). Tests "capi: nl_grid_level,
+  grid_radial_points and hessian_df reach Options", "capi: double-hybrid result fields equal dusk::double_hybrid; an older
+  dusk_result keeps working". [l1-capi-install]
+- ctest `install` (label slow, `tests/install_check/run.cmake`): installs to a temporary prefix, configures and builds
+  `tests/install_check` with `find_package(dusk)` and runs it, for the static library (this build) and for `DUSK_SHARED=ON`
+  (a second build; the consumer is C, `capi_main.c`). [l1-capi-install]
 
 ## 2026-12-15
 

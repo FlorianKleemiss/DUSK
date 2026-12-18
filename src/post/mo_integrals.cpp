@@ -10,6 +10,7 @@
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 #include "core/timer.hpp"
 
 namespace dusk {
@@ -47,11 +48,15 @@ std::vector<double> transform_eri(std::vector<double> ao, std::size_t nbf, const
   std::vector<double> out(rs * pq);
   const double* x = X.a.data();
   constexpr std::size_t T = 16;
+  OmpExceptions ex;
 #pragma omp parallel for schedule(static)
-  for (std::ptrdiff_t b0 = 0; b0 < (std::ptrdiff_t)pq; b0 += T)
+  for (std::ptrdiff_t b0 = 0; b0 < (std::ptrdiff_t)pq; b0 += T) ex.run([&] {
+    omp_fault_point(8);
     for (std::size_t a0 = 0; a0 < rs; a0 += T)
       for (std::size_t b = b0; b < std::min(pq, (std::size_t)b0 + T); ++b)
         for (std::size_t a = a0; a < std::min(rs, a0 + T); ++a) out[b * rs + a] = x[a * pq + b];
+  });
+  ex.rethrow();
   return out;
 }
 

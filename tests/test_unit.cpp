@@ -221,17 +221,12 @@ TEST_CASE("unit: blas::set_num_threads leaves the gemm result unchanged") {
   }
 }
 
-TEST_CASE("unit: lstsq with a NaN in the matrix fails (MKL: dgelss rejects it) and a finite system solves") {
+TEST_CASE("unit: lstsq refuses a non-finite matrix before calling dgelss (no MKL error line) and a finite system solves") {
   Matrix B(3, 2);
   B(0, 0) = std::nan("");
   B(1, 1) = 1;
   B(2, 0) = 1;
-#if defined(DUSK_BLAS_MKL)
-  CHECK_THROWS_WITH_AS(la::lstsq(B, {1, 2, 3}), "dgelss failed", std::runtime_error);
-#else
-  const auto bad = la::lstsq(B, {1, 2, 3});  // other LAPACKs may return without an error: then the result is not finite
-  CHECK((!std::isfinite(bad[0]) || !std::isfinite(bad[1])));
-#endif
+  CHECK_THROWS_WITH_AS(la::lstsq(B, {1, 2, 3}), "lstsq: the matrix has a NaN or infinite element", std::runtime_error);
   B(0, 0) = 1;  // finite: the exact least-squares solution of [1 0; 0 1; 1 0] x = (1, 2, 1) is (1, 2)
   const auto x = la::lstsq(B, {1, 2, 1});
   CHECK(std::abs(x[0] - 1) < 1e-12);
