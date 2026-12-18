@@ -7,14 +7,14 @@ covers it. Commits and branches in brackets.
 
 - The XCW energy jitter (+-2e-8 Eh between iterations of a NoSpherA2 P1 run, HANDOVER "Open" item 5) is not DUSK's:
   200 Fock builds at one density are bit-identical (E and F; full and incremental J/K and Vxc; water and alanine
-  def2-SVP, PBE RI and HF stored/direct/RI; 1 and 16 threads, which agree to 3e-12 Eh). It is NoSpherA2's XCW grid in
+  def2-SVP, PBE RI and HF stored/direct/RI; 1 and all threads (16 on the head node), each bit-identical with itself, the two agreeing to 3e-12 Eh). It is NoSpherA2's XCW grid in
   single precision (`-cpu_itensor_fp32`, default on; NoSpherA2 `Src/core/options.h` l.295, used in
   `Src/core/xcw/xcw_grid.cpp` `grid_rho` and the perturbation's block products): the criterion is then a noisy function
   of D (1e-7 relative). P1 sto-3g, lambda 0.03, tight criteria: in single precision E scatters with std 1.2e-8 Eh
   (range 4.8e-8) over iterations 6-40, the commutator stays at 2e-8 and the run fails (NoSpherA2 then halves lambda
   five times, 149 s); with `-no_cpu_itensor_fp32` it converges in 8 iterations (dE 1e-11, commutator 2e-11, 5 s).
   No DUSK change; a NoSpherA2 patch that makes double the CPU default is proposed for the NoSpherA2 patch series.
-  Test "perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)". [c1-xcw-jitter]
+  Test "slow-perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)" (about 20 s, so in the slow set; bit-identity holds per thread count, 1 vs all threads agree to 1e-12 only). [c1-xcw-jitter]
 
 ## 2026-12-15
 

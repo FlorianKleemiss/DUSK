@@ -602,7 +602,7 @@ Repeat fock_repeat(const Molecule& mol, const bite::Basis& basis, const bite::Ba
 // 7e-15 (alanine 9e-13, below the incremental Vxc's bound). 1 and 16 threads agree to 1e-13 (alanine PBE RI 3e-12:
 // threaded BLAS sums). Measured 2026-12-18, also for alanine def2-SVP and HF direct/RI. The jitter is NoSpherA2's
 // single-precision XCW grid (default -cpu_itensor_fp32), see docs/CHANGES.md.
-TEST_CASE("perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)") {
+TEST_CASE("slow-perturbation: 200 Fock builds at one density are bit-identical (RI, PBE, incremental on and off)") {
   const Molecule mol = water();
   const auto basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
   Options o;
