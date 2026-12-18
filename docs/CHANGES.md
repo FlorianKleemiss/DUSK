@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- `examples/python_ctypes/`: `dusk_ctypes.py` (ctypes over the `DUSK_SHARED=ON` library, structs with `struct_size`,
+  numpy optional) and `run_water.py` (water HF, PBE, gradient, callback). ctest `python` (label fast, ~10 s) runs it with the
+  python CMake finds against `tests/ref/python_water.txt` (energies 1e-10, gradient 1e-8); it needs a shared library (a
+  `DUSK_SHARED=ON -DDUSK_BUILD_TESTS=ON` build builds only this test, a static build takes `-DDUSK_PYTHON_LIB=`), otherwise it
+  skips (exit 77). The new suite `pyref` ("pyref: tests/ref/python_water.txt holds the C++ energies and HF gradient of the
+  python example") ties that file to the C++ API. [l2-python-ctypes]
 - Nuclear gradients of VV10 functionals (`vv10`, `lc-vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, any libxc name with a VV10
   term; RKS and UKS): `SCF::gradient` no longer throws for them. `XC::gradient` adds the Pulay term of the VV10
   potential on the VV10 grid and, with `grid_response` (the default), the response of that grid: points moving with
