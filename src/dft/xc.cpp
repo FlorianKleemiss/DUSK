@@ -46,7 +46,7 @@ constexpr double kNlRho = 1e-8;
 // thread (else the dynamic schedule leaves threads idle: 64 MB were 11 def2-TZVP sucrose blocks for 23 threads) and
 // beyond that at most about kChunkBytes. The chunking does not change any sum (each element is added in block order).
 constexpr double kChunkBytes = 64.0 * 1048576;
-constexpr std::size_t kChunkBlocksPerThread = 4;
+constexpr std::size_t kChunkBlocksPerThread = 8;  // 8 against 4: 0.96x on sucrose PBE and r2SCAN
 
 // Incremental evaluate: a function's part of a block's Vxc change is left out when its bound is at most kIncTheta; a
 // full pass follows once the bound on the accumulated error of any Vxc element exceeds kIncCap (100 x below the
