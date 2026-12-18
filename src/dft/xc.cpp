@@ -396,10 +396,22 @@ double densities(const Block& B, const std::vector<Matrix>& M, double fac, bool 
   rho.assign(ns * np, 0.0), grad.assign(ns * 3 * np, 0.0), tau.assign(ns * np, 0.0);
   if (lap) lap->assign(ns * np, 0.0);
   Dl.resize(nb * nb), X.resize(rows * nb);
+  // the block's functions are whole shells, mostly several in a row: gather Dl by contiguous runs (local start,
+  // global start, length) instead of one indexed load per element
+  thread_local std::vector<std::array<std::size_t, 3>> runs;
+  runs.clear();
+  for (std::size_t j = 0; j < nb;) {
+    std::size_t e = j + 1;
+    while (e < nb && B.bf[e] == B.bf[e - 1] + 1) ++e;
+    runs.push_back({j, B.bf[j], e - j});
+    j = e;
+  }
   for (std::size_t s = 0; s < ns; ++s) {
     for (std::size_t i = 0; i < nb; ++i) {
       const double* src = M[s].a.data() + B.bf[i] * M[s].cols;
-      for (std::size_t j = 0; j < nb; ++j) Dl[i * nb + j] = fac * src[B.bf[j]];
+      double* dst = &Dl[i * nb];
+      for (const auto& r : runs)
+        for (std::size_t t = 0; t < r[2]; ++t) dst[r[0] + t] = fac * src[r[1] + t];
     }
     // X_c = phi_c Dl for the value (and, for tau, the three gradient components) in one product
     cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)nb, (int)nb, 1.0, B.ao, (int)nb,
