@@ -14,6 +14,7 @@
 #include "core/linalg.hpp"
 #include "dusk/ecp.hpp"
 #include "opt/internals.hpp"
+#include "opt/warm_start.hpp"
 
 namespace dusk {
 namespace {
@@ -431,32 +432,32 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
   return res;
 }
 
+namespace opt {
+bool reorthonormalise(Wavefunction& w, const Matrix& S) {
+  for (int s = 0; s < (w.unrestricted ? 2 : 1); ++s) {
+    Matrix& Cs = w.C[s];
+    if (Cs.rows != S.rows) return false;
+    const Matrix M = la::gemm(Cs, true, la::gemm(S, false, Cs, false), false);
+    std::vector<double> ev;
+    const Matrix U = la::eigh(M, ev);
+    Matrix Mih(M.rows, M.cols);
+    for (std::size_t k = 0; k < ev.size(); ++k)
+      for (std::size_t i = 0; i < M.rows; ++i)
+        for (std::size_t j = 0; j < M.cols; ++j) Mih(i, j) += U(i, k) * U(j, k) / std::sqrt(std::max(ev[k], 1e-14));
+    Cs = la::gemm(Cs, false, Mih, false);
+  }
+  return true;
+}
+}  // namespace opt
+
 OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptOptions& oo, const EnergyGradientFunction& add) {
   if (!make) throw std::invalid_argument("optimize_scf: no SCF factory");
   std::optional<Wavefunction> prev;
   std::deque<std::pair<Vec, Result>> recent;  // the results of the last evaluations, to return the final geometry's
   auto warm_start = [&](SCF& scf) {
-    if (prev) {  // previous orbitals, orthonormal in this geometry's overlap: C (C^T S C)^-1/2
-      Wavefunction w = *prev;
-      const Matrix& S = scf.overlap();
-      bool fits = true;
-      for (int s = 0; s < (w.unrestricted ? 2 : 1); ++s) {
-        Matrix& Cs = w.C[s];
-        if (Cs.rows != S.rows) {
-          fits = false;
-          break;
-        }
-        const Matrix M = la::gemm(Cs, true, la::gemm(S, false, Cs, false), false);
-        std::vector<double> ev;
-        const Matrix U = la::eigh(M, ev);
-        Matrix Mih(M.rows, M.cols);
-        for (std::size_t k = 0; k < ev.size(); ++k)
-          for (std::size_t i = 0; i < M.rows; ++i)
-            for (std::size_t j = 0; j < M.cols; ++j) Mih(i, j) += U(i, k) * U(j, k) / std::sqrt(std::max(ev[k], 1e-14));
-        Cs = la::gemm(Cs, false, Mih, false);
-      }
-      if (fits) scf.set_guess(w);
-    }
+    if (!prev) return;  // previous orbitals, orthonormal in this geometry's overlap
+    Wavefunction w = *prev;
+    if (opt::reorthonormalise(w, scf.overlap())) scf.set_guess(w);
   };
   auto f = [&](const Molecule& m) {
     SCF scf = make(m);
