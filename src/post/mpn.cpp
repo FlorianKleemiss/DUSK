@@ -38,7 +38,7 @@ using Vec = std::vector<double>;
 MPnResult mpn(SCF& scf, const Result& hf, const MPnOptions& opt) {
   const Wavefunction& w = hf.wfn;
   if (!hf.converged) throw std::invalid_argument("mpn: the SCF did not converge");
-  const tn::PoolScope pool;  // the tape's tensors reuse their buffers
+  const tn::PoolScope pool(scf.options().verbosity, 0.0);  // the tape's tensors reuse their buffers (from pool_budget on)
   ccdetail::SOIntegrals ints = ccdetail::so_integrals(scf, w, opt.frozen_core, "mpn");
   const bool mp4 = opt.method != MPnMethod::MP3, tri = opt.method == MPnMethod::MP4;
   const int n = static_cast<int>(w.nmo), nocc[2] = {w.nalpha, w.nbeta};
@@ -67,6 +67,9 @@ MPnResult mpn(SCF& scf, const Result& hf, const MPnOptions& opt) {
   const int oovv = T.leaf(std::move(ints.oovv), false), vvvv = T.leaf(std::move(ints.vvvv), false);
   const int oooo = T.leaf(std::move(ints.oooo), false), ovvo = T.leaf(std::move(ints.ovvo), false);
   const int ovvv = T.leaf(std::move(ints.ovvv), false), oovo = T.leaf(std::move(ints.oovo), false);
+  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the denominators and the amplitudes
+  tn::pool_budget(scf.options().memory_mb * 1048576.0,
+                  T.bytes() + 8.0 * double(D1.size() + D2.size() + t1.d.size() + ints.vovv.d.size() + ints.ovoo.d.size()));
   auto ei = [&](const char* s, int a, int b, double al = 1.0) { return T.ein(s, a, b, al); };
   auto pm = [&](const char* s, int a) { return T.perm(s, a); };
   auto ad = [&](std::initializer_list<std::pair<int, double>> l) { return T.add(l); };
@@ -113,6 +116,7 @@ MPnResult mpn(SCF& scf, const Result& hf, const MPnOptions& opt) {
   ccdetail::TriplesGrad tg;
   std::vector<Vec> t3;
   if (tri) {
+    tn::pool_trim();  // the triples do not use the tape
     const Tensor zero = tn::make({no, nv}), vovv = std::move(ints.vovv), ovoo = std::move(ints.ovoo);
     // shortcut: all connected triples of i<j<k kept for the density, o^3 v^3 / 6 doubles, upgrade to per-triple accumulation with pair intermediates when molecules grow
     res.e4_t = ccdetail::triples_energy(zero, t1, vovv, ovoo, T.v[oovv], zero, eo, ev, opt.density ? &tg : nullptr,

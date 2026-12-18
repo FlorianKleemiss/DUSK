@@ -3,13 +3,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <future>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "doctest.h"
 
 #include "common.hpp"
 #include "dusk/cc.hpp"
+#include "dusk/mpn.hpp"
 #include "post/tape.hpp"
 
 using namespace dusk;
@@ -127,4 +131,107 @@ TEST_CASE("cc: the tensor kernels reproduce their first versions, OH UHF with a 
   CHECK(std::abs(a.e_ccsd_corr - b.e_ccsd_corr) < kEnergyTol);
   CHECK(std::abs(a.e_triples - b.e_triples) < kEnergyTol);
   CHECK(dd < kDensityTol);
+}
+
+// The tape's buffer pool is counted against memory_mb (tape.hpp: pool_budget, pool_trim; issue backlog C6a). First the
+// pool's rules on buffers of known size; then cc() on its three paths (closed-shell water, spin-orbital water, spin-blocked
+// CH3) and mpn() (water MP4), all with (T) and density, def2-SVP: at the default memory_mb (the cap does not bite) and at
+// memory_mb = what the call holds plus that run's pool peak, so the cap (half of what memory_mb leaves) is half the
+// uncapped peak; Spill::Never keeps the blocks in memory. The pool's peak stays within its cap, and the energies agree
+// to 1e-10 (the integral route may change with memory_mb, so not bit for bit; tolerance fixed before the run).
+TEST_CASE("cc: the tape pool stays within memory_mb") {
+  {
+    const std::size_t n = tn::kPoolMin;
+    const double b = 8.0 * double(n);
+    {
+      const tn::PoolScope scope(0, 0.0);
+      tn::give(std::vector<double>(n));
+      CHECK(tn::pool_stats().bytes == 0);  // cap 0 until pool_budget
+      tn::pool_budget(10 * b, 4 * b);      // half of 6 buffers
+      CHECK(tn::pool_stats().cap == 3 * b);
+      for (int k = 0; k < 5; ++k) tn::give(std::vector<double>(n));
+      CHECK(tn::pool_stats().bytes == 3 * b);  // the other two freed
+      const std::vector<double> x = tn::take(n);
+      CHECK(tn::pool_stats().bytes == 2 * b);
+      {
+        const tn::PoolScope inner(0, 1.5 * b);  // a nested scope lowers the cap (and frees what is over it)
+        CHECK(tn::pool_stats().cap == 1.5 * b);
+        CHECK(tn::pool_stats().bytes == b);
+      }
+      CHECK(tn::pool_stats().cap == 3 * b);
+      tn::pool_trim();
+      CHECK(tn::pool_stats().bytes == 0);
+    }
+    const tn::PoolStats s = tn::pool_stats();
+    CHECK(s.bytes == 0);
+    CHECK(s.peak == 3 * b);
+    CHECK(s.cap_min == 3 * b);
+
+    // two calls on two threads whose scopes do not nest (A opens first, ends first): the pool's cap is the smaller of
+    // the two budgets while both are open and B's own budget after A ended (a cap restored per scope gave no cap here)
+    double both = 0, after_a = 0, bytes_b = 0;
+    {
+      std::optional<tn::PoolScope> a;
+      a.emplace(0, 0.0);
+      tn::pool_budget(10 * b, 4 * b);  // A: 3 buffers
+      std::promise<void> b_budget, a_ended;
+      std::thread t([&, a_gone = a_ended.get_future()]() mutable {
+        const tn::PoolScope sb(0, 0.0);
+        tn::pool_budget(20 * b, 4 * b);  // B: 8 buffers
+        b_budget.set_value();
+        a_gone.wait();
+        after_a = tn::pool_stats().cap;
+        for (int k = 0; k < 10; ++k) tn::give(std::vector<double>(n));
+        bytes_b = tn::pool_stats().bytes;
+      });
+      b_budget.get_future().wait();
+      both = tn::pool_stats().cap;
+      a.reset();
+      a_ended.set_value();
+      t.join();
+    }
+    CHECK(both == 3 * b);
+    CHECK(after_a == 8 * b);
+    CHECK(bytes_b == 8 * b);
+    CHECK(tn::pool_stats().bytes == 0);
+  }
+
+  struct Case {
+    const char* name;
+    bool uhf;
+    int kind;  // 0 cc closed-shell, 1 cc spin-orbital, 2 mpn MP4
+  };
+  const Case cases[] = {{"water RHF CCSD(T), closed-shell", false, 0},
+                        {"water RHF CCSD(T), spin orbitals", false, 1},
+                        {"CH3 UHF CCSD(T), spin blocks", true, 0},
+                        {"water RHF MP4", false, 2}};
+  for (const Case& k : cases) {
+    const Molecule mol = k.uhf ? methyl() : water();
+    Options o = tight(k.uhf);
+    o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    auto energy = [&] {
+      if (k.kind == 2) return mpn(scf, hf, {.method = MPnMethod::MP4}).e_corr;
+      const CCResult r = cc(scf, hf, {.conv_energy = 1e-13, .conv_residual = 1e-12, .spin_adapted = k.kind == 0});
+      return r.e_ccsd_corr + r.e_triples;
+    };
+    const double e_free = energy();
+    const tn::PoolStats free = tn::pool_stats();
+    const double held = scf.options().memory_mb * 1048576.0 - 2 * free.cap_min;  // pool_budget's held_bytes
+    scf.options().memory_mb = (held + free.peak) / 1048576.0;
+    scf.options().spill = Spill::Never;
+    const double e_capped = energy();
+    const tn::PoolStats capped = tn::pool_stats();
+    std::printf("cc PRINT tape pool, %s: default memory_mb peak %.2f MB (cap %.0f MB); memory_mb %.2f: peak %.2f MB, cap %.2f MB; "
+                "energy diff %.2e\n", k.name, free.peak / 1048576.0, free.cap_min / 1048576.0, scf.options().memory_mb,
+                capped.peak / 1048576.0, capped.cap_min / 1048576.0, e_capped - e_free);
+    CHECK(free.peak > 0);
+    CHECK(free.peak <= free.cap_min);
+    CHECK(capped.cap_min > 0);
+    CHECK(capped.cap_min < free.peak);
+    CHECK(capped.peak <= capped.cap_min);
+    CHECK(std::abs(e_capped - e_free) < 1e-10);
+  }
 }
