@@ -12,7 +12,10 @@ enum class JKMethod {
   Direct,  ///< integral-direct four-centre J/K (bite::build_jk)
   Stored,  ///< four-centre integrals held in memory; over memory_mb on disk (spill), else integral-direct
   RI,      ///< density fitting; needs an auxiliary basis (SCF::set_aux_basis)
-  Auto     ///< RI if an auxiliary basis was given, else Stored (in memory if it fits memory_mb, else as for Stored)
+  Auto,    ///< RI if an auxiliary basis was given, else Stored (in memory if it fits memory_mb, else as for Stored)
+  /// Semi-numerical exchange (chain of spheres, sgX; docs/cosx.md): K on the grid of cosx_grid_level; J by RI-J with an
+  /// auxiliary basis, else four-index as Auto without one. Energies only: SCF::gradient throws.
+  COSX
 };
 enum class Guess { Core, SAD, SmallBasis, Read };
 /// What a builder does with data that does not fit Options::memory_mb but could be kept on disk (in scratch_dir).
@@ -25,6 +28,34 @@ enum class SecondOrder {
   Off,
   Auto,  ///< switch to the trust-region augmented-Hessian solver when DIIS stalls or oscillates
   On     ///< second-order from the first iteration
+};
+/// One-electron Hamiltonian (docs/x2c.md).
+enum class Relativity {
+  None,  ///< non-relativistic T + V
+  X2C    ///< spin-free exact two-component, one-electron variant (sfX2C-1e, as pyscf's sfx2c1e()); all-electron only
+};
+
+/// Polarisable continuum models of Options::solvent (docs/pcm.md); the names and formulas of pyscf's solvent.PCM.
+enum class SolventModel {
+  CPCM,    ///< conductor-like PCM: f(eps) = (eps - 1) / eps
+  IEFPCM,  ///< integral-equation formalism PCM: f(eps) = (eps - 1) / (eps + 1), with the D matrix of the surface
+  COSMO    ///< as CPCM with f(eps) = (eps - 1) / (eps + 1/2)
+};
+
+/// Implicit solvent (docs/pcm.md): a polarisable continuum around atom-centred spheres, discretised by Lebedev points
+/// with switching functions (SWIG, Lange and Herbert 2010) as in pyscf. Off unless `name` or `eps` is set: the default
+/// leaves every result unchanged. The reaction-field energy is Result::components["solvent"] and is part of the SCF
+/// energy (its Fock matrix too); SCF::gradient differentiates it. Not available through the C API struct.
+struct Solvent {
+  /// A solvent of dusk::solvent_names() (dusk/solvent.hpp; case, spaces, '-' and ',' ignored: "water", "acetonitrile",
+  /// "dmso", ...): sets the dielectric constant. Empty: none, unless eps is given.
+  std::string name;
+  double eps = 0.0;    ///< static dielectric constant (> 1, may be infinite); 0 = from `name`; with a name it overrides the table
+  SolventModel model = SolventModel::CPCM;
+  int lebedev_points = 302;   ///< points per atomic sphere: 50, 110, 194, 302, 434 or 1454 (pyscf lebedev_order 11 17 23 29 35 65)
+  double radii_scale = 1.2;   ///< factor on the Bondi radii (H 1.1 A; elements without a Bondi radius 2.0 A)
+  double probe_radius = 0.0;  ///< angstrom, added to every scaled radius
+  bool active() const { return !name.empty() || eps != 0.0; }
 };
 
 /// All five must hold for convergence (the criteria of NoSpherA2's SCF_solver).
@@ -142,6 +173,14 @@ struct Options {
   double integral_threshold = 1e-12;   ///< Schwarz/density screening threshold handed to bite
   double linear_dependence = 1e-7;     ///< overlap eigenvalues below this are projected out (canonical orthogonalisation)
 
+  /// Relativity::X2C replaces T + V by the sfX2C-1e Hamiltonian (two-electron terms stay non-relativistic; point
+  /// nuclei; no picture-change correction of properties). Refused with ECPs and by SCF::gradient. Not available
+  /// through the C API struct.
+  Relativity relativity = Relativity::None;
+  /// Speed of light (atomic units) of Relativity::X2C, pyscf's value (CODATA 2014). Finite and > 0; rounding in the
+  /// X2C decoupling grows as c^2 (docs/x2c.md), so very large values do not reproduce the non-relativistic limit.
+  double light_speed = 137.03599967994;
+
   int grid_level = 3;              ///< DFT grid, 1 (coarse) .. 5 (reference)
   /// DFT grid: radial points per atom instead of the level's count (60 / 75 / 90 at level 3, 150 / 150 / 200 at level 5);
   /// the angular rules stay those of grid_level. 0 = from the level. SCAN needs more than level 5 gives: 300 to 400
@@ -176,6 +215,12 @@ struct Options {
   /// until they leave it (damped water/stretched N2: 1-2 more iterations), and the energies of those iterations
   /// (iteration callback, the energy-rise checks of the DIIS ladder) are off by up to 3e-5 Eh (FeCl4- def2-SVP).
   bool ri_mixed_precision = false;
+  Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
+  /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
+  int cosx_grid_level = 1;
+  /// JKMethod::COSX: overlap fit (Izsak and Neese 2011, ORCA's and pyscf's default): the density side of K uses
+  /// P = S_n^-1 S, S_n the overlap summed on the grid; false: P = 1. docs/cosx.md.
+  bool cosx_overlap_fit = true;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };

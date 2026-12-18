@@ -255,7 +255,7 @@ TEST_CASE("input: occ toml - malformed and unsupported input is refused with lin
   CHECK(has(refusal(kWater + "df-basis = \"def2-universal-jkfit\"\n"), "basis 'def2-universal-jkfit' has d or higher"));
   // settings that change the model and have no counterpart
   CHECK(has(refusal(kWater + "driver = \"opt\"\n"), "occ input:4: scf.driver = \"opt\" is not supported"));
-  CHECK(has(refusal(kWater + "solvent_name = \"water\"\n"), "occ input:4: scf.solvent_name is not supported: DUSK has no solvent model"));
+  CHECK(has(refusal(kWater + "solvent_name = \"water\"\n"), "occ input:4: scf.solvent_name is not supported: occ's solvation (SMD) is not DUSK's PCM (set Options::solvent, docs/pcm.md)"));
   CHECK(has(refusal(kWater + "xdm = true\n"), "scf.xdm is not supported"));
   CHECK(has(refusal(kWater + "orbital_smearing_sigma = 0.01\n"), "scf.orbital_smearing_sigma is not supported"));
   CHECK(has(refusal(kWater + "point_charge_file = \"charges.txt\"\n"), "scf.point_charge_file is not supported by the reader"));

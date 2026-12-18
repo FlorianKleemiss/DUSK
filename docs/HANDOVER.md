@@ -36,12 +36,13 @@ Each item was implemented in its own worktree, adversarially reviewed, fixed, fa
   (`src/scf/rohf.hpp`); Lukas agreed on 2026-12-05. In the merge, the ROHF path reuses `MP2Options::density = false`
   (the double-hybrid energy-only path) instead of its own `mp2_impl`; a double hybrid on an ROHF/ROKS reference is
   refused. `tools/check_dusk_cli.py` sections: K = TDDFT, L = D3, M = double hybrids, N = ROHF-MP2.
-- Open from the reviews: double hybrids have no gradients or relaxed densities, automatic frozen core only H-Ar,
+- Open from the reviews: double hybrids have no gradients or relaxed densities,
   ORCA's P86-on-VWN5 DSD variant not offered; field/charge gradients have no pyscf reference for DFT and RI (finite
-  differences only); the buffer pool of the post-HF code is not counted in `memory_mb`; relaxed CCSD(T) density not
-  benchmarked; lindep noise floor at s ~ 1e-7 (5e-8 Eh); N2 DIIS ends on a third saddle after two follows
-  (documented); the "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line came from the unit test that feeds `la::lstsq` a NaN
-  (now refused before the call); r2SCAN relaxed TDDFT dipole 4e-7 au off; the Molden test in `test_hard.cpp` uses fixed temp names (races when
+  differences only); the post-HF buffer pool is capped at half of what `memory_mb` leaves (a guess, the tape's live
+  intermediates are not measured); relaxed CCSD(T) density not benchmarked; lindep noise floor at s ~ 1e-7 (5e-8 Eh);
+  N2 DIIS ends on a third saddle after two follows (documented); the "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line
+  came from the unit test that feeds `la::lstsq` a NaN (now refused before the call); r2SCAN relaxed TDDFT dipole 4e-7
+  au off; the Molden test in `test_hard.cpp` uses fixed temp names (races when
   test binaries run in parallel); `docs/TODO.md` items 3/4 from the BITE-submodule review. Not run: OpenBLAS, macOS
   by hand (CI covers macOS).
 - Leftovers to clean up on Lukas's word: worktrees under `.claude/worktrees/`, the
@@ -962,8 +963,8 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
 6. **Robustness**: two centres 0.05 A apart (forced linear dependence) do not converge in 100 iterations;
    UHF has no instability following (stretched water lands on a saddle, lowest Hessian eigenvalue -0.61).
 7. **Review leftovers** (`docs/review-round2.md`, section "left"): exceptions inside OpenMP regions terminate the
-   process; per-thread RI-K buffers are not counted against `memory_mb`; the SAD density cache is keyed by Z
-   only; `set_basis_directory` races with `load_basis`; under the second-order solver `level_shift`, `damping`
+   process (done: `src/core/omp_exceptions.hpp`); per-thread RI-K buffers are not counted against `memory_mb`; the SAD density cache is keyed by Z
+   only (done: keyed by Z, shells and ECP, `src/guess/sad.cpp` 203-207); `set_basis_directory` races with `load_basis` (done: `basis_dir_mutex`, `src/core/molecule.cpp` 74-89); under the second-order solver `level_shift`, `damping`
    and the DIIS options are ignored silently; `electric_field`/`point_charges` created before `set_ecp` use Z
    instead of the effective charge.
 8. **Not implemented**, with what BITE already offers for it: nuclear gradients of ROHF, of a run with a
@@ -971,8 +972,9 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    is not in core (the exact four-index and the density-fitted RI-J / RI-K gradients exist: `SCF::gradient`,
    `dusk_nuclear_gradient`, `src/scf/gradient.cpp`, `XC::gradient`, user guide section 12; BITE calls
    `coulomb_4c_gradient`, `coulomb_3c_gradient`, `coulomb_2c_gradient`, `DerivEngine::coulomb` for (mu nu|P),
-   `coulomb_2c_deriv`), gradients of VV10 and laplacian functionals and of a run with `set_jk_builder` (both throw),
-   second derivatives, X2C (`pnucp`), semi-numerical exchange/COSX (`contract_point_potential`),
+   `coulomb_2c_deriv`), gradients of laplacian functionals and of a run with `set_jk_builder` (both throw; VV10 gradients exist
+   since 2026-12-18, `XC::Impl::nl_gradient`),
+   second derivatives, X2C gradients (the sfX2C-1e energy exists since 2026-12-18: `Options::relativity`, docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
    double hybrids (not detected: they would run without the MP2 part), `nl_grid_level` in the C API (it uses the
    default), a shared-library build (needed for Python ctypes), Fortran bindings, install rules
    (`find_package(dusk)`).
@@ -999,8 +1001,8 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    value is the unconverged one; the test reports the case and does not assert it. r2SCAN is fine.
 11. **Found by the tests of 2026-11-29, left as they are** (from the reports of the agents that wrote the tests;
    the numbers were not re-measured): `la::eigh` of a matrix with NaN returns NaN
-   eigenvalues without an error (no check for non-finite input); single-precision storage of the RI tensor is
-   switched on only by the environment variable `DUSK_RI_SINGLE`, not by an option (1.4e-6 Eh on water PBE);
+   eigenvalues without an error (now throws, `src/core/linalg.cpp` 55); single-precision storage of the RI tensor is
+   switched on only by the environment variable `DUSK_RI_SINGLE`, not by an option (now also `Options::ri_single_precision`, `options.hpp` 170; 1.4e-6 Eh on water PBE);
    `JKBuilder::build_occ`'s base version (`src/integrals/jk.hpp` 28-31), `scf.cpp` 296 and
    `Soscf::last_gradient` are never called; TiO triplet from a core guess with ADIIS off and no rescue converges
    to -923.0223 Eh, 0.07 Eh above the ground state (-923.0940). Measured: N2 at 2.2 A, UHF with

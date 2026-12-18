@@ -379,28 +379,36 @@ std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v)
   P->nm = nm;
   auto G = [&](std::size_t a, std::size_t c, std::size_t b, std::size_t d) { return g.d[((a * v + c) * v + b) * v + d]; };
   P->S.resize(np * np), P->A.resize(nm * nm);
+  OmpExceptions exs;
 #pragma omp parallel for schedule(static)
-  for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)np; ++x) {
+  for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)np; ++x) exs.run([&] {
+    omp_fault_point(12);
     const auto [a, b] = P->p[x];
     for (std::size_t y = 0; y < np; ++y) {
       const auto [c, d] = P->p[y];
       P->S[x * np + y] = c == d ? G(a, c, b, c) : 0.5 * (G(a, c, b, d) + G(a, d, b, c));
     }
-  }
+  });
+  exs.rethrow();
+  OmpExceptions exm;
 #pragma omp parallel for schedule(static)
-  for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)nm; ++x) {
+  for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)nm; ++x) exm.run([&] {
+    omp_fault_point(12);
     const auto [a, b] = P->m[x];
     for (std::size_t y = 0; y < nm; ++y) {
       const auto [c, d] = P->m[y];
       P->A[x * nm + y] = 0.5 * (G(a, c, b, d) - G(a, d, b, c));
     }
-  }
+  });
+  exm.rethrow();
   return [P](const Tensor& x) {
     Timer tm("cc_vvvv");
     const std::size_t v = P->v, np = P->np, nm = P->nm, vv = v * v, oo = x.d.size() / vv;
     std::vector<double> xp = tn::take(oo * np, false), xm = tn::take(oo * nm, false);
+    OmpExceptions ex1;
 #pragma omp parallel for schedule(static) if (oo * vv >= 262144)
-    for (std::ptrdiff_t ij = 0; ij < (std::ptrdiff_t)oo; ++ij) {
+    for (std::ptrdiff_t ij = 0; ij < (std::ptrdiff_t)oo; ++ij) ex1.run([&] {
+      omp_fault_point(13);
       const double* r = x.d.data() + ij * vv;
       for (std::size_t q = 0; q < np; ++q) {
         const auto [c, d] = P->p[q];
@@ -410,7 +418,8 @@ std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v)
         const auto [c, d] = P->m[q];
         xm[ij * nm + q] = r[c * v + d] - r[d * v + c];
       }
-    }
+    });
+    ex1.rethrow();
     std::vector<double> yp = tn::take(oo * np, false), ym = tn::take(oo * nm, false);
     if (oo > 0) {
       cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)oo, (int)np, (int)np, 1.0, xp.data(), (int)np, P->S.data(), (int)np,
@@ -420,8 +429,10 @@ std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v)
                     0.0, ym.data(), (int)nm);
     }
     Tensor out{x.dim, tn::take(x.d.size(), false)};
+    OmpExceptions ex2;
 #pragma omp parallel for schedule(static) if (oo * vv >= 262144)
-    for (std::ptrdiff_t ij = 0; ij < (std::ptrdiff_t)oo; ++ij) {
+    for (std::ptrdiff_t ij = 0; ij < (std::ptrdiff_t)oo; ++ij) ex2.run([&] {
+      omp_fault_point(13);
       double* r = out.d.data() + ij * vv;
       for (std::size_t q = 0; q < np; ++q) {
         const auto [a, b] = P->p[q];
@@ -432,7 +443,8 @@ std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v)
         r[a * v + b] += ym[ij * nm + q];
         r[b * v + a] -= ym[ij * nm + q];
       }
-    }
+    });
+    ex2.rethrow();
     tn::give(std::move(xp)), tn::give(std::move(xm)), tn::give(std::move(yp)), tn::give(std::move(ym));
     return out;
   };
@@ -689,6 +701,7 @@ ClosedShellAmplitudes ccsd_closed_shell_amplitudes(const std::vector<double>& g,
   denominators(eo, ev, D1, D2);
   Amplitudes a = solve_amplitudes(T, c, base, D1, D2, no, nv, opt);
   ClosedShellAmplitudes r;
+  if (want_t) tn::pool_trim();  // (T) does not use the tape
   if (want_t && central) {
     Timer tm("cc_triples_central");
     r.e_triples_central = triples_central(a.t1, a.t2, T.v[c.ovvv], T.v[c.ovoo], T.v[c.ovov], eo, ev, *central, 0);
@@ -740,6 +753,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   Tape T;
   Consts c;
+  double read_buffers = 0;  // bytes the blocks on disk may take for their read buffers
   {
     Timer tm("cc_integrals");
     // While it fits memory_mb with everything else (AO tensor and first quarter transform, all nmo^4 twice while the
@@ -773,6 +787,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
         ovvv_disk ? std::max(0.0, ccdetail::ccsd_vvvv_budget(no, nv, scf.options()) + 16 * o * v * v * v) / 2
                   : ccdetail::ccsd_vvvv_budget(no, nv, scf.options());
     const bool vvvv_in_memory = vvvv_bytes <= vvvv_budget || scf.options().spill == Spill::Never;
+    if (!vvvv_in_memory || ovvv_disk) read_buffers = std::max(vvvv_budget, 0.0);
     std::shared_ptr<MOBlock> ovvv_block;
     std::size_t ovvv_batch = 1;
     {
@@ -808,6 +823,8 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   Vec D1, D2;
   denominators(Vec(eps.begin() + nfc, eps.begin() + nocc), Vec(eps.begin() + nocc, eps.begin() + n), D1, D2);
+  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the read buffers and the denominators
+  tn::pool_budget(scf.options().memory_mb * 1048576.0, T.bytes() + read_buffers + 8.0 * double(D1.size() + D2.size()));
 
   CCResult res;
   res.e_hf = hf.energy;
@@ -825,6 +842,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   if (opt.triples) {
     Timer tm("cc_triples");
+    tn::pool_trim();  // (T) does not use the tape: its memory is what memory_mb leaves, not the pool's
     const Vec eo(eps.begin() + nfc, eps.begin() + nocc), ev(eps.begin() + nocc, eps.end());
     OvvvRows rows{c.s_ovvv ? nullptr : &T.v[c.ovvv], {}, c.s_ovvv ? c.s_ovvv->batch : 1};
     if (c.s_ovvv)

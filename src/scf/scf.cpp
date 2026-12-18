@@ -26,6 +26,7 @@
 #include "scf/soscf.hpp"
 #include "scf/timers.hpp"
 #include "scf/trah.hpp"
+#include "solvent/pcm.hpp"
 
 namespace dusk {
 namespace {
@@ -153,6 +154,8 @@ void validate(const Options& o) {
   if (!(o.damping_off >= 0)) bad("damping_off must be >= 0");
   if (!(o.full_rebuild_drop == 0 || o.full_rebuild_drop > 1)) bad("full_rebuild_drop must be 0 (off) or > 1");
   if (!std::isfinite(o.broken_symmetry)) bad("broken_symmetry must be finite");
+  if (o.solvent.active()) (void)solvent_eps(o.solvent);  // an unknown name or eps <= 1 throws std::invalid_argument
+  if (!(std::isfinite(o.light_speed) && o.light_speed > 0)) bad("light_speed must be finite and > 0");
 }
 
 TimerTable& last_timers() {
@@ -176,6 +179,10 @@ struct SCF::Impl {
   Matrix S, H;
   int nalpha = 0, nbeta = 0;
   std::vector<Term> terms;
+  // what the FockModel evaluates: `terms`, then the PCM term of Options::solvent (refreshed at the start of each run())
+  std::vector<Term> model_terms;
+  std::shared_ptr<Perturbation> pcm;
+  std::tuple<std::string, double, SolventModel, int, double, double> pcm_key;
   std::optional<Wavefunction> start;
   std::optional<bite::Basis> aux, hessian_aux, guess_basis;
   std::function<void(const IterationInfo&)> on_iteration;
@@ -190,19 +197,30 @@ struct SCF::Impl {
   // Kept across run(): the J/K builders and XC grid (in the FockModel), rebuilt when the options they were made for
   // change; S and H, recomputed when the integral threshold changes. set_aux_basis and set_ecp drop the model.
   using ModelKey = std::tuple<std::string, Reference, JKMethod, double, double, std::string, int, int, int, bool, bool, int,
-                              std::string, Spill>;
+                              std::string, Spill, int, bool>;
   std::unique_ptr<FockModel> fock;
   ModelKey fock_key;
   double h_threshold = 0;
+  // the one-electron Hamiltonian H was built for these (init() again when they change)
+  Relativity h_relativity = Relativity::None;
+  double h_light_speed = 0;
+  static constexpr const char* kX2CEcp =
+      "Relativity::X2C needs an all-electron basis: ECPs replace the core that X2C describes (docs/x2c.md)";
+  bool h_stale() const {
+    return opt.integral_threshold != h_threshold || opt.relativity != h_relativity ||
+           (opt.relativity != Relativity::None && opt.light_speed != h_light_speed);
+  }
   ModelKey model_key() const {
     return {opt.method, opt.reference, opt.jk, opt.integral_threshold, opt.memory_mb, opt.eri_file, opt.grid_level, opt.grid_radial_points,
-            opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill};
+            opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill,
+            opt.cosx_grid_level, opt.cosx_overlap_fit};
   }
 
   Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { init(); }
 
   void set_ecp(std::vector<bite::EcpCenter> centers) {
     if (centers.empty()) return;  // nothing changes, not even the bits of H
+    if (opt.relativity != Relativity::None) throw std::invalid_argument(kX2CEcp);
     std::vector<int> nc(mol.atoms.size(), 0);
     for (const auto& c : centers) {
       if (c.atom < 0 || c.atom >= (int)mol.atoms.size()) throw std::invalid_argument("set_ecp: EcpCenter::atom out of range");
@@ -226,6 +244,9 @@ struct SCF::Impl {
     fock.reset();  // holds the nuclear repulsion and refers to H
     run_stamp = 0;  // H or z_eff (set_ecp) changed: no earlier Result fits any more (source_gradient checks only the stamp)
     h_threshold = opt.integral_threshold;
+    if (opt.relativity != Relativity::None && !ecp.empty()) throw std::invalid_argument(kX2CEcp);
+    h_relativity = opt.relativity;
+    h_light_speed = opt.light_speed;
     for (std::size_t i = 0; i < mol.atoms.size(); ++i) {
       for (double x : mol.atoms[i].position)
         if (!std::isfinite(x)) throw std::invalid_argument("atom " + std::to_string(i) + " has a non-finite coordinate");
@@ -260,7 +281,7 @@ Result SCF::Impl::run() {
   const TimerScope scope(timers);
   run_stamp = 0;  // a run() that throws leaves no Result that SCF::gradient accepts
   validate(opt);
-  if (opt.integral_threshold != h_threshold) init();
+  if (h_stale()) init();
   if (opt.hessian_df && !hessian_aux) throw std::invalid_argument("Options::hessian_df needs an auxiliary basis: call SCF::set_hessian_aux_basis");
   // ROHF: WARNING - HIGHLY EXPERIMENTAL, DO NOT USE YET; read the warning at the top of src/scf/rohf.hpp before
   // touching any rohf branch. Held as an unrestricted wavefunction whose spin blocks carry the same orbitals.
@@ -280,15 +301,28 @@ Result SCF::Impl::run() {
   if (near_dep && opt.verbosity >= 1)
     std::printf("     warning: the overlap matrix is nearly singular (smallest kept eigenvalue %.1e): density changes are judged in the orthonormal basis, rounding noise in E and the commutator grows as 1/eigenvalue\n", s_kept);
   if (X.cols < (std::size_t)nalpha) throw std::runtime_error("fewer orbitals than electrons");
+  if (opt.solvent.active()) {  // made again when its options change; reads z_eff and the thread count at each call
+    const auto key = std::make_tuple(opt.solvent.name, opt.solvent.eps, opt.solvent.model, opt.solvent.lebedev_points,
+                                     opt.solvent.radii_scale, opt.solvent.probe_radius);
+    if (!pcm || key != pcm_key) {
+      pcm.reset();
+      pcm = make_pcm(mol, basis, opt, opt.solvent);
+      pcm_key = key;
+    }
+  } else {
+    pcm.reset();
+  }
+  model_terms = terms;
+  if (pcm) model_terms.push_back({pcm, 1.0, true});
   if (!fock || fock_key != model_key()) {
     fock.reset();  // free the old integrals before the new ones are made
-    fock = std::make_unique<FockModel>(mol, basis, aux ? &*aux : nullptr, opt, H, terms, uhf, jk_hook,
+    fock = std::make_unique<FockModel>(mol, basis, aux ? &*aux : nullptr, opt, H, model_terms, uhf, jk_hook,
                                        hessian_aux ? &*hessian_aux : nullptr);
     fock_key = model_key();
   }
   FockModel& model = *fock;
   const int builds0 = model.builds, responses0 = model.responses, responses_df0 = model.responses_df;
-  for (const Term& t : terms) t.p->strength_changed(t.strength);
+  for (const Term& t : model_terms) t.p->strength_changed(t.strength);
 
   std::vector<Matrix> D(ns), C(ns), F(ns);
   std::vector<std::vector<double>> eps(ns);
@@ -1066,8 +1100,11 @@ Result SCF::run() {
 Matrix SCF::gradient(const Result& r, bool grid_response) {
   Impl& I = *impl_;
   const auto unsupported = [](const std::string& what) { throw std::invalid_argument("SCF::gradient: " + what); };
-  if (!I.fock || I.fock_key != I.model_key() || I.opt.integral_threshold != I.h_threshold)
-    throw std::logic_error("SCF::gradient: call run() first, and do not change the method, integral or grid options after it");
+  if (!I.fock || I.fock_key != I.model_key() || I.h_stale())
+    throw std::logic_error("SCF::gradient: call run() first, and do not change the method, integral, relativity or grid options after it");
+  if (I.opt.relativity != Relativity::None)
+    unsupported("Relativity::X2C has no analytic gradient (it needs derivatives of bite's pnucp and of the X2C "
+                "decoupling, which BITE does not offer; docs/x2c.md)");
   // run stamp: only the Result of this object's last run() is differentiated with this object's integrals
   if (r.run_stamp == 0 || r.run_stamp != I.run_stamp)
     unsupported("the Result is not the one this SCF object's last run() returned (run stamp " + std::to_string(r.run_stamp) +
@@ -1093,6 +1130,7 @@ Matrix SCF::gradient(const Result& r, bool grid_response) {
     unsupported("double hybrids (" + I.opt.method + ") have no gradient: the MP2 part is not differentiated");
   // the gradient differentiates DUSK's exact integrals, not what the host's builder computed
   if (I.jk_hook) unsupported("a run with set_jk_builder has no gradient (the host's J/K are not differentiated)");
+  if (I.opt.jk == JKMethod::COSX) unsupported("COSX exchange (jk = COSX) has no gradient yet");
   if (!r.converged) throw std::runtime_error("SCF::gradient: the SCF did not converge; the gradient formula needs a stationary energy");
   if (wf.nmo != n)
     unsupported("linear dependencies were projected out (nmo < nbf); the gradient of the projected energy is not implemented");
@@ -1101,7 +1139,7 @@ Matrix SCF::gradient(const Result& r, bool grid_response) {
   // the perturbations at fixed density first (cheap, and a term without a gradient refuses before the costly part)
   Matrix gp(I.mol.atoms.size(), 3);
   const Matrix Dt = wf.total_density();
-  for (const Term& t : I.terms) {
+  for (const Term& t : I.model_terms) {  // the user's terms and the solvent of the run
     if (t.strength == 0) continue;
     Matrix gt(I.mol.atoms.size(), 3);
     if (!t.p->nuclear_gradient(Dt, gt))
@@ -1130,7 +1168,7 @@ Matrix SCF::source_gradient(const Result& r, std::size_t term) {
 FockModel& response_model(SCF& scf, const Result& r) {
   SCF::Impl& I = *scf.impl_;
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("response_products: " + what); };
-  if (!I.fock || I.fock_key != I.model_key() || I.opt.integral_threshold != I.h_threshold)
+  if (!I.fock || I.fock_key != I.model_key() || I.h_stale())
     throw std::logic_error("response_products: call run() first, and do not change the method, integral or grid options after it");
   if (r.run_stamp == 0 || r.run_stamp != I.run_stamp)
     refuse("the Result is not the one this SCF object's last run() returned (its integrals and grid would not match)");

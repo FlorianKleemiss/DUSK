@@ -1,5 +1,8 @@
 #include "integrals/jk.hpp"
 #include "integrals/jk_builders.hpp"
+#include "core/linalg.hpp"
+#include "cosx/cosx.hpp"
+#include "x2c/x2c.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -98,8 +101,13 @@ void JKBuilder::build_nonsymmetric(const std::vector<Matrix>&, std::vector<Matri
 
 OneElectron one_electron(const bite::Basis& basis, std::span<const bite::PointCharge> nuclei, const Options& opt) {
   const auto e = exec(opt);
-  return {wrap(basis, bite::overlap(basis, e)), wrap(basis, bite::kinetic(basis, e)),
-          wrap(basis, bite::nuclear(basis, nuclei, e))};
+  OneElectron oe{wrap(basis, bite::overlap(basis, e)), wrap(basis, bite::kinetic(basis, e)),
+                 wrap(basis, bite::nuclear(basis, nuclei, e))};
+  if (opt.relativity == Relativity::X2C) {  // T becomes h_X2C - V, so that T + V is the X2C Hamiltonian
+    oe.T = x2c_core_hamiltonian(basis, nuclei, opt);
+    la::axpy(oe.T, -1.0, oe.V);
+  }
+  return oe;
 }
 
 std::unique_ptr<JKBuilder> make_callback_jk(std::function<void(const Matrix*, int, Matrix*, Matrix*)> fn, std::size_t nbf) {
@@ -107,7 +115,13 @@ std::unique_ptr<JKBuilder> make_callback_jk(std::function<void(const Matrix*, in
 }
 
 std::unique_ptr<JKBuilder> make_jk(const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
-                                   double omega) {
+                                   double omega, const Molecule* mol) {
+  if (opt.jk == JKMethod::COSX) {
+    if (mol) return make_cosx(*mol, basis, aux, opt, omega);
+    Options o = opt;
+    o.jk = JKMethod::Auto;
+    return make_jk(basis, nullptr, o, omega);
+  }
   const JKMethod m = resolve_jk_method(basis, aux != nullptr, opt, omega);
   if (m == JKMethod::RI && !aux) throw std::invalid_argument("JKMethod::RI needs an auxiliary basis: call SCF::set_aux_basis");
   // single-precision B: Options::ri_single_precision; the environment variable DUSK_RI_SINGLE (any value) also switches it on

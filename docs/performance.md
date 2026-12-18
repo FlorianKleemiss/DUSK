@@ -226,6 +226,14 @@ What is left (B, 8 threads):
   per-thread work arrays. The pool is not counted against `memory_mb`; the per-thread copies of the (T) gradient are,
   in `cc()` (since 2bc2a3c), not in `mpn()`. The memory-limited runs above did not grow, except the (T)-density water
   dimer at 1 MB (+73 MB, also at one thread, so the pool). Not measured which of the two dominates elsewhere.
+- Since c6a-tape-pool-memory (2026-12-18, AKL cluster, 8 threads, n = 5) the pool is capped at half of what `memory_mb`
+  leaves after the blocks the call holds, holds nothing before that cap is known, and is freed before (T). Peak RSS
+  old -> new: benzene CCSD(T) default 3448 -> 3449 MB (pool peak 1587 MB, cap 3747 MB, does not bite), at
+  `memory_mb` 2092 (about the in-memory need) 3287 -> 2906 MB (pool 772 of 793 MB), time 1.022 [1.015, 1.028] there
+  (the page faults the pool saved), 0.997 [0.987, 1.008] at the default; MP4 water dimer 1564 -> 1495 MB (default and
+  `memory_mb` 572), time 0.996 [0.970, 1.022]; MP4 + density water dimer 5823 MB either way: its peak is the triples
+  kept for the density (o^3 v^3 / 6, not counted in `memory_mb`), not the pool. The process still exceeds `memory_mb`
+  (benzene at 2092: 2906 MB): the SCF's holdings and the tape's live intermediates are not counted.
 
 ## CCSD(T) density: triples kept for the occupied block (2026-12-04, issue #46 follow-up, BITE f3438fc)
 

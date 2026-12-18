@@ -334,6 +334,15 @@ struct XC::Impl {
   }
 
   double nl_evaluate(const XC& xc, const std::vector<Matrix>& D, std::vector<Matrix>& V);
+  // VV10 pieces (see nl_evaluate): total density and its gradient at every point of the VV10 grid; the energy with
+  // the potentials vr, vs per point, and with fr non-null eg[i] = dE/dw_i and fr[3 i + c] = the derivative of E with
+  // respect to the position of point i through the kernel's distances (density and weights held fixed)
+  void nl_density(const std::vector<Matrix>& D, std::vector<double>& rho, std::vector<double>& gr);
+  double nl_kernel(const std::vector<double>& rho, const std::vector<double>& gr, std::vector<double>& vr,
+                   std::vector<double>& vs, std::vector<double>* eg, std::vector<double>* fr);
+  // adds dE_nl/dR to out (3 * natom), see XC::gradient
+  void nl_gradient(const Molecule& mol, const std::vector<Matrix>& D, bool grid_response, const std::vector<int>& bf_atom,
+                   double* out);
 };
 
 XC::XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
@@ -473,6 +482,61 @@ void libxc_input(std::size_t np, std::size_t ns, const std::vector<double>& rho,
     if (pol) sigma[3 * p] = gdot(0, 0), sigma[3 * p + 1] = gdot(0, 1), sigma[3 * p + 2] = gdot(1, 1);
     else sigma[p] = gdot(0, 0);
   }
+}
+
+// Pulay term of one block of XC::gradient: B holds the AO values with one derivative order more than B.deriv (bite's
+// order: value | x y z | xx xy xz yy yz zz), vrho[p][s], gv[s][c][p] (g_s of evaluate), vtau[p][s] (null without tau).
+// dE/dA_x of function mu on A (the centre derivative of chi is minus its gradient), per spin with D_s (restricted:
+// the total density with the derivatives with respect to the total rho, sigma, tau):
+//   -2 sum_p w sum_nu D_mu,nu [ vrho d_x chi_mu chi_nu + g . grad(d_x chi_mu chi_nu) + vtau/2 grad d_x chi_mu . grad chi_nu ]
+// goes to gk[3 bf_atom[mu] + x]. atom (per point of the block; null: points held fixed): the point moves with its
+// atom, grad_r of the integrand is minus the sum of its centre derivatives, subtracted from gk[3 atom[p] + x].
+void pulay_block(const Block& B, const std::vector<Matrix>& D, double fac, const double* vrho, const double* gv,
+                 const double* vtau, const std::vector<int>& bf_atom, const int* atom, double* gk, std::vector<double>& Dl,
+                 std::vector<double>& X, std::vector<double>& fj) {
+  static constexpr int hess[3][3] = {{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};  // bite's order of the second derivatives
+  const std::size_t np = B.np, nb = B.nb, ns = D.size();
+  const int deriv = B.deriv;
+  // Y_c[p][mu] = sum_nu D_mu,nu d_c chi_nu(p) (c = 0: the value) is the row block c of X = phi D
+  const std::size_t rows = deriv ? 4 * np : np;
+  fj.assign(3 * nb, 0.0), Dl.resize(nb * nb), X.resize(rows * nb);
+  for (std::size_t s = 0; s < ns; ++s) {
+    for (std::size_t i = 0; i < nb; ++i) {
+      const double* src = D[s].a.data() + B.bf[i] * D[s].cols;
+      for (std::size_t j = 0; j < nb; ++j) Dl[i * nb + j] = fac * src[B.bf[j]];
+    }
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)nb, (int)nb, 1.0, B.ao, (int)nb, Dl.data(),
+                (int)nb, 0.0, X.data(), (int)nb);
+    for (std::size_t p = 0; p < np; ++p) {
+      const double w2 = -2 * B.w[p], vr = vrho[p * ns + s], vt = vtau ? 0.5 * vtau[p * ns + s] : 0.0;
+      const double g[3] = {gv[(s * 3 + 0) * np + p], gv[(s * 3 + 1) * np + p], gv[(s * 3 + 2) * np + p]};
+      const double* y0 = &X[p * nb];
+      double tot[3] = {0, 0, 0};
+      for (int x = 0; x < 3; ++x) {
+        const double* dx = B.phi(1 + x) + p * nb;
+        double t = 0;
+        if (!deriv) {
+          for (std::size_t j = 0; j < nb; ++j) {
+            const double v = w2 * vr * dx[j] * y0[j];
+            fj[3 * j + x] += v, t += v;
+          }
+        } else {
+          const double *y1 = &X[(np + p) * nb], *y2 = &X[(2 * np + p) * nb], *y3 = &X[(3 * np + p) * nb];
+          const double *h1 = B.phi(hess[0][x]) + p * nb, *h2 = B.phi(hess[1][x]) + p * nb, *h3 = B.phi(hess[2][x]) + p * nb;
+          for (std::size_t j = 0; j < nb; ++j) {
+            const double gh = g[0] * h1[j] + g[1] * h2[j] + g[2] * h3[j], gy = g[0] * y1[j] + g[1] * y2[j] + g[2] * y3[j];
+            const double v = w2 * (dx[j] * (vr * y0[j] + gy) + gh * y0[j] + vt * (h1[j] * y1[j] + h2[j] * y2[j] + h3[j] * y3[j]));
+            fj[3 * j + x] += v, t += v;
+          }
+        }
+        tot[x] = t;
+      }
+      if (atom)
+        for (int x = 0; x < 3; ++x) gk[3 * atom[p] + x] -= tot[x];
+    }
+  }
+  for (std::size_t j = 0; j < nb; ++j)
+    for (int x = 0; x < 3; ++x) gk[3 * bf_atom[B.bf[j]] + x] += fj[3 * j + x];
 }
 
 using clk = std::chrono::steady_clock;
@@ -749,8 +813,7 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
   Impl& I = *impl_;
   const int ns = (int)D.size();
   if (ns != 1 && ns != 2) throw std::invalid_argument("XC::gradient: one or two spin densities");
-  // neither term is differentiated below: the gradient would silently miss it
-  if (I.f.vv10_b != 0) throw std::invalid_argument("XC::gradient: VV10 non-local correlation has no gradient");
+  // not differentiated below: the gradient would silently miss it
   if (I.f.laplacian) throw std::invalid_argument("XC::gradient: functionals of the density laplacian have no gradient");
   const bool pol = ns == 2;
   // one derivative more than the energy: d/dR of chi (LDA), of grad chi (GGA, meta-GGA)
@@ -770,7 +833,6 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
   const double cut = I.rho_zero[pol], fac = pol ? 1.0 : 2.0;
   // per block and atom, summed in block order: independent of the thread count
   std::vector<double> gb(nblk * 3 * na, 0.0), eg(grid_response ? G.size() : 0, 0.0);
-  static constexpr int hess[3][3] = {{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};  // bite's order of the second derivatives
   OmpExceptions ex;
 #pragma omp parallel num_threads(nt)
   {
@@ -812,51 +874,8 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
               gv[(s * 3 + c) * np + p] = pol ? 2 * vsigma[3 * p + 2 * s] * grad[(s * 3 + c) * np + p] +
                                                    vsigma[3 * p + 1] * grad[((1 - s) * 3 + c) * np + p]
                                              : 2 * vsigma[p] * grad[c * np + p];
-        // dE/dA_x of function mu on A (the centre derivative of chi is minus its gradient), per spin with D_s (restricted:
-        // the total density with the derivatives with respect to the total rho, sigma, tau):
-        //   -2 sum_p w sum_nu D_mu,nu [ vrho d_x chi_mu chi_nu + g . grad(d_x chi_mu chi_nu) + vtau/2 grad d_x chi_mu . grad chi_nu ]
-        // Y_c[p][mu] = sum_nu D_mu,nu d_c chi_nu(p) (c = 0: the value) is the row block c of X = phi D
-        double* gk = &gb[k * 3 * na];
-        const std::size_t rows = deriv ? 4 * np : np;
-        fj.assign(3 * nb, 0.0), Dl.resize(nb * nb), X.resize(rows * nb);
-        for (int s = 0; s < ns; ++s) {
-          for (std::size_t i = 0; i < nb; ++i) {
-            const double* src = D[s].a.data() + B.bf[i] * D[s].cols;
-            for (std::size_t j = 0; j < nb; ++j) Dl[i * nb + j] = fac * src[B.bf[j]];
-          }
-          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)nb, (int)nb, 1.0, B.ao, (int)nb, Dl.data(),
-                      (int)nb, 0.0, X.data(), (int)nb);
-          for (std::size_t p = 0; p < np; ++p) {
-            const double w2 = -2 * B.w[p], vr = vrho[p * ns + s], vt = fam == 2 ? 0.5 * vtau[p * ns + s] : 0.0;
-            const double g[3] = {gv[(s * 3 + 0) * np + p], gv[(s * 3 + 1) * np + p], gv[(s * 3 + 2) * np + p]};
-            const double* y0 = &X[p * nb];
-            double tot[3] = {0, 0, 0};
-            for (int x = 0; x < 3; ++x) {
-              const double* dx = B.phi(1 + x) + p * nb;
-              double t = 0;
-              if (!deriv) {
-                for (std::size_t j = 0; j < nb; ++j) {
-                  const double v = w2 * vr * dx[j] * y0[j];
-                  fj[3 * j + x] += v, t += v;
-                }
-              } else {
-                const double *y1 = &X[(np + p) * nb], *y2 = &X[(2 * np + p) * nb], *y3 = &X[(3 * np + p) * nb];
-                const double *h1 = B.phi(hess[0][x]) + p * nb, *h2 = B.phi(hess[1][x]) + p * nb, *h3 = B.phi(hess[2][x]) + p * nb;
-                for (std::size_t j = 0; j < nb; ++j) {
-                  const double gh = g[0] * h1[j] + g[1] * h2[j] + g[2] * h3[j], gy = g[0] * y1[j] + g[1] * y2[j] + g[2] * y3[j];
-                  const double v = w2 * (dx[j] * (vr * y0[j] + gy) + gh * y0[j] + vt * (h1[j] * y1[j] + h2[j] * y2[j] + h3[j] * y3[j]));
-                  fj[3 * j + x] += v, t += v;
-                }
-              }
-              tot[x] = t;
-            }
-            // the point moves with its atom: grad_r of the integrand is minus the sum of its centre derivatives
-            if (grid_response)
-              for (int x = 0; x < 3; ++x) gk[3 * G.atom[p0 + p] + x] -= tot[x];
-          }
-        }
-        for (std::size_t j = 0; j < nb; ++j)
-          for (int x = 0; x < 3; ++x) gk[3 * bf_atom[B.bf[j]] + x] += fj[3 * j + x];
+        pulay_block(B, D, fac, vrho.data(), gv.data(), fam == 2 ? vtau.data() : nullptr, bf_atom,
+                    grid_response ? &G.atom[p0] : nullptr, &gb[k * 3 * na], Dl, X, fj);
       });
     blas::set_num_threads_local(saved);
   }
@@ -865,6 +884,7 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
   for (std::size_t k = 0; k < nblk; ++k)
     for (std::size_t i = 0; i < 3 * na; ++i) out[i] += gb[k * 3 * na + i];
   if (grid_response) becke_weight_gradient(mol, G, eg, I.threads, out.data());
+  if (I.f.vv10_b != 0) I.nl_gradient(mol, D, grid_response, bf_atom, out.data());
   return out;
 }
 
@@ -1051,83 +1071,10 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
 double XC::Impl::nl_evaluate(const XC&, const std::vector<Matrix>& D, std::vector<Matrix>& V) {
   Timer tm("xc_nl");
   const Grid& G = nl_grid;
-  const int ns = (int)D.size(), nt = threads > 0 ? threads : omp_get_max_threads();
-  const bool pol = ns == 2;
-  const std::size_t N = G.size();
-  const std::ptrdiff_t nblk = (std::ptrdiff_t)G.nblocks();
-  std::vector<double> rho(N, 0.0), gr(3 * N, 0.0);  // total density and its gradient at every point
-  {
-    OmpExceptions ex;
-#pragma omp parallel num_threads(nt)
-    {
-      const int saved = blas::set_num_threads_local(1);
-      std::vector<double> aobuf, Dl, X, r, g, t;
-#pragma omp for schedule(dynamic, 1)
-      for (std::ptrdiff_t k = 0; k < nblk; ++k)
-        ex.run([&] {
-          const std::size_t p0 = G.block[k], np = G.block[k + 1] - p0, nb = nl_bfs[k].size();
-          if (nb == 0) return;
-          aobuf.resize(4 * np * nb);
-          bite::ao_values(basis, nl_shells[k], np, &G.xyz[3 * p0], 1, aobuf.data());
-          const Block B{aobuf.data(), np, nb, nl_bfs[k], &G.w[p0], 1};
-          densities(B, D, pol ? 1.0 : 2.0, false, Dl, X, r, g, t);
-          for (std::size_t p = 0; p < np; ++p) {
-            rho[p0 + p] = pol ? r[p] + r[np + p] : r[p];
-            for (int c = 0; c < 3; ++c) gr[3 * (p0 + p) + c] = g[c * np + p] + (pol ? g[(3 + c) * np + p] : 0.0);
-          }
-        });
-      blas::set_num_threads_local(saved);
-    }
-    ex.rethrow();
-  }
-  std::vector<std::size_t> idx;
-  for (std::size_t i = 0; i < N; ++i)
-    if (rho[i] >= kNlRho) idx.push_back(i);
-  const std::ptrdiff_t M = (std::ptrdiff_t)idx.size();
-  const double pi = 3.14159265358979323846, pi43 = 4 * pi / 3, b = f.vv10_b, C = f.vv10_C;
-  const double kvv = b * 1.5 * pi * std::pow(9 * pi, -1.0 / 6), beta = std::pow(3 / (b * b), 0.75) / 32;
-  std::vector<double> x(M), y(M), z(M), w0(M), kap(M), rw(M), wg(M), g2(M), F(M), U(M), W(M);
-  for (std::ptrdiff_t m = 0; m < M; ++m) {
-    const std::size_t i = idx[m];
-    const double R = rho[i], q = (gr[3 * i] * gr[3 * i] + gr[3 * i + 1] * gr[3 * i + 1] + gr[3 * i + 2] * gr[3 * i + 2]);
-    x[m] = G.xyz[3 * i], y[m] = G.xyz[3 * i + 1], z[m] = G.xyz[3 * i + 2];
-    g2[m] = q;
-    wg[m] = C * (q / (R * R)) * (q / (R * R));
-    w0[m] = std::sqrt(wg[m] + pi43 * R);
-    kap[m] = kvv * std::pow(R, 1.0 / 6);
-    rw[m] = G.w[i] * R;
-  }
-  {
-    const double *px = x.data(), *py = y.data(), *pz = z.data(), *pw = w0.data(), *pk = kap.data(), *pr = rw.data();
-#pragma omp parallel for schedule(static) num_threads(nt)
-    for (std::ptrdiff_t i = 0; i < M; ++i) {
-      const double xi = px[i], yi = py[i], zi = pz[i], wi = pw[i], ki = pk[i];
-      double sf = 0, su = 0, sw = 0;
-#pragma omp simd reduction(+ : sf, su, sw)
-      for (std::ptrdiff_t j = 0; j < M; ++j) {
-        const double dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
-        const double gp = r2 * pw[j] + pk[j], g = r2 * wi + ki, gt = g + gp;
-        double t = pr[j] / (g * gp * gt);
-        sf += t;
-        t *= 1 / g + 1 / gt;
-        su += t;
-        sw += t * r2;
-      }
-      F[i] = -1.5 * sf, U[i] = su, W[i] = sw;
-    }
-  }
-  // per point: e = beta + F / 2, dE/d rho and dE/d sigma (sigma = |grad rho|^2 of the total density)
-  std::vector<double> vr(N, 0.0), vs(N, 0.0);
-  double E = 0;
-  for (std::ptrdiff_t m = 0; m < M; ++m) {
-    const std::size_t i = idx[m];
-    const double R = rho[i];
-    const double dw0_dr = (0.5 * pi43 * R - 2 * wg[m]) / w0[m];  // rho d omega0 / d rho
-    const double dw0_dg = C * g2[m] / (R * R * R * w0[m]);       // rho d omega0 / d sigma
-    E += rw[m] * (beta + 0.5 * F[m]);
-    vr[i] = beta + F[m] + 1.5 * (U[m] * kap[m] / 6 + W[m] * dw0_dr);
-    vs[i] = 1.5 * W[m] * dw0_dg;
-  }
+  const int ns = (int)D.size();
+  std::vector<double> rho, gr, vr, vs;
+  nl_density(D, rho, gr);
+  const double E = nl_kernel(rho, gr, vr, vs, nullptr, nullptr);
   V = over_blocks(blockbuf, nl_bfs, nl_chunk_end, basis.nbf(), ns, threads, [&](int, std::size_t k, double* Vb) -> const std::vector<std::size_t>* {
     thread_local std::vector<double> aobuf, vrb, gv, Z;
     const std::size_t p0 = G.block[k], np = G.block[k + 1] - p0, nb = nl_bfs[k].size();
@@ -1148,6 +1095,176 @@ double XC::Impl::nl_evaluate(const XC&, const std::vector<Matrix>& D, std::vecto
     return &nl_bfs[k];
   });
   return E;
+}
+
+void XC::Impl::nl_density(const std::vector<Matrix>& D, std::vector<double>& rho, std::vector<double>& gr) {
+  const Grid& G = nl_grid;
+  const int nt = threads > 0 ? threads : omp_get_max_threads();
+  const bool pol = D.size() == 2;
+  const std::size_t N = G.size();
+  const std::ptrdiff_t nblk = (std::ptrdiff_t)G.nblocks();
+  rho.assign(N, 0.0), gr.assign(3 * N, 0.0);
+  OmpExceptions ex;
+#pragma omp parallel num_threads(nt)
+  {
+    const int saved = blas::set_num_threads_local(1);
+    std::vector<double> aobuf, Dl, X, r, g, t;
+#pragma omp for schedule(dynamic, 1)
+    for (std::ptrdiff_t k = 0; k < nblk; ++k)
+      ex.run([&] {
+        const std::size_t p0 = G.block[k], np = G.block[k + 1] - p0, nb = nl_bfs[k].size();
+        if (nb == 0) return;
+        aobuf.resize(4 * np * nb);
+        bite::ao_values(basis, nl_shells[k], np, &G.xyz[3 * p0], 1, aobuf.data());
+        const Block B{aobuf.data(), np, nb, nl_bfs[k], &G.w[p0], 1};
+        densities(B, D, pol ? 1.0 : 2.0, false, Dl, X, r, g, t);
+        for (std::size_t p = 0; p < np; ++p) {
+          rho[p0 + p] = pol ? r[p] + r[np + p] : r[p];
+          for (int c = 0; c < 3; ++c) gr[3 * (p0 + p) + c] = g[c * np + p] + (pol ? g[(3 + c) * np + p] : 0.0);
+        }
+      });
+    blas::set_num_threads_local(saved);
+  }
+  ex.rethrow();
+}
+
+// The position derivative (fr): with dx = r_j - r_i, R^2 = |dx|^2 and P = g g' (g + g'), Phi = -3 / (2 P) and
+//   d Phi / d R^2 = 3 / (2 P) (omega0_i / g + omega0_j / g' + (omega0_i + omega0_j) / (g + g')),
+// so dE/dr_i = sum_j w_i rho_i w_j rho_j d Phi_ij / d R^2 2 (r_i - r_j) (i in either slot of the symmetric double sum)
+//            = -3 w_i rho_i sum_j q_ij dx,  q_ij = w_j rho_j / P (omega0_i / g + ...); the sum over i vanishes.
+// dE/dw_i = rho_i (beta + 1/2 F_i) + 1/2 sum_j w_j rho_j rho_i Phi_ji = rho_i (beta + F_i).
+double XC::Impl::nl_kernel(const std::vector<double>& rho, const std::vector<double>& gr, std::vector<double>& vr,
+                           std::vector<double>& vs, std::vector<double>* eg, std::vector<double>* fr) {
+  const Grid& G = nl_grid;
+  const int nt = threads > 0 ? threads : omp_get_max_threads();
+  const std::size_t N = G.size();
+  std::vector<std::size_t> idx;
+  for (std::size_t i = 0; i < N; ++i)
+    if (rho[i] >= kNlRho) idx.push_back(i);
+  const std::ptrdiff_t M = (std::ptrdiff_t)idx.size();
+  const double pi = 3.14159265358979323846, pi43 = 4 * pi / 3, b = f.vv10_b, C = f.vv10_C;
+  const double kvv = b * 1.5 * pi * std::pow(9 * pi, -1.0 / 6), beta = std::pow(3 / (b * b), 0.75) / 32;
+  std::vector<double> x(M), y(M), z(M), w0(M), kap(M), rw(M), wg(M), g2(M), F(M), U(M), W(M), Q(fr ? 3 * M : 0);
+  for (std::ptrdiff_t m = 0; m < M; ++m) {
+    const std::size_t i = idx[m];
+    const double R = rho[i], q = (gr[3 * i] * gr[3 * i] + gr[3 * i + 1] * gr[3 * i + 1] + gr[3 * i + 2] * gr[3 * i + 2]);
+    x[m] = G.xyz[3 * i], y[m] = G.xyz[3 * i + 1], z[m] = G.xyz[3 * i + 2];
+    g2[m] = q;
+    wg[m] = C * (q / (R * R)) * (q / (R * R));
+    w0[m] = std::sqrt(wg[m] + pi43 * R);
+    kap[m] = kvv * std::pow(R, 1.0 / 6);
+    rw[m] = G.w[i] * R;
+  }
+  {
+    const double *px = x.data(), *py = y.data(), *pz = z.data(), *pw = w0.data(), *pk = kap.data(), *pr = rw.data();
+    if (!fr) {
+#pragma omp parallel for schedule(static) num_threads(nt)
+      for (std::ptrdiff_t i = 0; i < M; ++i) {
+        const double xi = px[i], yi = py[i], zi = pz[i], wi = pw[i], ki = pk[i];
+        double sf = 0, su = 0, sw = 0;
+#pragma omp simd reduction(+ : sf, su, sw)
+        for (std::ptrdiff_t j = 0; j < M; ++j) {
+          const double dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
+          const double gp = r2 * pw[j] + pk[j], g = r2 * wi + ki, gt = g + gp;
+          double t = pr[j] / (g * gp * gt);
+          sf += t;
+          t *= 1 / g + 1 / gt;
+          su += t;
+          sw += t * r2;
+        }
+        F[i] = -1.5 * sf, U[i] = su, W[i] = sw;
+      }
+    } else {
+      // the same sums and those of the position derivative (one pass per gradient: no need to share the loop above)
+      double* pq = Q.data();
+#pragma omp parallel for schedule(static) num_threads(nt)
+      for (std::ptrdiff_t i = 0; i < M; ++i) {
+        const double xi = px[i], yi = py[i], zi = pz[i], wi = pw[i], ki = pk[i];
+        double sf = 0, su = 0, sw = 0, qx = 0, qy = 0, qz = 0;
+#pragma omp simd reduction(+ : sf, su, sw, qx, qy, qz)
+        for (std::ptrdiff_t j = 0; j < M; ++j) {
+          const double dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
+          const double gp = r2 * pw[j] + pk[j], g = r2 * wi + ki, gt = g + gp;
+          const double t = pr[j] / (g * gp * gt), ig = 1 / g, igt = 1 / gt;
+          sf += t;
+          const double u = t * (ig + igt);
+          su += u;
+          sw += u * r2;
+          const double q = t * (wi * ig + pw[j] / gp + (wi + pw[j]) * igt);
+          qx += q * dx, qy += q * dy, qz += q * dz;
+        }
+        F[i] = -1.5 * sf, U[i] = su, W[i] = sw;
+        pq[3 * i] = qx, pq[3 * i + 1] = qy, pq[3 * i + 2] = qz;
+      }
+    }
+  }
+  // per point: e = beta + F / 2, dE/d rho and dE/d sigma (sigma = |grad rho|^2 of the total density)
+  vr.assign(N, 0.0), vs.assign(N, 0.0);
+  if (eg) eg->assign(N, 0.0);
+  if (fr) fr->assign(3 * N, 0.0);
+  double E = 0;
+  for (std::ptrdiff_t m = 0; m < M; ++m) {
+    const std::size_t i = idx[m];
+    const double R = rho[i];
+    const double dw0_dr = (0.5 * pi43 * R - 2 * wg[m]) / w0[m];  // rho d omega0 / d rho
+    const double dw0_dg = C * g2[m] / (R * R * R * w0[m]);       // rho d omega0 / d sigma
+    E += rw[m] * (beta + 0.5 * F[m]);
+    vr[i] = beta + F[m] + 1.5 * (U[m] * kap[m] / 6 + W[m] * dw0_dr);
+    vs[i] = 1.5 * W[m] * dw0_dg;
+    if (eg) (*eg)[i] = R * (beta + F[m]);
+    for (int c = 0; fr && c < 3; ++c) (*fr)[3 * i + c] = -3 * rw[m] * Q[3 * m + c];
+  }
+  return E;
+}
+
+// dE_nl/dR at fixed D: the Pulay term of a GGA with vrho = vr, g_s = 2 vs grad rho (both spins), on the VV10 grid; with
+// grid_response also the points moving with their atoms (through the density and the kernel's distances) and the
+// Becke weights of the VV10 grid, i.e. the exact derivative of nl_evaluate's quadrature.
+void XC::Impl::nl_gradient(const Molecule& mol, const std::vector<Matrix>& D, bool grid_response,
+                           const std::vector<int>& bf_atom, double* out) {
+  Timer tm("gradient_xc_nl");
+  const Grid& G = nl_grid;
+  if (grid_response && G.atom.size() != G.size()) throw std::logic_error("XC::gradient: the VV10 grid has no atom indices");
+  const int ns = (int)D.size(), nt = threads > 0 ? threads : omp_get_max_threads();
+  const std::size_t na = mol.atoms.size(), nblk = G.nblocks(), N = G.size();
+  std::vector<double> rho, gr, vr, vs, eg, fr;
+  nl_density(D, rho, gr);
+  nl_kernel(rho, gr, vr, vs, grid_response ? &eg : nullptr, grid_response ? &fr : nullptr);
+  std::vector<double> gb(nblk * 3 * na, 0.0);  // per block, summed in block order
+  OmpExceptions ex;
+#pragma omp parallel num_threads(nt)
+  {
+    const int saved = blas::set_num_threads_local(1);
+    std::vector<double> ao, vrb, gv, Dl, X, fj;
+#pragma omp for schedule(dynamic, 1)
+    for (std::ptrdiff_t kk = 0; kk < (std::ptrdiff_t)nblk; ++kk)
+      ex.run([&] {
+        const std::size_t k = (std::size_t)kk, p0 = G.block[k], np = G.block[k + 1] - p0, nb = nl_bfs[k].size();
+        if (nb == 0) return;
+        bool any = false;
+        for (std::size_t p = 0; p < np; ++p) any = any || rho[p0 + p] >= kNlRho;
+        if (!any) return;  // vr = vs = 0 at every point
+        ao.resize(bite::ao_ncomp(2) * np * nb);
+        bite::ao_values(basis, nl_shells[k], np, &G.xyz[3 * p0], 2, ao.data());
+        const Block B{ao.data(), np, nb, nl_bfs[k], &G.w[p0], 1};
+        vrb.resize(ns * np), gv.resize(ns * 3 * np);
+        for (int s = 0; s < ns; ++s)
+          for (std::size_t p = 0; p < np; ++p) {
+            vrb[p * ns + s] = vr[p0 + p];
+            for (int c = 0; c < 3; ++c) gv[(s * 3 + c) * np + p] = 2 * vs[p0 + p] * gr[3 * (p0 + p) + c];
+          }
+        pulay_block(B, D, ns == 2 ? 1.0 : 2.0, vrb.data(), gv.data(), nullptr, bf_atom,
+                    grid_response ? &G.atom[p0] : nullptr, &gb[k * 3 * na], Dl, X, fj);
+      });
+    blas::set_num_threads_local(saved);
+  }
+  ex.rethrow();
+  for (std::size_t k = 0; k < nblk; ++k)
+    for (std::size_t i = 0; i < 3 * na; ++i) out[i] += gb[k * 3 * na + i];
+  if (!grid_response) return;
+  for (std::size_t i = 0; i < N; ++i)
+    for (int c = 0; c < 3; ++c) out[3 * G.atom[i] + c] += fr[3 * i + c];
+  becke_weight_gradient(mol, G, eg, threads, out);
 }
 
 }  // namespace dusk::dft

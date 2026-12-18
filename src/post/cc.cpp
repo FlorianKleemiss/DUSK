@@ -549,7 +549,7 @@ double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, c
 
 SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* who, MOIntegrals* keep_mo) {
   if (scf.options().method != "hf") throw std::invalid_argument(std::string(who) + ": the reference must be Hartree-Fock");
-  if (scf.options().jk == JKMethod::RI) throw std::invalid_argument(std::string(who) + ": the reference must use exact integrals, not RI");
+  if ((scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument(std::string(who) + ": the reference must use exact integrals, not RI or COSX");
   if (w.restricted_open) throw std::invalid_argument(std::string(who) + ": restricted open-shell references are not supported");
   if (nfc < 0 || nfc > std::min(w.nalpha, w.nbeta)) throw std::invalid_argument(std::string(who) + ": bad number of frozen core orbitals");
   const int n = static_cast<int>(w.nmo);
@@ -574,8 +574,10 @@ SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* w
     for (int k = 0; k < 4; ++k) off[k] = types[k] == 'o' ? 0 : no, dim[k] = types[k] == 'o' ? no : nv;
     Tensor t = tn::make({dim[0], dim[1], dim[2], dim[3]});
     const std::size_t slab = dim[1] * dim[2] * dim[3];
+    OmpExceptions exb;
 #pragma omp parallel for schedule(static) if (t.d.size() >= 262144)
-    for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)dim[0]; ++pp) {
+    for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)dim[0]; ++pp) exb.run([&] {
+      omp_fault_point(11);
       const SpinOrbital& P = so[off[0] + (std::size_t)pp];
       double* out = t.d.data() + (std::size_t)pp * slab;
       for (std::size_t q = 0; q < dim[1]; ++q)
@@ -587,7 +589,8 @@ SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* w
             if (P.spin == S.spin && Q.spin == R.spin) x -= mo(P.spin, Q.spin, P.mo, S.mo, Q.mo, R.mo);
             *out++ = x;
           }
-    }
+    });
+    exb.rethrow();
     return t;
   };
   r.oovv = block("oovv"), r.ooov = block("ooov"), r.ovvv = block("ovvv"), r.vovv = block("vovv"), r.vvvv = block("vvvv");
@@ -653,10 +656,12 @@ Matrix semicanonical(const Tensor& f, const std::vector<int>& spin, Vec& e) {
 CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   const Wavefunction& w = hf.wfn;
   if (scf.options().method != "hf") throw std::invalid_argument("cc: the reference must be Hartree-Fock");
-  if (scf.options().jk == JKMethod::RI) throw std::invalid_argument("cc: the reference must use exact integrals, not RI");
+  if ((scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("cc: the reference must use exact integrals, not RI or COSX");
   if (w.restricted_open) throw std::invalid_argument("cc: restricted open-shell references are not supported");
   if (!hf.converged) throw std::invalid_argument("cc: the SCF did not converge");
-  const tn::PoolScope pool;  // the tape's tensors reuse their buffers from one iteration to the next
+  // the tape's tensors reuse their buffers from one iteration to the next; none kept until pool_budget (after the
+  // integrals) knows what memory_mb leaves
+  const tn::PoolScope pool(scf.options().verbosity, 0.0);
   const int n = static_cast<int>(w.nmo), nfc = opt.frozen_core;
   if (nfc < 0 || nfc > std::min(w.nalpha, w.nbeta)) throw std::invalid_argument("cc: bad number of frozen core orbitals");
   if (opt.triples_density && !(opt.triples && opt.density))
@@ -727,6 +732,11 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
       for (std::size_t j = 0; j < no; ++j)
         for (std::size_t b = 0; b < nv; ++b) D2[((i * no + j) * nv + a) * nv + b] = eps(i) + eps(j) - eps(no + a) - eps(no + b);
     }
+  {  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the denominators and mo (relaxed density)
+    double held = T.bytes() + 8.0 * double(D1.size() + D2.size());
+    for (const auto& x : mo.v) held += 8.0 * double(x.size());
+    tn::pool_budget(scf.options().memory_mb * 1048576.0, held);
+  }
 
   CCResult res;
   res.e_hf = hf.energy;
@@ -761,6 +771,7 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   }
   if (opt.triples) {
     Timer tm("cc_triples");
+    tn::pool_trim();  // (T) does not use the tape: keep_bytes above is what memory_mb leaves, the pool not counted
     Vec eo(no), ev(nv);
     for (std::size_t i = 0; i < no; ++i) eo[i] = fock(i, i);
     for (std::size_t a = 0; a < nv; ++a) ev[a] = fock(no + a, no + a);

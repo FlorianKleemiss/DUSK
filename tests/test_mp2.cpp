@@ -4,6 +4,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@
 #include "core/linalg.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/df_corr.hpp"
+#include "dusk/ecp.hpp"
 #include "dusk/mp2.hpp"
 #include "post/mo_integrals.hpp"
 
@@ -399,4 +401,44 @@ TEST_CASE("mp2: ROHF-MP2 of a closed shell is RHF-MP2") {
   MESSAGE("water ROHF-MP2 - RHF-MP2: ", b.e_total - a.e_total, ", singles ", b.e_singles);
   CHECK(std::abs(b.e_total - a.e_total) < 1e-9);
   CHECK(std::abs(b.e_singles) < 1e-9);
+}
+
+namespace {
+// pyscf.data.elements.chemcore per Z, all-electron and with def2 ECPs: tools/gen_chemcore_refs.py ->
+// tests/ref/chemcore_counts.inc, run of 2026-12-18 on AKL007 (pyscf 2.15.1). Integers: compared exactly.
+#include "ref/chemcore_counts.inc"
+}  // namespace
+
+TEST_CASE("mp2: chemical_core counts against pyscf") {
+  for (int z = 0; z <= 86; ++z) {
+    CAPTURE(z);
+    CHECK(chemical_core(z) == kPyChemcoreAe[z]);
+    CHECK(chemical_core(z, kPyDef2EcpElectrons[z]) == kPyChemcoreDef2[z]);
+    if (z == 0) continue;
+    // one atom of the element with DUSK's own def2 ECP file: the same core electrons as pyscf's def2 ECP, then the
+    // count from the ECP centres (molecule before set_ecp) and from Molecule::ncore (after set_ecp)
+    Molecule m;
+    m.atoms = {bite::Atom{z, {0.0, 0.0, 0.0}}};
+    const std::vector<bite::EcpCenter> ecp = load_ecp(m, "def2-svp");
+    REQUIRE(ecp.size() == (kPyDef2EcpElectrons[z] > 0 ? 1u : 0u));
+    if (!ecp.empty()) CHECK(ecp[0].potential.ncore == kPyDef2EcpElectrons[z]);
+    CHECK(chemical_core(m) == kPyChemcoreAe[z]);
+    CHECK(chemical_core(m, ecp) == kPyChemcoreDef2[z]);
+    m.ncore = {kPyDef2EcpElectrons[z]};
+    CHECK(chemical_core(m) == kPyChemcoreDef2[z]);
+  }
+  // a molecule sums its atoms: CH3I with the def2 ECP on I = C 1 + I 18 - 14; beyond Rn the table goes on to Og
+  Molecule ch3i;
+  ch3i.atoms = {{6, {0, 0, 0}}, {1, {2, 0, 0}}, {1, {0, 2, 0}}, {1, {0, 0, 2}}, {53, {0, 0, -4}}};
+  CHECK(chemical_core(ch3i) == 19);
+  CHECK(chemical_core(ch3i, load_ecp(ch3i, "def2-svp")) == 5);
+  CHECK(chemical_core(87) == 34);
+  CHECK(chemical_core(104) == 50);
+  CHECK(chemical_core(118) == 55);
+  CHECK_THROWS_AS(chemical_core(119), std::invalid_argument);
+  CHECK_THROWS_AS(chemical_core(-1), std::invalid_argument);
+  CHECK_THROWS_AS(chemical_core(10, 12), std::invalid_argument);
+  std::vector<bite::EcpCenter> stray(1);
+  stray[0].atom = 5;
+  CHECK_THROWS_AS(chemical_core(ch3i, stray), std::invalid_argument);
 }

@@ -416,6 +416,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
   std::array<LeafDef, NCONST> defs;
   TriplesBlocks tb;
   bool ovvv_disk = false;  // ovvv, vovv and vvvo streamed from disk
+  double read_buffers = 0;  // bytes the blocks on disk may take for their read buffers
   {
     Timer tm("cc_integrals");
     // the chemists' blocks with active occupied / virtual columns of the right spins straight from the AO tensor or
@@ -451,8 +452,10 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
         std::size_t off[4];
         for (int k = 0; k < 4; ++k) off[k] = types[k] == 'o' ? nfc : nocc[sp[k]];
         const std::size_t slab = dim[1] * dim[2] * dim[3];
+        OmpExceptions exb;
 #pragma omp parallel for schedule(static) if (t.d.size() >= 262144)
-        for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)dim[0]; ++pp) {
+        for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)dim[0]; ++pp) exb.run([&] {
+          omp_fault_point(14);
           const std::size_t p = off[0] + (std::size_t)pp;
           double* out = t.d.data() + (std::size_t)pp * slab;
           for (std::size_t q = off[1]; q < off[1] + dim[1]; ++q)
@@ -463,7 +466,8 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
                 if (exchange) x -= (*mo)(sp[0], sp[1], p, s, q, r);
                 *out++ = x;
               }
-        }
+        });
+        exb.rethrow();
         return t;
       }
       if (direct) {  // (pr|qs) as [p][r][q][s]
@@ -506,6 +510,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
     // each of the row blocks (4 for vvvv, 16 for the other three) gets an equal share of vb: in memory if it fits that
     // share, and its read buffer (which it keeps) of that share
     const double share = std::max(vb, 0.0) / ((vvvv_disk ? 4 : 0) + (ovvv_disk ? 16 : 0) + 1e-300);
+    if (vvvv_disk || ovvv_disk) read_buffers = std::max(vb, 0.0);
     std::map<std::array<const Matrix*, 4>, std::shared_ptr<MOBlock>> rows;  // (C1 C2|C3 C4) -> its rows of C1
     auto rows_of = [&](const Matrix* C1, const Matrix* C2, const Matrix* C3, const Matrix* C4) {
       auto& p = rows[{C1, C2, C3, C4}];
@@ -529,24 +534,30 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
         const std::ptrdiff_t aq = static_cast<std::ptrdiff_t>(nk * d1);
         if (Rd) {
           const double* r = Rd->rows_at(k0, nk);
+          OmpExceptions exr;
 #pragma omp parallel for schedule(static)
-          for (std::ptrdiff_t m = 0; m < aq; ++m) {
+          for (std::ptrdiff_t m = 0; m < aq; ++m) exr.run([&] {
+            omp_fault_point(15);
             const std::size_t a = static_cast<std::size_t>(m) / d1, q = static_cast<std::size_t>(m) % d1;
             for (std::size_t x = 0; x < d2; ++x)
               std::copy_n(r + ((a * d2 + x) * d1 + q) * d3, d3, t.d.data() + ((a * d1 + q) * d2 + x) * d3);
-          }
+          });
+          exr.rethrow();
         }
         if (Re) {  // read after Rd: rows_at of the same block overwrites its buffer
           const double* r = Re->rows_at(k0, nk);
+          OmpExceptions exr;
 #pragma omp parallel for schedule(static)
-          for (std::ptrdiff_t m = 0; m < aq; ++m) {
+          for (std::ptrdiff_t m = 0; m < aq; ++m) exr.run([&] {
+            omp_fault_point(15);
             const std::size_t a = static_cast<std::size_t>(m) / d1, q = static_cast<std::size_t>(m) % d1;
             for (std::size_t y = 0; y < d3; ++y) {
               const double* src = r + ((a * d3 + y) * d1 + q) * d2;
               double* dst = t.d.data() + (a * d1 + q) * d2 * d3 + y;
               for (std::size_t x = 0; x < d2; ++x) dst[x * d3] -= src[x];
             }
-          }
+          });
+          exr.rethrow();
         }
         return t;
       };
@@ -613,6 +624,16 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
             D2[k][m] = eo[s1][i] + eo[s2][j] - ev[s1][a] - ev[s2][b];
             t2[k].d[m] /= D2[k][m];
           }
+  }
+  {  // the tape's buffer pool gets half of what memory_mb leaves after the blocks, (T) blocks, amplitudes, denominators
+    double held = T.bytes() + read_buffers;
+    for (const auto* a : {&tb.t2, &tb.vovv, &tb.ovoo, &tb.oovv})
+      for (const Tensor& x : *a) held += 8.0 * double(x.d.size());
+    for (const Tensor& x : t1) held += 8.0 * double(x.d.size());
+    for (const Tensor& x : t2) held += 8.0 * double(x.d.size());
+    for (const Vec& x : D1) held += 8.0 * double(x.size());
+    for (const Vec& x : D2) held += 8.0 * double(x.size());
+    tn::pool_budget(scf.options().memory_mb * 1048576.0, held);
   }
   // the five blocks as one vector for DIIS, and x += r / D on it
   auto flat = [](const std::array<Tensor, 2>& a, const std::array<Tensor, 3>& b) {
@@ -682,6 +703,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   if (opt.triples) {
     Timer tm("cc_triples");
+    tn::pool_trim();  // (T) does not use the tape: its memory is what memory_mb leaves, not the pool's
     tb.t2[key(0, 0, 0, 0)] = t2[0];
     tb.t2[key(1, 1, 1, 1)] = t2[1];
     tb.t2[key(0, 1, 0, 1)] = t2[2];

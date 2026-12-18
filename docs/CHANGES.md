@@ -17,9 +17,89 @@ covers it. Commits and branches in brackets.
   checks of the DIIS ladder see; without the option nothing changes. Tests "jk: RI-K in single precision against double: ..." and
   "jk: Options::ri_mixed_precision ends at the double-precision energy: ..." (tests/test_jk.cpp). [p2-rik-dgemm]
 
+- Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
+  change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so
+  `tddft` and `z_vector` work with `Options::solvent`; before, they refused it as "a perturbation with a non-zero second
+  derivative". Test "pcm: excitation energies with equilibrium solvation against pyscf" (HF water C-PCM TDA singlets
+  and triplets, IEF-PCM RPA, UHF water cation TDA: within 1.5e-9 Eh; `tools/gen_pcm_td_refs.py`). [f2-pcm]
+- `ci` refuses a reference with `Options::solvent`: its CI Hamiltonian has no reaction field, the energies would
+  silently miss it. Test "pcm: CI refuses a solvated reference". [f2-pcm]
+- Implicit solvent: polarisable continuum models C-PCM, IEF-PCM and COSMO with pyscf's switching/Gaussian surface
+  (`Options::solvent`: `name` from a table of 30 solvents or `eps`, `model`, `lebedev_points`, `radii_scale`,
+  `probe_radius`; `include/dusk/solvent.hpp`: `solvent_epsilon`, `solvent_names`, `pcm_surface`, and `pcm(scf, s)` as a
+  `Perturbation`; docs/pcm.md). Energy and Fock matrix for RHF, UHF, RKS and UKS, the exact response (second-order
+  solver, stability check), and the nuclear gradient. The reaction-field energy is `Result::components["solvent"]`.
+  Off by default; without a solvent nothing changes (no term, the same arithmetic). Tests (ctest entry `pcm`): "pcm:
+  C-PCM energies against pyscf" (water, formaldehyde in acetonitrile, acetate; C-PCM, IEF-PCM, COSMO, 194 and 302
+  points, UHF water cation; pyscf 2.15.1, def2-SVP: HF total and solvent energies within 1.0e-10 Eh, PBE/UPBE
+  solvation shifts and solvent energies within 3.6e-8 Eh, surface point counts equal), "pcm: response products are the
+  derivative of the Fock matrix" (2e-16; second order reaches the DIIS energy), "pcm: gradient against pyscf and finite
+  differences" (pyscf 1.7e-9 Eh/bohr, central differences 2.4e-9 incl. PBE with grid response), "pcm: options, solvent
+  table, the perturbation route, no solvent by default". `dusk_cli` keys `solvent_name`, `solvent_eps`,
+  `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius`. occ input files still refuse
+  `scf.solvent_name` (occ's SMD is another model), with a message that points to `Options::solvent`. [f2-pcm]
+- Semi-numerical exchange (COSX / sgX): `Options::jk = JKMethod::COSX` (new last enum value), `cosx_grid_level` (DFT grid
+  level of K, default 1), `cosx_overlap_fit` (default on); `dusk_cli` `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
+  K = sym(X^T (A . (W X P D))) with bite's `contract_point_potential` and a `PointPotentialPlan` (src/cosx, docs/cosx.md,
+  user guide section 5); J by RI-J with an auxiliary basis, else four-index. HF, global and range-separated hybrids,
+  RHF/UHF, second-order and response products. Energies only: `SCF::gradient` throws for COSX, MP2/MPn/CC/local
+  correlation refuse a COSX reference; the C interface has no COSX value. On pyscf's own sgX grid (pyscf 2.15.1
+  `get_jk_favorj`, overlap fit on and off) HF energies agree to 3e-12 Eh and B3LYP COSX-minus-exact to 1.1e-11 Eh
+  (test "cosx: HF and B3LYP energies against pyscf sgx on its grid ..."). Against exact K at level 1: water HF 1.3e-6,
+  alanine HF 8.6e-5, sucrose HF 1.2e-4 / B3LYP 2.7e-5 Eh (largest); level 2: alanine 2.0e-7 (test "slow-cosx: error
+  against exact K shrinks with the grid ..."; also "cosx: builder is linear ..." and "cosx: range-separated exchange (wB97X)
+  ..."). Not faster than RI-K at these sizes: sucrose def2-SVP HF, 16 threads, n = 3: RI-J + COSX 93.9 s [88.6, 99.2],
+  RI-JK 10.3 s [9.3, 11.3], integral-direct 91.3 s [78.7, 103.8]; 94 % of the COSX time is bite's contraction. [f5-cosx]
+- COSX response products (second-order SCF, stability, TDDFT, Z-vector) use K without the overlap fit
+  (`JKBuilder::set_response_mode`): the fitted K is not self-adjoint and the TDDFT Davidson did not converge with it
+  (water HF/B3LYP, TDA/RPA, 100 iterations); now as many iterations as exact K, excitation energies within 4.3e-6 Eh.
+  `set_jk_builder` with `jk = COSX` is refused as with RI (test "cosx: response products are self-adjoint; TDDFT ...",
+  "cosx: range-separated exchange ..."). [f5-cosx review]
+- `examples/python_ctypes/`: `dusk_ctypes.py` (ctypes over the `DUSK_SHARED=ON` library, structs with `struct_size`,
+  numpy optional) and `run_water.py` (water HF, PBE, gradient, callback). ctest `python` (label fast, ~10 s) runs it with the
+  python CMake finds against `tests/ref/python_water.txt` (energies 1e-10, gradient 1e-8); it needs a shared library (a
+  `DUSK_SHARED=ON -DDUSK_BUILD_TESTS=ON` build builds only this test, a static build takes `-DDUSK_PYTHON_LIB=`), otherwise it
+  skips (exit 77). The new suite `pyref` ("pyref: tests/ref/python_water.txt holds the C++ energies and HF gradient of the
+  python example") ties that file to the C++ API. [l2-python-ctypes]
+- DFT and the SAD guess beyond Rn (Z <= 118; before, `make_grid` and SAD refused Z > 86). Bragg radii of Fr-Og are
+  pyscf's; Fr-Og have their own radial counts, 110 / 130 / 150 / 170 / 250 on levels 1 to 5, from the radial error of
+  Ra and No (docs/crosscheck.md, "Grid beyond Rn": the Cs-Rn counts would leave Ra 4.3e-5 Eh on level 1 and 1.3e-8 on
+  level 5). SAD: Madelung order to 7p with the ground configurations of Ac, Th, Pa, U, Np, Cm, Lr; an atom kind with
+  150 or more basis functions runs its atomic SCF with all threads (one thread made Ra in dyall-v2z take minutes; no
+  shipped basis reaches 150, so other guesses are unchanged). No basis or ECP beyond Rn is shipped (give a file).
+  Tests "dft: grid and SAD for Z = 87-103, against pyscf" (Ra and ThH4, CRENBL ECP, against pyscf on DUSK's grid
+  rebuilt in pyscf: 4.9e-13 and 4.6e-12 Eh), "slow-dft: all-electron Ra against pyscf on DUSK's grid, levels 3 and 5"
+  (dyall-v2z, non-relativistic: 1.8e-11 and 7.6e-11 Eh, 88 s), "slow-dft: SAD guess for Fr, Th, Cm, Lr, ..." (all of Fr-Lr passed once, 20 min), "ecp: DFT grid exists for every
+  element up to Og, none beyond" (was: up to Rn). [f8a-dft-heavy-z]
+- Nuclear gradients of VV10 functionals (`vv10`, `lc-vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, any libxc name with a VV10
+  term; RKS and UKS): `SCF::gradient` no longer throws for them. `XC::gradient` adds the Pulay term of the VV10
+  potential on the VV10 grid and, with `grid_response` (the default), the response of that grid: points moving with
+  their atoms (through the density and the distances in the kernel) and its Becke weights. Cost: one more pass over
+  the pairs of VV10 points. Test "gradient: VV10 functionals against pyscf and finite differences": against pyscf
+  2.15.1 run on DUSK's own grids (new `tools/gen_pyscf_gradient_refs.py --dusk-grid 3,1`, rows `*_dusk3x1_*` in
+  `tests/ref/pyscf_gradients.inc`) within 1.3e-9 Eh/bohr with and 1.7e-10 without grid response (water vv10, wB97X-V,
+  B97M-V, wB97M-V; Ar2 vv10; CH3 UKS wB97X-V); five-point finite differences of the SCF energy (grid 1) within 2.1e-10;
+  dE_xc/dR at a fixed density within 1.3e-11; force sums 1e-14. Laplacian functionals still throw. [f3-vv10-gradient]
+- `dusk::chemical_core(molecule)` / `(molecule, ecp centres)` / `(Z, ecp electrons)`: the frozen-core count as pyscf's
+  `chemcore` for Z 0-118, ECP cores subtracted (an ECP larger than the chemical core leaves 0). `double_hybrid`'s automatic
+  frozen core uses it: works beyond Ar and with ECPs (before: threw beyond Ar), and Li/Be now freeze 0, Na/Mg 1 orbital
+  (before 1 and 5; pyscf and ORCA 6.1.1 freeze 0 and 1), which changes double-hybrid energies of molecules with those
+  atoms when `frozen_core` is not given. The defaults of `mp2`, `cc`, `mpn`, `df_correlation`, `local_correlation` stay
+  0 (NoSpherA2 sets its own counts; its results are unchanged). Tests "mp2: chemical_core counts against pyscf"
+  (tests/test_mp2.cpp, every Z 1-86, all-electron and def2 ECP: all equal) and "dh: automatic frozen core beyond Ar and
+  with ECPs against pyscf" (tests/test_dh.cpp, B2PLYP/def2-SVP HBr frozen 9, HI with ECP frozen 4). [n1-chemical-core]
+- `cc()` and `mpn()` count the tape's buffer pool against `memory_mb`: the pooled (freed, kept for reuse) buffers are
+  capped at half of what `memory_mb` leaves after the blocks, amplitudes and denominators the call holds, and freed
+  before (T). Benzene def2-SVP CCSD(T) at `memory_mb` 2092: process peak 3287 -> 2906 MB (pool 772 MB, cap 793 MB),
+  2.2 % [1.5, 2.8] slower (n = 5, 8 threads); at the default 8000 MB unchanged (3448 MB, pool 1587 MB, time 0.997
+  [0.987, 1.008]). MP4 water dimer: 1564 -> 1495 MB, time unchanged. Energies identical to the printed digits.
+  `verbosity` >= 2 prints the pool's peak and cap. Calls on several threads at once share the pool under the smallest
+  of their caps. Test "cc: the tape pool stays within memory_mb" (tests/test_tape.cpp). [c6a-tape-pool-memory]
 - An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
   reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
   a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).
+- The same for the OpenMP loops of the coupled-cluster integral blocks and the closed-shell (ac|bd) packing (fault sites 11-15).
+  Test "unit: an exception in a coupled-cluster OpenMP region reaches the caller, 1 and 2 threads" (tests/test_cc.cpp).
 
 - Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
   rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
@@ -49,6 +129,29 @@ covers it. Commits and branches in brackets.
   (same message for every BLAS). The "Intel oneMKL ERROR: Parameter 4 ... DGELSS" line in the fast set's output came from
   the unit test that passes a NaN on purpose; it is gone. Test "unit: lstsq refuses a non-finite matrix before calling
   dgelss (no MKL error line) and a finite system solves".
+- Scalar-relativistic all-electron SCF: `Options::relativity = Relativity::X2C` (new enum in `dusk/options.hpp`) replaces
+  T + V by the spin-free X2C-1e Hamiltonian (decontracted basis, modified Dirac equation with bite's `pnucp`, projected
+  back; `src/x2c/x2c.cpp`, docs/x2c.md), for HF and every functional, RHF and UHF; `Options::light_speed` (pyscf's
+  137.03599967994). Against pyscf 2.15.1 `sfx2c1e()` on HBr, AgH, HI (DZP-DKH, `tests/ref/dzp-dkh.gbs`; HF, PBE on
+  matched grids) and HI+ UHF at most 3.4e-10 Eh (relativistic shifts -40 to -266 Eh). Refused: X2C with ECPs (either
+  order), `SCF::gradient` (BITE has no `pnucp` derivative), `light_speed` not finite and > 0. Changing `relativity` or
+  `light_speed` on an SCF object rebuilds H. `dusk_cli` keys `relativity=none|x2c`, `light_speed`. Not in the C API
+  struct. Default `None`: nothing changes for existing callers. Tests "x2c: HF and PBE energies against pyscf sfx2c1e
+  (HBr, AgH, HI; HI+ UHF)", "x2c: large c gives the non-relativistic energy ...", "x2c: general and segmented
+  contractions give the same Hamiltonian ...", "x2c: refusals (ECP atoms, gradient, light_speed)"; new ctest entry
+  `x2c`. [f1-x2c]
+- C API (`dusk.h`, ABI-compatible: fields appended, older `struct_size` keeps working): `dusk_options` gains
+  `nl_grid_level`, `grid_radial_points` and `hessian_df`; new `dusk_set_hessian_aux_basis(scf, "auto"|name)` (the auxiliary
+  basis `hessian_df` needs). Double-hybrid methods (`b2plyp`, ...) are no longer refused by `dusk_set_options`: `dusk_run`
+  adds the MP2 part (`dusk::double_hybrid`, exact integrals) and `dusk_result` gains `double_hybrid`, `frozen_core`, `e_scf`,
+  `e_mp2_os`, `e_mp2_ss`, `e_pt2`, `e_dispersion`; `energy` is then the double-hybrid total (an old `dusk_result` struct
+  gets the energy and nothing beyond its size). The refusal check in "capi: dusk_set_ecp, dusk_set_options and dusk_get_dims
+  argument checks" now checks acceptance instead (the refusal is what this change removes). Tests "capi: nl_grid_level,
+  grid_radial_points and hessian_df reach Options", "capi: double-hybrid result fields equal dusk::double_hybrid; an older
+  dusk_result keeps working". [l1-capi-install]
+- ctest `install` (label slow, `tests/install_check/run.cmake`): installs to a temporary prefix, configures and builds
+  `tests/install_check` with `find_package(dusk)` and runs it, for the static library (this build) and for `DUSK_SHARED=ON`
+  (a second build; the consumer is C, `capi_main.c`). [l1-capi-install]
 
 ## 2026-12-15
 

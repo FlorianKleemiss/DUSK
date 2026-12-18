@@ -1,0 +1,163 @@
+// dusk_cli under ctest (suite "cli"): the driver is run as a child process on key=value input, its JSON is read back and
+// compared with the C++ API on the same molecule and options (<= 1e-10), and the error paths are checked for exit code
+// and message. The full 783-check sweep against references is tools/check_dusk_cli.py (not run by ctest).
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#endif
+
+#include "doctest.h"
+
+#include "common.hpp"
+#include "dusk/scf.hpp"
+
+using namespace dusk;
+using namespace testing_dusk;
+
+#ifdef DUSK_CLI_EXE  // set by tests/CMakeLists.txt when dusk_cli is built
+
+namespace {
+
+constexpr double kTol = 1e-10;
+
+std::string geom_water() { return std::string(DUSK_TEST_DIR) + "/ref/geom/water.xyz"; }
+
+struct Run {
+  int exit = -1;
+  std::string json;
+};
+
+// runs dusk_cli with the given arguments (each quoted) and returns the exit code and the JSON it wrote
+Run cli(const std::vector<std::string>& args, const std::string& tag) {
+  static int counter = 0;
+  const std::string out = (temp_dir() / (tag + std::to_string(counter++) + ".json")).string();
+  std::string cmd = std::string("\"") + DUSK_CLI_EXE + "\"";
+  for (const auto& a : args) cmd += " \"" + a + "\"";
+  cmd += " \"out=" + out + "\" threads=1 > " + (temp_dir() / "stdout.txt").string() + " 2>&1";
+#if defined(_WIN32)
+  cmd = "\"" + cmd + "\"";
+#endif
+  int st = std::system(cmd.c_str());
+#if !defined(_WIN32)
+  st = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+  Run r;
+  r.exit = st;
+  std::ifstream f(out);
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  r.json = ss.str();
+  return r;
+}
+
+// the n numbers following `"key": [`/`"key": ` (first occurrence at or after `from`, which is searched for first)
+std::vector<double> numbers(const std::string& j, const std::string& from, const std::string& key, int n) {
+  std::size_t p = from.empty() ? 0 : j.find(from);
+  REQUIRE(p != std::string::npos);
+  p = j.find("\"" + key + "\"", p);
+  REQUIRE(p != std::string::npos);
+  p = j.find(':', p) + 1;
+  std::vector<double> v;
+  while (static_cast<int>(v.size()) < n) {
+    while (p < j.size() && !(std::isdigit(static_cast<unsigned char>(j[p])) || j[p] == '-')) ++p;
+    REQUIRE(p < j.size());
+    char* end = nullptr;
+    v.push_back(std::strtod(j.c_str() + p, &end));
+    p = static_cast<std::size_t>(end - j.c_str());
+  }
+  return v;
+}
+
+std::vector<std::string> base(const std::string& method, const std::string& basis) {
+  return {"xyz=" + geom_water(), "basis=" + basis, "method=" + method, "convergence=tight", "integral_threshold=1e-14"};
+}
+
+}  // namespace
+
+TEST_CASE("cli: HF and PBE energies equal the C++ API") {
+  const Molecule w = read_xyz(geom_water());
+  for (const char* method : {"hf", "pbe"}) {
+    Options o = tight();
+    o.method = method;
+    o.threads = 1;
+    const Result r = run(w, "sto-3g", o);
+    REQUIRE(r.converged);
+    const Run c = cli(base(method, "sto-3g"), "e");
+    CHECK(c.exit == 0);
+    CHECK(c.json.find("\"error\"") == std::string::npos);
+    CHECK(std::abs(numbers(c.json, "\"scf\"", "energy", 1)[0] - r.energy) < kTol);
+  }
+}
+
+TEST_CASE("cli: X2C key changes the energy exactly as Options::relativity does") {
+  const Molecule w = read_xyz(geom_water());
+  Options o = tight();
+  o.threads = 1;
+  const double e_nr = run(w, "sto-3g", o).energy;
+  o.relativity = Relativity::X2C;
+  const Result r = run(w, "sto-3g", o);
+  REQUIRE(r.converged);
+  REQUIRE(std::abs(r.energy - e_nr) > 1e-6);  // the key must matter
+  auto args = base("hf", "sto-3g");
+  args.push_back("relativity=x2c");
+  const Run c = cli(args, "x2c");
+  CHECK(c.exit == 0);
+  CHECK(std::abs(numbers(c.json, "\"scf\"", "energy", 1)[0] - r.energy) < kTol);
+}
+
+TEST_CASE("cli: gradient equals SCF::gradient") {
+  const Molecule w = read_xyz(geom_water());
+  Options o = tight();
+  o.threads = 1;
+  SCF scf(w, load_basis(w, "sto-3g"), o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix g = scf.gradient(r);
+  auto args = base("hf", "sto-3g");
+  args.push_back("gradient=true");
+  const Run c = cli(args, "grad");
+  CHECK(c.exit == 0);
+  const std::size_t from = c.json.rfind("\"gradient\": [[");
+  REQUIRE(from != std::string::npos);
+  const std::vector<double> gv = numbers(c.json.substr(from), "", "gradient", static_cast<int>(3 * w.atoms.size()));
+  for (std::size_t a = 0; a < w.atoms.size(); ++a)
+    for (int k = 0; k < 3; ++k) CHECK(std::abs(gv[3 * a + k] - g(a, k)) < kTol);
+}
+
+TEST_CASE("cli: error paths give exit code 2 and an error message") {
+  {  // unknown key (a typo never changes a calculation)
+    auto args = base("hf", "sto-3g");
+    args.push_back("convergance=tight");
+    const Run c = cli(args, "unk");
+    CHECK(c.exit == 2);
+    CHECK(c.json.find("unknown key 'convergance'") != std::string::npos);
+  }
+  {  // refused combination: X2C has no analytic gradient
+    auto args = base("hf", "sto-3g");
+    args.push_back("relativity=x2c");
+    args.push_back("gradient=true");
+    const Run c = cli(args, "ref");
+    CHECK(c.exit == 2);
+    CHECK(c.json.find("\"error\"") != std::string::npos);
+  }
+  {  // required keys missing
+    const Run c = cli({"method=hf"}, "req");
+    CHECK(c.exit == 2);
+    CHECK(c.json.find("xyz= and basis= are required") != std::string::npos);
+  }
+  {  // a value that does not parse
+    auto args = base("hf", "sto-3g");
+    args.push_back("charge=abc");
+    const Run c = cli(args, "val");
+    CHECK(c.exit == 2);
+  }
+}
+
+#endif  // DUSK_CLI_EXE

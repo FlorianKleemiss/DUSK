@@ -506,6 +506,8 @@ CIOperator::CIOperator(SCF& scf, const Result& ref, const CIOptions& opt) : p_(s
   if (auto it = ref.components.find("perturbation"); it != ref.components.end() && it->second != 0.0) perturbed = true;
   for (std::size_t i = 0; i < scf.perturbation_count(); ++i) perturbed = perturbed || scf.strength(i) != 0.0;
   if (perturbed) throw std::invalid_argument("ci: the reference has perturbations of non-zero strength; the CI Hamiltonian cannot carry them");
+  if (ref.components.count("solvent"))
+    throw std::invalid_argument("ci: the reference has an implicit solvent (Options::solvent); the CI Hamiltonian cannot carry it");
   const int nmo = static_cast<int>(w.nmo), nfc = opt.frozen_core;
   if (nfc < 0 || nfc > nmo) throw std::invalid_argument("ci: frozen_core outside the orbitals");
   const int n = opt.active_orbitals < 0 ? nmo - nfc : opt.active_orbitals;

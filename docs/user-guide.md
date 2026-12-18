@@ -82,7 +82,8 @@ Frequently used fields:
 |---|---|---|
 | `method` | `"hf"` | Hartree-Fock or a functional (section 4) |
 | `reference` | `Restricted` | `Unrestricted` for UHF/UKS. `RestrictedOpen` is experimental, do not use it |
-| `jk` | `Auto` | `Direct`, `Stored` (integrals in memory), `RI` (density fitting), `Auto` picks |
+| `jk` | `Auto` | `Direct`, `Stored` (integrals in memory), `RI` (density fitting), `COSX` (semi-numerical K, section 5), `Auto` picks |
+| `cosx_grid_level`, `cosx_overlap_fit` | 1, true | `jk = COSX`: grid level of K (1..5) and the overlap fit |
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
@@ -97,14 +98,16 @@ Frequently used fields:
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
 | `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices stay in the DIIS subspace (damped or slowly converging runs: 1-2 more iterations) and the energies of those iterations (iteration callback) carry errors up to ~3e-5 Eh |
+| `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
+| `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
 For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points leave 2.3e-5 Eh on water, 400 points are within
 1e-8 Eh of pyscf's converged grid (r2SCAN and the GGAs do not need it).
 
 #### Grid levels and heavy elements (2026-12-04)
 
-The radial count of a grid level depends on the row of the atom: H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn
-(`src/dft/grid.cpp`, `make_grid`). Rb-Xe and Cs-Rn have more radial points on levels 1 to 4 than the rows above them
+The radial count of a grid level depends on the row of the atom: H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn, Fr-Og
+(`src/dft/grid.cpp`, `make_grid`; Fr-Og 110 / 130 / 150 / 170 / 250 on levels 1 to 5, see "Elements beyond Rn" below). Rb-Xe and Cs-Rn have more radial points on levels 1 to 4 than the rows above them
 (Rb-Xe 70 / 90 / 110 / 130, Cs-Rn 90 / 110 / 130 / 150; level 5 has 200 from Na on), so that their radial error per atom
 is no larger than a light atom's on the same level; before, Hg was 1e-3 Eh off on level 1 and 4e-6 on level 3. With an
 ECP the same counts apply (by Z). Points whose weight is below 1e-15 / Z^3 are dropped from Na on (H-Ne: 1e-15). Grids
@@ -112,6 +115,17 @@ of H-Kr are unchanged by the radial part; the cutoff change moves Na-Ar results 
 Not changed: the angular orders. Compact molecules with Na-Ar or heavier atoms (CCl4, [PdCl4]2-) keep 1e-5 Eh of
 angular error on levels 3 and 4; use level 5 for reference values. Measurements: [crosscheck.md](crosscheck.md),
 "Grid for heavy elements, rows 5 and 6".
+
+#### Elements beyond Rn (2026-12-18)
+
+DFT grids and the SAD guess cover Z = 1-118. Fr-Og have their own radial counts (110 / 130 / 150 / 170 / 250 on levels 1
+to 5, measured on Ra and No: docs/crosscheck.md, "Grid beyond Rn") and pyscf's Bragg radii. The SAD guess uses the
+Madelung order with the ground configurations of Ac, Th, Pa, U, Np, Cm and Lr (6d or 7p instead of 5f); an atom whose
+basis has 150 or more functions runs its atomic SCF with all threads. DUSK ships no basis set or ECP beyond Rn: give a
+Gaussian94 file (`load_basis(mol, "/path/file.gbs")`, ECP blocks in the same file for `load_ecp`). All-electron actinides
+need a relativistic Hamiltonian for chemistry; without one, use an ECP basis. Checked against pyscf on the same grid:
+Ra and ThH4 with the CRENBL ECP (test "dft: grid and SAD for Z = 87-103, against pyscf") and all-electron Ra in
+dyall-v2z, non-relativistic (slow test).
 
 #### Threads and small molecules (issue #30)
 
@@ -181,7 +195,7 @@ opt.method = "wb97x-v";                    // = "hyb_gga_xc_wb97x_v", with VV10 
 LDA, GGA, meta-GGA (also those that need the laplacian of the density), global and range-separated hybrids and
 VV10 non-local correlation are supported. Refused with `std::invalid_argument` and the reason: unknown names,
 Yukawa range separation, functionals for which libxc has no energy or no potential, two VV10 components in one
-method, elements beyond Z = 86. Double hybrids: see "Double hybrids" below; the ones not listed there are refused.
+method, elements beyond Z = 118 (Og). Double hybrids: see "Double hybrids" below; the ones not listed there are refused.
 
 ### VV10 non-local correlation
 
@@ -211,6 +225,22 @@ level 1) the water totals are within 4.2e-7 Eh and the Ar2 interaction energies 
 references (moving VV10 from level 2 to 3 changes the Ar2 interaction energy by 1e-7 Eh, the XC grid from
 level 4 to 5 by 1e-6 Eh: the XC grid dominates). The numbers per grid level are in the tests "dft: VV10 ..."
 and "slow-dft: VV10 ...".
+
+Nuclear gradients (section 12) include the VV10 term since 2026-12-18: the Pulay term of its potential on the VV10
+grid and, with `grid_response` (the default), the response of that grid (points moving with their atoms, through
+the density and through the distances in the kernel, and the Becke weights), so the gradient is the exact
+derivative of the energy on any pair of grids, apart from the density cut-off of the VV10 sums (points with
+rho < 1e-8 are left out, as in pyscf): a point crossing it changes E_nl by a step of about 1e-11 Eh that no gradient
+sees (finite-difference checks therefore use steps of 5e-4 bohr, see the test). It costs one more pass over the pairs of VV10 points, about two energy
+evaluations. Checked (test "gradient: VV10 functionals against pyscf and finite differences", def2-SVP): against pyscf
+2.15.1 given DUSK's own grids (`tools/gen_pyscf_gradient_refs.py --dusk-grid`) to 1.3e-9 Eh/bohr with the grid
+response and 1.7e-10 without (water with `vv10`, `wb97x-v`, `b97m-v`, `wb97m-v`, Ar2, CH3 UKS `wb97x-v`); against
+five-point finite differences of the SCF energy to 2.1e-10; dE_xc/dR at a fixed density against finite differences
+of E_xc to 1.3e-11, the sum of the forces 1e-14. On converged grids (DUSK `grid_level` 5, `nl_grid_level` 3 against
+pyscf on (200, 1454) for XC and (75, 302) for VV10, both programs' own grids, 2026-12-18): water within 2.7e-8 Eh/bohr
+(`vv10`, `wb97x-v`, `b97m-v`, either `grid_response`); Ar2 at 3.76 A within 2.7e-7 without and 2.6e-6 with grid
+response, where each program's two `grid_response` settings already differ by 1.4e-6 (argon's grid error, not the
+formulas). On `grid_level` 4 the water deviations are 1e-6 (B97M-V 9e-6), the XC grid.
 
 ### Functionals of the laplacian
 
@@ -255,8 +285,10 @@ double e = dh.e_total;   // = e_scf + c_os e_mp2_os + c_ss e_mp2_ss (+ e_dispers
 ```
 
 - MP2 part: opposite- and same-spin MP2 energies with the KS eigenvalues, no singles term (as ORCA and pyscf), scaled by
-  the functional's `c_os`, `c_ss`. Frozen core: by default the chemical core as ORCA and pyscf freeze it (H-He none,
-  Li-Ne 1s, Na-Ar 1s2s2p); `frozen_core` sets the number per spin (needed beyond Ar).
+  the functional's `c_os`, `c_ss`. Frozen core: by default `dusk::chemical_core(scf.molecule())`, the chemical core as
+  pyscf freezes it (H-Be none, B-Mg 1s, Al-Zn [Ne], Ga-Sr [Ar], ... up to Rn; ECP cores subtracted; table in
+  `include/dusk/mp2.hpp` and `docs/double-hybrids.md`); `frozen_core` sets the number per spin. The same function
+  gives the count for `mp2`, `cc`, `mpn`, `df_correlation` and `local_correlation`, whose default stays 0.
 - `revdsd-pbep86-d4` includes its D4 (`e_dispersion`); for the others add D4 yourself if wanted (`d4_parameters`
   knows `b2plyp`, `b2gpplyp`, `mpw2plyp`, `pwpb95`, `pbe0_dh` and ignores `-` and `_`, so the method names work too). `dsd-pbep86` is the set Kozuch and Martin fitted
   WITHOUT dispersion; their dispersion-corrected sets (DSD-PBEP86-D3BJ: 0.69 / 0.44 / 0.52 / 0.22) are other functionals
@@ -323,6 +355,38 @@ for integral-direct RI (B not in memory), the products use the density path as b
 path to rounding (K 1e-15 relative, test "jk: RI-K of response densities from factors = density path ..."). The
 linear-response products (`response_products`, section 14) take AO trial matrices and keep the density path.
 
+### Semi-numerical exchange (COSX, 2026-12-18)
+
+`jk = COSX` builds K semi-numerically (chain of spheres / sgX, as ORCA's COSX and pyscf's `sgx`): one AO pair on a grid,
+the other analytic (bite's `contract_point_potential`), with the overlap fit of Izsak and Neese (2011). J stays
+analytic: RI-J when an auxiliary basis is set (RIJCOSX), else four-index as `Auto` without one. Formulas and the
+internal API: docs/cosx.md.
+
+```cpp
+o.jk = dusk::JKMethod::COSX;
+o.cosx_grid_level = 1;        // 1..5: DUSK's DFT grid of that level, independent of grid_level (default 1)
+o.cosx_overlap_fit = true;    // default
+scf.set_aux_basis(dusk::load_basis(mol, "def2-universal-jkfit"));   // optional: RI-J
+```
+
+For HF, global and range-separated hybrids (the short-range K too), RHF and UHF; the SCF, second-order steps, stability
+analysis and the response / TDDFT products all use the COSX K (response products without the overlap fit, which is
+not self-adjoint: docs/cosx.md). Not covered: `SCF::gradient` throws (no COSX gradient
+yet), MP2 / MPn / CC / local correlation refuse a COSX reference (as an RI one), the C interface has no COSX value.
+`dusk_cli`: `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
+
+Accuracy (E(COSX) - E(exact K), def2-SVP, four-index J): water HF 1.3e-6 / 2.5e-7 Eh at levels 1 / 2, B3LYP 4.7e-7 /
+4.9e-8; alanine HF 8.6e-5 / 2.0e-7, B3LYP 1.7e-5 / 4.0e-8; sucrose HF 1.2e-4, B3LYP 2.7e-5 at level 1 (the largest
+measured). The error is not monotonic in the level (alanine level 3: 4e-6). On pyscf's own sgX grid the energies equal
+pyscf's to 3e-12 Eh (test "cosx: HF and B3LYP energies against pyscf sgx on its grid ...").
+
+Cost: at def2-SVP/TZVP sizes COSX is SLOWER than RI-K. Sucrose def2-SVP HF, 16 threads on a shared 16-cpu node, 10
+iterations each, n = 3, mean wall time [95 % interval]: RI-J + COSX 93.9 s [88.6, 99.2], RI-JK 10.3 s [9.3, 11.3],
+integral-direct 91.3 s [78.7, 103.8], stored 102.2 s [92.0, 112.3], four-index (stored) J + COSX 207.9 s [143.8, 272.1];
+alanine def2-TZVP (single runs) J/K build 7.8 s COSX, 0.27 s RI-JK, 10.8 s integral-direct. Most of the time is bite's
+point-potential contraction (sucrose: 94 % of the K build). Use it where four-index or RI-K are not an option (e.g. RI-K
+memory), not for speed at these sizes.
+
 ## 6. Effective core potentials
 
 ```cpp
@@ -331,6 +395,35 @@ linear-response products (`response_products`, section 14) take AO trial matrice
 dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"));
 scf.set_ecp(dusk::load_ecp(mol, "def2-svp"));   // before run(); a no-op for an all-electron basis
 ```
+
+### Scalar relativity without ECPs: X2C (2026-12-18)
+
+For all-electron bases, `Options::relativity = dusk::Relativity::X2C` replaces the one-electron Hamiltonian T + V by the
+spin-free exact two-component one (sfX2C-1e), as pyscf's `scf.RHF(mol).sfx2c1e()` with its defaults: the basis is
+decontracted (per atom and l one primitive per distinct exponent), the modified Dirac equation is solved there with
+bite's `pnucp` integrals, and the decoupled electronic Hamiltonian is projected back onto the contracted functions.
+J, K and XC stay non-relativistic; point nuclei; HF and any functional, restricted or unrestricted.
+
+```cpp
+const dusk::Molecule mol = dusk::read_xyz("hi.xyz");
+dusk::Options opt;
+opt.relativity = dusk::Relativity::X2C;
+dusk::SCF scf(mol, dusk::load_basis(mol, "my-all-electron-basis.gbs"), opt);   // e.g. DZP-DKH, x2c-SVPall, dyall
+dusk::Result r = scf.run();   // HI DZP-DKH HF: -7107.69563336 Eh (non-relativistic -6841.98593483)
+```
+
+- Use a basis made for relativistic all-electron work (DKH or X2C contractions); a non-relativistic contraction
+  (cc-pVXZ, def2 without ECP) misses the contracted core. The bundled def2 files carry ECPs for Rb-Rn: X2C with ECP atoms
+  is refused (`std::invalid_argument`, in either order of `set_ecp` and the option).
+- Agreement with pyscf 2.15.1 `sfx2c1e()` (same basis file, HBr, AgH, HI; HF, PBE on matched converged grids, HI+ UHF):
+  at most 3.4e-10 Eh. Tests "x2c: ..." (`tests/test_x2c.cpp`).
+- Not covered: `SCF::gradient` throws (BITE has no derivative of `pnucp`), no picture-change correction of properties
+  (dipoles, densities on grids and Molden files are those of the transformed orbitals), external point charges and
+  fields stay non-relativistic, the C API struct has no field for it.
+- Cost: a dense eigenproblem of twice the number of decontracted functions, once per SCF object and change of geometry (HI in DZP-DKH: 53 contracted, 118 decontracted functions, a 236 x 236 eigenproblem).
+- `light_speed` changes c, for tests: the rounding of the decoupling grows as c^2, so c far above 1e4 does not give the
+  non-relativistic limit back (pyscf behaves the same; docs/x2c.md).
+- `dusk_cli`: `relativity=x2c`, `light_speed=<c>`.
 
 ## 7. External fields and other perturbations
 
@@ -369,6 +462,26 @@ for (const auto& p : points) std::printf("%8.4f %18.10f\n", p.strength, p.result
 ```
 
 `examples/field_scan.cpp` is a complete program around this.
+
+### Implicit solvent (PCM, 2026-12-18)
+
+A polarisable continuum around the molecule (C-PCM, IEF-PCM or COSMO with pyscf's SWIG surface; docs/pcm.md has the
+model, the fields and what is not covered):
+
+```cpp
+dusk::Options o;
+o.solvent.name = "water";                        // dusk::solvent_names(): 30 solvents; or o.solvent.eps = 35.7
+o.solvent.model = dusk::SolventModel::IEFPCM;    // default CPCM
+dusk::SCF scf(mol, basis, o);
+dusk::Result r = scf.run();
+r.components.at("solvent");                      // reaction-field energy, included in r.energy
+dusk::Matrix g = scf.gradient(r);                // with the solvent
+```
+
+Works for RHF, UHF, RKS and UKS, with the second-order solver and the stability check (the term has its exact
+response), and for the gradient. Energies agree with pyscf 2.15.1 to 1e-9 Eh or better, gradients to about 1e-8 Eh/bohr
+(test entry `pcm`). The same term is available as a perturbation, `dusk::pcm(scf, solvent)` (`dusk/solvent.hpp`).
+Default: no solvent, and every result is unchanged.
 
 ## 8. Correlated methods (MP2, MP3, MP4, CCSD, CCSD(T))
 
@@ -851,8 +964,8 @@ dusk_destroy(s);
 
 Matrices come out through `dusk_get_matrix` (row-major, explicit buffer lengths), the nuclear gradient of the last
 run through `dusk_nuclear_gradient` (section 12). `examples/c_api_demo.c` is a
-complete program. DUSK is a static library only, so languages that load shared libraries at run time (Python
-ctypes) cannot use it yet.
+complete program. With `-DDUSK_SHARED=ON` the library is a shared object exporting the C interface, which
+`examples/python_ctypes/` loads with ctypes (water HF/PBE, gradient, matrices, callback term; see its README).
 
 ## 11. occ input files
 
@@ -903,7 +1016,8 @@ Keys that are read:
 | `scf.integral_precision` | number | `Options::integral_threshold` | |
 | `scf.driver` | string | - | `energy` only |
 
-Refused with an error (they would change the result and DUSK has no counterpart): `scf.solvent_name`,
+Refused with an error (they would change the result and DUSK has no counterpart): `scf.solvent_name` (occ's
+solvation is SMD; DUSK's PCM, `Options::solvent`, lacks its non-electrostatic terms),
 `scf.xdm = true`, a nonzero `scf.orbital_smearing_sigma`, `scf.point_charge_file` (add `dusk::point_charges` to
 the SCF instead), `scf.frequencies = true`, a `driver` other than `energy`, the methods `ghf`, `rohf`, `mp2`,
 `ccsd`, `ccsd(t)` (run the SCF, then section 8), every table other than `[scf]` (`[pair]`, `[cube]`, ...), and
@@ -947,12 +1061,12 @@ last `Result` is accepted. In a geometry loop, keep each step's `SCF` object and
 | Covered | Not covered: `gradient` throws |
 |---|---|
 | RHF, UHF | ROHF / ROKS (`Reference::RestrictedOpen` is experimental; use `Reference::Unrestricted`) |
-| LDA, GGA, meta-GGA, global hybrids, range-separated hybrids (RKS and UKS) | perturbations without a gradient at a non-zero strength (`one_electron_perturbation`, callbacks, your own terms unless they override `nuclear_gradient`) |
+| LDA, GGA, meta-GGA, global hybrids, range-separated hybrids, VV10 functionals (`vv10`, `wb97x-v`, `wb97m-v`, `b97m-v`, ...) (RKS and UKS) | perturbations without a gradient at a non-zero strength (`one_electron_perturbation`, callbacks, your own terms unless they override `nuclear_gradient`) |
 | exact four-index integrals (`JKMethod::Direct`, `Stored`) | a basis whose linear dependencies were projected out (`nmo < nbf`) |
 | density fitting (`JKMethod::RI`, an auxiliary basis): RI-J, RI-K, short-range RI-K | density fitting with a linearly dependent auxiliary basis (directions of the fitting metric dropped) |
 | effective core potentials | density-fitted exchange whose fitted tensor did not fit `Options::memory_mb` |
 | external electric fields and point charges (`electric_field`, `point_charges`), with the forces on the charges | |
-| | VV10 functionals (`wb97x-v`, ...) and functionals of the density laplacian (`scan-l`, ...) |
+| | functionals of the density laplacian (`scan-l`, ...) |
 | | a run with `set_jk_builder` (the host's J/K are not differentiated) |
 | | a run that did not converge; a `Result` that is not the last `run()`'s (run stamp); second derivatives; gradients of MP2 and coupled cluster |
 
@@ -1093,7 +1207,8 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 |---|---|
 | `method` | `hf` or any functional name or libxc string DUSK accepts (`hf`) |
 | `reference` | `rhf` \| `uhf` \| `rohf` (`rhf`; ROHF is experimental, see `options.hpp`) |
-| `jk` | `auto` \| `direct` \| `stored` \| `ri` (`auto`) |
+| `jk` | `auto` \| `direct` \| `stored` \| `ri` \| `cosx` (`auto`) |
+| `cosx_grid` (1), `cosx_overlap_fit` (true) | `Options::cosx_grid_level`, `cosx_overlap_fit` (with `jk=cosx`) |
 | `guess`, `guess_basis` | `sad` \| `core` \| `smallbasis` (`sad`); basis of `smallbasis` (`sto-3g`) |
 | `convergence` | preset `normal` \| `sloppy` \| `tight` \| `nosphera2` (`normal`) |
 | `conv_energy`, `conv_commutator`, `conv_gradient`, `conv_density_rms`, `conv_density_max` | override one threshold of the preset |
@@ -1101,8 +1216,11 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 | `second_order` | `off` \| `auto` \| `on` (`auto`) |
 | `soscf`, `stability_check` | true/false (false); also accepted: 1/0, yes/no, on/off |
 | `integral_threshold` (1e-12), `linear_dependence` (1e-7) | |
+| `relativity` | `none` \| `x2c` (`none`): sfX2C-1e for all-electron bases (section 6); `light_speed` (137.03599967994) |
 | `grid` (3), `radial_points` (0 = from the level), `nl_grid` (0 = two below `grid`) | DFT grids |
 | `memory_mb` (8000), `scratch_dir` (cwd), `threads` (0 = OpenMP default), `ri_single_precision` (false) | |
+| `solvent_name`, `solvent_eps` | name of `dusk::solvent_names()` (none), dielectric constant (0 = from the name) | implicit solvent (docs/pcm.md); either switches it on |
+| `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius` | `cpcm` \| `iefpcm` \| `cosmo` (`cpcm`), 50 \| 110 \| 194 \| 302 \| 434 \| 1454 (302), factor on the Bondi radii (1.2), angstrom (0) | need `solvent_name` or `solvent_eps` |
 | `verbosity` | 0 (default): silent. The SCF prints to stdout, so with 1 or 2 give `out=` to keep the JSON apart |
 
 **Terms, properties, output**
