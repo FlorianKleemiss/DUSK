@@ -197,7 +197,7 @@ DUSK_API int dusk_run(dusk_scf* scf, dusk_result* result);
 
 /* nbf is always available; the others need a finished run. Any output pointer may be NULL. */
 DUSK_API int dusk_get_dims(const dusk_scf* scf, size_t* nbf, size_t* nmo, int* nalpha, int* nbeta);
-DUSK_API int dusk_get_matrix(const dusk_scf* scf, dusk_quantity what, int spin, double* out, size_t nout);
+DUSK_API int dusk_get_matrix(const dusk_scf* scf, int what /* a dusk_quantity; validated as a plain int */, int spin, double* out, size_t nout);
 
 /* Analytic nuclear gradient dE/dR of the energy of the last dusk_run (dusk::SCF::gradient): out[3*natom], row-major
  * [atom][x y z], hartree/bohr, atoms in the order of dusk_create; the force is its negative. nout >= 3*natom.
