@@ -173,6 +173,17 @@ int dusk_set_ecp(dusk_scf* scf, const char* name_or_file) {
   });
 }
 
+int dusk_set_hessian_aux_basis(dusk_scf* scf, const char* aux) {
+  return guard([&] {
+    if (!aux) bad("aux must not be NULL");
+    auto& s = *need(scf).scf;
+    auto a = std::strcmp(aux, "auto") == 0 ? dusk::auto_aux(s.molecule(), s.basis())
+                                           : dusk::load_basis(s.molecule(), aux);
+    s.set_hessian_aux_basis(std::move(a));
+    return 0;
+  });
+}
+
 int dusk_destroy(dusk_scf* scf) {
   delete scf;
   return 0;
@@ -191,7 +202,8 @@ int dusk_options_default(dusk_options* out) {
                                d.soscf_start, d.second_order_start, d.rescues, d.level_shift_off, d.damping_off,
                                d.broken_symmetry, d.check_hessian, d.full_rebuild_drop, d.convergence.gradient_norm,
                                d.convergence.commutator_ao, d.damping_eases,
-                               0, d.ri_single_precision, 0, nullptr, static_cast<int>(d.spill)};
+                               0, d.ri_single_precision, 0, nullptr, static_cast<int>(d.spill),
+                               0, d.nl_grid_level, d.grid_radial_points, d.hessian_df, 0};
     return 0;
   });
 }
@@ -210,10 +222,6 @@ int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
     auto& target = need(scf).scf->options();
     dusk::Options m;  // filled completely before it replaces the live options: a rejected enum leaves them untouched
     m.method = c.method ? c.method : "hf";
-    bool dh = false;  // an unknown method name is refused by dusk_run, as before
-    try { dh = dusk::is_double_hybrid(m.method); } catch (const std::invalid_argument&) {}
-    // shortcut: dusk_result.energy would be the SCF part only; add result fields filled by dusk::double_hybrid if needed
-    if (dh) bad("double hybrids: the C API has no MP2 part (use dusk::double_hybrid in C++)");
     m.reference = static_cast<dusk::Reference>(in(c.reference, 2, "reference"));
     m.jk = static_cast<dusk::JKMethod>(in(c.jk, 3, "jk"));
     m.guess = static_cast<dusk::Guess>(in(c.guess, 3, "guess"));
@@ -232,6 +240,9 @@ int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
     m.integral_threshold = c.integral_threshold;
     m.linear_dependence = c.linear_dependence;
     m.grid_level = c.grid_level;
+    m.nl_grid_level = c.nl_grid_level;
+    m.grid_radial_points = c.grid_radial_points;
+    m.hessian_df = c.hessian_df != 0;
     m.memory_mb = c.memory_mb;
     m.threads = c.threads;
     m.verbosity = c.verbosity;
@@ -289,6 +300,16 @@ int dusk_run(dusk_scf* scf, dusk_result* result) {
       const dusk::Criteria& q = h.res.criteria;
       r.crit_energy = q.energy, r.crit_commutator = q.commutator, r.crit_gradient = q.gradient;
       r.crit_density_rms = q.density_rms, r.crit_density_max = q.density_max;
+      r.e_scf = h.res.energy;
+      bool dh = false;
+      try { dh = dusk::is_double_hybrid(h.scf->options().method); } catch (const std::invalid_argument&) {}
+      if (dh && h.res.converged) {
+        const dusk::DoubleHybridResult d = dusk::double_hybrid(*h.scf, h.res);
+        r.double_hybrid = 1, r.frozen_core = d.frozen_core;
+        r.energy = d.e_total;
+        r.e_scf = d.e_scf, r.e_mp2_os = d.e_mp2_os, r.e_mp2_ss = d.e_mp2_ss;
+        r.e_pt2 = d.e_pt2, r.e_dispersion = d.e_dispersion;
+      }
       std::memcpy(result, &r, std::min(result->struct_size, sizeof r));  // caller sets struct_size
     }
     return h.res.converged ? 0 : 1;
@@ -309,7 +330,7 @@ int dusk_get_dims(const dusk_scf* scf, size_t* nbf, size_t* nmo, int* nalpha, in
   });
 }
 
-int dusk_get_matrix(const dusk_scf* scf, dusk_quantity what, int spin, double* out, size_t nout) {
+int dusk_get_matrix(const dusk_scf* scf, int what, int spin, double* out, size_t nout) {
   return guard([&] {
     auto& h = need(scf);
     if (spin != 0 && spin != 1) bad("spin must be 0 or 1");

@@ -689,6 +689,7 @@ ClosedShellAmplitudes ccsd_closed_shell_amplitudes(const std::vector<double>& g,
   denominators(eo, ev, D1, D2);
   Amplitudes a = solve_amplitudes(T, c, base, D1, D2, no, nv, opt);
   ClosedShellAmplitudes r;
+  if (want_t) tn::pool_trim();  // (T) does not use the tape
   if (want_t && central) {
     Timer tm("cc_triples_central");
     r.e_triples_central = triples_central(a.t1, a.t2, T.v[c.ovvv], T.v[c.ovoo], T.v[c.ovov], eo, ev, *central, 0);
@@ -740,6 +741,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   Tape T;
   Consts c;
+  double read_buffers = 0;  // bytes the blocks on disk may take for their read buffers
   {
     Timer tm("cc_integrals");
     // While it fits memory_mb with everything else (AO tensor and first quarter transform, all nmo^4 twice while the
@@ -773,6 +775,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
         ovvv_disk ? std::max(0.0, ccdetail::ccsd_vvvv_budget(no, nv, scf.options()) + 16 * o * v * v * v) / 2
                   : ccdetail::ccsd_vvvv_budget(no, nv, scf.options());
     const bool vvvv_in_memory = vvvv_bytes <= vvvv_budget || scf.options().spill == Spill::Never;
+    if (!vvvv_in_memory || ovvv_disk) read_buffers = std::max(vvvv_budget, 0.0);
     std::shared_ptr<MOBlock> ovvv_block;
     std::size_t ovvv_batch = 1;
     {
@@ -808,6 +811,8 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   Vec D1, D2;
   denominators(Vec(eps.begin() + nfc, eps.begin() + nocc), Vec(eps.begin() + nocc, eps.begin() + n), D1, D2);
+  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the read buffers and the denominators
+  tn::pool_budget(scf.options().memory_mb * 1048576.0, T.bytes() + read_buffers + 8.0 * double(D1.size() + D2.size()));
 
   CCResult res;
   res.e_hf = hf.energy;
@@ -825,6 +830,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   if (opt.triples) {
     Timer tm("cc_triples");
+    tn::pool_trim();  // (T) does not use the tape: its memory is what memory_mb leaves, not the pool's
     const Vec eo(eps.begin() + nfc, eps.begin() + nocc), ev(eps.begin() + nocc, eps.end());
     OvvvRows rows{c.s_ovvv ? nullptr : &T.v[c.ovvv], {}, c.s_ovvv ? c.s_ovvv->batch : 1};
     if (c.s_ovvv)

@@ -271,8 +271,10 @@ double e = dh.e_total;   // = e_scf + c_os e_mp2_os + c_ss e_mp2_ss (+ e_dispers
 ```
 
 - MP2 part: opposite- and same-spin MP2 energies with the KS eigenvalues, no singles term (as ORCA and pyscf), scaled by
-  the functional's `c_os`, `c_ss`. Frozen core: by default the chemical core as ORCA and pyscf freeze it (H-He none,
-  Li-Ne 1s, Na-Ar 1s2s2p); `frozen_core` sets the number per spin (needed beyond Ar).
+  the functional's `c_os`, `c_ss`. Frozen core: by default `dusk::chemical_core(scf.molecule())`, the chemical core as
+  pyscf freezes it (H-Be none, B-Mg 1s, Al-Zn [Ne], Ga-Sr [Ar], ... up to Rn; ECP cores subtracted; table in
+  `include/dusk/mp2.hpp` and `docs/double-hybrids.md`); `frozen_core` sets the number per spin. The same function
+  gives the count for `mp2`, `cc`, `mpn`, `df_correlation` and `local_correlation`, whose default stays 0.
 - `revdsd-pbep86-d4` includes its D4 (`e_dispersion`); for the others add D4 yourself if wanted (`d4_parameters`
   knows `b2plyp`, `b2gpplyp`, `mpw2plyp`, `pwpb95`, `pbe0_dh` and ignores `-` and `_`, so the method names work too). `dsd-pbep86` is the set Kozuch and Martin fitted
   WITHOUT dispersion; their dispersion-corrected sets (DSD-PBEP86-D3BJ: 0.69 / 0.44 / 0.52 / 0.22) are other functionals

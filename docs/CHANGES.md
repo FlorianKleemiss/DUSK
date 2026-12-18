@@ -14,6 +14,21 @@ covers it. Commits and branches in brackets.
   `tests/ref/pyscf_gradients.inc`) within 1.3e-9 Eh/bohr with and 1.7e-10 without grid response (water vv10, wB97X-V,
   B97M-V, wB97M-V; Ar2 vv10; CH3 UKS wB97X-V); five-point finite differences of the SCF energy (grid 1) within 2.1e-10;
   dE_xc/dR at a fixed density within 1.3e-11; force sums 1e-14. Laplacian functionals still throw. [f3-vv10-gradient]
+- `dusk::chemical_core(molecule)` / `(molecule, ecp centres)` / `(Z, ecp electrons)`: the frozen-core count as pyscf's
+  `chemcore` for Z 0-118, ECP cores subtracted (an ECP larger than the chemical core leaves 0). `double_hybrid`'s automatic
+  frozen core uses it: works beyond Ar and with ECPs (before: threw beyond Ar), and Li/Be now freeze 0, Na/Mg 1 orbital
+  (before 1 and 5; pyscf and ORCA 6.1.1 freeze 0 and 1), which changes double-hybrid energies of molecules with those
+  atoms when `frozen_core` is not given. The defaults of `mp2`, `cc`, `mpn`, `df_correlation`, `local_correlation` stay
+  0 (NoSpherA2 sets its own counts; its results are unchanged). Tests "mp2: chemical_core counts against pyscf"
+  (tests/test_mp2.cpp, every Z 1-86, all-electron and def2 ECP: all equal) and "dh: automatic frozen core beyond Ar and
+  with ECPs against pyscf" (tests/test_dh.cpp, B2PLYP/def2-SVP HBr frozen 9, HI with ECP frozen 4). [n1-chemical-core]
+- `cc()` and `mpn()` count the tape's buffer pool against `memory_mb`: the pooled (freed, kept for reuse) buffers are
+  capped at half of what `memory_mb` leaves after the blocks, amplitudes and denominators the call holds, and freed
+  before (T). Benzene def2-SVP CCSD(T) at `memory_mb` 2092: process peak 3287 -> 2906 MB (pool 772 MB, cap 793 MB),
+  2.2 % [1.5, 2.8] slower (n = 5, 8 threads); at the default 8000 MB unchanged (3448 MB, pool 1587 MB, time 0.997
+  [0.987, 1.008]). MP4 water dimer: 1564 -> 1495 MB, time unchanged. Energies identical to the printed digits.
+  `verbosity` >= 2 prints the pool's peak and cap. Calls on several threads at once share the pool under the smallest
+  of their caps. Test "cc: the tape pool stays within memory_mb" (tests/test_tape.cpp). [c6a-tape-pool-memory]
 - An exception in an OpenMP loop of the post-HF code (CI sigma and diagonal, MO integral transpose, tensor scale/axpy/permute)
   reaches the caller instead of terminating the process (`OmpExceptions`, fault sites 4-10). Test "unit: an exception in
   a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads" (tests/test_ci.cpp).
@@ -57,6 +72,18 @@ covers it. Commits and branches in brackets.
   (HBr, AgH, HI; HI+ UHF)", "x2c: large c gives the non-relativistic energy ...", "x2c: general and segmented
   contractions give the same Hamiltonian ...", "x2c: refusals (ECP atoms, gradient, light_speed)"; new ctest entry
   `x2c`. [f1-x2c]
+- C API (`dusk.h`, ABI-compatible: fields appended, older `struct_size` keeps working): `dusk_options` gains
+  `nl_grid_level`, `grid_radial_points` and `hessian_df`; new `dusk_set_hessian_aux_basis(scf, "auto"|name)` (the auxiliary
+  basis `hessian_df` needs). Double-hybrid methods (`b2plyp`, ...) are no longer refused by `dusk_set_options`: `dusk_run`
+  adds the MP2 part (`dusk::double_hybrid`, exact integrals) and `dusk_result` gains `double_hybrid`, `frozen_core`, `e_scf`,
+  `e_mp2_os`, `e_mp2_ss`, `e_pt2`, `e_dispersion`; `energy` is then the double-hybrid total (an old `dusk_result` struct
+  gets the energy and nothing beyond its size). The refusal check in "capi: dusk_set_ecp, dusk_set_options and dusk_get_dims
+  argument checks" now checks acceptance instead (the refusal is what this change removes). Tests "capi: nl_grid_level,
+  grid_radial_points and hessian_df reach Options", "capi: double-hybrid result fields equal dusk::double_hybrid; an older
+  dusk_result keeps working". [l1-capi-install]
+- ctest `install` (label slow, `tests/install_check/run.cmake`): installs to a temporary prefix, configures and builds
+  `tests/install_check` with `find_package(dusk)` and runs it, for the static library (this build) and for `DUSK_SHARED=ON`
+  (a second build; the consumer is C, `capi_main.c`). [l1-capi-install]
 
 ## 2026-12-15
 
