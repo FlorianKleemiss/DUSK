@@ -13,7 +13,7 @@ covers it. Commits and branches in brackets.
   shipped basis reaches 150, so other guesses are unchanged). No basis or ECP beyond Rn is shipped (give a file).
   Tests "dft: grid and SAD for Z = 87-103, against pyscf" (Ra and ThH4, CRENBL ECP, against pyscf on DUSK's grid
   rebuilt in pyscf: 4.9e-13 and 4.6e-12 Eh), "slow-dft: all-electron Ra against pyscf on DUSK's grid, levels 3 and 5"
-  (dyall-v2z, non-relativistic), "slow-dft: SAD guess for every element Fr-Lr ...", "ecp: DFT grid exists for every
+  (dyall-v2z, non-relativistic), "slow-dft: SAD guess for Fr, Th, Cm, Lr, ..." (all of Fr-Lr passed once, 20 min), "ecp: DFT grid exists for every
   element up to Og, none beyond" (was: up to Rn). [f8a-dft-heavy-z]
 
 - Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
