@@ -3,6 +3,31 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-19
+
+- Hessian by central differences of the analytic gradients, harmonic frequencies and RRHO thermochemistry, new header
+  `dusk/hessian.hpp`: `hessian_fd(molecule, basis, Options)`, `hessian_fd(Input)`, `hessian_fd_scf(molecule, SCFFactory,
+  HessianOptions, add)`, `hessian_fd(molecule, energy-and-gradient function)`; `frequencies(molecule, H, masses)`
+  (mass-weighted, translations and rotations projected out, linear molecules, imaginary modes negative);
+  `thermo(molecule, frequencies, E0, T, p, symmetry number)` (ZPE, U, H, S, G as pyscf.hessian.thermo, CODATA 2018);
+  `atomic_mass(Z)`. Step 1e-3 bohr from a step study (docs/hessian.md); displaced SCFs start from the reference orbitals
+  and run serially (threaded SCF); X2C, COSX, ROHF throw at the reference geometry. Against pyscf 2.15.1 analytic
+  Hessians at geomeTRIC minima (def2-SVP; `tools/gen_hessian_refs.py`, `tests/ref/hessian_pyscf.inc`): water, NH3,
+  CO2 HF and water, NH3 PBE (grid 5): Hessian within 5.4e-7 (CO2 4.8e-6) Eh/bohr^2, frequencies 0.0032 cm^-1, ZPE
+  1.1e-8 Eh, G 1.6e-8 Eh. Tests "hessian: frequencies and thermochemistry of pyscf's Hessians against
+  pyscf.hessian.thermo", "hessian: finite differences of a model energy, and the input checks", "hessian: water
+  HF/def2-SVP finite-difference Hessian and frequencies against pyscf", "hessian: methods without gradients throw at
+  the reference geometry", "slow-hessian: NH3 HF, CO2 HF (linear), water and NH3 PBE (grid 5) against pyscf",
+  "slow-hessian: step study, water HF and PBE/def2-SVP, two SCF convergences" (new suite `hessian`, fast part 0.4 s).
+  docs/hessian.md, user-guide section 12. [f6-fd-hessian]
+- `dusk_cli task=freq` and `task=opt+freq`: Hessian, frequencies and thermochemistry at the (optimised) geometry, keys
+  `freq_step`, `freq_temperature`, `freq_pressure`, `freq_symmetry`, `freq_hessian`, JSON `frequencies` (with
+  `thermo`); without convergence keys the SCF is converged tightly (tight, commutator 1e-9); D3 included; D4, double
+  hybrids, field and point charges refused (before: `task=freq` and every `freq_` key were errors). Test "cli: task=freq
+  and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry". [f6-fd-hessian]
+- `OptOptions::hessian`: an initial Cartesian Hessian for `optimize` (e.g. from `hessian_fd`) instead of the Lindh
+  model. Test "opt: an initial Hessian from dusk::hessian_fd (internal and Cartesian coordinates)". [f6-fd-hessian]
+
 ## 2026-12-18
 
 - Geometry optimisation (minima), new header `dusk/opt.hpp`: `optimize(molecule, basis, Options)`, `optimize(Input)`,
