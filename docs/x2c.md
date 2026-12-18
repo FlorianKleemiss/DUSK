@@ -17,8 +17,9 @@ enum class Relativity {
 struct Options {
   ...
   Relativity relativity = Relativity::None;
-  /// Speed of light (atomic units) of Relativity::X2C. Default pyscf's value (CODATA 2014, 1/alpha). A very large value
-  /// gives the non-relativistic Hamiltonian back (tests); must be finite and > 0.
+  /// Speed of light (atomic units) of Relativity::X2C. Default pyscf's value (CODATA 2014, 1/alpha); must be finite
+  /// and > 0. Rounding in the decoupling grows as c^2, so very large values do not reproduce the non-relativistic
+  /// limit (end of this file; the tests check the 1/c^2 law instead).
   double light_speed = 137.03599967994;
 };
 ```
