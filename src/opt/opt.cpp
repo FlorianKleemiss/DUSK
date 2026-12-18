@@ -435,8 +435,7 @@ OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptO
   if (!make) throw std::invalid_argument("optimize_scf: no SCF factory");
   std::optional<Wavefunction> prev;
   std::deque<std::pair<Vec, Result>> recent;  // the results of the last evaluations, to return the final geometry's
-  auto f = [&](const Molecule& m) {
-    SCF scf = make(m);
+  auto warm_start = [&](SCF& scf) {
     if (prev) {  // previous orbitals, orthonormal in this geometry's overlap: C (C^T S C)^-1/2
       Wavefunction w = *prev;
       const Matrix& S = scf.overlap();
@@ -458,6 +457,10 @@ OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptO
       }
       if (fits) scf.set_guess(w);
     }
+  };
+  auto f = [&](const Molecule& m) {
+    SCF scf = make(m);
+    warm_start(scf);
     Result r = scf.run();
     Matrix g = scf.gradient(r, oo.grid_response);
     prev = r.wfn;
@@ -482,7 +485,7 @@ OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptO
     }
   if (!res.scf) {  // more rejected steps in a row than kept: run the final geometry again
     SCF scf = make(res.molecule);
-    if (prev) scf.set_guess(*prev);
+    warm_start(scf);  // prev is of another geometry (the last, rejected one)
     res.scf = scf.run();
   }
   return res;
