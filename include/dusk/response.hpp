@@ -24,7 +24,9 @@ enum class ResponseSpin {
 
 /// One matrix of each kind per trial matrix, in the order of the trial matrices; dF = J - K + fxc.
 struct ResponseProducts {
-  std::vector<Matrix> J;    ///< J[dD_alpha + dD_beta] (the same for both spins; zero for Triplet)
+  /// J[dD_alpha + dD_beta] (the same for both spins; zero for Triplet); with Options::solvent plus the reaction field's
+  /// response to the symmetric part of dD_alpha + dD_beta (equilibrium solvation, pyscf's equilibrium_solvation = True)
+  std::vector<Matrix> J;
   std::vector<Matrix> K;    ///< ax K[dD_s] + bx K_omega[dD_s], to be subtracted (zero for pure functionals)
   std::vector<Matrix> fxc;  ///< the XC kernel's part (zero for HF)
 };
@@ -44,7 +46,8 @@ struct ResponseProducts {
 /// Throws std::invalid_argument for: a Result not returned by this object's last run(), Reference::RestrictedOpen, Singlet
 /// or Triplet with an unrestricted reference, an odd number of matrices with Unrestricted, a matrix that is not
 /// nbf x nbf, a non-symmetric trial with exact exchange and a host J/K builder, non-symmetric RI-K over the memory
-/// limit, and a perturbation (SCF::add_perturbation) whose response is not zero (not included here); std::logic_error
+/// limit, and a perturbation (SCF::add_perturbation) whose response is not zero (not included here; the solvent of
+/// Options::solvent is, in J); std::logic_error
 /// when an option that rebuilds the integrals or the grid changed after run().
 /// Cost: one J/K build of all trial matrices at once (two with range-separated exchange; RI-K in passes of one density,
 /// two for an unrestricted reference, as its per-thread buffers are sized), one XC kernel pass per trial

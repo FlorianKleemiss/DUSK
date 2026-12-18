@@ -24,7 +24,7 @@ dusk::Matrix g = scf.gradient(r);               // includes the solvent
 | `eps` | `0` | static dielectric constant, > 1 (infinity allowed: a conductor). 0 = from `name`. If both are given, `eps` wins, but the name must still be known |
 | `model` | `CPCM` | `CPCM`: f = (eps - 1)/eps. `IEFPCM`: f = (eps - 1)/(eps + 1), with the D matrix. `COSMO`: f = (eps - 1)/(eps + 1/2) |
 | `lebedev_points` | `302` | points per atomic sphere: 50, 110, 194, 302, 434 or 1454 (pyscf `lebedev_order` 11, 17, 23, 29, 35, 65) |
-| `radii_scale` | `1.2` | factor on the Bondi radii (H 1.1 A; elements pyscf has no radius for: 2.0 A) |
+| `radii_scale` | `1.2` | factor on the Bondi radii (H 1.1 A; elements up to Z = 103 that pyscf has no radius for: 2.0 A) |
 | `probe_radius` | `0` | angstrom, added to every scaled radius (pyscf `r_probe`) |
 
 The solvent is off while `name` is empty and `eps` is 0 (`Solvent::active()`); that is the default, and then nothing
@@ -63,8 +63,10 @@ R = -f I. IEF-PCM: K = S - f/(2 pi) D A S, R = -f (I - D A / (2 pi)).
 Energy: V_i = potential of nuclei (effective charges, `SCF::set_ecp`) and electrons at point i, both smeared with the
 unit Gaussian of exponent zeta_i^2; q = K^-1 R V, q_sym = (K^-1 R + R^T K^-T) V / 2, E = 1/2 q_sym.V. Fock matrix
 F_mn = -sum_i q_sym,i (mn|g_i). E is quadratic in the density: `response()` returns the exact second derivative, so
-the second-order solver, the stability check and response properties see the solvent (equilibrium solvation: the
-reaction field follows the density change, as pyscf's `_B_dot_x`).
+the second-order solver and the stability check see the solvent, and `response_products` adds it to its J products
+(the response to the total density change; none for triplets), so `tddft` (TDA, RPA, relaxed densities) and `z_vector`
+use equilibrium solvation: the reaction field follows the transition density, as pyscf's `equilibrium_solvation=True`
+(pyscf's TDDFT default is non-equilibrium, see "Not covered").
 
 Integrals: (mn|g_i) are three-centre Coulomb integrals with an auxiliary basis of s Gaussians at the surface points
 (BITE `contract_3c_density`, `contract_3c_coefficients`; nothing is stored). Per SCF iteration: one contraction each
@@ -85,10 +87,15 @@ matrix of the run carries the solvent.
 - Gradients: within 1.7e-9 Eh/bohr of pyscf (seven HF cases), within 2.4e-9 Eh/bohr of central differences of DUSK's
   energy (HF, UHF, PBE with the grid response).
 - Response: the products equal the change of the Fock matrix to 2e-16; the second-order solver reaches the DIIS energy.
+- Excitation energies (HF water: C-PCM TDA singlets and triplets, IEF-PCM RPA; UHF water cation C-PCM TDA): within
+  1.5e-9 Eh of pyscf's TDA / TDHF with `equilibrium_solvation=True` (`tools/gen_pcm_td_refs.py`; without the solvent's
+  response the states lie up to 7e-3 Eh higher).
 
 ## Not covered
 
 Non-electrostatic terms (cavitation, dispersion-repulsion: SMD's CDS), non-equilibrium solvation of excited states
 (TDDFT uses the equilibrium response), SS(V)PE and ISWIG, other radii tables, the C API, ROHF/ROKS gradients (as without
 solvent), post-SCF methods beyond the solvated reference orbitals (MP2/CC on a PCM reference do not relax the reaction
-field). occ input files keep refusing `scf.solvent_name`: occ's solvation (SMD) is a different model.
+field; `ci` refuses a solvated reference, whose CI Hamiltonian would lack the reaction field). Point charges and
+fields of `SCF::add_perturbation` act on the molecule only: the continuum does not see them (as in pyscf). Elements
+beyond Z = 103 have no radius: `SCF::run` throws. occ input files keep refusing `scf.solvent_name`: occ's solvation (SMD) is a different model.

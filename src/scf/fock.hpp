@@ -44,8 +44,12 @@ class FockModel {
   void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact = false,
                 double xc_secant = 0, const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr);
   /// Only the perturbation part of response(), added to dF (sized): no J/K build, not counted. False when no term
-  /// has a response.
-  bool term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF) const;
+  /// has a response. with_solvent = false leaves out the term of Options::solvent (response_products adds it to J).
+  bool term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
+                     bool with_solvent = true) const;
+  /// The response of the Options::solvent term alone to the total density change dDt (Dt: the total density), added
+  /// to F1 (sized): the equilibrium reaction field, the same for both spins. False without a solvent.
+  bool solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1) const;
   /// JKBuilder::release_response of every builder: called when a run's response products are done
   void release_response();
   void save_terms();

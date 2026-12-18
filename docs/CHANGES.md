@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
+  change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so
+  `tddft` and `z_vector` work with `Options::solvent`; before, they refused it as "a perturbation with a non-zero second
+  derivative". Test "pcm: excitation energies with equilibrium solvation against pyscf" (HF water C-PCM TDA singlets
+  and triplets, IEF-PCM RPA, UHF water cation TDA: within 1.5e-9 Eh; `tools/gen_pcm_td_refs.py`). [f2-pcm]
 - `ci` refuses a reference with `Options::solvent`: its CI Hamiltonian has no reaction field, the energies would
   silently miss it. Test "pcm: CI refuses a solvated reference". [f2-pcm]
 - Implicit solvent: polarisable continuum models C-PCM, IEF-PCM and COSMO with pyscf's switching/Gaussian surface

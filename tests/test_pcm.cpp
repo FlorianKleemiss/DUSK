@@ -15,6 +15,7 @@
 #include "core/linalg.hpp"
 #include "dusk/ci.hpp"
 #include "dusk/solvent.hpp"
+#include "dusk/tddft.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -296,4 +297,39 @@ TEST_CASE("pcm: CI refuses a solvated reference") {
   const Result r = scf.run();
   REQUIRE(r.converged);
   CHECK_THROWS_AS(ci(scf, r), std::invalid_argument);
+}
+
+TEST_CASE("pcm: excitation energies with equilibrium solvation against pyscf") {
+  // tools/gen_pcm_td_refs.py: pyscf TDA / TDHF with equilibrium_solvation=True, lowest 3 states (Eh). Without the
+  // solvent's response the same orbitals give states up to 7e-3 Eh higher; triplets have no solvent response.
+  struct TdRef {
+    int c;  // index into cases()
+    TDKind kind;
+    bool triplet;
+    std::vector<double> w;
+  };
+  const std::vector<TdRef> refs = {
+      {0, TDKind::TDA, false, {0.356451682025, 0.424185801812, 0.440677380512}},
+      {1, TDKind::RPA, false, {0.354032093413, 0.421460011890, 0.438381181159}},
+      {0, TDKind::TDA, true, {0.325396604515, 0.396997283596, 0.403274858819}},
+      {8, TDKind::TDA, false, {0.090096451041, 0.251926359372, 0.542282950887}},
+  };
+  const std::vector<Case> cs = cases();
+  double worst = 0;
+  for (const TdRef& t : refs) {
+    const Case& c = cs[t.c];
+    SCF scf(c.mol, load_basis(c.mol, "def2-svp"), popt(c));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    TDOptions o;
+    o.nroots = 3;
+    o.kind = t.kind;
+    o.triplet = t.triplet;
+    o.solver = TDSolver::Dense;
+    const TDResult td = tddft(scf, r, o);
+    REQUIRE(td.states.size() == 3);
+    for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(td.states[k].energy - t.w[k]));
+    for (int k = 0; k < 3; ++k) CHECK(std::abs(td.states[k].energy - t.w[k]) < 1e-7);
+  }
+  MESSAGE("largest excitation energy deviation from pyscf (equilibrium solvation): ", worst, " Eh");
 }

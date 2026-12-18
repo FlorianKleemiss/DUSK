@@ -170,7 +170,8 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   term_response(D, dD, dF);
 }
 
-bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF) const {
+bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
+                              bool with_solvent) const {
   if (terms_.empty()) return false;
   const std::size_t n = H_.rows;
   Matrix Dt = D[0], dDt = dD[0];
@@ -178,11 +179,25 @@ bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Ma
   la::axpy(dDt, 1.0, dD[uhf_ ? 1 : 0]);
   bool any = false;
   for (const auto& t : terms_) {
+    if (t.solvent && !with_solvent) continue;
     Matrix F1(n, n);
     // false: no response available, the term counts as linear in D (zero second derivative)
     if (t.strength != 0 && t.p->response(Dt, dDt, F1)) {
       any = true;
       for (std::size_t s = 0; s < D.size(); ++s) la::axpy(dF[s], t.strength, F1);
+    }
+  }
+  return any;
+}
+
+bool FockModel::solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1) const {
+  const std::size_t n = H_.rows;
+  bool any = false;
+  for (const auto& t : terms_) {
+    Matrix R(n, n);
+    if (t.solvent && t.strength != 0 && t.p->response(Dt, dDt, R)) {
+      any = true;
+      la::axpy(F1, t.strength, R);
     }
   }
   return any;

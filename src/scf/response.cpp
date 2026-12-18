@@ -62,7 +62,7 @@ ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Ma
   {
     std::vector<Matrix> Dm{wf.D[0]}, dDm{sym[0]}, dF(uref ? 2 : 1, Matrix(n, n));
     if (uref) Dm.push_back(wf.D[1]), dDm.push_back(unr ? sym[1] : sym[0]);
-    if (fm.term_response(Dm, dDm, dF))
+    if (fm.term_response(Dm, dDm, dF, false))
       refuse("a perturbation with a non-zero second derivative (SCF::add_perturbation) is active; it is not included");
   }
 
@@ -77,16 +77,31 @@ ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Ma
       jk_all(*fm.jk(), host, ns, ns ? trial : std::span<const Matrix>(sym), want_j ? &J : nullptr, want_k ? &K : nullptr);
     }
     if (fm.jk_short()) jk_all(*fm.jk_short(), host, nonsym, nonsym ? trial : std::span<const Matrix>(sym), nullptr, &KS);
+    // Options::solvent: the equilibrium reaction field of the total density change, a Coulomb-like kernel like J (zero
+    // for Triplet and for antisymmetric trials, as pyscf's equilibrium_solvation response)
+    const Matrix Dt = wf.total_density();
+    Matrix solv;
     for (std::size_t t = 0; t < nt; ++t) {
       if (want_j) {
         if (unr) {
           const std::size_t a = t - t % 2;
           out.J[t] = J[a];
           la::axpy(out.J[t], 1.0, J[a + 1]);
+          if (t % 2 == 0) {
+            Matrix dDt = sym[a];
+            la::axpy(dDt, 1.0, sym[a + 1]);
+            solv = Matrix(n, n);
+            if (!fm.solvent_response(Dt, dDt, solv)) solv = Matrix();
+          }
         } else {
           out.J[t] = J[t];
           for (double& v : out.J[t].a) v *= 2;  // dD_alpha + dD_beta = 2 X
+          Matrix dDt = sym[t];
+          for (double& v : dDt.a) v *= 2;
+          solv = Matrix(n, n);
+          if (!fm.solvent_response(Dt, dDt, solv)) solv = Matrix();
         }
+        if (!solv.a.empty()) la::axpy(out.J[t], 1.0, solv);
       }
       if (want_k) la::axpy(out.K[t], ax, K[t]);
       if (!KS.empty()) la::axpy(out.K[t], bx, KS[t]);
