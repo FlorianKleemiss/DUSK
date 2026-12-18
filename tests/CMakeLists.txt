@@ -26,6 +26,34 @@ foreach(suite unit physics reference jk dft perturbation convergence capi ecp ha
   add_test(NAME ${suite} COMMAND dusk_tests -tc=${suite}*)
   set_tests_properties(${suite} PROPERTIES LABELS fast)
 endforeach()
+# install: install to a temporary prefix and build/run tests/install_check against it, static and DUSK_SHARED=ON
+# (slow: a second build of the library). The configure arguments of this build that the second one needs are forwarded.
+if(DUSK_INSTALL)
+  set(_fwd "")
+  foreach(v CMAKE_GENERATOR CMAKE_BUILD_TYPE CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_EXE_LINKER_FLAGS
+            CMAKE_SHARED_LINKER_FLAGS CMAKE_BUILD_RPATH CMAKE_MAKE_PROGRAM DUSK_ENV_PREFIX DUSK_BITE_PREFIX bite_DIR
+            MKL_DIR OpenBLAS_DIR BITE_OPENMP BITE_BLAS BITE_ENV_PREFIX FETCHCONTENT_SOURCE_DIR_LIBXC DUSK_WITH_LIBXC)
+    if(DEFINED ${v})
+      if(v STREQUAL "CMAKE_GENERATOR")
+        list(APPEND _fwd "-G${CMAKE_GENERATOR}")
+      else()
+        list(APPEND _fwd "-D${v}=${${v}}")
+      endif()
+    endif()
+  endforeach()
+  if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_LIBXC AND DUSK_WITH_LIBXC AND DEFINED libxc_SOURCE_DIR)
+    list(APPEND _fwd "-DFETCHCONTENT_SOURCE_DIR_LIBXC=${libxc_SOURCE_DIR}")
+  endif()
+  if(DUSK_ENV_PREFIX AND NOT DEFINED MKL_DIR)  # BITE's package config (the consumer) finds MKL through MKL_DIR
+    list(APPEND _fwd "-DMKL_DIR=${DUSK_ENV_PREFIX}/lib/cmake/mkl")
+  endif()
+  string(REPLACE ";" "|" _fwd "${_fwd}")
+  add_test(NAME install COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -DBUILD=${PROJECT_BINARY_DIR}
+           -DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_check_work "-DFWD=${_fwd}" "-DBITE_PREFIX=${DUSK_BITE_PREFIX}"
+           "-DCC=${CMAKE_C_COMPILER}" "-DCXX=${CMAKE_CXX_COMPILER}" -P ${CMAKE_CURRENT_SOURCE_DIR}/install_check/run.cmake)
+  # the compilers of this build are forwarded; where they are not there (Slurm nodes lack /usr/bin/gcc) the test skips
+set_tests_properties(install PROPERTIES LABELS slow TIMEOUT 3000 SKIP_REGULAR_EXPRESSION "install_check: SKIP")
+endif()
 # long cases are named "slow-<suite>: ..." and only run with ctest -L slow
 add_test(NAME slow COMMAND dusk_tests -tc=slow*)
 set_tests_properties(slow PROPERTIES LABELS slow)
