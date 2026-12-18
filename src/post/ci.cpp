@@ -24,6 +24,7 @@
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 #include "core/timer.hpp"
 #include "post/mo_integrals.hpp"
 
@@ -107,8 +108,10 @@ struct Space {
     const std::size_t nb = B.count, ld = m * nb, n2 = static_cast<std::size_t>(n) * n;
     std::fill(Ta, Ta + n2 * ld, 0.0);
     if (Tb != Ta) std::fill(Tb, Tb + n2 * ld, 0.0);
+    OmpExceptions ex;
 #pragma omp parallel for schedule(dynamic) if (big(m))
-    for (std::ptrdiff_t ii = 0; ii < static_cast<std::ptrdiff_t>(m); ++ii) {
+    for (std::ptrdiff_t ii = 0; ii < static_cast<std::ptrdiff_t>(m); ++ii) ex.run([&] {
+      omp_fault_point(4);
       const std::size_t i = static_cast<std::size_t>(ii), Ia = a0 + i;
       // <Ia|E_qp|Ja> = <Ja|E_pq|Ia>: the links of Ia, transposed
       for (std::size_t l = Ia * A.nlink; l < (Ia + 1) * A.nlink; ++l) {
@@ -120,7 +123,8 @@ struct Space {
       const double* ci = c + Ia * nb;
       for (std::size_t Ib = 0; Ib < nb; ++Ib)
         for (std::size_t l = Ib * B.nlink; l < (Ib + 1) * B.nlink; ++l) Tb[B.qp[l] * ld + i * nb + Ib] += B.sg[l] * ci[B.J[l]];
-    }
+    });
+    ex.rethrow();
   }
 };
 
@@ -213,8 +217,10 @@ struct CIOperator::Impl {
     std::vector<std::vector<int>> ob(nbc);
     for (std::size_t j = 0; j < nbc; ++j) own(*B, j, eb[j], nullptr), ob[j] = B->occ(j);
     const Space sp = space();
+    OmpExceptions ex;
 #pragma omp parallel for schedule(dynamic) if (sp.big(A->count))
-    for (std::ptrdiff_t ii = 0; ii < static_cast<std::ptrdiff_t>(A->count); ++ii) {
+    for (std::ptrdiff_t ii = 0; ii < static_cast<std::ptrdiff_t>(A->count); ++ii) ex.run([&] {
+      omp_fault_point(5);
       double ea;
       std::vector<double> wj;
       own(*A, static_cast<std::size_t>(ii), ea, &wj);
@@ -223,7 +229,8 @@ struct CIOperator::Impl {
         for (int q : ob[j]) x += wj[q];
         hd[static_cast<std::size_t>(ii) * nbc + j] = x;
       }
-    }
+    });
+    ex.rethrow();
   }
 
   // out = (sum_rs h1_rs E_rs + [two] 1/2 sum (rs|pq) E_rs E_pq) c
@@ -245,16 +252,21 @@ struct CIOperator::Impl {
           for (std::size_t x = 0; x < ld; ++x) G[rs * ld + x] = h1[rs] * cb[x];
       }
       // beta: sigma[Ia][Jb] += <Jb|E_pq|Ib> G_pq[Ia][Ib]; rows of this block only
+      OmpExceptions exb;
 #pragma omp parallel for schedule(dynamic) if (sp.big(m))
-      for (std::ptrdiff_t ii = 0; ii < static_cast<std::ptrdiff_t>(m); ++ii) {
+      for (std::ptrdiff_t ii = 0; ii < static_cast<std::ptrdiff_t>(m); ++ii) exb.run([&] {
+        omp_fault_point(6);
         double* o = out + (a0 + static_cast<std::size_t>(ii)) * nbc;
         for (std::size_t Ib = 0; Ib < nbc; ++Ib)
           for (std::size_t l = Ib * B->nlink; l < (Ib + 1) * B->nlink; ++l) o[B->J[l]] += B->sg[l] * G[B->pq[l] * ld + static_cast<std::size_t>(ii) * nbc + Ib];
-      }
+      });
+      exb.rethrow();
       // alpha: sigma[Ja][:] += <Ja|E_pq|Ia> G_pq[Ia][:]; any Ja, so threads own column ranges
       const std::size_t chunk = std::max<std::size_t>(64, (nbc + 63) / 64);
+      OmpExceptions exa;
 #pragma omp parallel for schedule(dynamic) if (sp.big(m))
-      for (std::ptrdiff_t b0 = 0; b0 < static_cast<std::ptrdiff_t>(nbc); b0 += chunk) {
+      for (std::ptrdiff_t b0 = 0; b0 < static_cast<std::ptrdiff_t>(nbc); b0 += chunk) exa.run([&] {
+        omp_fault_point(7);
         const std::size_t b1 = std::min(nbc, static_cast<std::size_t>(b0) + chunk);
         for (std::size_t i = 0; i < m; ++i)
           for (std::size_t l = (a0 + i) * A->nlink; l < (a0 + i + 1) * A->nlink; ++l) {
@@ -263,7 +275,8 @@ struct CIOperator::Impl {
             const double f = A->sg[l];
             for (std::size_t b = b0; b < b1; ++b) o[b] += f * gi[b];
           }
-      }
+      });
+      exa.rethrow();
     }
   }
 

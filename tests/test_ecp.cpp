@@ -391,7 +391,7 @@ TEST_CASE("ecp: Molden output has the [Pseudo] section with z_eff, [Atoms] keeps
   SCF scf(m, basis, hf_opts());
   scf.set_ecp(load_ecp(m, "def2-svp"));
   const Result r = scf.run();
-  const auto file = std::filesystem::temp_directory_path() / "dusk_test_ecp.molden";
+  const auto file = testing_dusk::temp_dir() / "dusk_test_ecp.molden";
   write_molden(file, scf.molecule(), basis, r.wfn);
   const std::string t = slurp(file);
   std::filesystem::remove(file);

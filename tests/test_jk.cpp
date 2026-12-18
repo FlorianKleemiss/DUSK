@@ -132,7 +132,7 @@ TEST_CASE("jk: stored is bit-identical for 1 and 4 threads, save/load round trip
   CHECK(identical(a.J, b.J));
   CHECK(identical(a.K, b.K));
 
-  const auto file = std::filesystem::temp_directory_path() / "dusk_test_eri.bin";
+  const auto file = testing_dusk::temp_dir() / "dusk_test_eri.bin";
   s1.save(file);
   {
     StoredJK loaded(basis, o4, file);
@@ -1328,7 +1328,7 @@ TEST_CASE("jk: stored integrals on disk: bit-identical to memory, eri_file kept 
   CHECK_FALSE(std::filesystem::exists(file));
 
   // Options::eri_file: written by the first builder, kept, opened (not recomputed) by the second
-  const ScratchName reserved(std::filesystem::temp_directory_path().string(), 0);  // a unique name, removed at the end
+  const ScratchName reserved(testing_dusk::temp_dir().string(), 0);  // a unique name, removed at the end
   const std::filesystem::path eri = reserved.path();
   std::filesystem::remove(eri);
   {

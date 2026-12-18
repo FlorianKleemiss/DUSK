@@ -152,6 +152,7 @@ void validate(const Options& o) {
   if (!(o.full_rebuild_drop == 0 || o.full_rebuild_drop > 1)) bad("full_rebuild_drop must be 0 (off) or > 1");
   if (!std::isfinite(o.broken_symmetry)) bad("broken_symmetry must be finite");
   if (o.solvent.active()) (void)solvent_eps(o.solvent);  // an unknown name or eps <= 1 throws std::invalid_argument
+  if (!(std::isfinite(o.light_speed) && o.light_speed > 0)) bad("light_speed must be finite and > 0");
 }
 
 TimerTable& last_timers() {
@@ -197,6 +198,15 @@ struct SCF::Impl {
   std::unique_ptr<FockModel> fock;
   ModelKey fock_key;
   double h_threshold = 0;
+  // the one-electron Hamiltonian H was built for these (init() again when they change)
+  Relativity h_relativity = Relativity::None;
+  double h_light_speed = 0;
+  static constexpr const char* kX2CEcp =
+      "Relativity::X2C needs an all-electron basis: ECPs replace the core that X2C describes (docs/x2c.md)";
+  bool h_stale() const {
+    return opt.integral_threshold != h_threshold || opt.relativity != h_relativity ||
+           (opt.relativity != Relativity::None && opt.light_speed != h_light_speed);
+  }
   ModelKey model_key() const {
     return {opt.method, opt.reference, opt.jk, opt.integral_threshold, opt.memory_mb, opt.eri_file, opt.grid_level, opt.grid_radial_points,
             opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill};
@@ -206,6 +216,7 @@ struct SCF::Impl {
 
   void set_ecp(std::vector<bite::EcpCenter> centers) {
     if (centers.empty()) return;  // nothing changes, not even the bits of H
+    if (opt.relativity != Relativity::None) throw std::invalid_argument(kX2CEcp);
     std::vector<int> nc(mol.atoms.size(), 0);
     for (const auto& c : centers) {
       if (c.atom < 0 || c.atom >= (int)mol.atoms.size()) throw std::invalid_argument("set_ecp: EcpCenter::atom out of range");
@@ -229,6 +240,9 @@ struct SCF::Impl {
     fock.reset();  // holds the nuclear repulsion and refers to H
     run_stamp = 0;  // H or z_eff (set_ecp) changed: no earlier Result fits any more (source_gradient checks only the stamp)
     h_threshold = opt.integral_threshold;
+    if (opt.relativity != Relativity::None && !ecp.empty()) throw std::invalid_argument(kX2CEcp);
+    h_relativity = opt.relativity;
+    h_light_speed = opt.light_speed;
     for (std::size_t i = 0; i < mol.atoms.size(); ++i) {
       for (double x : mol.atoms[i].position)
         if (!std::isfinite(x)) throw std::invalid_argument("atom " + std::to_string(i) + " has a non-finite coordinate");
@@ -263,7 +277,7 @@ Result SCF::Impl::run() {
   const TimerScope scope(timers);
   run_stamp = 0;  // a run() that throws leaves no Result that SCF::gradient accepts
   validate(opt);
-  if (opt.integral_threshold != h_threshold) init();
+  if (h_stale()) init();
   if (opt.hessian_df && !hessian_aux) throw std::invalid_argument("Options::hessian_df needs an auxiliary basis: call SCF::set_hessian_aux_basis");
   // ROHF: WARNING - HIGHLY EXPERIMENTAL, DO NOT USE YET; read the warning at the top of src/scf/rohf.hpp before
   // touching any rohf branch. Held as an unrestricted wavefunction whose spin blocks carry the same orbitals.
@@ -1076,8 +1090,11 @@ Result SCF::run() {
 Matrix SCF::gradient(const Result& r, bool grid_response) {
   Impl& I = *impl_;
   const auto unsupported = [](const std::string& what) { throw std::invalid_argument("SCF::gradient: " + what); };
-  if (!I.fock || I.fock_key != I.model_key() || I.opt.integral_threshold != I.h_threshold)
-    throw std::logic_error("SCF::gradient: call run() first, and do not change the method, integral or grid options after it");
+  if (!I.fock || I.fock_key != I.model_key() || I.h_stale())
+    throw std::logic_error("SCF::gradient: call run() first, and do not change the method, integral, relativity or grid options after it");
+  if (I.opt.relativity != Relativity::None)
+    unsupported("Relativity::X2C has no analytic gradient (it needs derivatives of bite's pnucp and of the X2C "
+                "decoupling, which BITE does not offer; docs/x2c.md)");
   // run stamp: only the Result of this object's last run() is differentiated with this object's integrals
   if (r.run_stamp == 0 || r.run_stamp != I.run_stamp)
     unsupported("the Result is not the one this SCF object's last run() returned (run stamp " + std::to_string(r.run_stamp) +
@@ -1140,7 +1157,7 @@ Matrix SCF::source_gradient(const Result& r, std::size_t term) {
 FockModel& response_model(SCF& scf, const Result& r) {
   SCF::Impl& I = *scf.impl_;
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("response_products: " + what); };
-  if (!I.fock || I.fock_key != I.model_key() || I.opt.integral_threshold != I.h_threshold)
+  if (!I.fock || I.fock_key != I.model_key() || I.h_stale())
     throw std::logic_error("response_products: call run() first, and do not change the method, integral or grid options after it");
   if (r.run_stamp == 0 || r.run_stamp != I.run_stamp)
     refuse("the Result is not the one this SCF object's last run() returned (its integrals and grid would not match)");

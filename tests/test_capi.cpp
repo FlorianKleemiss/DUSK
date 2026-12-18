@@ -14,6 +14,7 @@
 #include "common.hpp"
 #include "dusk/autoaux.hpp"
 #include "dusk/dusk.h"
+#include "dusk/mp2.hpp"
 #include "dusk/perturbation.hpp"
 
 using namespace dusk;
@@ -166,7 +167,7 @@ TEST_CASE("capi: built-in perturbations, AutoAux and output files") {
   scf.add_perturbation(point_charges(scf, {{0.5, {0, 0, 6}}}), 1.0);
   CHECK(std::abs(r.energy - scf.run().energy) < 1e-10);
 
-  const auto dir = std::filesystem::temp_directory_path();
+  const auto dir = testing_dusk::temp_dir();
   const std::string molden = (dir / "dusk_capi.molden").string(), json = (dir / "dusk_capi.json").string();
   CHECK(dusk_write_molden(h.p, molden.c_str()) == 0);
   CHECK(dusk_write_json(h.p, json.c_str(), 1) == 0);
@@ -320,7 +321,7 @@ void iter_c(void* user, int it, double e, double, double, int, std::size_t nterm
 }  // namespace
 
 TEST_CASE("capi: iteration callback, eri_file, build counts") {
-  const auto file = std::filesystem::temp_directory_path() / "dusk_capi_eri.bin";
+  const auto file = testing_dusk::temp_dir() / "dusk_capi_eri.bin";
   std::filesystem::remove(file);
   const std::string path = file.string();
   Handle h{create(water(), "def2-svp")};
@@ -570,11 +571,11 @@ TEST_CASE("capi: dusk_set_ecp, dusk_set_options and dusk_get_dims argument check
     CHECK(dusk_set_options(h.p, &o) == DUSK_ERR_INVALID_ARGUMENT);
     CHECK(last() == std::string("invalid ") + b.what);
   }
-  {  // a double hybrid would give only its SCF part as the energy: refused
+  {  // a double hybrid is accepted (its MP2 part runs inside dusk_run, test "capi: double-hybrid result fields ...")
     dusk_options o = tight_c(false);
     o.method = "B2GP-PLYP";
-    CHECK(dusk_set_options(h.p, &o) == DUSK_ERR_INVALID_ARGUMENT);
-    CHECK(has("double hybrids: the C API has no MP2 part"));
+    Handle other{create(water(), "sto-3g")};  // not h: the run below relies on h's one-iteration options
+    CHECK(dusk_set_options(other.p, &o) == 0);
   }
   CHECK(dusk_set_options(h.p, nullptr) == DUSK_ERR_INVALID_ARGUMENT);
   CHECK(dusk_options_default(nullptr) == DUSK_ERR_INVALID_ARGUMENT);
@@ -617,7 +618,7 @@ TEST_CASE("capi: dusk_get_matrix argument checks write nothing") {
   CHECK(buf[0] != -777.0);
   std::fill(buf.begin(), buf.end(), -777.0);
   CHECK(dusk_get_matrix(g.p, DUSK_Q_C, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
-  CHECK(dusk_get_matrix(g.p, (dusk_quantity)99, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
+  CHECK(dusk_get_matrix(g.p, 99, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
   const dusk_options o = tight_c(false);
   REQUIRE(dusk_set_options(g.p, &o) == 0);
   REQUIRE(dusk_run(g.p, nullptr) == 0);
@@ -625,7 +626,7 @@ TEST_CASE("capi: dusk_get_matrix argument checks write nothing") {
     CHECK(dusk_get_matrix(g.p, DUSK_Q_D, spin, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
     CHECK(has("spin must be 0 or 1"));
   }
-  CHECK(dusk_get_matrix(g.p, (dusk_quantity)99, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
+  CHECK(dusk_get_matrix(g.p, 99, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
   CHECK(last() == "unknown quantity");
   CHECK(dusk_get_matrix(g.p, (dusk_quantity)-1, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
   CHECK(dusk_get_matrix(g.p, DUSK_Q_OVERLAP, 0, nullptr, 49) == DUSK_ERR_BUFFER_TOO_SMALL);  // NULL out
@@ -657,7 +658,7 @@ TEST_CASE("capi: exceptions of every type in a callback come back as DUSK_ERR_FA
 }
 
 TEST_CASE("capi: output files and guess from: NULL path, no result, unwritable path, unfinished other") {
-  const auto dir = std::filesystem::temp_directory_path();
+  const auto dir = testing_dusk::temp_dir();
   const std::string ok = (dir / "dusk_capi_args.molden").string();
   const std::string nodir = (dir / "dusk_no_such_dir" / "x.molden").string();
   Handle g{create(water(), "sto-3g")};
@@ -825,4 +826,126 @@ TEST_CASE("capi: scratch_dir and spill are accepted, an invalid spill is rejecte
   CHECK(r.converged);
   o.spill = 3;
   CHECK(dusk_set_options(h.p, &o) < 0);
+}
+
+namespace {
+double c_energy(const Molecule& mol, const char* basis, const dusk_options& o, const char* hess_aux = nullptr,
+                int* status = nullptr) {
+  Handle h{create(mol, basis)};
+  REQUIRE(h.p);
+  if (hess_aux) REQUIRE(dusk_set_hessian_aux_basis(h.p, hess_aux) == 0);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  dusk_result r;
+  r.struct_size = sizeof r;
+  const int st = dusk_run(h.p, &r);
+  if (status) *status = st;
+  return r.energy;
+}
+}  // namespace
+
+TEST_CASE("capi: nl_grid_level, grid_radial_points and hessian_df reach Options") {
+  dusk_options d;
+  REQUIRE(dusk_options_default(&d) == 0);
+  const Options cd;
+  CHECK(d.nl_grid_level == cd.nl_grid_level);
+  CHECK(d.grid_radial_points == cd.grid_radial_points);
+  CHECK(d.hessian_df == 0);
+  const auto mol = water();
+  {  // VV10 grid: the C result equals the C++ one for the same level, and the two levels differ
+    double e[2];
+    for (int k = 0; k < 2; ++k) {
+      const int nl = k ? 3 : 1;
+      dusk_options o = tight_c(false);
+      o.method = "vv10";
+      o.grid_level = 2;
+      o.nl_grid_level = nl;
+      e[k] = c_energy(mol, "sto-3g", o);
+      Options co = tight();
+      co.method = "vv10";
+      co.grid_level = 2;
+      co.nl_grid_level = nl;
+      CHECK(std::abs(e[k] - run(mol, "sto-3g", co).energy) < 1e-9);
+    }
+    CHECK(std::abs(e[0] - e[1]) > 1e-8);
+  }
+  {  // radial points
+    dusk_options o = tight_c(false);
+    o.method = "pbe";
+    o.grid_level = 2;
+    const double e0 = c_energy(mol, "sto-3g", o);
+    o.grid_radial_points = 120;
+    const double e1 = c_energy(mol, "sto-3g", o);
+    Options co = tight();
+    co.method = "pbe";
+    co.grid_level = 2;
+    co.grid_radial_points = 120;
+    CHECK(std::abs(e1 - run(mol, "sto-3g", co).energy) < 1e-9);
+    CHECK(std::abs(e1 - e0) > 1e-9);
+  }
+  {  // hessian_df: refused without its auxiliary basis, same energy with it
+    dusk_options o = tight_c(false);
+    o.second_order = DUSK_SECOND_ORDER_ON;
+    const double e0 = c_energy(mol, "def2-svp", o);
+    o.hessian_df = 1;
+    int st = 0;
+    c_energy(mol, "def2-svp", o, nullptr, &st);
+    CHECK(st != 0);
+    CHECK(std::string(dusk_last_error()).find("auxiliary basis") != std::string::npos);
+    CHECK(std::abs(c_energy(mol, "def2-svp", o, "def2-universal-jkfit") - e0) < 1e-8);
+    CHECK(std::abs(c_energy(mol, "def2-svp", o, "auto") - e0) < 1e-8);
+  }
+  {  // argument checks
+    Handle h{create(mol, "sto-3g")};
+    REQUIRE(h.p);
+    CHECK(dusk_set_hessian_aux_basis(h.p, nullptr) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(dusk_set_hessian_aux_basis(nullptr, "auto") == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(dusk_set_hessian_aux_basis(h.p, "no-such-basis") != 0);
+  }
+}
+
+TEST_CASE("capi: double-hybrid result fields equal dusk::double_hybrid; an older dusk_result keeps working") {
+  const auto mol = water();
+  dusk_options o = tight_c(false);
+  o.method = "b2plyp";
+  o.grid_level = 2;
+  Handle h{create(mol, "sto-3g")};
+  REQUIRE(h.p);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  dusk_result r;
+  r.struct_size = sizeof r;
+  REQUIRE(dusk_run(h.p, &r) == 0);
+  Options co = tight();
+  co.method = "b2plyp";
+  co.grid_level = 2;
+  SCF scf(mol, load_basis(mol, "sto-3g"), co);
+  const Result cr = scf.run();
+  const DoubleHybridResult d = double_hybrid(scf, cr);
+  CHECK(r.double_hybrid == 1);
+  CHECK(r.frozen_core == d.frozen_core);
+  CHECK(std::abs(r.energy - d.e_total) < 1e-9);
+  CHECK(std::abs(r.e_scf - d.e_scf) < 1e-9);
+  CHECK(std::abs(r.e_mp2_os - d.e_mp2_os) < 1e-9);
+  CHECK(std::abs(r.e_mp2_ss - d.e_mp2_ss) < 1e-9);
+  CHECK(std::abs(r.e_pt2 - d.e_pt2) < 1e-9);
+  CHECK(std::abs(r.e_scf + r.e_pt2 + r.e_dispersion - r.energy) < 1e-12);
+  CHECK(r.e_pt2 < 0);
+  // a caller with the previous dusk_result (ends at crit_density_max) gets the energy and nothing is written beyond
+  dusk_result old;
+  std::memset(&old, 0x5A, sizeof old);
+  old.struct_size = offsetof(dusk_result, double_hybrid);
+  REQUIRE(dusk_run(h.p, &old) == 0);
+  CHECK(std::abs(old.energy - d.e_total) < 1e-9);
+  unsigned char tail[sizeof old - offsetof(dusk_result, double_hybrid)];
+  std::memset(tail, 0x5A, sizeof tail);
+  CHECK(std::memcmp(reinterpret_cast<const unsigned char*>(&old) + offsetof(dusk_result, double_hybrid), tail, sizeof tail) == 0);
+  // a plain method: no MP2 part, e_scf = energy
+  dusk_options p = tight_c(false);
+  Handle g{create(mol, "sto-3g")};
+  REQUIRE(dusk_set_options(g.p, &p) == 0);
+  dusk_result q;
+  q.struct_size = sizeof q;
+  REQUIRE(dusk_run(g.p, &q) == 0);
+  CHECK(q.double_hybrid == 0);
+  CHECK(q.e_scf == q.energy);
+  CHECK(q.e_pt2 == 0);
 }

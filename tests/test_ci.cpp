@@ -4,7 +4,9 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <memory>
+#include <omp.h>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -15,6 +17,9 @@
 
 #include "common.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
+#include "post/mo_integrals.hpp"
+#include "post/tape.hpp"
 #include "dusk/ci.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/perturbation.hpp"
@@ -535,4 +540,51 @@ TEST_CASE("ci: multiplicity keeps the roots of one S, at Ms = 0 the same states 
   CIOptions few = cas(4, 2, 2, 0, 2);
   few.multiplicity = 3;  // CAS(2,2): 4 determinants, one triplet
   CHECK_THROWS_AS(ci(*R.scf, R.hf, few), std::runtime_error);
+}
+
+// C2b: every guarded OpenMP region of src/post (CI sigma and diagonal, the MO transform transpose, the tape kernels): a fault
+// injected into one iteration reaches the caller, and the next call is clean
+TEST_CASE("unit: an exception in a post-HF OpenMP region reaches the caller (CI sigma, MO transform, tape), 1 and 2 threads") {
+  Run W(water(), "cc-pvdz", false);
+  const int nthreads0 = omp_get_max_threads();
+  // 1 CI diagonal and sigma (210 alpha strings: past the threshold of the threaded loops)
+  auto run_ci = [&] { return ci(*W.scf, W.hf, cas(1, 10, 8, 0, 1)); };
+  // 2 MO transform with the transposed second pair (C3, C4 narrower than C1, C2)
+  const std::size_t nb = 7;
+  Matrix Cf(nb, nb), C1c(nb, 1);
+  for (std::size_t i = 0; i < nb; ++i) {
+    C1c(i, 0) = 0.1 * (double)i - 0.2;
+    for (std::size_t j = 0; j < nb; ++j) Cf(i, j) = 0.05 * (double)(i + 1) * (double)(j + 2) - 0.1 * (double)(i == j);
+  }
+  auto run_mo = [&] { return transform_eri(std::vector<double>(nb * nb * nb * nb, 0.5), nb, Cf, Cf, C1c, C1c); };
+  // 3 tape kernels (above the 262144 element threshold of the threaded loops)
+  auto run_tape = [](int kind) {
+    tn::Tensor T = tn::make({100, 100, 100}, 1.0);
+    if (kind == 9) {
+      tn::scale(T.d, 2.0);
+      std::vector<double> y(T.d.size(), 1.0);
+      tn::axpy(0.5, T.d, y);
+      return y[0] + T.d[0];
+    }
+    return tn::permute(T, "ijk", kind == 10 ? "kji" : "jik").d[0];
+  };
+  struct Site {
+    int id;
+    std::function<void()> f;
+  };
+  const std::vector<Site> sites = {{4, [&] { run_ci(); }},      {5, [&] { run_ci(); }},      {6, [&] { run_ci(); }},
+                                   {7, [&] { run_ci(); }},      {8, [&] { run_mo(); }},      {9, [&] { run_tape(9); }},
+                                   {10, [&] { run_tape(10); }}, {10, [&] { run_tape(11); }}};
+  for (const Site& s : sites)
+    for (const int threads : {1, 2}) {
+      CAPTURE(s.id);
+      CAPTURE(threads);
+      omp_set_num_threads(threads);
+      omp_fault_site = s.id;
+      CHECK_THROWS_WITH_AS(s.f(), "injected OpenMP fault", std::runtime_error);
+      omp_fault_site = 0;
+      CHECK_NOTHROW(s.f());
+    }
+  omp_fault_site = 0;
+  omp_set_num_threads(nthreads0);
 }

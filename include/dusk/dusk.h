@@ -70,7 +70,7 @@ enum { DUSK_SPILL_AUTO = 0, DUSK_SPILL_NEVER = 1, DUSK_SPILL_ALWAYS = 2 };
 typedef struct dusk_options {
   size_t struct_size;
   const char* method;      /* "hf", "pbe", "hyb_gga_xc_b3lyp", ...; copied by dusk_set_options; double hybrids
-                              ("b2plyp", ...) are refused (no MP2 part here) */
+                              ("b2plyp", ...) run their MP2 part (exact integrals) inside dusk_run: see dusk_result */
   int reference, jk, guess;
   int verbosity;           /* 0 silent, 1 one line per iteration, 2 timings */
   const char* guess_basis; /* for DUSK_GUESS_SMALL_BASIS */
@@ -107,6 +107,11 @@ typedef struct dusk_options {
   int reserved2;                              /* lies in the tail padding of the previous version: ignored */
   const char* scratch_dir;                    /* Options::scratch_dir; NULL = current directory; copied */
   int spill;                                  /* Options::spill, DUSK_SPILL_* */
+  int reserved3;                              /* lies in the tail padding of the previous version: ignored */
+  int nl_grid_level;                          /* Options::nl_grid_level (VV10 grid, 1..5; 0 = two levels below grid_level) */
+  int grid_radial_points;                     /* Options::grid_radial_points (0 = from grid_level) */
+  int hessian_df;                             /* Options::hessian_df; needs dusk_set_hessian_aux_basis */
+  int reserved4;                              /* tail padding */
 } dusk_options;
 
 typedef struct dusk_result {
@@ -122,6 +127,12 @@ typedef struct dusk_result {
   int stability_follows, rescues;
   double hessian_check;
   double crit_energy, crit_commutator, crit_gradient, crit_density_rms, crit_density_max;
+  /* appended: double hybrids (Options::method "b2plyp", ...). dusk_run then adds the MP2 part (dusk::double_hybrid,
+   * exact integrals, chemical frozen core): `energy` is the double-hybrid total, e_scf the SCF part. Other methods:
+   * double_hybrid = 0, e_scf = energy and the rest 0. */
+  int double_hybrid;
+  int frozen_core;         /* frozen orbitals per spin of the MP2 part */
+  double e_scf, e_mp2_os, e_mp2_ss, e_pt2, e_dispersion;
 } dusk_result;
 
 /* Quantities for dusk_get_matrix; sizes in doubles (nbf, nmo from dusk_get_dims). */
@@ -174,6 +185,9 @@ DUSK_API dusk_scf* dusk_create_shells(size_t natom, const int* Z, const double* 
  * before dusk_run. Returns the number of atoms that got an ECP (>= 0; 0 changes nothing) or a negative error. */
 DUSK_API int dusk_set_ecp(dusk_scf* scf, const char* name_or_file);
 
+/* Auxiliary basis of dusk_options.hessian_df (SCF::set_hessian_aux_basis): "auto" (AutoAux) or a basis name/path. */
+DUSK_API int dusk_set_hessian_aux_basis(dusk_scf* scf, const char* aux);
+
 DUSK_API int dusk_options_default(dusk_options* out);
 DUSK_API int dusk_set_options(dusk_scf* scf, const dusk_options* opt);
 
@@ -183,7 +197,7 @@ DUSK_API int dusk_run(dusk_scf* scf, dusk_result* result);
 
 /* nbf is always available; the others need a finished run. Any output pointer may be NULL. */
 DUSK_API int dusk_get_dims(const dusk_scf* scf, size_t* nbf, size_t* nmo, int* nalpha, int* nbeta);
-DUSK_API int dusk_get_matrix(const dusk_scf* scf, dusk_quantity what, int spin, double* out, size_t nout);
+DUSK_API int dusk_get_matrix(const dusk_scf* scf, int what /* a dusk_quantity; validated as a plain int */, int spin, double* out, size_t nout);
 
 /* Analytic nuclear gradient dE/dR of the energy of the last dusk_run (dusk::SCF::gradient): out[3*natom], row-major
  * [atom][x y z], hartree/bohr, atoms in the order of dusk_create; the force is its negative. nout >= 3*natom.
