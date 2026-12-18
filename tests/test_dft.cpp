@@ -304,6 +304,9 @@ TEST_CASE("dft: AO cache and thread count do not change E_xc, Vxc or the respons
         CHECK((xc.ao_cache_bytes() > 0) == (cache[k] > 0));
         if (k == 3) CHECK(xc.ao_cache_bytes() <= full / 2);
         if (k == 3) CHECK(xc.ao_cache_bytes() > full / 4);
+        // the Vxc accumulation buffers are counted in the budget (water: one chunk, far below its 64 MB floor)
+        if (k >= 2) CHECK(xc.buffer_bytes() > 0);
+        if (k >= 2) CHECK((double)(xc.ao_cache_bytes() + xc.buffer_bytes()) <= cache[k] * 1048576.0);
         xc.evaluate(D, V[k]);  // a first call fills the cache, the second reads it
         E[k] = xc.evaluate(D, V[k]);
         xc.response(D, dD, R[k]);
