@@ -1,0 +1,519 @@
+// Geometry optimiser (dusk/opt.hpp): BFGS + RFO with a trust radius in redundant internal coordinates (Peng, Ayala,
+// Schlegel, Frisch, J. Comput. Chem. 17, 49 (1996): projected Hessian, iterative back-transformation) or Cartesian
+// coordinates. docs/geomopt.md has the details and the reasons for the thresholds.
+#include "dusk/opt.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <deque>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+#include "core/linalg.hpp"
+#include "dusk/ecp.hpp"
+#include "opt/internals.hpp"
+
+namespace dusk {
+namespace {
+
+using Vec = std::vector<double>;
+constexpr double kLinearRebuild = 175.0 * 3.14159265358979323846 / 180.0;
+constexpr double kInvariance = 1e-4;  // net force or torque (Eh/bohr) above which the internals cannot be used
+constexpr double kRigidCurvature = 0.01;  // model curvature of overall translations and rotations (Eh/bohr^2)
+
+double dotv(const Vec& a, const Vec& b) {
+  double s = 0;
+  for (std::size_t i = 0; i < a.size(); ++i) s += a[i] * b[i];
+  return s;
+}
+double normv(const Vec& a) { return std::sqrt(dotv(a, a)); }
+Vec matvec(const Matrix& A, const Vec& v, bool trans = false) {
+  Vec r(trans ? A.cols : A.rows, 0.0);
+  for (std::size_t i = 0; i < A.rows; ++i)
+    for (std::size_t j = 0; j < A.cols; ++j) {
+      if (trans) r[j] += A(i, j) * v[i];
+      else r[i] += A(i, j) * v[j];
+    }
+  return r;
+}
+
+/// Pseudo-inverse of a symmetric matrix: eigenvalues below thr dropped; rank (optional).
+Matrix pinv_sym(const Matrix& A, double thr, int* rank = nullptr) {
+  std::vector<double> w;
+  const Matrix V = la::eigh(A, w);
+  const std::size_t n = A.rows;
+  Matrix R(n, n);
+  int r = 0;
+  for (std::size_t k = 0; k < n; ++k) {
+    if (w[k] < thr) continue;
+    ++r;
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) R(i, j) += V(i, k) * V(j, k) / w[k];
+  }
+  if (rank) *rank = r;
+  return R;
+}
+
+Vec positions(const Molecule& m) {
+  Vec x;
+  for (const auto& a : m.atoms) x.insert(x.end(), a.position.begin(), a.position.end());
+  return x;
+}
+Molecule at_positions(Molecule m, const Vec& x) {
+  for (std::size_t i = 0; i < m.atoms.size(); ++i)
+    for (int k = 0; k < 3; ++k) m.atoms[i].position[k] = x[3 * i + k];
+  return m;
+}
+
+/// RMS and largest per-atom norm of a 3N vector
+std::pair<double, double> per_atom(const Vec& v) {
+  const std::size_t n = v.size() / 3;
+  double s = 0, m = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const double a = std::sqrt(v[3 * i] * v[3 * i] + v[3 * i + 1] * v[3 * i + 1] + v[3 * i + 2] * v[3 * i + 2]);
+    s += a * a, m = std::max(m, a);
+  }
+  return {std::sqrt(s / std::max<std::size_t>(n, 1)), m};
+}
+
+/// Largest of |net force| and |net torque about the centroid| of a gradient
+double net_force_torque(const Vec& x, const Vec& g) {
+  const std::size_t n = x.size() / 3;
+  double c[3] = {0, 0, 0}, f[3] = {0, 0, 0}, t[3] = {0, 0, 0};
+  for (std::size_t i = 0; i < n; ++i)
+    for (int k = 0; k < 3; ++k) c[k] += x[3 * i + k] / n, f[k] += g[3 * i + k];
+  for (std::size_t i = 0; i < n; ++i) {
+    const double r[3] = {x[3 * i] - c[0], x[3 * i + 1] - c[1], x[3 * i + 2] - c[2]};
+    const double* q = &g[3 * i];
+    t[0] += r[1] * q[2] - r[2] * q[1], t[1] += r[2] * q[0] - r[0] * q[2], t[2] += r[0] * q[1] - r[1] * q[0];
+  }
+  return std::max(std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]));
+}
+
+/// Step that minimises the quadratic model g.s + s.H.s/2 by RFO, or on the sphere |s| = trust if the RFO step is
+/// longer (level shift by bisection). pred: the model's energy change.
+Vec trust_step(const Matrix& H, const Vec& g, double trust, double& pred) {
+  const std::size_t n = g.size();
+  std::vector<double> w;
+  const Matrix V = la::eigh(H, w);
+  const Vec gt = matvec(V, g, true);
+  auto shifted = [&](double lambda) {
+    Vec s(n, 0.0);
+    for (std::size_t k = 0; k < n; ++k) {
+      const double c = -gt[k] / (w[k] - lambda);
+      for (std::size_t i = 0; i < n; ++i) s[i] += c * V(i, k);
+    }
+    return s;
+  };
+  // RFO: lowest root lambda of lambda = sum gt^2 / (lambda - w), below min(w, 0)
+  Matrix A(n + 1, n + 1);
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = 0; j < n; ++j) A(i, j) = H(i, j);
+    A(i, n) = A(n, i) = g[i];
+  }
+  std::vector<double> wa;
+  la::eigh(A, wa);
+  const double top = std::min(w[0], 0.0);
+  Vec s = shifted(std::min(wa[0], top - 1e-12));
+  if (normv(s) > trust) {
+    double lo = top - normv(g) / trust - 1e-10, hi = top;
+    for (int it = 0; it < 200 && hi - lo > 1e-15 * std::max(1.0, std::abs(lo)); ++it) {
+      const double mid = 0.5 * (lo + hi);
+      (normv(shifted(mid)) > trust ? hi : lo) = mid;
+    }
+    s = shifted(lo);
+  }
+  pred = dotv(g, s) + 0.5 * dotv(s, matvec(H, s));
+  return s;
+}
+
+void bfgs(Matrix& H, const Vec& s, const Vec& y) {
+  const double sy = dotv(s, y);
+  const Vec Hs = matvec(H, s);
+  const double sHs = dotv(s, Hs);
+  if (sy <= 1e-12 * normv(s) * normv(y) || sHs <= 0) return;  // keeps H positive definite
+  for (std::size_t i = 0; i < s.size(); ++i)
+    for (std::size_t j = 0; j < s.size(); ++j) H(i, j) += y[i] * y[j] / sy - Hs[i] * Hs[j] / sHs;
+}
+
+/// The optimisation coordinates at one geometry: internal values, B, G^-, the internal gradient.
+struct Frame {
+  Vec q, gq;
+  Matrix B, Ginv, P;
+};
+
+struct Coordinates {
+  bool cartesian = true;
+  std::vector<opt::Ic> ics;
+  std::vector<int> Z;
+
+  Frame frame(const Vec& x, const Vec& gx) const {
+    Frame f;
+    if (cartesian) {
+      f.q = x, f.gq = gx;
+      return f;
+    }
+    f.q = opt::values(ics, x);
+    f.B = opt::wilson_b(ics, x);
+    f.Ginv = pinv_sym(la::gemm(f.B, false, f.B, true), 1e-8);
+    f.P = la::gemm(la::gemm(f.B, false, f.B, true), false, f.Ginv, false);
+    f.gq = matvec(f.Ginv, matvec(f.B, gx));
+    return f;
+  }
+  Vec diff(const Vec& q1, const Vec& q0) const {
+    Vec d(q1.size());
+    for (std::size_t k = 0; k < d.size(); ++k) d[k] = cartesian ? q1[k] - q0[k] : opt::ic_difference(ics[k], q1[k], q0[k]);
+    return d;
+  }
+  /// Cartesian geometry whose internals are q0 + s, starting at x0. false: it could not be found (error above half the step).
+  bool back_transform(const Vec& x0, const Frame& f0, const Vec& s, Vec& x_out) const {
+    if (cartesian) {
+      x_out = x0;
+      for (std::size_t i = 0; i < x0.size(); ++i) x_out[i] += s[i];
+      return true;
+    }
+    Vec target(s.size());
+    for (std::size_t k = 0; k < s.size(); ++k) target[k] = f0.q[k] + s[k];
+    Vec x = x0, best;
+    double best_err = std::numeric_limits<double>::infinity();
+    Matrix B = f0.B, Ginv = f0.Ginv;
+    for (int it = 0; it < 50; ++it) {
+      const Vec dq = diff(target, opt::values(ics, x));
+      const double err = normv(dq);
+      if (it > 0 && err < best_err) best_err = err, best = x;
+      if (it > 0 && (err > 2 * best_err || err < 1e-10)) break;
+      if (it > 0) {
+        B = opt::wilson_b(ics, x);
+        Ginv = pinv_sym(la::gemm(B, false, B, true), 1e-8);
+      }
+      const Vec dx = matvec(B, matvec(Ginv, dq), true);
+      for (std::size_t i = 0; i < x.size(); ++i) x[i] += dx[i];
+      if (normv(dx) < 1e-12 * std::sqrt(double(x.size()))) {
+        const double e = normv(diff(target, opt::values(ics, x)));
+        if (e < best_err) best_err = e, best = x;
+        break;
+      }
+    }
+    if (best.empty()) {
+      best = x;
+      best_err = normv(diff(target, opt::values(ics, x)));
+    }
+    x_out = best;
+    return best_err <= std::max(0.5 * normv(s), 1e-8);
+  }
+};
+
+/// Internals of x that span the molecule, or empty
+std::vector<opt::Ic> spanning_internals(const std::vector<int>& Z, const Vec& x) {
+  const int dof = opt::internal_dof(x);
+  if (dof <= 0) return {};
+  std::vector<opt::Ic> ics = opt::build_internals(Z, x);
+  if (ics.empty()) return {};
+  const Matrix B = opt::wilson_b(ics, x);
+  int rank = 0;
+  pinv_sym(la::gemm(B, false, B, true), 1e-8, &rank);
+  return rank >= dof ? ics : std::vector<opt::Ic>{};
+}
+
+Matrix model_internal(const std::vector<opt::Ic>& ics, const std::vector<int>& Z, const Vec& x) {
+  const Vec k = opt::lindh_constants(ics, Z, x);
+  Matrix H(k.size(), k.size());
+  for (std::size_t i = 0; i < k.size(); ++i) H(i, i) = k[i];
+  return H;
+}
+
+/// Orthonormal overall translations and rotations of x (3N), as columns
+std::vector<Vec> rigid_motions(const Vec& x) {
+  const std::size_t n = x.size() / 3;
+  double c[3] = {0, 0, 0};
+  for (std::size_t i = 0; i < n; ++i)
+    for (int k = 0; k < 3; ++k) c[k] += x[3 * i + k] / n;
+  std::vector<Vec> v;
+  for (int k = 0; k < 6; ++k) {
+    Vec t(x.size(), 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+      if (k < 3) {
+        t[3 * i + k] = 1;
+      } else {  // e_k x (r - c)
+        const double r[3] = {x[3 * i] - c[0], x[3 * i + 1] - c[1], x[3 * i + 2] - c[2]};
+        const int a = (k - 3 + 1) % 3, b = (k - 3 + 2) % 3;
+        t[3 * i + b] = r[a], t[3 * i + a] = -r[b];
+      }
+    }
+    for (const Vec& u : v) {
+      const double p = dotv(u, t);
+      for (std::size_t i = 0; i < t.size(); ++i) t[i] -= p * u[i];
+    }
+    const double nt = normv(t);
+    if (nt > 1e-6) {
+      for (double& e : t) e /= nt;
+      v.push_back(std::move(t));
+    }
+  }
+  return v;
+}
+
+/// Cartesian Hessian B^T H_q B from internal coordinates (any, spanning or not), a diagonal floor, and a curvature
+/// for overall translations and rotations (they only cost energy with an external field or point charges, where the
+/// orientation term is of the order of the dipole times the field)
+Matrix to_cartesian(const Matrix& Hq, const Matrix& B, const Vec& x, double floor) {
+  const std::size_t n3 = x.size();
+  Matrix H(n3, n3);
+  if (Hq.rows) H = la::gemm(B, true, la::gemm(Hq, false, B, false), false);
+  for (std::size_t i = 0; i < n3; ++i) H(i, i) += floor;
+  for (const Vec& v : rigid_motions(x))
+    for (std::size_t i = 0; i < n3; ++i)
+      for (std::size_t j = 0; j < n3; ++j) H(i, j) += kRigidCurvature * v[i] * v[j];
+  return H;
+}
+
+void check_options(const OptOptions& oo) {
+  const OptConvergence& c = oo.convergence;
+  if (oo.max_steps < 1) throw std::invalid_argument("optimize: max_steps must be at least 1");
+  if (!(oo.trust > 0) || !(oo.trust_min > 0) || !(oo.trust_max >= oo.trust_min))
+    throw std::invalid_argument("optimize: trust radii must be positive with trust_min <= trust_max");
+  if (!(c.energy >= 0 && c.grms >= 0 && c.gmax >= 0 && c.drms >= 0 && c.dmax >= 0))
+    throw std::invalid_argument("optimize: convergence criteria must not be negative");
+}
+
+}  // namespace
+
+OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const OptOptions& oo) {
+  check_options(oo);
+  const std::size_t natom = start.atoms.size();
+  if (natom == 0) throw std::invalid_argument("optimize: no atoms");
+  if (!f) throw std::invalid_argument("optimize: no energy function");
+  const std::size_t n3 = 3 * natom;
+  std::vector<int> Z;
+  for (const auto& a : start.atoms) Z.push_back(a.Z);
+  const OptConvergence& conv = oo.convergence;
+
+  OptResult res;
+  auto evaluate = [&](const Vec& x, Vec& g) {
+    const EnergyGradient eg = f(at_positions(start, x));
+    if (!std::isfinite(eg.energy)) throw std::invalid_argument("optimize: the energy is not finite");
+    if (eg.gradient.rows != natom || eg.gradient.cols != 3)
+      throw std::invalid_argument("optimize: the gradient is not natom x 3");
+    for (double v : eg.gradient.a)
+      if (!std::isfinite(v)) throw std::invalid_argument("optimize: the gradient is not finite");
+    g = eg.gradient.a;
+    return eg;
+  };
+  auto record = [&](const Vec& x, const EnergyGradient& eg, OptStep st) {
+    st.step = static_cast<int>(res.trajectory.size());
+    st.molecule = at_positions(start, x);
+    st.energy = eg.energy;
+    st.gradient = eg.gradient;
+    std::tie(st.grms, st.gmax) = per_atom(eg.gradient.a);
+    st.scf_iterations = eg.scf_iterations;
+    if (oo.verbosity >= 1)
+      std::printf("  opt %3d  E = %18.10f  dE = %10.3e  grms = %9.2e  gmax = %9.2e  drms = %9.2e  dmax = %9.2e  trust = %8.2e%s%s\n",
+                  st.step, st.energy, st.energy_change, st.grms, st.gmax, st.drms, st.dmax, st.trust,
+                  st.cartesian ? "  cart" : "", st.rejected ? "  rejected" : "");
+    res.trajectory.push_back(st);
+    res.evaluations = static_cast<int>(res.trajectory.size());
+    if (oo.on_step) oo.on_step(res.trajectory.back());
+  };
+  auto note = [&](const std::string& m) {
+    res.message += (res.message.empty() ? "" : "; ") + m;
+    if (oo.verbosity >= 1) std::printf("  opt: %s\n", m.c_str());
+  };
+
+  Vec x = positions(start), g;
+  EnergyGradient eg = evaluate(x, g);
+  double E = eg.energy, trust = std::min(oo.trust, oo.trust_max);
+
+  Coordinates C;
+  C.Z = Z;
+  const std::vector<opt::Ic> spanning = spanning_internals(Z, x);
+  Matrix H;
+  auto go_cartesian = [&](const std::string& why) {  // keeps what the internal Hessian knows
+    Matrix Hq = H, B;
+    const bool spans = !C.cartesian || !spanning.empty();
+    std::vector<opt::Ic> ics = !C.cartesian ? C.ics : spans ? spanning : opt::build_internals(Z, x);
+    if (C.cartesian) Hq = ics.empty() ? Matrix() : model_internal(ics, Z, x);
+    if (!ics.empty()) B = opt::wilson_b(ics, x);
+    H = to_cartesian(Hq, B, x, spans ? 1e-4 : 0.05);
+    C.cartesian = true;
+    C.ics.clear();
+    res.cartesian = true;
+    if (!why.empty()) note(why);
+  };
+  if (oo.coordinates == OptCoordinates::Redundant && !spanning.empty() && net_force_torque(x, g) <= kInvariance) {
+    C.cartesian = false;
+    C.ics = spanning;
+    H = model_internal(C.ics, Z, x);
+  } else {
+    go_cartesian(oo.coordinates == OptCoordinates::Cartesian ? ""
+                 : spanning.empty() ? (natom > 1 ? "internal coordinates do not span the molecule: Cartesian coordinates" : "")
+                                    : "net force or torque: Cartesian coordinates");
+  }
+  {
+    OptStep st;
+    st.trust = trust;
+    st.cartesian = C.cartesian;
+    record(x, eg, st);
+  }
+  if (res.trajectory[0].grms <= conv.grms && res.trajectory[0].gmax <= conv.gmax) res.converged = true;
+
+  Frame fr = C.frame(x, g);
+  while (!res.converged && res.evaluations < oo.max_steps) {
+    // projected Hessian and gradient (Peng et al.): redundant directions get a large curvature
+    Matrix Hp = H;
+    Vec gp = fr.gq;
+    if (!C.cartesian) {
+      const std::size_t nq = fr.q.size();
+      Hp = la::gemm(la::gemm(fr.P, false, H, false), false, fr.P, false);
+      for (std::size_t i = 0; i < nq; ++i)
+        for (std::size_t j = 0; j < nq; ++j) Hp(i, j) += 1000.0 * ((i == j ? 1.0 : 0.0) - fr.P(i, j));
+      gp = matvec(fr.P, fr.gq);
+    }
+    double pred = 0;
+    const Vec s = trust_step(Hp, gp, trust, pred);
+    Vec xn;
+    if (!C.back_transform(x, fr, s, xn)) {
+      go_cartesian("back-transformation of an internal step failed: Cartesian coordinates");
+      fr = C.frame(x, g);
+      continue;
+    }
+    Vec gn;
+    const EnergyGradient egn = evaluate(xn, gn);
+    const double dE = egn.energy - E, ratio = pred < 0 ? dE / pred : (dE <= 0 ? 1.0 : -1.0);
+    Vec dx(n3);
+    for (std::size_t i = 0; i < n3; ++i) dx[i] = xn[i] - x[i];
+    OptStep st;
+    st.energy_change = dE;
+    std::tie(st.drms, st.dmax) = per_atom(dx);
+    st.cartesian = C.cartesian;
+    const double step = normv(s);
+    if (dE > 0 && ratio < -0.5 && trust > oo.trust_min) {  // the energy rose: back to x with a smaller radius
+      trust = std::max(oo.trust_min, 0.25 * std::min(step, trust));
+      st.rejected = true;
+      st.trust = trust;
+      record(xn, egn, st);
+      continue;
+    }
+    if (ratio < 0.25) trust = std::max(oo.trust_min, 0.25 * step);
+    else if (ratio > 0.75 && step > 0.9 * trust) trust = std::min(oo.trust_max, 2 * trust);
+    // BFGS in the current coordinates, with the actual step
+    Frame fn = C.frame(xn, gn);
+    Vec y(fn.gq.size());
+    for (std::size_t k = 0; k < y.size(); ++k) y[k] = fn.gq[k] - fr.gq[k];
+    bfgs(H, C.diff(fn.q, fr.q), y);
+    x = xn, g = gn, E = egn.energy, eg = egn, fr = std::move(fn);
+    st.trust = trust;
+    record(x, eg, st);
+    const OptStep& last = res.trajectory.back();
+    res.converged = std::abs(dE) <= conv.energy && last.grms <= conv.grms && last.gmax <= conv.gmax &&
+                    last.drms <= conv.drms && last.dmax <= conv.dmax;
+    if (res.converged) break;
+    if (!C.cartesian && net_force_torque(x, g) > kInvariance) {
+      go_cartesian("net force or torque: Cartesian coordinates");
+      fr = C.frame(x, g);
+    } else if (!C.cartesian && opt::largest_angle(C.ics, x) > kLinearRebuild) {  // an angle went (nearly) linear
+      std::vector<opt::Ic> ics = spanning_internals(Z, x);
+      if (ics.empty()) {
+        go_cartesian("an angle became linear: Cartesian coordinates");
+      } else {
+        C.ics = ics;
+        H = model_internal(ics, Z, x);
+        note("an angle became linear: internal coordinates rebuilt");
+      }
+      fr = C.frame(x, g);
+    }
+  }
+  res.molecule = at_positions(start, x);
+  res.energy = E;
+  res.gradient = eg.gradient;
+  note(res.converged ? "converged" : "maximum number of steps reached");
+  return res;
+}
+
+OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptOptions& oo, const EnergyGradientFunction& add) {
+  if (!make) throw std::invalid_argument("optimize_scf: no SCF factory");
+  std::optional<Wavefunction> prev;
+  std::deque<std::pair<Vec, Result>> recent;  // the results of the last evaluations, to return the final geometry's
+  auto warm_start = [&](SCF& scf) {
+    if (prev) {  // previous orbitals, orthonormal in this geometry's overlap: C (C^T S C)^-1/2
+      Wavefunction w = *prev;
+      const Matrix& S = scf.overlap();
+      bool fits = true;
+      for (int s = 0; s < (w.unrestricted ? 2 : 1); ++s) {
+        Matrix& Cs = w.C[s];
+        if (Cs.rows != S.rows) {
+          fits = false;
+          break;
+        }
+        const Matrix M = la::gemm(Cs, true, la::gemm(S, false, Cs, false), false);
+        std::vector<double> ev;
+        const Matrix U = la::eigh(M, ev);
+        Matrix Mih(M.rows, M.cols);
+        for (std::size_t k = 0; k < ev.size(); ++k)
+          for (std::size_t i = 0; i < M.rows; ++i)
+            for (std::size_t j = 0; j < M.cols; ++j) Mih(i, j) += U(i, k) * U(j, k) / std::sqrt(std::max(ev[k], 1e-14));
+        Cs = la::gemm(Cs, false, Mih, false);
+      }
+      if (fits) scf.set_guess(w);
+    }
+  };
+  auto f = [&](const Molecule& m) {
+    SCF scf = make(m);
+    warm_start(scf);
+    Result r = scf.run();
+    Matrix g = scf.gradient(r, oo.grid_response);
+    prev = r.wfn;
+    EnergyGradient eg{r.energy, std::move(g), r.iterations};
+    if (add) {
+      const EnergyGradient e = add(m);
+      if (e.gradient.rows != eg.gradient.rows || e.gradient.cols != 3)
+        throw std::invalid_argument("optimize_scf: the added gradient is not natom x 3");
+      eg.energy += e.energy;
+      for (std::size_t k = 0; k < eg.gradient.a.size(); ++k) eg.gradient.a[k] += e.gradient.a[k];
+    }
+    recent.emplace_back(positions(m), std::move(r));
+    if (recent.size() > 4) recent.pop_front();
+    return eg;
+  };
+  OptResult res = optimize(start, f, oo);
+  const Vec xf = positions(res.molecule);
+  for (auto it = recent.rbegin(); it != recent.rend(); ++it)
+    if (it->first == xf) {
+      res.scf = std::move(it->second);
+      break;
+    }
+  if (!res.scf) {  // more rejected steps in a row than kept: run the final geometry again
+    SCF scf = make(res.molecule);
+    warm_start(scf);  // prev is of another geometry (the last, rejected one)
+    res.scf = scf.run();
+  }
+  return res;
+}
+
+OptResult optimize(const Molecule& start, const std::string& basis, const Options& o, const OptOptions& oo) {
+  Molecule m0 = start;
+  m0.ncore.clear();  // set_ecp sets it again
+  return optimize_scf(m0, [&](const Molecule& m) {
+    SCF scf(m, load_basis(m, basis), o);
+    std::vector<bite::EcpCenter> ecp = load_ecp(m, basis);
+    if (!ecp.empty()) scf.set_ecp(std::move(ecp));
+    return scf;
+  }, oo);
+}
+
+OptResult optimize(const Input& in, const OptOptions& oo) {
+  if (!in.perturbations.empty())
+    throw std::invalid_argument("optimize(Input): model terms hold data of one geometry; create them in an SCFFactory (optimize_scf)");
+  const Molecule m0 = molecule(in);
+  bool first = true;
+  return optimize_scf(m0, [&](const Molecule& m) {
+    Input g = in;
+    for (std::size_t a = 0; a < m.atoms.size(); ++a) g.positions[a] = m.atoms[a].position;
+    if (!first) g.start.reset();
+    first = false;
+    return make_scf(g);
+  }, oo);
+}
+
+}  // namespace dusk

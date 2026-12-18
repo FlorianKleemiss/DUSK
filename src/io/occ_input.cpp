@@ -421,7 +421,8 @@ Input build(const std::string& text, const std::string& label, const std::filesy
 
   // what DUSK cannot do: refuse
   if (const auto v = r.string("driver"); v && lower(v->s) != "energy")
-    r.fail(v->line, "scf.driver = \"" + v->s + "\" is not supported: DUSK's reader runs single-point energies (\"energy\") only");
+    r.fail(v->line, "scf.driver = \"" + v->s + "\" is not supported: DUSK's reader runs single-point energies (\"energy\") only" +
+                        std::string(lower(v->s) == "opt" ? "; optimise with dusk::optimize(dusk::read_occ_input(file)) (dusk/opt.hpp)" : ""));
   if (const auto v = r.number("orbital_smearing_sigma"); v && v->f != 0.0)
     r.fail(v->line, "scf.orbital_smearing_sigma is not supported: DUSK has no orbital smearing");
   if (const auto v = r.string("point_charge_file"); v && !v->s.empty())

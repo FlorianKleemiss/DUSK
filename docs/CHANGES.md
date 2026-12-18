@@ -13,6 +13,28 @@ covers it. Commits and branches in brackets.
   8 x threads x 16 nb^2 bytes, nb = the functions reaching a block, when that exceeds the 64 MB they had). A/B and numbers: docs/performance-xc.md,
   section "P1 XC kernels". Tests "dft: AO cache and thread count do not change E_xc, Vxc or the response" (now also
   with a budget that caches part of the grid) and the `dft`, `response`, `tddft`, `gradient` suites. [p1-xc-kernels]
+- Geometry optimisation (minima), new header `dusk/opt.hpp`: `optimize(molecule, basis, Options)`, `optimize(Input)`,
+  `optimize_scf(molecule, SCFFactory, OptOptions, add)` (any SCF set-up, plus an added energy such as D3) and
+  `optimize(molecule, energy-and-gradient function)` (any energy, e.g. a solvent model once it has a gradient). BFGS with
+  RFO steps in a trust radius, redundant internal coordinates (bonds, angles, dihedrals, out-of-plane) with a Lindh model
+  Hessian; Cartesian coordinates on request or when the internals fail or the energy is not rotation/translation
+  invariant (field, point charges). geomeTRIC's convergence criteria (`OptConvergence::normal()/tight()/loose()`).
+  Every geometry is a new SCF warm-started from the previous orbitals. Methods without gradients (ROHF, X2C, COSX, ...)
+  throw. Against pyscf 2.15.1 + geomeTRIC 1.1.1 (`tools/gen_opt_refs.py`, `tests/ref/opt_pyscf.inc`, def2-SVP, same
+  starts): water HF / PBE, ethanol HF, hydrogen peroxide HF end within 4.5e-8 Eh of the tightly converged
+  reference minima (RMSD at most 1.2e-3 bohr) in 6 / 5 / 8 / 6 gradient evaluations (geomeTRIC 5 / 4 / 8 / 8); slow:
+  ethanol PBE 9.1e-8 Eh in 7 (9), n-butane HF 9.9e-9 Eh in 9 (10). Tests "opt: water HF and PBE/def2-SVP reach pyscf's minimum", "opt: ethanol HF/def2-SVP ...",
+  "opt: hydrogen peroxide HF/def2-SVP (soft torsion) ...", "slow-opt: ethanol PBE and n-butane HF/def2-SVP ...",
+  "opt: Wilson B matrix against finite differences ...", "opt: a Lennard-Jones cluster ...", "opt: water in an
+  electric field ...", "opt: Cartesian coordinates ...", "opt: optimize(Input) ...", "opt: methods without gradients
+  throw ..." (new suite `opt`, fast part ~3 s). docs/geomopt.md, user-guide section 12. [f4-geomopt]
+- `dusk_cli task=opt` optimises, then runs the rest of the job at the final geometry; keys `opt_convergence`,
+  `opt_energy`, `opt_grms`, `opt_gmax`, `opt_drms`, `opt_dmax`, `opt_coordinates`, `opt_max_steps`, `opt_trust`,
+  `opt_xyz`, `opt_trajectory`, JSON `optimization`; D3 enters the optimised energy, D4 and double hybrids are refused;
+  exit code 1 when the optimisation did not converge (before: every `opt_` key was an unknown key). Checked by hand
+  (water HF: the library's minimum to 1e-12 Eh; PBE-D3(BJ) and a field: converged, final |g| below the criteria); no
+  ctest drives `dusk_cli`. The occ reader still refuses `driver = "opt"`, its message now names `dusk::optimize`.
+  [f4-geomopt]
 - Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
   change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so
   `tddft` and `z_vector` work with `Options::solvent`; before, they refused it as "a perturbation with a non-zero second

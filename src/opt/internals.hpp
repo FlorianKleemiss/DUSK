@@ -1,0 +1,40 @@
+// Internal: redundant internal coordinates of the geometry optimiser (dusk/opt.hpp, docs/geomopt.md).
+#pragma once
+
+#include <vector>
+
+#include "dusk/matrix.hpp"
+
+namespace dusk::opt {
+
+enum class IcType { Bond, Angle, Dihedral, OutOfPlane };
+
+/// One internal coordinate on atoms a, b (, c, d). Angle a-b-c: b is the vertex. Dihedral a-b-c-d: about the bond b-c.
+/// OutOfPlane: the dihedral a-b-c-d of three neighbours a, b, c and their centre d (0 for a planar centre).
+struct Ic {
+  IcType type;
+  int a = 0, b = 0, c = 0, d = 0;
+};
+
+/// Value of `ic` at the Cartesian coordinates x (3N, bohr): bohr or radian; dihedrals in (-pi, pi].
+double ic_value(const Ic& ic, const std::vector<double>& x);
+/// d value / d x, added into row (3N).
+void ic_derivative(const Ic& ic, const std::vector<double>& x, double* row);
+/// Difference of two values of `ic`: dihedrals wrapped into (-pi, pi].
+double ic_difference(const Ic& ic, double q1, double q0);
+
+/// Bonds (1.3 x the sum of covalent radii; fragments joined by their shortest distance), angles below 175 degrees,
+/// dihedrals about every bond (outer angles below 175 degrees), out-of-plane at every atom with three neighbours.
+std::vector<Ic> build_internals(const std::vector<int>& Z, const std::vector<double>& x);
+/// All values.
+std::vector<double> values(const std::vector<Ic>& ics, const std::vector<double>& x);
+/// Wilson B matrix, nq x 3N.
+Matrix wilson_b(const std::vector<Ic>& ics, const std::vector<double>& x);
+/// Lindh model force constants (diagonal of the model Hessian), one per coordinate.
+std::vector<double> lindh_constants(const std::vector<Ic>& ics, const std::vector<int>& Z, const std::vector<double>& x);
+/// Degrees of freedom of the molecule: 3N-6, 3N-5 if linear, 0 for one atom.
+int internal_dof(const std::vector<double>& x);
+/// Largest angle (radian) of the angles in `ics` and of the outer angles of its dihedrals; 0 if none.
+double largest_angle(const std::vector<Ic>& ics, const std::vector<double>& x);
+
+}  // namespace dusk::opt
