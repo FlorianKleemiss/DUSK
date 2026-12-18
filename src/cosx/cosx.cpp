@@ -206,11 +206,14 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     o.jk = aux ? JKMethod::RI : JKMethod::Auto;
     j = make_jk(basis, aux, o, 0.0);
   }
+  const std::size_t npts = g.size();
+  auto cx = std::make_unique<CosxBuilder>(basis, std::move(g.xyz), std::move(g.w), opt, omega, std::move(j));
   if (opt.verbosity >= 2)
-    std::printf("     COSX exchange%s: %zu grid points (level %d), overlap fit %s, J %s\n", omega != 0 ? " (range-separated)" : "",
-                g.size(), opt.cosx_grid_level, opt.cosx_overlap_fit ? "on" : "off",
-                omega != 0 ? "not built" : aux ? "RI" : "four-index");
-  return std::make_unique<CosxBuilder>(basis, std::move(g.xyz), std::move(g.w), opt, omega, std::move(j));
+    std::printf("     COSX exchange%s: %zu grid points (level %d), overlap fit %s, J %s; plan %zu MB, %zu of %zu pairs kept\n",
+                omega != 0 ? " (range-separated)" : "", npts, opt.cosx_grid_level, opt.cosx_overlap_fit ? "on" : "off",
+                omega != 0 ? "not built" : aux ? "RI" : "four-index", cx->plan_bytes() >> 20, cx->plan_cached_pairs(),
+                cx->plan_pairs());
+  return cx;
 }
 
 }  // namespace dusk

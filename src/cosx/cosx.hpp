@@ -30,6 +30,10 @@ class CosxBuilder final : public JKBuilder {
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
 
   std::size_t npoints() const { return w_.size(); }
+  /// The point-potential plan: bytes held, shell pairs, pairs with kept data (the rest is rebuilt per call).
+  std::size_t plan_bytes() const { return plan_.memory_bytes(); }
+  std::size_t plan_pairs() const { return plan_.num_pairs(); }
+  std::size_t plan_cached_pairs() const { return plan_.cached_pairs(); }
 
  private:
   /// Kt[i] = X^T (A . (W X Dl[i])) for every left factor Dl[i] (nbf x nbf, already multiplied by P).
