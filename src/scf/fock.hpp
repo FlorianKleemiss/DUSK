@@ -65,12 +65,16 @@ class FockModel {
   int responses_df = 0;           ///< of responses, those with the density-fitting builders of Options::hessian_df
   /// Handed to Perturbation::exact_evaluation before every evaluate(): false in DIIS and SOSCF iterations
   bool exact_terms = true;
+  /// Asks the K(1/r) builder for single-precision K in the next build() (JKBuilder::set_low_precision; the SCF's early
+  /// DIIS iterations, Options::ri_mixed_precision). The next build without it is a full one. last_low: the last build used it.
+  bool low_precision_k = false, last_low = false;
   std::vector<double> term_energies;  ///< E_p of each term at the last build with terms
 
  private:
   const Matrix& H_;
   const std::vector<Term>& terms_;
   bool uhf_, hooked_ = false;
+  bool kacc_low_ = false;  ///< the accumulated K holds a single-precision part (since the last full build)
   double enuc_, ax_ = 1, bx_ = 0;
   std::unique_ptr<JKBuilder> jk_, jk_sr_;
   // Options::hessian_df: RI builders for response() only, made at the first response (a run without second order never pays)

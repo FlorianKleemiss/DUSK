@@ -68,6 +68,9 @@ constexpr double kEnergyResolutionUlps = 1000;
 // ten times the predicted change at least twice there (a step without noise misses its prediction by less), stops there
 constexpr int kFloorIterations = 4;
 constexpr double kFloorFactor = 10;
+// Options::ri_mixed_precision: single-precision K while the last commutator is above max(kMixedComm, kMixedFactor x its
+// threshold). The K error (relative ~1e-6, a commutator error of ~1e-6 on sucrose) is then two orders below the commutator.
+constexpr double kMixedComm = 1e-4, kMixedFactor = 100;
 
 // Result::run_stamp: a process-wide counter, so that no two run() calls of any SCF objects share a stamp
 std::uint64_t next_run_stamp() {
@@ -558,7 +561,13 @@ Result SCF::Impl::run() {
     if (full && opt.full_rebuild_drop > 0) next_full = comm_last / opt.full_rebuild_drop;
     std::vector<Matrix> Co;
     for (int s = 0; s < ns && d_from_c; ++s) Co.push_back(occupied(C[s], nocc[s]));
+    // Options::ri_mixed_precision: single-precision K in DIIS iterations while the last commutator was far above its
+    // threshold (the first iteration of a cold start too); such an iteration is never the converged one
+    model.low_precision_k = opt.ri_mixed_precision && !second && !soscf_on &&
+                            (it == 1 ? !started : comm_last > std::max(kMixedComm, kMixedFactor * c.commutator));
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
+    model.low_precision_k = false;
+    const bool built_low = model.last_low;
 
     std::vector<double> fvec, dvec, evec;
     double comm = 0, grad = 0;
@@ -584,7 +593,7 @@ Result SCF::Impl::run() {
     if (on_iteration) on_iteration({it, E, dE, comm, second, model.term_energies, grad, soscf_on, false});
 
     r.criteria = {std::abs(dE), comm, grad, drms, dmax};
-    bool converged = it > 1 && passes(r.criteria, E);
+    bool converged = it > 1 && !built_low && passes(r.criteria, E);
     r.noise_floor_limited = false;
     // the noise floor: under second order, steps predicted to gain less than the noise of a Fock build, the worst
     // criterion near its threshold and neither halved nor doubled in kFloorIterations iterations, and the energy rising

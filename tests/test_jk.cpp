@@ -17,6 +17,7 @@
 #include "core/linalg.hpp"
 #include "core/scratch.hpp"
 #include "integrals/jk_builders.hpp"
+#include "scf/timers.hpp"
 #include "dusk/autoaux.hpp"
 #include "dusk/ecp.hpp"
 
@@ -1425,4 +1426,91 @@ TEST_CASE("jk: spill Auto keeps RI-K (the result does not depend on timing); exa
   const double e0 = energy(with(JKMethod::RI)), e1 = energy(a);
   MESSAGE("RI energy in core - spill Auto with many passes: ", e0 - e1);
   CHECK(std::abs(e0 - e1) < 1e-10);
+}
+
+// ---- single-precision K of the early SCF iterations (JKBuilder::set_low_precision, Options::ri_mixed_precision) ----
+
+namespace {
+
+long timer_calls(const char* name) {
+  for (const auto& e : scf_last_timers().entries())
+    if (std::strcmp(e.name, name) == 0) return e.calls;
+  return 0;
+}
+
+}  // namespace
+
+TEST_CASE("jk: RI-K in single precision against double: water RHF, methyl UHF, orbital and density paths, then double again") {
+  for (const bool uhf : {false, true}) {
+    const Molecule mol = uhf ? methyl() : water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    SCF scf(mol, basis, with(JKMethod::Direct, uhf));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    std::vector<Matrix> C = {occupied_block(r.wfn.C[0], r.wfn.nalpha)};
+    if (uhf) C.push_back(occupied_block(r.wfn.C[1], r.wfn.nbeta));
+    std::vector<Matrix> D;
+    for (const auto& c : C) D.push_back(la::gemm(c, false, c, true));
+    RIBuilder rb(basis, aux, with(JKMethod::RI, uhf), 0.0);
+    REQUIRE(rb.in_core());
+    Built dd, od, dl, ol, after;
+    rb.build(D, &dd.J, &dd.K);
+    rb.build_occ(C, D, &od.J, &od.K);
+    REQUIRE(rb.set_low_precision(true));
+    rb.build(D, &dl.J, &dl.K);
+    rb.build_occ(C, D, &ol.J, &ol.K);
+    CHECK_FALSE(rb.set_low_precision(false));
+    rb.build_occ(C, D, &after.J, &after.K);
+    const double dK = max_diff(dl.K, dd.K), oK = max_diff(ol.K, od.K);
+    MESSAGE(std::string(uhf ? "methyl UHF" : "water RHF"), ": single - double K, density path ", dK, ", orbital path ", oK,
+            " (max|K| ", max_abs(od.K), ")");
+    CHECK(identical(dl.J, dd.J));  // J is not affected
+    CHECK(dK > 0.0);               // the single-precision path is really in use
+    CHECK(oK > 0.0);
+    CHECK(dK < 1e-5 * max_abs(dd.K));
+    CHECK(oK < 1e-5 * max_abs(od.K));
+    for (const auto& k : ol.K) CHECK(exactly_symmetric(k));
+    CHECK(identical(after.K, od.K));  // back in double: the double K, bit for bit
+  }
+  // B not in core: the hint is declined
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  Options o = with(JKMethod::RI);
+  o.memory_mb = 0.01;
+  RIBuilder direct(basis, aux, o, 0.0);
+  REQUIRE_FALSE(direct.in_core());
+  CHECK_FALSE(direct.set_low_precision(true));
+}
+
+TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: water HF and B3LYP, methyl UHF, damped") {
+  struct Case {
+    const char* name;
+    bool uhf;
+    const char* method;
+    double damping;
+  };
+  for (const Case& c : {Case{"water RHF", false, "hf", 0.0}, Case{"water B3LYP", false, "b3lyp", 0.0},
+                        Case{"methyl UHF", true, "hf", 0.0}, Case{"water RHF damped (incremental)", false, "hf", 0.5}}) {
+    const Molecule mol = c.uhf ? methyl() : water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    double e[2];
+    int its[2];
+    long low[2];
+    for (int mixed = 0; mixed < 2; ++mixed) {
+      Options o = with(JKMethod::RI, c.uhf);
+      o.method = c.method;
+      o.damping = c.damping;
+      o.ri_mixed_precision = mixed;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      e[mixed] = r.energy, its[mixed] = r.iterations, low[mixed] = timer_calls("ri_k_single");
+    }
+    MESSAGE(std::string(c.name), ": mixed - double ", e[1] - e[0], " Eh, iterations ", its[0], " / ", its[1], ", single-precision builds ",
+            low[1]);
+    CHECK(low[0] == 0);
+    CHECK(low[1] > 0);
+    CHECK(std::abs(e[1] - e[0]) < 1e-10);
+  }
 }

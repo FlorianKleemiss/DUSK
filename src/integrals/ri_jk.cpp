@@ -91,36 +91,42 @@ std::vector<RIBuilder::Batch> make_batches(const bite::Basis& basis, const std::
 // OpenMP over t with sequential MKL (sucrose def2-SVP: 1.6x / 2.6x faster than a serial loop of threaded dgemms at
 // 8 / 24 threads); each t is written by one thread, Z does not depend on the thread count. zero: Z[t] is cleared by its
 // thread first (a serial clear of Z, up to temp_bytes_, was 2 to 4 ms per build of alanine def2-TZVP at 16 threads).
-template <class T>
+// R = float: the single-precision K of RIBuilder::set_low_precision (B rows rounded to float in the gather, sgemm).
+inline void gemm_tn(int m, int n, int k, const double* a, int lda, const double* b, int ldb, double* c, int ldc) {
+  cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, m, n, k, 1.0, a, lda, b, ldb, 1.0, c, ldc);
+}
+inline void gemm_tn(int m, int n, int k, const float* a, int lda, const float* b, int ldb, float* c, int ldc) {
+  cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, m, n, k, 1.0f, a, lda, b, ldb, 1.0f, c, ldc);
+}
+template <class T, class R>
 void half_transform(const T* B, std::size_t naux, const RIBuilder::Rows& rows, std::size_t q0, std::size_t nq,
-                    const double* W, std::size_t ldw, std::size_t rw, double* Z, int nt,
-                    std::vector<std::vector<double>>& work, bool zero = false) {
+                    const R* W, std::size_t ldw, std::size_t rw, R* Z, int nt,
+                    std::vector<std::vector<R>>& work, bool zero = false) {
   const std::ptrdiff_t n = (std::ptrdiff_t)rows.ptr.size() - 1;
   work.resize(std::max<std::size_t>(work.size(), nt));
   OmpExceptions ex;  // bad_alloc of a work buffer ends the build with the exception, not the process
 #pragma omp parallel num_threads(nt)
   {
     const int old = dusk::blas::set_num_threads_local(1);
-    std::vector<double>& w = work[omp_get_thread_num()];
+    std::vector<R>& w = work[omp_get_thread_num()];
 #pragma omp for schedule(dynamic, 1)
     for (std::ptrdiff_t t = 0; t < n; ++t) ex.run([&] {
       const std::size_t j0 = rows.ptr[t], k = rows.ptr[t + 1] - j0;
-      if (zero) std::fill_n(Z + t * rw * nq, rw * nq, 0.0);
+      if (zero) std::fill_n(Z + t * rw * nq, rw * nq, R(0));
       if (k == 0) return;
       omp_fault_point(1);
       const std::size_t qs = std::min(kQSub, nq);
       if (w.size() < k * (qs + rw)) w.resize(k * (qs + rw));
-      double *Wt = w.data(), *Bt = Wt + k * rw;
-      for (std::size_t j = 0; j < k; ++j) std::memcpy(Wt + j * rw, W + rows.src[j0 + j] * ldw, rw * sizeof(double));
+      R *Wt = w.data(), *Bt = Wt + k * rw;
+      for (std::size_t j = 0; j < k; ++j) std::memcpy(Wt + j * rw, W + rows.src[j0 + j] * ldw, rw * sizeof(R));
       for (std::size_t qa = 0; qa < nq; qa += qs) {
         const std::size_t m = std::min(qs, nq - qa);
         for (std::size_t j = 0; j < k; ++j) {
           const T* src = B + rows.row[j0 + j] * naux + q0 + qa;
-          double* dst = Bt + j * m;
-          for (std::size_t q = 0; q < m; ++q) dst[q] = (double)src[q];
+          R* dst = Bt + j * m;
+          for (std::size_t q = 0; q < m; ++q) dst[q] = (R)src[q];
         }
-        cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)rw, (int)m, (int)k, 1.0, Wt, (int)rw, Bt,
-                    (int)m, 1.0, Z + t * rw * nq + qa, (int)nq);
+        gemm_tn((int)rw, (int)m, (int)k, Wt, (int)rw, Bt, (int)m, Z + t * rw * nq + qa, (int)nq);
       }
     });
     dusk::blas::set_num_threads_local(old);
@@ -299,6 +305,16 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
   // per segment, sucrose def2-SVP: no difference at 8 threads, 1.2x faster at 24; docs\performance-rijk.md)
   kpriv_.resize((std::size_t)nt * nd * n * n);  // cleared by the threads in the first contract, not serially here
   bool clear = true;
+  // set_low_precision: Z and its ssyrk in float (in core, symmetric builds only), each slice's ssyrk into a per-thread
+  // float scratch that is added to the double private K. The buffers of one precision are released when the other
+  // runs, so the two never add up (the float ones are within the gather-buffer share of thread_buffer_bytes).
+  const bool low = low_ && in_core() && !Wo;
+  if (low) {
+    z_ = std::vector<double>(), work_ = std::vector<std::vector<double>>();
+    kf_.resize((std::size_t)nt * n * n);
+  } else if (!zf_.empty() || !kf_.empty()) {
+    zf_ = std::vector<float>(), kf_ = std::vector<float>(), workf_ = std::vector<std::vector<float>>();
+  }
   // Z for a block of columns [c0, c1) of W and nq values of Q; dsyrk per slice of columns of a segment, or with zo
   // (the same layout for Wo) dgemm into the whole private K: sign Z Zo^T, K = that + its transpose
   auto contract = [&](std::size_t c0, std::size_t c1, std::size_t nq, const double* zo = nullptr) {
@@ -331,7 +347,14 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
         if (zo)  // the whole Z Zo^T, its transpose added in the fold below (dgemm: dsyr2k was 1.25x slower, one sucrose run)
           cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)n, (int)n, k, sl[x].g->sign, z_.data() + at, ld,
                       zo + at, ld, 1.0, kp + sl[x].g->spin * n * n, (int)n);
-        else
+        else if (low) {
+          float* s = kf_.data() + (std::size_t)tid * n * n;
+          cblas_ssyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, (float)sl[x].g->sign, zf_.data() + at, ld, 0.0f,
+                      s, (int)n);
+          double* d = kp + sl[x].g->spin * n * n;
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = i; j < n; ++j) d[i * n + j] += s[i * n + j];
+        } else
           cblas_dsyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, sl[x].g->sign, z_.data() + at, ld, 1.0,
                       kp + sl[x].g->spin * n * n, (int)n);
       }
@@ -339,7 +362,21 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
     }
     clear = false;
   };
-  if (in_core()) {
+  if (low) {
+    Timer tlow("ri_k_single");  // inclusive of its ri_k_dgemm / ri_k_dsyrk; calls = single-precision builds
+    const std::size_t nq = std::clamp<std::size_t>(temp_bytes_ / (8 * n * rtot), 1, na - q0);
+    zf_.resize(n * rtot * nq);
+    const std::vector<float> wf(W.a.begin(), W.a.end());
+    for (std::size_t qb = q0; qb < na; qb += nq) {
+      const std::size_t q = std::min(nq, na - qb);
+      {
+        Timer tm("ri_k_dgemm");
+        if (!B_.empty()) half_transform(B_.data(), na, batches_[0].rows, qb, q, wf.data(), rtot, rtot, zf_.data(), nt, workf_, true);
+        else half_transform(B32_.data(), na, batches_[0].rows, qb, q, wf.data(), rtot, rtot, zf_.data(), nt, workf_, true);
+      }
+      contract(0, rtot, q);
+    }
+  } else if (in_core()) {
     const std::size_t nq = std::clamp<std::size_t>(temp_bytes_ / (8 * n * rtot), 1, na - q0);
     z_.resize(n * rtot * nq);
     const auto transform = [&](const Matrix& w, std::size_t qb, std::size_t q, double* z) {

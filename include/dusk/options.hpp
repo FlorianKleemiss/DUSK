@@ -168,6 +168,11 @@ struct Options {
   /// energy error about 1e-6 Eh, water PBE 1.4e-6 Eh); J and K accumulate in double. The environment variable
   /// DUSK_RI_SINGLE (any value) switches it on as well and overrides a false here. Off by default.
   bool ri_single_precision = false;
+  /// JKMethod::RI with B in core: K in single precision (float half-transform and syrk, about 2x faster) in the DIIS
+  /// iterations whose previous commutator is above max(1e-4, 100 x convergence.commutator), and in the first iteration of
+  /// a run without start orbitals. Later iterations are double precision from a full build and a single-precision
+  /// iteration never ends the run, so the converged energy is that of the double path (to its convergence).
+  bool ri_mixed_precision = true;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };
