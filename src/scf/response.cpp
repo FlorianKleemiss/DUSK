@@ -71,6 +71,7 @@ ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Ma
   {
     Timer tm("response_jk");
     std::vector<Matrix> J, K, KS;
+    const ResponseModeScope rm{fm.jk(), fm.jk_short()};  // self-adjoint K (COSX: without the overlap fit)
     if (want_j || want_k) {
       // a host builder gets the symmetric parts when K is not needed (J depends on nothing else)
       const bool ns = nonsym && want_k;

@@ -25,9 +25,11 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     if (hooked) {  // SCF::set_jk_builder replaces every builder; what it cannot express is refused
       if (opt.jk == JKMethod::RI)
         throw std::invalid_argument("set_jk_builder: Options::jk = RI is DUSK's own density fitting and bypasses the external builder");
+      if (opt.jk == JKMethod::COSX)
+        throw std::invalid_argument("set_jk_builder: Options::jk = COSX is DUSK's own semi-numerical exchange and bypasses the external builder");
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
     } else {
-      jk_ = make_jk(basis, aux, opt);
+      jk_ = make_jk(basis, aux, opt, 0.0, &mol);
     }
   }
   // Kohn-Sham: exact exchange ax K(1/r) + bx K(erfc(omega r)/r), plus Vxc; HF is ax = 1
@@ -48,7 +50,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
                                   "' has range-separated exact exchange, which needs a long-range K the external builder cannot give");
     if (bx_ != 0) {
       Timer tm("jk_setup");
-      jk_sr_ = make_jk(basis, aux, opt, -f.omega);
+      jk_sr_ = make_jk(basis, aux, opt, -f.omega, &mol);
       omega_ = -f.omega;
     }
   }
@@ -138,6 +140,8 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   }
   {
     Timer tm("jk_build");
+    // Hessian products need a self-adjoint K (JKBuilder::set_response_mode); an exact step change keeps the Fock build's K
+    const ResponseModeScope rm{exact ? nullptr : (df ? hjk_ : jk_).get(), exact ? nullptr : (df ? hjk_sr_ : jk_sr_).get()};
     if (Co && Y) (df ? hjk_ : jk_)->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
     else (df ? hjk_ : jk_)->build(dD, &J, ax_ != 0 ? &K : nullptr);
     if (jk_sr_) (df ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);

@@ -1,3 +1,10 @@
+# DUSK_SHARED: the shared library exports only the C interface, so the C++ tests cannot link; only the python test is built
+# (configure with -DDUSK_SHARED=ON -DDUSK_BUILD_TESTS=ON -DDUSK_BUILD_PROGRAMS=OFF)
+include(${CMAKE_CURRENT_SOURCE_DIR}/python_test.cmake)
+if(DUSK_SHARED)
+  return()
+endif()
+
 add_executable(dusk_smoke smoke.cpp)
 target_include_directories(dusk_smoke PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dusk_smoke PRIVATE dusk::dusk)
@@ -17,15 +24,51 @@ add_executable(dusk_tests main.cpp ${DUSK_TEST_SOURCES})
 target_include_directories(dusk_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(dusk_tests PRIVATE dusk::dusk)
 target_compile_definitions(dusk_tests PRIVATE DUSK_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(TARGET dusk_cli)  # DUSK_BUILD_PROGRAMS=OFF: the "cli" cases compile to nothing
+  target_compile_definitions(dusk_tests PRIVATE DUSK_CLI_EXE="$<TARGET_FILE:dusk_cli>")
+  add_dependencies(dusk_tests dusk_cli)
+endif()
 if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")
   add_custom_command(TARGET dusk_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${bite_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:dusk_tests>")
 endif()
-# one ctest entry per doctest name prefix: a test case named "jk: ..." runs in entry "jk"
-foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c)
+# one ctest entry per doctest name prefix ("cli" only where dusk_cli is built, see below): a test case named "jk: ..." runs in entry "jk"
+foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx)
   add_test(NAME ${suite} COMMAND dusk_tests -tc=${suite}*)
   set_tests_properties(${suite} PROPERTIES LABELS fast)
 endforeach()
+if(TARGET dusk_cli)  # the cli cases run the dusk_cli executable; without programs they are not registered
+  add_test(NAME cli COMMAND dusk_tests -tc=cli*)
+  set_tests_properties(cli PROPERTIES LABELS fast)
+endif()
+# install: install to a temporary prefix and build/run tests/install_check against it, static and DUSK_SHARED=ON
+# (slow: a second build of the library). The configure arguments of this build that the second one needs are forwarded.
+if(DUSK_INSTALL)
+  set(_fwd "")
+  foreach(v CMAKE_GENERATOR CMAKE_BUILD_TYPE CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_EXE_LINKER_FLAGS
+            CMAKE_SHARED_LINKER_FLAGS CMAKE_BUILD_RPATH CMAKE_MAKE_PROGRAM DUSK_ENV_PREFIX DUSK_BITE_PREFIX bite_DIR
+            MKL_DIR OpenBLAS_DIR BITE_OPENMP BITE_BLAS BITE_ENV_PREFIX FETCHCONTENT_SOURCE_DIR_LIBXC DUSK_WITH_LIBXC)
+    if(DEFINED ${v})
+      if(v STREQUAL "CMAKE_GENERATOR")
+        list(APPEND _fwd "-G${CMAKE_GENERATOR}")
+      else()
+        list(APPEND _fwd "-D${v}=${${v}}")
+      endif()
+    endif()
+  endforeach()
+  if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_LIBXC AND DUSK_WITH_LIBXC AND DEFINED libxc_SOURCE_DIR)
+    list(APPEND _fwd "-DFETCHCONTENT_SOURCE_DIR_LIBXC=${libxc_SOURCE_DIR}")
+  endif()
+  if(DUSK_ENV_PREFIX AND NOT DEFINED MKL_DIR)  # BITE's package config (the consumer) finds MKL through MKL_DIR
+    list(APPEND _fwd "-DMKL_DIR=${DUSK_ENV_PREFIX}/lib/cmake/mkl")
+  endif()
+  string(REPLACE ";" "|" _fwd "${_fwd}")
+  add_test(NAME install COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -DBUILD=${PROJECT_BINARY_DIR}
+           -DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_check_work "-DFWD=${_fwd}" "-DBITE_PREFIX=${DUSK_BITE_PREFIX}"
+           "-DCC=${CMAKE_C_COMPILER}" "-DCXX=${CMAKE_CXX_COMPILER}" -P ${CMAKE_CURRENT_SOURCE_DIR}/install_check/run.cmake)
+  # the compilers of this build are forwarded; where they are not there (Slurm nodes lack /usr/bin/gcc) the test skips
+set_tests_properties(install PROPERTIES LABELS slow TIMEOUT 3000 SKIP_REGULAR_EXPRESSION "install_check: SKIP")
+endif()
 # long cases are named "slow-<suite>: ..." and only run with ctest -L slow
 add_test(NAME slow COMMAND dusk_tests -tc=slow*)
 set_tests_properties(slow PROPERTIES LABELS slow)

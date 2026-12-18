@@ -6,8 +6,8 @@
 namespace dusk {
 
 /// Total (alpha + beta) AO density, block-diagonal over the atoms. Needs a spherical basis whose shells carry
-/// Shell::atom (as made by load_basis). Tabulated: aufbau (Madelung order) for Z = 1..86 with the ground-state
-/// exceptions Cr, Cu, Nb, Mo, Ru, Rh, Pd, Ag, La, Ce, Gd, Pt, Au. For an atom with an ECP (Molecule::ncore) the shells
+/// Shell::atom (as made by load_basis). Tabulated: aufbau (Madelung order) for Z = 1..118 with the ground-state
+/// exceptions Cr, Cu, Nb, Mo, Ru, Rh, Pd, Ag, La, Ce, Gd, Pt, Au, Ac, Th, Pa, U, Np, Cm, Lr. For an atom with an ECP (Molecule::ncore) the shells
 /// of the core (1s 2s 2p 3s 3p 3d 4s 4p 4d 4f 5s 5p 5d 5f, in this order, ncore electrons in all) are removed, and the
 /// atomic SCF uses z_eff and that atom's ECP from `ecp` (one potential per element is assumed). An atomic SCF that does
 /// not converge gives the atom its first (core-Hamiltonian) density instead; its index is appended to *fallback.
