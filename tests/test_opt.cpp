@@ -12,6 +12,7 @@
 
 #include "common.hpp"
 #include "core/linalg.hpp"
+#include "dusk/hessian.hpp"
 #include "dusk/occ_input.hpp"
 #include "dusk/opt.hpp"
 #include "dusk/perturbation.hpp"
@@ -366,4 +367,27 @@ TEST_CASE("opt: methods without gradients throw from the optimiser") {
   dusk::Molecule cation = m;
   cation.charge = 1, cation.multiplicity = 2;
   CHECK_THROWS(dusk::optimize(cation, "def2-svp", rohf));
+}
+
+TEST_CASE("opt: an initial Hessian from dusk::hessian_fd (internal and Cartesian coordinates)") {
+  const OptRef& r = ref("water_svp_hf");
+  const dusk::Molecule m = molecule(r.Z, r.start);
+  dusk::Options o = scf_options("hf");
+  const dusk::HessianResult h = dusk::hessian_fd(m, "sto-3g", o);
+  for (const auto coords : {dusk::OptCoordinates::Redundant, dusk::OptCoordinates::Cartesian}) {
+    dusk::OptOptions model, exact;
+    model.coordinates = exact.coordinates = coords;
+    model.convergence = exact.convergence = dusk::OptConvergence::tight();
+    exact.hessian = h.hessian;
+    const dusk::OptResult a = dusk::optimize(m, "sto-3g", o, model), b = dusk::optimize(m, "sto-3g", o, exact);
+    MESSAGE(std::string(coords == dusk::OptCoordinates::Cartesian ? "Cartesian" : "internal") << ": evaluations with the Lindh model "
+            << a.evaluations << ", with the finite-difference Hessian " << b.evaluations << ", E difference " << b.energy - a.energy);
+    CHECK(a.converged);
+    CHECK(b.converged);
+    CHECK(std::abs(a.energy - b.energy) < 1e-8);
+    CHECK(b.evaluations <= a.evaluations);
+  }
+  dusk::OptOptions bad;
+  bad.hessian = dusk::Matrix(3, 3);
+  CHECK_THROWS_AS(dusk::optimize(m, "sto-3g", o, bad), std::invalid_argument);
 }

@@ -287,6 +287,11 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
   if (natom == 0) throw std::invalid_argument("optimize: no atoms");
   if (!f) throw std::invalid_argument("optimize: no energy function");
   const std::size_t n3 = 3 * natom;
+  if (!oo.hessian.a.empty()) {
+    bool ok = oo.hessian.rows == n3 && oo.hessian.cols == n3;
+    for (double v : oo.hessian.a) ok = ok && std::isfinite(v);
+    if (!ok) throw std::invalid_argument("optimize: the initial Hessian is not 3N x 3N and finite");
+  }
   std::vector<int> Z;
   for (const auto& a : start.atoms) Z.push_back(a.Z);
   const OptConvergence& conv = oo.convergence;
@@ -350,6 +355,31 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     go_cartesian(oo.coordinates == OptCoordinates::Cartesian ? ""
                  : spanning.empty() ? (natom > 1 ? "internal coordinates do not span the molecule: Cartesian coordinates" : "")
                                     : "net force or torque: Cartesian coordinates");
+  }
+  if (!oo.hessian.a.empty()) {  // the given Cartesian Hessian replaces the model
+    Matrix Hx(n3, n3);
+    for (std::size_t i = 0; i < n3; ++i)
+      for (std::size_t j = 0; j < n3; ++j) Hx(i, j) = 0.5 * (oo.hessian(i, j) + oo.hessian(j, i));
+    if (C.cartesian) {
+      // overall translations and rotations projected out and given the model's small curvature: away from a
+      // stationary point the rotational block of an exact Hessian holds gradient terms (possibly negative), and steps
+      // along rotations change nothing but the displacement criteria
+      Matrix P(n3, n3);
+      for (std::size_t i = 0; i < n3; ++i) P(i, i) = 1;
+      const std::vector<Vec> rigid = rigid_motions(x);
+      for (const Vec& v : rigid)
+        for (std::size_t i = 0; i < n3; ++i)
+          for (std::size_t j = 0; j < n3; ++j) P(i, j) -= v[i] * v[j];
+      H = la::gemm(P, false, la::gemm(Hx, false, P, false), false);
+      for (const Vec& v : rigid)
+        for (std::size_t i = 0; i < n3; ++i)
+          for (std::size_t j = 0; j < n3; ++j) H(i, j) += kRigidCurvature * v[i] * v[j];
+    } else {  // H_q = G^- B H_x B^T G^-, G = B B^T: the internal Hessian whose Cartesian image is H_x
+      const Matrix B = opt::wilson_b(C.ics, x);
+      const Matrix Gi = pinv_sym(la::gemm(B, false, B, true), 1e-8);
+      const Matrix A = la::gemm(Gi, false, B, false);
+      H = la::gemm(A, false, la::gemm(Hx, false, A, true), false);
+    }
   }
   {
     OptStep st;
