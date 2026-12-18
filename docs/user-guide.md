@@ -218,8 +218,9 @@ derivatives of the basis functions on the grid; nothing has to be set. They are 
 the tau-based ones: E_xc of one water density moves by 3e-6 Eh (r2SCAN-L) and 9e-5 Eh (SCAN-L) between
 `grid_level` 4 and 5, against 5e-7 Eh for Becke-Roussel 89. pyscf does not run these functionals; E_xc of the
 HF density of water was compared with libxc called on pyscf's (150, 974) grid: BR89 2e-8 Eh, r2SCAN-L 3e-6 Eh,
-SCAN-L 1e-5 Eh (the last two limited by the grids of both programs). The second-order solver takes their
-response from a finite difference of the potential, as for every meta-GGA.
+SCAN-L 1e-5 Eh (the last two limited by the grids of both programs). The second-order solver and the response
+products take their kernel from a finite difference of the potential (the meta-GGAs without the laplacian use libxc's
+second derivatives, section 14).
 
 ### Incremental XC potential
 
@@ -1246,9 +1247,14 @@ antisymmetric combination A - B.
   separate products) counts as symmetric: its symmetric part is used, and the K change is below 1e-12 relative.
 - **Builders.** Exact four-index or density fitting, whatever the SCF used (no separate response basis; RI-J plus
   exact K is not offered). Range-separated hybrids (CAM-B3LYP, wB97X) add the short-range K with the SCF's omega.
-- **fxc.** LDA and GGA: analytic (libxc second derivatives). Meta-GGA, and the VV10 part of any functional: central
-  difference of the XC potential along each trial, step 1e-4 / max|dD|; its step error, estimated against twice the
-  step, is 1.3e-9 (TPSS) and 1.4e-9 (r2SCAN) of the product on water. Two XC evaluations per trial.
+- **fxc.** LDA, GGA and meta-GGA: analytic (libxc second derivatives, one kernel pass per trial). On DUSK's grid the
+  meta-GGA products equal pyscf's `nr_rks_fxc` / `nr_uks_fxc` within 7e-12 relative (TPSS, SCAN, r2SCAN, M06-L, RKS
+  and UKS) and the Richardson central difference of DUSK's own potential within 1e-11. Meta-GGAs that need the
+  laplacian (and a libxc built without second derivatives; `XC::analytic_kernel()`), and the VV10 part of any
+  functional: central difference of the XC potential along each trial, step 1e-4 / max|dD| (`xc_step` for the
+  former), two XC evaluations per trial; its step error, estimated against twice the step, was 1.3e-9 (TPSS) and
+  1.4e-9 (r2SCAN) of the product on water. The second-order solver's first step (issue #37) keeps the secant
+  difference over 0.1 of the step for every meta-GGA.
 - **Refused**: ROHF, `Singlet`/`Triplet` on an unrestricted reference, a `Result` that is not the object's last
   `run()`, active perturbations with a second derivative.
 
@@ -1256,7 +1262,9 @@ Verification (`tests/test_response.cpp`): the products equal the central differe
 (`FockModel::build`) to 1.3e-9 relative for HF, PBE, B3LYP, wB97X and TPSS, singlet, triplet and unrestricted; traces
 of J and K of a non-symmetric density agree with pyscf's `get_jk(hermi=0)` (exact, density-fitted, wB97X exchange);
 TDA and RPA excitation energies built from the products agree with pyscf's `tdscf` `get_ab`, see
-[crosscheck.md](crosscheck.md#linear-response-products-issue-40-2026-12-04).
+[crosscheck.md](crosscheck.md#linear-response-products-issue-40-2026-12-04); "response: analytic meta-GGA kernel against
+pyscf (TPSS, SCAN, r2SCAN, M06-L; RKS and UKS)" compares traces of the kernel products with pyscf on DUSK's own grid
+(`tools/gen_response_refs.py --kernel`, tolerance 1e-8 relative).
 
 ## 15. Excited states: TDA, RPA, CIS, TDHF, TDDFT (issue #41)
 
@@ -1325,14 +1333,15 @@ Memory. The solver's own vectors stay within half of `Options::memory_mb`: produ
 for RPA, N pairs) do not fit, and the Davidson subspace is capped to fit. `TDSolver::Dense`, or a Davidson subspace
 smaller than 4 (TDA 2) vectors per guess vector, over that limit throws `std::invalid_argument`.
 
-Limits. The third XC derivative of the relaxed density is a central difference of the kernel (step 1e-4; meta-GGA a
-second difference of Vxc). Meta-GGA kernels are finite differences, and all TDDFT products use the step 1e-5 / max|dD|
-instead of the 1e-4 of section 14. At 1e-4 the step error made the products asymmetric by about 2e-8 of a residual,
-which the Davidson cannot remove (water r2SCAN RPA stalled at 1.8e-8 against `residual` 1e-8; at 1e-5 it reaches
-3e-10 in 7 iterations, and the roots move by at most 1.3e-8 Eh). For the relaxed density: with 1e-4 the relaxed dipole of r2SCAN was 3.1e-5 au off -dw/dF (TPSS 3e-7), the
-error scaling as the step squared (3e-4: 2.8e-4 au). Measured now (water def2-SVP, grid 3, against a Richardson finite
-field): PBE, TPSS within 1e-8 au, r2SCAN 4e-7 to 6e-7 au (TDA and RPA, restricted and unrestricted alike); a smaller step (1e-6) does
-not reduce the r2SCAN rest, and the excitation energies move by 2e-9 Eh between the steps. A host J/K builder
+Limits. The third XC derivative of the relaxed density is a central difference of the analytic kernel (step 1e-5;
+1e-4 with VV10 or a laplacian meta-GGA, there a second difference of the potential). Laplacian meta-GGA kernels are
+finite differences, and their TDDFT products use the step 1e-5 / max|dD| instead of the 1e-4 of section 14: at 1e-4
+the step error made the products asymmetric by about 2e-8 of a residual, which the Davidson cannot remove (water
+r2SCAN RPA, while its kernel was a difference, stalled at 1.8e-8 against `residual` 1e-8). Relaxed dipole minus a
+Richardson finite field (water def2-SVP, grid 3, field steps 5e-4 / 2.5e-4): PBE, TPSS within 1e-8 au, r2SCAN RPA
+-5.5e-8 au (finite-difference kernels: 6e-7; third-derivative step 1e-4 with the analytic kernel: -9.4e-8; the rest
+does not change from 1e-5 to 3e-6). The finite field itself scatters by +-1.5e-8 au over field steps 1.7e-4 to 7e-4,
+and r2SCAN's w(F) has a large fifth-order term: from steps 1e-3 / 5e-4 the extrapolation is 1.4e-7 au off. A host J/K builder
 (`SCF::set_jk_builder`) serves pure functionals only: CIS, TDHF and every hybrid TDA or RPA need non-symmetric (TDA) or
 antisymmetric (RPA A - B) exchange products, which section 14 refuses for it (`std::invalid_argument`). Not offered:
 spin-flip, ROHF references, excited-state gradients beyond the density.
@@ -1343,7 +1352,7 @@ water (HF, PBE, B3LYP) and the unrestricted methyl radical (UHF, UKS PBE) agains
 1.9e-8 Eh (tolerance 1e-7), oscillator strengths within 3.4e-8 (1e-6); Davidson against dense within 2e-13 Eh (1e-8);
 tr(P S) of every difference density below 6e-15 (1e-10); the relaxed difference dipole equals the finite-field
 derivative of w (Richardson) within 1e-8 au (1e-5) for CIS, TDHF singlet and triplet, PBE, B3LYP, UHF and UKS, where
-the unrelaxed one is off by 0.06 to 0.33 au; `z_vector` reproduces the finite-field polarisability within 3e-8 au.
+the unrelaxed one is off by 0.06 to 0.33 au, and within 1e-7 au (fixed after measuring) for TPSS and r2SCAN; `z_vector` reproduces the finite-field polarisability within 3e-8 au.
 Against NoSpherA2's `ref_water_relaxed.txt` (pyscf five-point finite field, first singlet of water, HF / PBE / PBE0,
 TDA and RPA; `tests/ref/tddft_relaxed_pyscf.inc` from `tools/gen_tddft_relaxed_refs.py`): w within 1.8e-8 Eh (HF
 tolerance 1.8e-7, DFT 1e-6), relaxed difference dipole within 1.6e-8 au (HF, PBE) and 2.4e-7 au (PBE0; tolerance
