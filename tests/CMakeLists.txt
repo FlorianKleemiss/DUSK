@@ -50,8 +50,9 @@ if(DUSK_INSTALL)
   string(REPLACE ";" "|" _fwd "${_fwd}")
   add_test(NAME install COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -DBUILD=${PROJECT_BINARY_DIR}
            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_check_work "-DFWD=${_fwd}" "-DBITE_PREFIX=${DUSK_BITE_PREFIX}"
-           -P ${CMAKE_CURRENT_SOURCE_DIR}/install_check/run.cmake)
-  set_tests_properties(install PROPERTIES LABELS slow TIMEOUT 3000)
+           "-DCC=${CMAKE_C_COMPILER}" "-DCXX=${CMAKE_CXX_COMPILER}" -P ${CMAKE_CURRENT_SOURCE_DIR}/install_check/run.cmake)
+  # the compilers of this build are forwarded; where they are not there (Slurm nodes lack /usr/bin/gcc) the test skips
+set_tests_properties(install PROPERTIES LABELS slow TIMEOUT 3000 SKIP_REGULAR_EXPRESSION "install_check: SKIP")
 endif()
 # long cases are named "slow-<suite>: ..." and only run with ctest -L slow
 add_test(NAME slow COMMAND dusk_tests -tc=slow*)
