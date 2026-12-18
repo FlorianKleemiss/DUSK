@@ -395,28 +395,36 @@ double densities(const Block& B, const std::vector<Matrix>& M, double fac, bool 
     // X_c = phi_c Dl for the value (and, for tau, the three gradient components) in one product
     cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)nb, (int)nb, 1.0, B.ao, (int)nb,
                 Dl.data(), (int)nb, 0.0, X.data(), (int)nb);
+    // the dot products over the block's functions are simd reductions (several partial sums: the order of the
+    // additions depends on the vector width, not on the thread count); value and gradient in one pass over X
     for (std::size_t p = 0; p < np; ++p) {
       const double *x = &X[p * nb], *f0 = B.phi(0) + p * nb;
-      double r = 0, g[3] = {0, 0, 0};
-      for (std::size_t j = 0; j < nb; ++j) r += x[j] * f0[j];
-      for (int c = 0; c < 3 * B.deriv; ++c) {
-        const double* fc = B.phi(c + 1) + p * nb;
-        for (std::size_t j = 0; j < nb; ++j) g[c] += x[j] * fc[j];
+      double r = 0;
+      if (B.deriv) {
+        const double *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb, *fz = B.phi(3) + p * nb;
+        double gx = 0, gy = 0, gz = 0;
+#pragma omp simd reduction(+ : r, gx, gy, gz)
+        for (std::size_t j = 0; j < nb; ++j) r += x[j] * f0[j], gx += x[j] * fx[j], gy += x[j] * fy[j], gz += x[j] * fz[j];
+        grad[(s * 3 + 0) * np + p] = 2 * gx, grad[(s * 3 + 1) * np + p] = 2 * gy, grad[(s * 3 + 2) * np + p] = 2 * gz;
+      } else {
+#pragma omp simd reduction(+ : r)
+        for (std::size_t j = 0; j < nb; ++j) r += x[j] * f0[j];
       }
       rho[s * np + p] = r;
-      for (int c = 0; c < 3 * B.deriv; ++c) grad[(s * 3 + c) * np + p] = 2 * g[c];
     }
-    for (int c = 1; with_tau && c < 4; ++c)
-      for (std::size_t p = 0; p < np; ++p) {
-        const double *x = &X[(c * np + p) * nb], *fc = B.phi(c) + p * nb;
-        double t = 0;
-        for (std::size_t j = 0; j < nb; ++j) t += x[j] * fc[j];
-        tau[s * np + p] += 0.5 * t;
-      }
+    for (std::size_t p = 0; with_tau && p < np; ++p) {
+      const double *x1 = &X[(np + p) * nb], *x2 = &X[(2 * np + p) * nb], *x3 = &X[(3 * np + p) * nb];
+      const double *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb, *fz = B.phi(3) + p * nb;
+      double t = 0;
+#pragma omp simd reduction(+ : t)
+      for (std::size_t j = 0; j < nb; ++j) t += x1[j] * fx[j] + x2[j] * fy[j] + x3[j] * fz[j];
+      tau[s * np + p] = 0.5 * t;
+    }
     // lap rho = sum_ij D_ij (2 phi_i lap phi_j + 2 grad phi_i . grad phi_j) = 2 X_0 . lap phi + 4 tau
     for (std::size_t p = 0; lap && p < np; ++p) {
       const double *x = &X[p * nb], *fl = B.phi(4) + p * nb;
       double l = 0;
+#pragma omp simd reduction(+ : l)
       for (std::size_t j = 0; j < nb; ++j) l += x[j] * fl[j];
       (*lap)[s * np + p] = 2 * l + 4 * tau[s * np + p];
     }
