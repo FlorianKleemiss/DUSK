@@ -213,7 +213,7 @@ TEST_CASE("unit: an exception in a coupled-cluster OpenMP region reaches the cal
     std::function<void()> f;
   };
   const std::vector<Site> sites = {
-      {11, [&] { cc(scf_r, hf_r, {.density = false, .spin_adapted = false}); }},  // spin-orbital blocks
+      {11, [&] { cc(scf_r, hf_r, {.spin_adapted = false, .density = false}); }},  // spin-orbital blocks
       {12, [&] { cc(scf_r, hf_r, {.density = false}); }},                         // closed-shell packed (ac|bd)
       {13, [&] { cc(scf_r, hf_r, {.density = false}); }},                         // and its application
       {14, [&] { cc(scf_u, hf_u, {.density = false}); }},                         // UHF blocks cut from the MO integrals
