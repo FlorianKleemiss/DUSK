@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- `dusk::chemical_core(molecule)` / `(molecule, ecp centres)` / `(Z, ecp electrons)`: the frozen-core count as pyscf's
+  `chemcore` for Z 0-118, ECP cores subtracted (an ECP larger than the chemical core leaves 0). `double_hybrid`'s automatic
+  frozen core uses it: works beyond Ar and with ECPs (before: threw beyond Ar), and Li/Be now freeze 0, Na/Mg 1 orbital
+  (before 1 and 5; pyscf and ORCA 6.1.1 freeze 0 and 1), which changes double-hybrid energies of molecules with those
+  atoms when `frozen_core` is not given. The defaults of `mp2`, `cc`, `mpn`, `df_correlation`, `local_correlation` stay
+  0 (NoSpherA2 sets its own counts; its results are unchanged). Tests "mp2: chemical_core counts against pyscf"
+  (tests/test_mp2.cpp, every Z 1-86, all-electron and def2 ECP: all equal) and "dh: automatic frozen core beyond Ar and
+  with ECPs against pyscf" (tests/test_dh.cpp, B2PLYP/def2-SVP HBr frozen 9, HI with ECP frozen 4). [n1-chemical-core]
 - `cc()` and `mpn()` count the tape's buffer pool against `memory_mb`: the pooled (freed, kept for reuse) buffers are
   capped at half of what `memory_mb` leaves after the blocks, amplitudes and denominators the call holds, and freed
   before (T). Benzene def2-SVP CCSD(T) at `memory_mb` 2092: process peak 3287 -> 2906 MB (pool 772 MB, cap 793 MB),

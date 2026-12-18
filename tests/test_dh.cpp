@@ -14,6 +14,7 @@
 #include "dft/xc.hpp"
 #include "dusk/d4.hpp"
 #include "dusk/df_corr.hpp"
+#include "dusk/ecp.hpp"
 #include "dusk/mp2.hpp"
 #include "dusk/response.hpp"
 
@@ -44,6 +45,16 @@ struct VwnRef {  // pyscf with ORCA's P86 (gga_c_p86vwn) and the weights of dh_t
 };
 const VwnRef kVwn[] = {
 #include "ref/dh_p86vwn.inc"
+};
+
+struct ChemcoreRef {  // B2PLYP/def2-SVP, MP2 part with pyscf's chemcore(mol) frozen
+  const char* xyz;
+  bool ecp;
+  int frozen;
+  double scf, os, ss;
+};
+const ChemcoreRef kChemcore[] = {
+#include "ref/dh_chemcore.inc"
 };
 
 Molecule geom(const std::string& name, int mult) {
@@ -204,5 +215,29 @@ TEST_CASE("slow-dh: double hybrids against pyscf (matched grids) and ORCA 6.1.1"
       }
       CHECK(std::abs(d[5]) < kOrcaDisp);
     }
+  }
+}
+
+TEST_CASE("dh: automatic frozen core beyond Ar and with ECPs against pyscf") {
+  // tools/gen_chemcore_refs.py -> tests/ref/dh_chemcore.inc (pyscf 2.15.1, run of 2026-12-18 on AKL007): HBr all-electron
+  // (Br 9 core orbitals, before this change a throw) and HI with the def2 ECP on I (18 - 14 = 4). Grids matched as in
+  // slow-dh; tolerances those of slow-dh (SCF part 1e-6 Eh, unscaled MP2 parts 1e-8 Eh), fixed before the run.
+  for (const ChemcoreRef& c : kChemcore) {
+    CAPTURE(c.xyz);
+    const Molecule mol = geom(c.xyz, 1);
+    Options o = dh_options("b2plyp", false, 5);
+    o.grid_radial_points = 400;
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    if (c.ecp) scf.set_ecp(load_ecp(mol, "def2-svp"));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const DoubleHybridResult x = double_hybrid(scf, r);
+    std::printf("dh PRINT %s B2PLYP def2-SVP%s: frozen core %d (pyscf %d), DUSK - pyscf: scf %.2e os %.2e ss %.2e\n", c.xyz,
+                c.ecp ? " (ECP)" : "", x.frozen_core, c.frozen, x.e_scf - c.scf, x.e_mp2_os - c.os, x.e_mp2_ss - c.ss);
+    CHECK(x.frozen_core == c.frozen);
+    CHECK(x.frozen_core == chemical_core(scf.molecule()));
+    CHECK(std::abs(x.e_scf - c.scf) < kPyscfScf);
+    CHECK(std::abs(x.e_mp2_os - c.os) < kPyscfMp2);
+    CHECK(std::abs(x.e_mp2_ss - c.ss) < kPyscfMp2);
   }
 }
