@@ -82,7 +82,8 @@ Frequently used fields:
 |---|---|---|
 | `method` | `"hf"` | Hartree-Fock or a functional (section 4) |
 | `reference` | `Restricted` | `Unrestricted` for UHF/UKS. `RestrictedOpen` is experimental, do not use it |
-| `jk` | `Auto` | `Direct`, `Stored` (integrals in memory), `RI` (density fitting), `Auto` picks |
+| `jk` | `Auto` | `Direct`, `Stored` (integrals in memory), `RI` (density fitting), `COSX` (semi-numerical K, section 5), `Auto` picks |
+| `cosx_grid_level`, `cosx_overlap_fit` | 1, true | `jk = COSX`: grid level of K (1..5) and the overlap fit |
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
@@ -320,6 +321,37 @@ returns, and is taken only when it fits `memory_mb` next to B; otherwise, and
 for integral-direct RI (B not in memory), the products use the density path as before. Results agree with the density
 path to rounding (K 1e-15 relative, test "jk: RI-K of response densities from factors = density path ..."). The
 linear-response products (`response_products`, section 14) take AO trial matrices and keep the density path.
+
+### Semi-numerical exchange (COSX, 2026-12-18)
+
+`jk = COSX` builds K semi-numerically (chain of spheres / sgX, as ORCA's COSX and pyscf's `sgx`): one AO pair on a grid,
+the other analytic (bite's `contract_point_potential`), with the overlap fit of Izsak and Neese (2011). J stays
+analytic: RI-J when an auxiliary basis is set (RIJCOSX), else four-index as `Auto` without one. Formulas and the
+internal API: docs/cosx.md.
+
+```cpp
+o.jk = dusk::JKMethod::COSX;
+o.cosx_grid_level = 1;        // 1..5: DUSK's DFT grid of that level, independent of grid_level (default 1)
+o.cosx_overlap_fit = true;    // default
+scf.set_aux_basis(dusk::load_basis(mol, "def2-universal-jkfit"));   // optional: RI-J
+```
+
+For HF, global and range-separated hybrids (the short-range K too), RHF and UHF; the SCF, second-order steps, stability
+analysis and the response / TDDFT products all use the COSX K. Not covered: `SCF::gradient` throws (no COSX gradient
+yet), MP2 / MPn / CC / local correlation refuse a COSX reference (as an RI one), the C interface has no COSX value.
+`dusk_cli`: `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
+
+Accuracy (E(COSX) - E(exact K), def2-SVP, four-index J): water HF 1.3e-6 / 2.5e-7 Eh at levels 1 / 2, B3LYP 4.7e-7 /
+4.9e-8; alanine HF 8.6e-5 / 2.0e-7, B3LYP 1.7e-5 / 4.0e-8; sucrose HF 1.2e-4, B3LYP 2.7e-5 at level 1 (the largest
+measured). The error is not monotonic in the level (alanine level 3: 4e-6). On pyscf's own sgX grid the energies equal
+pyscf's to 3e-12 Eh (test "cosx: HF and B3LYP energies against pyscf sgx on its grid ...").
+
+Cost: at def2-SVP/TZVP sizes COSX is SLOWER than RI-K. Sucrose def2-SVP HF, 16 threads on a shared 16-cpu node, 10
+iterations each, n = 3, mean wall time [95 % interval]: RI-J + COSX 93.9 s [88.6, 99.2], RI-JK 10.3 s [9.3, 11.3],
+integral-direct 91.3 s [78.7, 103.8], stored 102.2 s [92.0, 112.3], four-index (stored) J + COSX 207.9 s [143.8, 272.1];
+alanine def2-TZVP (single runs) J/K build 7.8 s COSX, 0.27 s RI-JK, 10.8 s integral-direct. Most of the time is bite's
+point-potential contraction (sucrose: 94 % of the K build). Use it where four-index or RI-K are not an option (e.g. RI-K
+memory), not for speed at these sizes.
 
 ## 6. Effective core potentials
 
@@ -1091,7 +1123,8 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 |---|---|
 | `method` | `hf` or any functional name or libxc string DUSK accepts (`hf`) |
 | `reference` | `rhf` \| `uhf` \| `rohf` (`rhf`; ROHF is experimental, see `options.hpp`) |
-| `jk` | `auto` \| `direct` \| `stored` \| `ri` (`auto`) |
+| `jk` | `auto` \| `direct` \| `stored` \| `ri` \| `cosx` (`auto`) |
+| `cosx_grid` (1), `cosx_overlap_fit` (true) | `Options::cosx_grid_level`, `cosx_overlap_fit` (with `jk=cosx`) |
 | `guess`, `guess_basis` | `sad` \| `core` \| `smallbasis` (`sad`); basis of `smallbasis` (`sto-3g`) |
 | `convergence` | preset `normal` \| `sloppy` \| `tight` \| `nosphera2` (`normal`) |
 | `conv_energy`, `conv_commutator`, `conv_gradient`, `conv_density_rms`, `conv_density_max` | override one threshold of the preset |

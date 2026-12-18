@@ -3,6 +3,21 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-18
+
+- Semi-numerical exchange (COSX / sgX): `Options::jk = JKMethod::COSX` (new last enum value), `cosx_grid_level` (DFT grid
+  level of K, default 1), `cosx_overlap_fit` (default on); `dusk_cli` `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
+  K = sym(X^T (A . (W X P D))) with bite's `contract_point_potential` and a `PointPotentialPlan` (src/cosx, docs/cosx.md,
+  user guide section 5); J by RI-J with an auxiliary basis, else four-index. HF, global and range-separated hybrids,
+  RHF/UHF, second-order and response products. Energies only: `SCF::gradient` throws for COSX, MP2/MPn/CC/local
+  correlation refuse a COSX reference; the C interface has no COSX value. On pyscf's own sgX grid (pyscf 2.15.1
+  `get_jk_favorj`, overlap fit on and off) HF energies agree to 3e-12 Eh and B3LYP COSX-minus-exact to 1.1e-11 Eh
+  (test "cosx: HF and B3LYP energies against pyscf sgx on its grid ..."). Against exact K at level 1: water HF 1.3e-6,
+  alanine HF 8.6e-5, sucrose HF 1.2e-4 / B3LYP 2.7e-5 Eh (largest); level 2: alanine 2.0e-7 (test "cosx: error against
+  exact K shrinks with the grid ..."; also "cosx: builder is linear ..." and "cosx: range-separated exchange (wB97X)
+  ..."). Not faster than RI-K at these sizes: sucrose def2-SVP HF, 16 threads, n = 3: RI-J + COSX 93.9 s [88.6, 99.2],
+  RI-JK 10.3 s [9.3, 11.3], integral-direct 91.3 s [78.7, 103.8]; 94 % of the COSX time is bite's contraction. [f5-cosx]
+
 ## 2026-12-15
 
 - `tddft` Davidson: corrections go to every guess root (at least `nroots` + 3), only the lowest `nroots` must converge.
