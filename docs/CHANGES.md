@@ -5,6 +5,20 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- Meta-GGA XC kernel analytic: `XC::response` takes libxc's second derivatives (v2rhotau, v2sigmatau, v2tau2 with the
+  rho/sigma terms) for meta-GGAs without the laplacian, one kernel pass instead of two XC evaluations per product
+  (`XC::analytic_kernel()` says which; laplacian meta-GGAs and a libxc without fxc keep the central difference). Used
+  by the response products (TDDFT, CPKS, Z-vector) and the second-order solver's Hessian products; the solver's first
+  step keeps the secant difference of issue #37. The relaxed density's third derivative is a difference of the
+  analytic kernel at step 1e-5: water r2SCAN RPA relaxed dipole minus the finite field 6.4e-7 -> 5.5e-8 au, the test
+  case 17 s -> 3 s. The same step change applies to LDA and GGA relaxed densities (their kernel was already analytic;
+  VV10 functionals keep 1e-4): water PBE relaxed dipole minus the finite field 1.13e-8 -> 9.7e-9 au (test "tddft:
+  relaxed difference dipole is dw/dF, water PBE, water cation UHF and UKS PBE"); their response products are unchanged. Tests "response: analytic meta-GGA kernel against pyscf (TPSS, SCAN, r2SCAN, M06-L; RKS and
+  UKS)" (pyscf 2.15.1 `nr_rks_fxc` / `nr_uks_fxc` on DUSK's grid: at most 7e-12 relative, tolerance 1e-8), "response:
+  meta-GGA kernel, step error of the central difference; the analytic kernel against it" (Richardson difference of
+  DUSK's potential: 9e-12, tolerance 1e-8) and "tddft: relaxed difference dipole is dw/dF, water TPSS and r2SCAN"
+  (tolerance 1e-5 -> 1e-7 au, field steps 5e-4 / 2.5e-4). [c5a-mgga-fxc]
+
 - The XCW energy jitter (+-2e-8 Eh between iterations of a NoSpherA2 P1 run, HANDOVER "Open" item 5) is not DUSK's:
   200 Fock builds at one density are bit-identical (E and F; full and incremental J/K and Vxc; water and alanine
   def2-SVP, PBE RI and HF stored/direct/RI; 1 and all threads (16 on the head node), each bit-identical with itself, the two agreeing to 3e-12 Eh). It is NoSpherA2's XCW grid in

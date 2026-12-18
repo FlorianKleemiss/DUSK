@@ -202,7 +202,9 @@ namespace {
 
 // d w / d F_z by Richardson extrapolation of central differences (h = 1e-3, 5e-4) against sum_s tr(P_s z) of the
 // relaxed difference density; E_p = -F mu means h -> h + F z
-void relaxed_check(const Molecule& mol, const char* method, bool uhf, TDKind kind, bool triplet, int root) {
+// h: the larger field step of the extrapolation (the other is h / 2); tol: largest |relaxed - FD|
+void relaxed_check(const Molecule& mol, const char* method, bool uhf, TDKind kind, bool triplet, int root,
+                   double h = 1e-3, double tol = kDipoleTol) {
   const std::string label = std::string(method) + (uhf ? " U" : " R") + (kind == TDKind::TDA ? " TDA" : " RPA") +
                             (triplet ? " triplet" : "") + " root " + std::to_string(root);
   CAPTURE(label);
@@ -224,7 +226,7 @@ void relaxed_check(const Molecule& mol, const char* method, bool uhf, TDKind kin
     return tddft(scf, r, t).states[root].energy;
   };
   auto central = [&](double h) { return (omega(h) - omega(-h)) / (2 * h); };
-  const double d1 = central(1e-3), d2 = central(5e-4), fd = (4 * d2 - d1) / 3;
+  const double d1 = central(h), d2 = central(h / 2), fd = (4 * d2 - d1) / 3;
   scf.set_strength(p, 0.0);
   const Result r = scf.run();
   REQUIRE(r.converged);
@@ -238,9 +240,9 @@ void relaxed_check(const Molecule& mol, const char* method, bool uhf, TDKind kin
     unrelaxed += la::dot(st.difference_density[s], Z);
   }
   MESSAGE(label << ": dw/dF relaxed " << relaxed << ", unrelaxed " << unrelaxed << ", finite field " << fd
-                << " (h = 1e-3: " << d1 << "), |relaxed - FD| " << std::abs(relaxed - fd) << " au; " << res.products
+                << " (h = " << h << ": " << d1 << "), |relaxed - FD| " << std::abs(relaxed - fd) << " au; " << res.products
                 << " products");
-  CHECK(std::abs(relaxed - fd) < kDipoleTol);
+  CHECK(std::abs(relaxed - fd) < tol);
   CHECK(std::abs(unrelaxed - fd) > 1e-4);  // relaxation must matter, else this would not test the Z-vector
 }
 
@@ -263,10 +265,13 @@ TEST_CASE("tddft: relaxed difference dipole is dw/dF, water PBE, water cation UH
   relaxed_check(water_cation(), "hf", true, TDKind::TDA, false, 0);
   relaxed_check(water_cation(), "pbe", true, TDKind::RPA, false, 1);
 }
-// meta-GGA (finite-difference kernels: r2SCAN was 3e-5 au off before the relaxed products took step 1e-5)
+// meta-GGA (analytic kernel, third derivative a difference of it at step 1e-5): 1e-7 au, fixed after measuring
+// (TPSS -1e-8, r2SCAN -5.5e-8; finite-difference kernels were 6e-9 and 6e-7). Field steps 5e-4 / 2.5e-4: r2SCAN's
+// w(F) has a large fifth-order term, the extrapolation from 1e-3 / 5e-4 is 1.4e-7 off the one from smaller steps
+// (5e-4 down to 1.7e-4 agree within 3e-8)
 TEST_CASE("tddft: relaxed difference dipole is dw/dF, water TPSS and r2SCAN") {
-  relaxed_check(water(), "tpss", false, TDKind::TDA, false, 0);
-  relaxed_check(water(), "r2scan", false, TDKind::RPA, false, 0);
+  relaxed_check(water(), "tpss", false, TDKind::TDA, false, 0, 5e-4, 1e-7);
+  relaxed_check(water(), "r2scan", false, TDKind::RPA, false, 0, 5e-4, 1e-7);
 }
 // hybrid RPA: the A - B exchange term, restricted and unrestricted (the cation alone takes 728 products), and the
 // short-range exchange of a range-separated hybrid
