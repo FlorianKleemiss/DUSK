@@ -119,8 +119,9 @@ to 5, measured on Ra and No: docs/crosscheck.md, "Grid beyond Rn") and pyscf's B
 Madelung order with the ground configurations of Ac, Th, Pa, U, Np, Cm and Lr (6d or 7p instead of 5f); an atom whose
 basis has 150 or more functions runs its atomic SCF with all threads. DUSK ships no basis set or ECP beyond Rn: give a
 Gaussian94 file (`load_basis(mol, "/path/file.gbs")`, ECP blocks in the same file for `load_ecp`). All-electron actinides
-need a relativistic Hamiltonian for chemistry; without one, use an ECP basis. Checked against pyscf on the same grid for
-Ra and ThH4 (all-electron, non-relativistic): test "dft: grid and SAD for Z = 87-103, against pyscf".
+need a relativistic Hamiltonian for chemistry; without one, use an ECP basis. Checked against pyscf on the same grid:
+Ra and ThH4 with the CRENBL ECP (test "dft: grid and SAD for Z = 87-103, against pyscf") and all-electron Ra in
+dyall-v2z, non-relativistic (slow test).
 
 #### Threads and small molecules (issue #30)
 
