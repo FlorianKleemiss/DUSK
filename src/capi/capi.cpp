@@ -330,7 +330,7 @@ int dusk_get_dims(const dusk_scf* scf, size_t* nbf, size_t* nmo, int* nalpha, in
   });
 }
 
-int dusk_get_matrix(const dusk_scf* scf, dusk_quantity what, int spin, double* out, size_t nout) {
+int dusk_get_matrix(const dusk_scf* scf, int what, int spin, double* out, size_t nout) {
   return guard([&] {
     auto& h = need(scf);
     if (spin != 0 && spin != 1) bad("spin must be 0 or 1");

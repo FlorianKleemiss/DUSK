@@ -618,7 +618,7 @@ TEST_CASE("capi: dusk_get_matrix argument checks write nothing") {
   CHECK(buf[0] != -777.0);
   std::fill(buf.begin(), buf.end(), -777.0);
   CHECK(dusk_get_matrix(g.p, DUSK_Q_C, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
-  CHECK(dusk_get_matrix(g.p, (dusk_quantity)99, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
+  CHECK(dusk_get_matrix(g.p, 99, 0, buf.data(), 49) == DUSK_ERR_NO_RESULT);
   const dusk_options o = tight_c(false);
   REQUIRE(dusk_set_options(g.p, &o) == 0);
   REQUIRE(dusk_run(g.p, nullptr) == 0);
@@ -626,7 +626,7 @@ TEST_CASE("capi: dusk_get_matrix argument checks write nothing") {
     CHECK(dusk_get_matrix(g.p, DUSK_Q_D, spin, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
     CHECK(has("spin must be 0 or 1"));
   }
-  CHECK(dusk_get_matrix(g.p, (dusk_quantity)99, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
+  CHECK(dusk_get_matrix(g.p, 99, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
   CHECK(last() == "unknown quantity");
   CHECK(dusk_get_matrix(g.p, (dusk_quantity)-1, 0, buf.data(), 49) == DUSK_ERR_INVALID_ARGUMENT);
   CHECK(dusk_get_matrix(g.p, DUSK_Q_OVERLAP, 0, nullptr, 49) == DUSK_ERR_BUFFER_TOO_SMALL);  // NULL out
