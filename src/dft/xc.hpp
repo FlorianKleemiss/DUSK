@@ -41,8 +41,8 @@ constexpr int nl_grid_default(int grid_level) { return grid_level > 2 ? grid_lev
 
 class XC {
  public:
-  /// cache_mb: AO values and gradients on the grid are kept across evaluate/response calls when they need at most
-  /// this many MB (0: recomputed in every call). Results do not depend on it, nor on the thread count.
+  /// cache_mb: AO values and gradients on the grid are kept across evaluate/response calls, for as many grid blocks
+  /// as fit this many MB (0: recomputed in every call). Results do not depend on it, nor on the thread count.
   /// nl_grid_level: grid of the VV10 double integral (only built for a VV10 functional), 1..5, or 0 for
   /// nl_grid_default(grid_level). incremental: keep the state evaluate(..., true) needs (the potential at every grid
   /// point and the last Vxc; its size comes out of cache_mb); false: evaluate is always a full pass.
@@ -92,7 +92,7 @@ class XC {
   std::vector<double> gradient(const Molecule& mol, const std::vector<Matrix>& D, bool grid_response);
   /// Integrated electron number of the last evaluate().
   double electrons() const;
-  /// Size of the AO cache (filled during the first call), 0 when it is off.
+  /// Size of the AO cache (the blocks that fit cache_mb, filled during the first call), 0 when it is off.
   std::size_t ao_cache_bytes() const;
 
  private:

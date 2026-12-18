@@ -213,8 +213,9 @@ struct XC::Impl {
   std::vector<xc_func_type> fun[2];                   // unpolarised, polarised
   double rho_zero[2] = {0, 0};                        // per polarisation: libxc returns zeros below this total density
   double nelec = 0;
-  // AO values (and gradients) per block, density-independent: kept across calls when they fit the budget
-  bool cache = false;
+  // AO values (and gradients) per block, density-independent: kept across calls for the blocks that fit the budget
+  // (in block order, each block whole or not at all)
+  std::vector<char> keep;   // per block: its AO values are cached
   std::size_t cache_bytes = 0;
   std::vector<std::vector<double>> ao;
   std::vector<std::size_t> chunk_end;  // accumulation chunks: blocks [chunk_end[i-1], chunk_end[i])
@@ -286,8 +287,7 @@ struct XC::Impl {
     // tighter than the value threshold because gradients enter GGA and meta-GGA terms; with the laplacian the bound
     // covers the second derivatives themselves
     const std::vector<double> R = bite::ao_shell_radii(basis, 1e-12, lapl ? 2 : 0);
-    const double bytes = block_lists(grid, R, ncomp, shells, bfs, chunk_end);
-    cache_bytes = (std::size_t)bytes;
+    block_lists(grid, R, ncomp, shells, bfs, chunk_end);
     // the incremental state comes out of the AO cache budget: per point the potential quantities of two spins, Vref and
     // the old Vref (two spins each), per block function bprof (2), drop (1) and sub_bf (1)
     double inc_bytes = 0;
@@ -299,8 +299,17 @@ struct XC::Impl {
       vref.resize(grid.nblocks()), drop.resize(grid.nblocks()), bprof.resize(grid.nblocks()), sub_bf.resize(grid.nblocks());
     }
     drop_kind.assign(grid.nblocks(), 0);
-    cache = bytes <= cache_mb * 1048576.0 - inc_bytes;
-    if (cache) ao.resize(grid.nblocks());
+    // a block's AO values cost the same to recompute per byte everywhere: cache every block that still fits, so a
+    // budget below the whole grid saves its share of the ao_values time instead of nothing
+    const double budget = cache_mb * 1048576.0 - inc_bytes;
+    keep.assign(grid.nblocks(), 0);
+    double used = 0;
+    for (std::size_t k = 0; k < grid.nblocks(); ++k) {
+      const double b = 8.0 * ncomp * (double)bfs[k].size() * double(grid.block[k + 1] - grid.block[k]);
+      if (b > 0 && used + b <= budget) keep[k] = 1, used += b;
+    }
+    cache_bytes = (std::size_t)used;
+    if (cache_bytes > 0) ao.resize(grid.nblocks());
     if (f.vv10_b != 0) {
       nl_grid = timed_grid(mol, nl_level > 0 ? nl_level : nl_grid_default(level), nt, 0);
       block_lists(nl_grid, R, 4, nl_shells, nl_bfs, nl_chunk_end);
@@ -315,8 +324,8 @@ struct XC::Impl {
   // AO values of block k: from the cache, or evaluated into buf (and kept when the cache is on)
   const double* ao_block(std::size_t k, std::vector<double>& buf) {
     const std::size_t p0 = grid.block[k], np = grid.block[k + 1] - p0, nb = bfs[k].size();
-    if (cache && !ao[k].empty()) return ao[k].data();
-    std::vector<double>& out = cache ? ao[k] : buf;  // each block is written by one thread per pass
+    if (keep[k] && !ao[k].empty()) return ao[k].data();
+    std::vector<double>& out = keep[k] ? ao[k] : buf;  // each block is written by one thread per pass
     out.resize(ncomp * np * nb);
     if (!lapl) {
       bite::ao_values(basis, shells[k], np, &grid.xyz[3 * p0], deriv, out.data());
@@ -355,7 +364,7 @@ const Grid& XC::grid() const { return impl_->grid; }
 const Grid& XC::nl_grid() const { return impl_->nl_grid; }
 double XC::nl_energy() const { return impl_->e_nl; }
 double XC::electrons() const { return impl_->nelec; }
-std::size_t XC::ao_cache_bytes() const { return impl_->cache ? impl_->cache_bytes : 0; }
+std::size_t XC::ao_cache_bytes() const { return impl_->cache_bytes; }
 double XC::incremental_bound() const { return impl_->bound; }
 bool XC::analytic_kernel() const {
   if (impl_->lapl) return false;
