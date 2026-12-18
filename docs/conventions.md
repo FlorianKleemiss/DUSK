@@ -308,6 +308,6 @@ optionally C, D, F; non-finite numbers are null.
 
 ## NOT supported
 Geometry optimisation (nuclear gradients exist: `SCF::gradient`, `dusk_nuclear_gradient`; none for the X2C-1e energy), a changed geometry on the same SCF object (build a new object; `set_guess` from another
-dimension throws), cartesian basis functions, ROHF/ROKS beyond the experimental `RestrictedOpen` above, generalised/complex orbitals, relativistic Hamiltonians beyond ECPs and the spin-free X2C-1e energy (`Options::relativity`), solvent,
+dimension throws), cartesian basis functions, ROHF/ROKS beyond the experimental `RestrictedOpen` above, generalised/complex orbitals, relativistic Hamiltonians beyond ECPs and the spin-free X2C-1e energy (`Options::relativity`), solvent models other than the PCM of `Options::solvent` (docs/pcm.md: no SMD or other non-electrostatic terms),
 point-group symmetry, DFT for Z > 118, Molden above g, ghost atoms. A shared library (`DUSK_SHARED`, C interface only) is optional; tests and C++ programs need the static one
 (the C interface needs the shared one for ctypes). Double hybrids, VV10 and laplacian meta-GGAs are supported (see `src/dft/xc.hpp`).

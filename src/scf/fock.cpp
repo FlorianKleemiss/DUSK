@@ -110,20 +110,31 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     if (ax_ != 0) ex -= 0.5 * w * ax_ * la::dot(D[s], Kacc_[s]);
     if (jk_sr_) ex -= 0.5 * w * bx_ * la::dot(D[s], KSacc_[s]);
   }
-  double epert = 0;
+  double epert = 0, esolv = 0;
+  bool solvent = false;
   if (with_terms) term_energies.clear();
   for (const auto& t : terms_) {
     if (!with_terms) break;
-    Timer tm("perturbation_eval");
+    Timer tm(t.solvent ? "solvent" : "perturbation_eval");
     Matrix Fp(n, n);
     t.p->exact_evaluation(exact_terms);
-    term_energies.push_back(t.p->evaluate(Dt, Fp));
-    epert += t.strength * term_energies.back();
+    const double e = t.p->evaluate(Dt, Fp);
+    if (t.solvent) {
+      solvent = true;
+      esolv += t.strength * e;
+    } else {
+      term_energies.push_back(e);
+      epert += t.strength * e;
+    }
     for (int s = 0; s < ns; ++s) la::axpy(F[s], t.strength, Fp);
   }
-  const double ec = 0.5 * la::dot(Dt, Jt), E = enuc_ + e1 + ec + ex + exc + epert;
-  if (parts)
+  const double ec = 0.5 * la::dot(Dt, Jt);
+  double E = enuc_ + e1 + ec + ex + exc + epert;
+  if (solvent) E += esolv;
+  if (parts) {
     *parts = {{"nuclear", enuc_}, {"one_electron", e1}, {"coulomb", ec}, {"exchange", ex}, {"xc", exc}, {"perturbation", epert}};
+    if (solvent) (*parts)["solvent"] = esolv;
+  }
   return E;
 }
 
@@ -163,7 +174,8 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   term_response(D, dD, dF);
 }
 
-bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF) const {
+bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
+                              bool with_solvent) const {
   if (terms_.empty()) return false;
   const std::size_t n = H_.rows;
   Matrix Dt = D[0], dDt = dD[0];
@@ -171,11 +183,25 @@ bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Ma
   la::axpy(dDt, 1.0, dD[uhf_ ? 1 : 0]);
   bool any = false;
   for (const auto& t : terms_) {
+    if (t.solvent && !with_solvent) continue;
     Matrix F1(n, n);
     // false: no response available, the term counts as linear in D (zero second derivative)
     if (t.strength != 0 && t.p->response(Dt, dDt, F1)) {
       any = true;
       for (std::size_t s = 0; s < D.size(); ++s) la::axpy(dF[s], t.strength, F1);
+    }
+  }
+  return any;
+}
+
+bool FockModel::solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1) const {
+  const std::size_t n = H_.rows;
+  bool any = false;
+  for (const auto& t : terms_) {
+    Matrix R(n, n);
+    if (t.solvent && t.strength != 0 && t.p->response(Dt, dDt, R)) {
+      any = true;
+      la::axpy(F1, t.strength, R);
     }
   }
   return any;

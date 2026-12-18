@@ -35,6 +35,29 @@ enum class Relativity {
   X2C    ///< spin-free exact two-component, one-electron variant (sfX2C-1e, as pyscf's sfx2c1e()); all-electron only
 };
 
+/// Polarisable continuum models of Options::solvent (docs/pcm.md); the names and formulas of pyscf's solvent.PCM.
+enum class SolventModel {
+  CPCM,    ///< conductor-like PCM: f(eps) = (eps - 1) / eps
+  IEFPCM,  ///< integral-equation formalism PCM: f(eps) = (eps - 1) / (eps + 1), with the D matrix of the surface
+  COSMO    ///< as CPCM with f(eps) = (eps - 1) / (eps + 1/2)
+};
+
+/// Implicit solvent (docs/pcm.md): a polarisable continuum around atom-centred spheres, discretised by Lebedev points
+/// with switching functions (SWIG, Lange and Herbert 2010) as in pyscf. Off unless `name` or `eps` is set: the default
+/// leaves every result unchanged. The reaction-field energy is Result::components["solvent"] and is part of the SCF
+/// energy (its Fock matrix too); SCF::gradient differentiates it. Not available through the C API struct.
+struct Solvent {
+  /// A solvent of dusk::solvent_names() (dusk/solvent.hpp; case, spaces, '-' and ',' ignored: "water", "acetonitrile",
+  /// "dmso", ...): sets the dielectric constant. Empty: none, unless eps is given.
+  std::string name;
+  double eps = 0.0;    ///< static dielectric constant (> 1, may be infinite); 0 = from `name`; with a name it overrides the table
+  SolventModel model = SolventModel::CPCM;
+  int lebedev_points = 302;   ///< points per atomic sphere: 50, 110, 194, 302, 434 or 1454 (pyscf lebedev_order 11 17 23 29 35 65)
+  double radii_scale = 1.2;   ///< factor on the Bondi radii (H 1.1 A; elements without a Bondi radius 2.0 A)
+  double probe_radius = 0.0;  ///< angstrom, added to every scaled radius
+  bool active() const { return !name.empty() || eps != 0.0; }
+};
+
 /// All five must hold for convergence (the criteria of NoSpherA2's SCF_solver).
 struct Convergence {
   /// |E_n - E_n-1|, hartree. A value below the resolution of the energy (1000 x machine epsilon x |E|) is met at that
@@ -184,6 +207,7 @@ struct Options {
   /// energy error about 1e-6 Eh, water PBE 1.4e-6 Eh); J and K accumulate in double. The environment variable
   /// DUSK_RI_SINGLE (any value) switches it on as well and overrides a false here. Off by default.
   bool ri_single_precision = false;
+  Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;
   /// JKMethod::COSX: overlap fit (Izsak and Neese 2011, ORCA's and pyscf's default): the density side of K uses

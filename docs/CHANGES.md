@@ -5,6 +5,27 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-18
 
+- Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
+  change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so
+  `tddft` and `z_vector` work with `Options::solvent`; before, they refused it as "a perturbation with a non-zero second
+  derivative". Test "pcm: excitation energies with equilibrium solvation against pyscf" (HF water C-PCM TDA singlets
+  and triplets, IEF-PCM RPA, UHF water cation TDA: within 1.5e-9 Eh; `tools/gen_pcm_td_refs.py`). [f2-pcm]
+- `ci` refuses a reference with `Options::solvent`: its CI Hamiltonian has no reaction field, the energies would
+  silently miss it. Test "pcm: CI refuses a solvated reference". [f2-pcm]
+- Implicit solvent: polarisable continuum models C-PCM, IEF-PCM and COSMO with pyscf's switching/Gaussian surface
+  (`Options::solvent`: `name` from a table of 30 solvents or `eps`, `model`, `lebedev_points`, `radii_scale`,
+  `probe_radius`; `include/dusk/solvent.hpp`: `solvent_epsilon`, `solvent_names`, `pcm_surface`, and `pcm(scf, s)` as a
+  `Perturbation`; docs/pcm.md). Energy and Fock matrix for RHF, UHF, RKS and UKS, the exact response (second-order
+  solver, stability check), and the nuclear gradient. The reaction-field energy is `Result::components["solvent"]`.
+  Off by default; without a solvent nothing changes (no term, the same arithmetic). Tests (ctest entry `pcm`): "pcm:
+  C-PCM energies against pyscf" (water, formaldehyde in acetonitrile, acetate; C-PCM, IEF-PCM, COSMO, 194 and 302
+  points, UHF water cation; pyscf 2.15.1, def2-SVP: HF total and solvent energies within 1.0e-10 Eh, PBE/UPBE
+  solvation shifts and solvent energies within 3.6e-8 Eh, surface point counts equal), "pcm: response products are the
+  derivative of the Fock matrix" (2e-16; second order reaches the DIIS energy), "pcm: gradient against pyscf and finite
+  differences" (pyscf 1.7e-9 Eh/bohr, central differences 2.4e-9 incl. PBE with grid response), "pcm: options, solvent
+  table, the perturbation route, no solvent by default". `dusk_cli` keys `solvent_name`, `solvent_eps`,
+  `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius`. occ input files still refuse
+  `scf.solvent_name` (occ's SMD is another model), with a message that points to `Options::solvent`. [f2-pcm]
 - Semi-numerical exchange (COSX / sgX): `Options::jk = JKMethod::COSX` (new last enum value), `cosx_grid_level` (DFT grid
   level of K, default 1), `cosx_overlap_fit` (default on); `dusk_cli` `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
   K = sym(X^T (A . (W X P D))) with bite's `contract_point_potential` and a `PointPotentialPlan` (src/cosx, docs/cosx.md,
