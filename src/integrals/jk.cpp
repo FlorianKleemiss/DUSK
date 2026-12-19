@@ -134,7 +134,7 @@ std::unique_ptr<JKBuilder> make_callback_jk(std::function<void(const Matrix*, in
 }
 
 std::unique_ptr<JKBuilder> make_jk(const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
-                                   double omega, const Molecule* mol) {
+                                   double omega, const Molecule* mol, bool background_save) {
   if (opt.jk == JKMethod::COSX) {
     if (mol) return make_cosx(*mol, basis, aux, opt, omega);
     Options o = opt;
@@ -161,13 +161,18 @@ std::unique_ptr<JKBuilder> make_jk(const bite::Basis& basis, const bite::Basis* 
   }
   // shortcut: only the 1/r tensor goes to Options::eri_file; give the range-separated one a file of its own when needed
   if (m == JKMethod::Stored && !opt.eri_file.empty() && omega == 0) {
+    const std::filesystem::path file(opt.eri_file);
+    wait_eri_save(file);  // a builder of this process may still be writing it
     try {
-      return std::make_unique<StoredJK>(basis, opt, std::filesystem::path(opt.eri_file));
+      return std::make_unique<StoredJK>(basis, opt, file);
     } catch (const std::runtime_error& e) {  // missing, stale or corrupt: bite says why
       if (opt.verbosity >= 1) std::printf("     %s; computing the integrals\n", e.what());
     }
     auto jk = std::make_unique<StoredJK>(basis, opt);
-    jk->save(opt.eri_file);
+    if (background_save)
+      jk->save_background(file);
+    else
+      jk->save(file);
     return jk;
   }
   if (m == JKMethod::Stored) return std::make_unique<StoredJK>(basis, opt, omega);

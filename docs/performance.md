@@ -2,6 +2,37 @@
 
 The first section is the newest measurement (TRAH second order for DFT, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
 
+## NoSpherA2 XCW: integral file written in the background; RI-K B C_occ reuse dropped (2026-12-19, backlog Y2, branch `claude/y2-xcw-eri-save`)
+
+V1's setup (section below): NoSpherA2 dusk-bite 9202b10 built by `gate.sh`, `-do_XCW` on P1 (def2-SVP, 280 bf), 8
+threads, `-mem 24000`, `NOSPHERA2_DUSK_VERBOSE=2`; base = gate build of claude/integration d0737b4, new = this branch
+(1797a5b + the reverted 0eba31c); one shared Slurm job (AKL003G, Xeon 8160), base and new alternating per round.
+Scripts and logs `$D/logs/y2/` (ysweep.sh, sw1, sw2; ratio by `$D/logs/v1/abstat.py`).
+
+**(a) `save_eri`, kept.** Every run computes the integrals and writes the file (removed before each run). The write
+now runs on a std::thread while the SCF iterates; `SCF::run` waits for it before it returns.
+
+| P1, `save_eri`, n = 5 | base | new |
+|---|---|---|
+| wall (mean) | 25.25 s | 23.00 s |
+| ratio new/old | | **0.911 [0.876, 0.948]** |
+| write of the 2.8 GB file | 5.8 s (V1), before iteration 1 | 6.1-6.4 s, beside lambda 0 |
+| wait for it at the end of lambda 0 (`eri_file_wait`) | | 3.85-4.11 s |
+| J/K builds / responses / final energy | 60 / 226 / -1984.6062034537 | the same |
+
+The two files are identical (`cmp`, md5 60f42da5...). Lambda 0 lasts only ~2.3 s after the integrals, so ~4 s of
+the write still waits. Waiting at the SCF's destruction instead would hide the rest in XCW (NoSpherA2 keeps one `SCF`
+for all lambdas), but `run()` could then return before the file is complete and a write error could no longer be
+thrown from it: not done.
+
+**(b) RI-K: B C_occ of the Fock build for the first response, measured and dropped.** `build_occ` wrote its half
+transform into the response buffer when one was held (responses earlier in the run; no extra memory) and the first
+response at the same orbitals skipped its B Co (bit-identical K, test written). With `df_basis
+def2-universal-jkfit`: half transforms 86 -> 79 per run (the first reference of each lambda has no buffer yet; V1's 12
+needs one more), their time 5.75 -> 5.45 s (mean of 8), builds and energies unchanged, but the wall ratio was 0.960
+[0.864, 1.067] (n = 5) and 1.037 [1.002, 1.074] (n = 8, same node): writing into the large buffer and copying each
+block back costs about what the saved transforms gain. Reverted (a882db9).
+
 ## NoSpherA2 XCW at a realistic size: where the time goes (2026-12-19, backlog V1, branch `claude/v1-xcw-realistic`)
 
 NoSpherA2 dusk-bite 9202b10 CLI built by `gate.sh` against claude/integration 5e15301, `-do_XCW` on the P1 fixture
