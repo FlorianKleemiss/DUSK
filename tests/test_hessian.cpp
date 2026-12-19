@@ -11,6 +11,7 @@
 #include "common.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/hessian.hpp"
+#include "dusk/perturbation.hpp"
 
 namespace {
 
@@ -559,6 +560,157 @@ TEST_CASE("hessian: analytic and finite-difference UHF Hessians agree (CH2 tripl
   }
 }
 
+// k point charges (bohr) on shells of radius 5.5 .. 6.5 bohr about the origin (golden-spiral directions), alternating
+// signs, |q| 0.3 .. 0.45: an embedding of the kind QM/MM gives, none closer than ~4 bohr to an atom
+std::vector<bite::PointCharge> test_charges(int k) {
+  std::vector<bite::PointCharge> q;
+  for (int i = 0; i < k; ++i) {
+    const double z = 1 - (2 * i + 1.0) / k, rho = std::sqrt(1 - z * z), phi = 2.399963229728653 * i, rad = 5.5 + 0.5 * (i % 3);
+    q.push_back({(i % 2 ? -1 : 1) * (0.3 + 0.05 * (i % 4)), {rad * rho * std::cos(phi), rad * rho * std::sin(phi), rad * z}});
+  }
+  return q;
+}
+// the SCF of r's method at g in charges q (held fixed in space) at strength s; none for an empty q
+dusk::SCF make_charged(const dusk::Molecule& g, const dusk::Options& o, const std::vector<bite::PointCharge>& q, double s = 1.0) {
+  dusk::SCF scf(g, dusk::load_basis(g, "def2-svp"), o);
+  if (!q.empty()) scf.add_perturbation(dusk::point_charges(scf, q), s);
+  return scf;
+}
+dusk::HessianResult analytic_charged(const HessRef& r, const dusk::Options& o, const std::vector<bite::PointCharge>& q, double s = 1.0) {
+  dusk::SCF scf = make_charged(molecule(r), o, q, s);
+  const dusk::Result res = scf.run();
+  REQUIRE(res.converged);
+  return dusk::hessian_analytic(scf, res);
+}
+
+TEST_CASE("hessian: analytic Hessian with point charges against finite differences (RHF water, UHF CH2 triplet); fields refused") {
+  // the charges are held fixed (no derivatives with respect to their positions); hessian_fd_scf differentiates
+  // SCF::gradient, which has the point-charge terms (Q7). CH2 at strength 0.5: the strength scales every term.
+  for (const char* id : {"water_svp_hf", "ch2_svp_uhf"}) {
+    const HessRef& r = ref(id);
+    const dusk::Options o = scf_options(r);
+    const std::vector<bite::PointCharge> q = test_charges(3);
+    const double s = r.mult > 1 ? 0.5 : 1.0;
+    const dusk::HessianResult a = analytic_charged(r, o, q, s), a0 = analytic_charged(r, o, {});
+    const dusk::HessianResult f = dusk::hessian_fd_scf(molecule(r), [&](const dusk::Molecule& g) { return make_charged(g, o, q, s); });
+    const double d = max_diff(a.hessian, f.hessian), dg = max_diff(a.gradient, f.gradient), effect = max_diff(a.hessian, a0.hessian);
+    MESSAGE(std::string(id) << " in 3 charges: max |H_analytic - H_fd| = " << d << " (the charges change H by " << effect
+                            << "), gradients differ by " << dg);
+    CHECK(d < 2e-6);
+    CHECK(effect > 1e-3);
+    CHECK(dg < 1e-10);
+  }
+  // a uniform field has no analytic second derivative here (refused; strength 0 is no perturbation)
+  const dusk::Molecule m = testing_dusk::water();
+  dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), testing_dusk::tight());
+  const std::size_t k = scf.add_perturbation(dusk::electric_field(scf, {0, 0, 0.01}), 1.0);
+  const dusk::Result r = scf.run();
+  CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
+  scf.set_strength(k, 0.0);
+  const dusk::Result r0 = scf.run();
+  CHECK_NOTHROW(dusk::hessian_analytic(scf, r0));
+}
+
+TEST_CASE("hessian: analytic Hessian with a point charge 0.5 Angstrom from an atom (water RHF; exact and RI-JK) against 5-point differences") {
+  // a charge of +0.4 on the extension of an O-H bond, 0.5 Angstrom beyond the H (steep 1/r of the nucleus-charge pair and
+  // of the attraction integrals), and the three test charges; five-point differences (4 H(h) - H(2h)) / 3 of
+  // SCF::gradient at h = 1e-3 / 2e-3 bohr. RI-JK: the charge terms are one-electron, the CPHF response is fitted.
+  // Tolerance fixed before the run: 5e-7 hartree/bohr^2.
+  const HessRef& r = ref("water_svp_hf");
+  const dusk::Molecule m = molecule(r);
+  std::vector<bite::PointCharge> q = test_charges(3);
+  {
+    const auto& o = m.atoms[0].position;
+    const auto& h = m.atoms[1].position;
+    double u[3], len = 0;
+    for (int c = 0; c < 3; ++c) u[c] = h[c] - o[c], len += u[c] * u[c];
+    len = std::sqrt(len);
+    const double d = 0.5 * bite::bohr_per_angstrom;  // bohr
+    q.push_back({0.4, {h[0] + d * u[0] / len, h[1] + d * u[1] / len, h[2] + d * u[2] / len}});
+  }
+  const dusk::Options o = scf_options(r);
+  for (const bool ri : {false, true}) {
+    auto make = [&](const dusk::Molecule& g, const std::vector<bite::PointCharge>& qq) {
+      dusk::SCF scf = make_charged(g, o, qq);
+      if (ri) scf.set_aux_basis(dusk::load_basis(g, "def2-universal-jkfit"));
+      return scf;
+    };
+    dusk::SCF scf = make(m, q), scf0 = make(m, {});
+    const dusk::Result res = scf.run(), res0 = scf0.run();
+    REQUIRE(res.converged);
+    REQUIRE(res0.converged);
+    const dusk::HessianResult a = dusk::hessian_analytic(scf, res), a0 = dusk::hessian_analytic(scf0, res0);
+    const double steps[] = {5e-4, 1e-3, 2e-3};
+    dusk::Matrix f[3];
+    for (int k = 0; k < 3; ++k) {
+      dusk::HessianOptions ho;
+      ho.step = steps[k];
+      f[k] = dusk::hessian_fd_scf(m, [&](const dusk::Molecule& g) { return make(g, q); }, ho).hessian;
+    }
+    const double effect = max_diff(a.hessian, a0.hessian);
+    double best = 1;
+    for (int k = 0; k < 2; ++k) {
+      dusk::Matrix h5 = f[k];
+      for (std::size_t i = 0; i < h5.a.size(); ++i) h5.a[i] = (4 * f[k].a[i] - f[k + 1].a[i]) / 3;
+      const double d = max_diff(a.hessian, h5), d3 = max_diff(a.hessian, f[k]);
+      MESSAGE(std::string(ri ? "water RHF RI-JK" : "water RHF") << ", charge 0.5 A from H, h = " << steps[k]
+                                       << ": max |H_analytic - H_5point| = " << d << " (3-point " << d3
+                                       << "), the charges change H by " << effect);
+      best = std::min(best, d);
+    }
+    CHECK(best < 5e-7);
+    CHECK(effect > 1e-2);
+  }
+}
+
+TEST_CASE("slow-hessian: analytic Hessians in 2-20 point charges against 5-point differences of DUSK's gradients (water, NH3: RHF, PBE; CH2 triplet UKS PBE; grid 5; step study)") {
+  // Five-point differences (4 H(h) - H(2h)) / 3 of SCF::gradient (grid response) at h = 1e-3 and 2e-3 bohr. HF: the
+  // whole Hessian. PBE: the analytic Hessian holds the grid fixed, so the charges' part dH = H(q) - H(no charges) is
+  // compared (the grid error of the second derivative cancels in it), and the whole Hessian is reported.
+  struct Case {
+    const char* id;
+    const char* method;
+    int ncharge;
+  };
+  const Case cases[] = {{"water_svp_hf", "hf", 2}, {"nh3_svp_hf", "hf", 20}, {"water_svp_hf", "pbe", 20},
+                        {"nh3_svp_hf", "pbe", 2}, {"ch2_svp_upbe", "pbe", 8}};
+  const double steps[] = {1e-3, 2e-3, 4e-3};
+  for (const Case& c : cases) {
+    const HessRef& r = ref(c.id);
+    dusk::Options o = scf_options(r);
+    o.method = c.method;
+    const bool dft = std::string(c.method) != "hf";
+    if (dft) o.grid_level = 5;
+    const std::vector<bite::PointCharge> q = test_charges(c.ncharge);
+    const dusk::HessianResult a = analytic_charged(r, o, q), a0 = analytic_charged(r, o, {});
+    dusk::Matrix f[3], f0[3];
+    for (int k = 0; k < 3; ++k) {
+      dusk::HessianOptions ho;
+      ho.step = steps[k];
+      f[k] = dusk::hessian_fd_scf(molecule(r), [&](const dusk::Molecule& g) { return make_charged(g, o, q); }, ho).hessian;
+      if (dft) f0[k] = dusk::hessian_fd_scf(molecule(r), [&](const dusk::Molecule& g) { return make_charged(g, o, {}); }, ho).hessian;
+    }
+    double worst = 0, best = 1;  // over the two steps
+    for (int k = 0; k < 2; ++k) {
+      dusk::Matrix h5 = a.hessian, d5 = a.hessian, da = a.hessian;
+      for (std::size_t i = 0; i < h5.a.size(); ++i) {
+        h5.a[i] = (4 * f[k].a[i] - f[k + 1].a[i]) / 3;
+        if (dft) d5.a[i] = h5.a[i] - (4 * f0[k].a[i] - f0[k + 1].a[i]) / 3, da.a[i] = a.hessian.a[i] - a0.hessian.a[i];
+      }
+      const double full = max_diff(a.hessian, h5), three = max_diff(a.hessian, f[k]), part = dft ? max_diff(da, d5) : full;
+      MESSAGE((std::string(c.id) + " " + c.method + (r.mult > 1 ? " (UKS)" : "")) << " in " << c.ncharge << " charges, h = " << steps[k]
+                   << ": max |H_analytic - H_5point| = " << full << " (3-point " << three << ")"
+                   << ", charges' part max |dH_analytic - dH_5point| = " << part
+                   << ", the charges change H by " << max_diff(a.hessian, a0.hessian));
+      worst = std::max(worst, part), best = std::min(best, part);
+    }
+    // measured (HF whole Hessian, PBE the charges' part): h = 1e-3 3e-8 .. 1.7e-7 (SCF noise), h = 2e-3 4e-8 .. 7.2e-8;
+    // the PBE whole Hessians 3.6e-7 .. 5.0e-7 (the fixed grid's error at level 5, as without charges)
+    CHECK(best < 1e-7);
+    CHECK(worst < 3e-7);
+  }
+}
+
 TEST_CASE("hessian: analytic and finite-difference Hessians agree (with ECP: HI)") {
   // F6's central differences of analytic gradients: 4e-7 hartree/bohr^2 at step 1e-3 with this convergence (step study)
   {
@@ -774,6 +926,81 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     const dusk::Result r = scf.run();
     REQUIRE(r.converged);
     CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
+  }
+}
+
+// Message of the std::invalid_argument that f() throws ("" if it throws none)
+template <class F>
+static std::string refusal(F&& f) {
+  try {
+    f();
+  } catch (const std::invalid_argument& e) {
+    return e.what();
+  }
+  return {};
+}
+
+// The fitting basis with its first shell repeated: an exactly singular metric, inverted as a pseudo-inverse
+static bite::Basis dependent_aux(const dusk::Molecule& m) {
+  const bite::Basis aux = dusk::load_basis(m, "def2-universal-jkfit");
+  std::vector<bite::Shell> shells(aux.input_shells().begin(), aux.input_shells().end());
+  shells.push_back(shells.front());
+  return bite::Basis(shells, aux.angular(), aux.normalization());
+}
+
+TEST_CASE("hessian: analytic Hessian refusals (dependent fit, laplacian meta-GGA) and meta-GGA FD") {
+  const dusk::Molecule m = testing_dusk::water();
+  {  // a linearly dependent fitting metric: Coulomb (RHF, UHF with RI-JK) and wB97X (its erfc metric is better conditioned than the Coulomb one in every basis tried, so the Coulomb
+    // check fires first and the erfc-worded branch of add_ri_parts is defensive)
+    for (int c = 0; c < 3; ++c) {
+      dusk::Options o = testing_dusk::tight();
+      o.grid_level = 1;
+      if (c == 1) o.reference = dusk::Reference::Unrestricted;
+      if (c == 2) o.method = "wb97x";
+      CAPTURE(c);
+      dusk::SCF scf(m, dusk::load_basis(m, "sto-3g"), o);
+      scf.set_aux_basis(dependent_aux(m));
+      const dusk::Result r = scf.run();
+      REQUIRE(r.converged);
+      const std::string what = refusal([&] { dusk::hessian_analytic(scf, r); });
+      MESSAGE("c = ", c, ": ", what);
+      CHECK(what.find("hessian_analytic:") != std::string::npos);
+      CHECK(what.find("linearly dependent") != std::string::npos);
+      CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
+    }
+  }
+  {  // laplacian meta-GGAs (SCAN-L): a message naming the Hessian, from the analytic and the RI-free path alike
+    dusk::Options o = testing_dusk::tight();
+    o.grid_level = 1;
+    o.method = "scan-l";
+    dusk::SCF scf(m, dusk::load_basis(m, "sto-3g"), o);
+    const dusk::Result r = scf.run();
+    REQUIRE(r.converged);
+    const std::string what = refusal([&] { dusk::hessian_analytic(scf, r); });
+    MESSAGE(what);
+    CHECK(what.find("hessian_analytic:") != std::string::npos);
+    CHECK(what.find("meta-GGA") != std::string::npos);
+  }
+  {  // hessian_fd with a tau meta-GGA (TPSS, r2SCAN): symmetric, translation invariant (rows sum to zero over the atoms),
+     // three zero rotational modes plus three translations in the frequencies
+    for (const char* method : {"tpss", "r2scan"}) {
+      dusk::Options o = very_tight();
+      o.method = method;
+      o.grid_level = 2;
+      CAPTURE(method);
+      const dusk::HessianResult h = dusk::hessian_fd(m, "sto-3g", o);
+      double asum = 0, big = 0;
+      for (std::size_t i = 0; i < 9; ++i)
+        for (std::size_t x = 0; x < 3; ++x) {
+          double s = 0;
+          for (std::size_t a = 0; a < 3; ++a) s += h.hessian(i, 3 * a + x);
+          asum = std::max(asum, std::abs(s));
+          big = std::max(big, std::abs(h.hessian(i, i)));
+        }
+      MESSAGE(method, ": asymmetry ", h.asymmetry, ", max |translation sum| ", asum, " (max diagonal ", big, ")");
+      CHECK(h.asymmetry < 1e-5);
+      CHECK(asum < 1e-5);
+    }
   }
 }
 

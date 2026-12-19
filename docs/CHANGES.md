@@ -23,8 +23,28 @@ covers it. Commits and branches in brackets.
   one" (2.9e-13), the laplacian refusals in "hessian: analytic Hessian, what is refused and the options". Finding: the
   fixed-grid error of analytic frequencies comes from the pruned angular grids near the nuclei (levels 1-4 use the
   same 50- and 110-point rules there, so level 4 is no better than 3; CH2 triplet TPSS/STO-3G 16.4 / 17.2 / 0.002
-  cm^-1 from `fd` at levels 3 / 4 / 5, 0.6 / 0.6 with pruning switched off; docs/hessian-analytic.md stage 9).
+  cm^-1 from `fd` at levels 3 / 4 / 5, 0.6 / 0.6 with pruning switched off; docs/hessian-analytic.md stage 10).
   [v9-hessian-meta-gga]
+- A background `save_eri` write whose builder is destroyed before `SCF::run` collects it (FockModel reset, exception path, direct
+  `StoredJK` use) no longer loses its error (Z5): the destructor collects its own entry, never throws, removes the target and its
+  `.tmp` (no truncated file stays behind) and prints "dusk: warning: integral file ... not written: ..." on stderr (verbosity >= 0);
+  no pending entry outlives its builder. Normal collection by `SCF::run` is unchanged. An older file at the target is removed too: bite's reader would reject a file of another basis, geometry, omega or threshold (header fingerprint + checksum), so the removal is not needed for safety, only conservative (the state after a failed write/rename is unknown, the next run recomputes and rewrites). Test: "jk: a background integral save
+  whose builder goes first reports its error and leaves no pending entry".
+- Analytic Hessian in point charges (Y8): `hessian_analytic` no longer refuses `point_charges` with a non-zero strength
+  (RHF / UHF / RKS / UKS, exact integrals and RI). The charges are held fixed in space: no derivatives with respect to their
+  positions, and the Hessian is not translationally invariant. New virtual `Perturbation::nuclear_hessian` (default
+  false: refused as before); `electric_field`, one-electron and callback terms and `Options::solvent` stay refused (BITE
+  has no second derivative of the dipole integrals, docs/hessian-analytic.md request 4). Against five-point differences
+  of DUSK's gradients with the charges (pyscf 2.15.1 has no QM/MM Hessian): water and NH3 in 2-20 charges, RHF and PBE
+  (grid 5, the charges' part), CH2 triplet UKS PBE, def2-SVP: <= 7.2e-8 hartree/bohr^2 at h = 2e-3. `dusk_cli task=freq`
+  with point charges stays refused (R14). Tests "hessian: analytic Hessian with point charges against finite differences
+  (RHF water, UHF CH2 triplet); fields refused", "slow-hessian: analytic Hessians in 2-20 point charges against 5-point
+  differences of DUSK's gradients ...". [y8-hessian-point-charges]
+  Review: the chain's anchor, DUSK's gradient in point charges, agrees with pyscf `qmmm.mm_charge` to 2.9e-9 Eh/bohr
+  (water RHF/def2-SVP in the five test charges; one-off check); a charge 0.5 Angstrom from an H atom, exact and RI-JK,
+  is within 2.6e-7 of 5-point differences (test "hessian: analytic Hessian with a point charge 0.5 Angstrom from an atom
+  ..."); the charges' dF/dR is no longer held through the two-electron stage (`nuclear_hessian` with an empty H or hx).
+
 - COSX frequencies by finite differences (Y7): `hessian_fd` / `hessian_fd_scf` and `dusk_cli task=freq` (freq_method=fd)
   take `jk = COSX` with `cosx_overlap_fit = false` (central differences of the analytic COSX gradient; the grid moves with
   the atoms and the gradient carries its response). Still refused, before any SCF: the overlap fit (new message
