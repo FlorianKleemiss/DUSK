@@ -71,7 +71,7 @@ typedef struct dusk_scf dusk_scf;
 /* enums of dusk::Options, as plain ints in the structs */
 /* DUSK_RESTRICTED_OPEN: ROHF / ROKS, HIGHLY EXPERIMENTAL, DO NOT USE YET (see dusk::Reference in options.hpp) */
 enum { DUSK_RESTRICTED = 0, DUSK_UNRESTRICTED = 1, DUSK_RESTRICTED_OPEN = 2 };
-/* DUSK_JK_COSX: semi-numerical exchange (dusk::JKMethod::COSX, docs/cosx.md); gradient and opt with cosx_overlap_fit = 0 only, no freq */
+/* DUSK_JK_COSX: semi-numerical exchange (dusk::JKMethod::COSX, docs/cosx.md); gradient, opt and freq (finite differences) with cosx_overlap_fit = 0 only */
 enum { DUSK_JK_DIRECT = 0, DUSK_JK_STORED = 1, DUSK_JK_RI = 2, DUSK_JK_AUTO = 3, DUSK_JK_COSX = 4 };
 enum { DUSK_GUESS_CORE = 0, DUSK_GUESS_SAD = 1, DUSK_GUESS_SMALL_BASIS = 2, DUSK_GUESS_READ = 3 };
 enum { DUSK_SECOND_ORDER_OFF = 0, DUSK_SECOND_ORDER_AUTO = 1, DUSK_SECOND_ORDER_ON = 2 };

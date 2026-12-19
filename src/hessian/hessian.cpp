@@ -200,10 +200,16 @@ HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const He
   std::optional<Result> ref;
   auto f = [&](const Molecule& g) {
     SCF scf = make(g);
-    // COSX gradients exist (no overlap fit), but a Hessian from their differences has no test: refused until it has one
-    if (scf.options().jk == JKMethod::COSX)
-      throw std::invalid_argument("hessian_fd: COSX exchange (jk = COSX) has no Hessian (finite differences of its "
-                                  "gradient are not validated)");
+    // COSX: differences of the analytic gradient without the overlap fit (docs/cosx.md "Frequencies"); the grid moves
+    // with the atoms and the gradient has its response, so these are differences of the derivative of one energy
+    if (const Options& so = scf.options(); so.jk == JKMethod::COSX) {
+      if (so.cosx_overlap_fit)
+        throw std::invalid_argument("hessian_fd: COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient, "
+                                    "so no finite-difference Hessian; set cosx_overlap_fit = false (docs/cosx.md)");
+      if (!ref && so.cosx_grid_level < 2 && ho.verbosity > 0)
+        std::printf("hessian: warning: COSX grid level 1: its gradient error (1e-3 hartree/bohr) can move frequencies by "
+                    "several cm^-1; use cosx_grid_level = 2 or higher (docs/cosx.md)\n");
+    }
     if (ref) {  // the reference orbitals, orthonormal in this geometry's overlap
       Wavefunction w = ref->wfn;
       if (opt::reorthonormalise(w, scf.overlap())) scf.set_guess(w);
