@@ -14,6 +14,42 @@ covers it. Commits and branches in brackets.
   Config B energies change by the rounding of B only (sucrose RI-HF, tight convergence: 1.4e-10 Eh of 1290 Eh; before
   the change B and A already differed by 1.2e-10). Profile and tables: docs/performance.md, V10. Test "jk: RI B tensor
   equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical". [v10-cfgb-rik]
+- X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
+  `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
+  differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest
+  analytically, since BITE has no `pnucp` derivative. Against pyscf's analytic sfx2c1e gradient <= 1.5e-8 Eh/bohr (HF
+  and PBE: HBr def2-SVP, HI DZP-DKH, CH3I DZP-DKH; HI+ UHF), against four-point differences of the X2C energy
+  <= 1.7e-7; HBr optimisation ends 8e-6 bohr / 4e-11 Eh from pyscf's minimum, its FD force constant within 3.2e-6
+  Eh/bohr^2 of pyscf's. Step study and cost in docs/x2c.md (iodobenzene: the X2C term 0.7 s at 16 threads against an SCF
+  of 1.0 s). `hessian_analytic` still refuses X2C. Tests "x2c: gradient against pyscf and finite differences of the
+  energy (HBr HF, def2-SVP)", "x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)", "slow-x2c: gradient against
+  pyscf and finite differences (...)", "slow-x2c: gradient step study ...", "slow-x2c: finite-difference Hessian at
+  pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused" (tests/test_x2c.cpp). [v6-x2c-gradient]
+- X2C gradient term with `Options::threads` = 1 (or a memory_mb that fits one build): BLAS now follows the thread
+  count there; it used the global count before, so a 1-thread run differed from the multi-thread one by 9e-10 Eh/bohr
+  on iodobenzene. Test "slow-x2c: the gradient's X2C term of iodobenzene (DZP-DKH) is the same bits for 1 and 16
+  threads"; RI, C-PCM and bent-CH3I coverage in tests "x2c: gradient with RI and with C-PCM ...", "x2c: the gradient's
+  X2C term is reproducible ...", "slow-x2c: gradient of bent CH3I ..." (docs/x2c.md, "Review"). [v6-x2c-gradient review]
+
+- Tests only (V4, no code change): the remaining "U" cells of the combination table in user-guide s.3 are now tests or
+  documented decisions. TDDFT with an electric field and point charges (water HF and PBE, TDA and RPA) agrees with pyscf
+  (field and charges in hcore) to 1.9e-10 Eh; TDDFT with `ri_mixed_precision` equals the double-precision excitation energies
+  to 9e-11 Eh; MP2 and CCSD on a `set_jk_builder` reference equal the run without it (a host K scaled by 0.9 changes them by
+  0.89 Eh, so the hook is in effect); COSX with VV10 (wB97X-V) shows the exact-K VV10 term and a COSX error as without VV10
+  (1.5e-8 against 1.2e-8 Eh at level 2); `dusk_cli` with an ECP (`ecp = auto`) and with VV10 equals the C++ API in energy
+  and gradient. Tests "tddft: field and point charges ...", "tddft: ri_mixed_precision ...", "mp2: MP2 and CCSD on a
+  reference made with set_jk_builder ...", "cosx: wB97X-V (VV10) with COSX exchange ..." (tests/test_combo.cpp), "cli: an ECP ...
+  and VV10 ..." (tests/test_cli.cpp); references tools/gen_combo_refs.py tdf -> tests/ref/combo_v4_td.inc. [v4-combo-tests-3]
+- The SCF's memory plan (`memory_mb`) now counts two parts that sat on top of it (V5 inventory, docs/user-guide.md
+  "Memory of the SCF"): integral-direct J/K keeps at most 4 chunk buffers a thread (before: up to 3/4 of `memory_mb`,
+  planned as 0 next to the XC share), and the XC object takes its work scratch (each thread's block scratch, kept by
+  the thread, and the response kernel; `work` in the verbosity 2 line) out of its share before the AO cache. Peak RSS,
+  alanine def2-TZVP, 16 threads, at `memory_mb` 300 / 1000: B3LYP integral-direct 619 -> 432 / 1156 -> 1100 MB, UKS
+  B3LYP integral-direct 848 -> 598 / 1318 -> 1251, PBE RI 433 -> 419 / 918 -> 802; unchanged at 4000 and the default;
+  energies bit-identical, default-size runs as fast (`ab.sh` n = 5). What stays on top is documented (largest: MKL's
+  fast memory manager, 70-240 MB at 16 threads, `MKL_DISABLE_FAST_MM=1`); `verbosity` 2 prints the resident memory at
+  the end of `run()`. Test "jk: the SCF memory plan counts the XC work scratch and the integral-direct buffers;
+  energies do not change". [v5-scf-memory-inventory]
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
   the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in

@@ -16,6 +16,7 @@
 #include <string>
 
 #include "core/linalg.hpp"
+#include "core/rss.hpp"
 #include "cosx/cosx.hpp"
 #include "guess/sad.hpp"
 #include "guess/small_basis.hpp"
@@ -1106,6 +1107,10 @@ Result SCF::Impl::run() {
   r.run_stamp = run_stamp = next_run_stamp();
   run_strengths.clear();
   for (const Term& t : terms) run_strengths.push_back(t.strength);
+  if (opt.verbosity >= 2) {
+    const std::string m = rss_note();
+    if (!m.empty()) std::printf("     memory at the end of run(): %s (memory_mb %.0f)\n", m.c_str(), opt.memory_mb);
+  }
   return r;
 }
 
@@ -1171,9 +1176,11 @@ void SCF::Impl::check_derivative(const Result& r, const std::string& who) {
   const std::string deriv = hess ? "analytic Hessian" : "analytic gradient", derivs = hess ? "analytic Hessians" : "gradients";
   if (!I.fock || I.fock_key != I.model_key() || I.h_stale())
     throw std::logic_error(who + ": call run() first, and do not change the method, integral, relativity or grid options after it");
-  if (I.opt.relativity != Relativity::None)
-    unsupported("Relativity::X2C has no " + deriv + " (it needs derivatives of bite's pnucp and of the X2C "
-                "decoupling, which BITE does not offer; docs/x2c.md)");
+  // the gradient differentiates the X2C correction numerically (docs/x2c.md); a second derivative would need its
+  // second derivatives (hessian_fd differences these gradients instead)
+  if (I.opt.relativity != Relativity::None && hess)
+    unsupported("Relativity::X2C has no analytic Hessian (the gradient's X2C term is a finite difference; use hessian_fd; "
+                "docs/x2c.md)");
   // run stamp: only the Result of this object's last run() is differentiated with this object's integrals
   if (r.run_stamp == 0 || r.run_stamp != I.run_stamp)
     unsupported("the Result is not the one this SCF object's last run() returned (run stamp " + std::to_string(r.run_stamp) +

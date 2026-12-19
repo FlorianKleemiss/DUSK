@@ -45,10 +45,11 @@ class XC {
   /// as fit this many MB after the Vxc accumulation buffers (buffer_bytes; 0: recomputed in every call). Results do not depend on it, nor on the thread count.
   /// nl_grid_level: grid of the VV10 double integral (only built for a VV10 functional), 1..5, or 0 for
   /// nl_grid_default(grid_level). incremental: keep the state evaluate(..., true) needs (the potential at every grid
-  /// point and the last Vxc; its size comes out of cache_mb); false: evaluate is always a full pass.
+  /// point and the last Vxc; its size comes out of cache_mb); false: evaluate is always a full pass. Also out of
+  /// cache_mb, first: work_bytes(), sized for spin-polarised densities when `polarized` (UKS).
   XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
      double cache_mb = 0, int radial_points = 0,
-     int nl_grid_level = 0, bool incremental = false);
+     int nl_grid_level = 0, bool incremental = false, bool polarized = false);
   ~XC();
   const Functional& functional() const;
   const Grid& grid() const;
@@ -116,6 +117,9 @@ class XC {
   /// Bytes the Vxc accumulation buffers can grow to (two spins); counted in cache_mb before the AO cache, at most half
   /// of it, except that a chunk may always hold about 64 MB.
   std::size_t buffer_bytes() const;
+  /// Bytes evaluate() and response() hold beside the cache and the buffers (estimate, counted in cache_mb before
+  /// them): every thread's block scratch (kept by the thread) and the response kernel at every grid point.
+  std::size_t work_bytes() const;
   /// off = true frees the AO cache: every call evaluates the AO values of all blocks again and keeps none (ao_cache_bytes
   /// is 0 meanwhile); off = false lets the blocks that fit cache_mb fill it again from the next call on. No result changes
   /// (the same values, computed or kept). hessian_analytic frees it while it runs when the cache crowds Options::memory_mb.
