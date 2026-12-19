@@ -30,6 +30,7 @@
 namespace dusk {
 
 class FockModel;  // internal (src/scf/fock.hpp)
+struct AnalyticHessianContext;  // internal (src/hessian/analytic_context.hpp)
 
 struct Molecule {
   std::vector<bite::Atom> atoms;  ///< positions in bohr
@@ -255,6 +256,9 @@ class SCF {
   std::unique_ptr<Impl> impl_;
   /// Internal (dusk/response.hpp): the Fock model of the last run(), after the checks of SCF::gradient that concern it
   friend FockModel& response_model(SCF& scf, const Result& r);
+  /// Internal (dusk/hessian.hpp, hessian_analytic): molecule, basis, options, ECPs and Fock model of the last run(),
+  /// after the checks of SCF::gradient
+  friend AnalyticHessianContext analytic_hessian_context(SCF& scf, const Result& r);
 };
 
 struct ScanPoint {
