@@ -12,7 +12,7 @@ covers it. Commits and branches in brackets.
   0.41 kcal/mol at 298 K); give the number to keep the old result. Quasi-RRHO as options, plain RRHO stays the default:
   Grimme 2012 entropy and Li/Head-Gordon 2015 energy (`dusk::ThermoOptions`, `thermo(m, f, E, ThermoOptions)`;
   `dusk_cli` `freq_qrrho`, `freq_qrrho_enthalpy`, `freq_qrrho_freq0`, `freq_qrrho_bav`, `freq_symmetry_tolerance`; C
-  API `dusk_freq_options.qrrho` (was `reserved0`), appended `qrrho_freq0`, `qrrho_bav`, `symmetry_tolerance`,
+  API appended `dusk_freq_options.qrrho_freq0`, `qrrho_bav`, `symmetry_tolerance`, `qrrho` (`reserved0` stays padding),
   `dusk_freq_result.symmetry_number`, `symmetry_detected`; the python ctypes mirror follows). JSON `thermo` gains
   `symmetry_detected`, `qrrho_entropy`, `qrrho_enthalpy`, `qrrho_freq0`, `qrrho_bav`. Against pyscf 2.15.1: sigma of 15
   molecules displaced by 1e-5 bohr (and with 1e-3 bohr more noise), quasi-RRHO S, H, G of six option sets

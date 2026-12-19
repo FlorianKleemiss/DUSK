@@ -285,11 +285,13 @@ typedef struct dusk_freq_options {      /* dusk::HessianOptions and the argument
                                            detected from the geometry (dusk::rotational_symmetry_number) */
   int grid_response;                    /* as dusk_nuclear_gradient; default 1 */
   int verbosity;                        /* 1: one line per displacement on stdout */
-  int qrrho;                            /* 0 (default): RRHO; DUSK_QRRHO_ENTROPY | DUSK_QRRHO_ENTHALPY: quasi-RRHO */
+  int reserved0;                        /* padding, ignored */
   /* appended 2026-12-19 (older struct_size: the defaults) */
   double qrrho_freq0;                   /* cm^-1, > 0 (100) */
   double qrrho_bav;                     /* kg m^2, >= 0 (1e-44); 0: the molecule's mean moment of inertia */
   double symmetry_tolerance;            /* bohr, > 0 (1e-2), for symmetry_number 0 */
+  int qrrho;                            /* 0 (default): RRHO; DUSK_QRRHO_ENTROPY | DUSK_QRRHO_ENTHALPY: quasi-RRHO */
+  int reserved1;                        /* padding, ignored */
 } dusk_freq_options;
 enum { DUSK_QRRHO_ENTROPY = 1,          /* Grimme 2012 entropy (ThermoOptions::qrrho_entropy) */
        DUSK_QRRHO_ENTHALPY = 2 };       /* Li/Head-Gordon 2015 energy (ThermoOptions::qrrho_enthalpy) */

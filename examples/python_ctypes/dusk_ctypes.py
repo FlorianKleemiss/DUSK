@@ -114,8 +114,9 @@ class FreqOptions(C.Structure):
     """dusk_freq_options (Lib.default_freq_options())"""
     _fields_ = [
         ("struct_size", C.c_size_t), ("step", C.c_double), ("temperature", C.c_double), ("pressure", C.c_double),
-        ("symmetry_number", C.c_int), ("grid_response", C.c_int), ("verbosity", C.c_int), ("qrrho", C.c_int),
+        ("symmetry_number", C.c_int), ("grid_response", C.c_int), ("verbosity", C.c_int), ("reserved0", C.c_int),
         ("qrrho_freq0", C.c_double), ("qrrho_bav", C.c_double), ("symmetry_tolerance", C.c_double),
+        ("qrrho", C.c_int), ("reserved1", C.c_int),
     ]
 
 

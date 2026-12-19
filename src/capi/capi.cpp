@@ -540,7 +540,7 @@ int dusk_freq_options_default(dusk_freq_options* out) {
     const dusk::HessianOptions d;
     const dusk::ThermoOptions t;
     need(out) = dusk_freq_options{sizeof(dusk_freq_options), d.step, t.temperature, t.pressure, t.symmetry_number,
-                                  d.grid_response, d.verbosity, 0, t.qrrho_freq0, t.qrrho_bav, t.symmetry_tolerance};
+                                  d.grid_response, d.verbosity, 0, t.qrrho_freq0, t.qrrho_bav, t.symmetry_tolerance, 0, 0};
     return 0;
   });
 }
