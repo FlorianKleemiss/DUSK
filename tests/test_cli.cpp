@@ -1,6 +1,7 @@
 // dusk_cli under ctest (suite "cli"): the driver is run as a child process on key=value input, its JSON is read back and
 // compared with the C++ API on the same molecule and options (<= 1e-10), and the error paths are checked for exit code
 // and message. The full 783-check sweep against references is tools/check_dusk_cli.py (not run by ctest).
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -240,6 +241,71 @@ TEST_CASE("cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies 
     a6.push_back("task=freq");
     a6.push_back(bad);
     CHECK_MESSAGE(cli(a6, "freqbad").exit == 2, bad);
+  }
+}
+
+TEST_CASE("cli: freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)") {
+  const Molecule w = read_xyz(geom_water());
+  Options o = tight();
+  o.threads = 1;
+  SCF scf(w, load_basis(w, "sto-3g"), o);
+  const Result r = scf.run();
+  const HessianResult h = hessian_analytic(scf, r);
+  const Frequencies f = frequencies(h.molecule, h.hessian);
+  const Thermo t = thermo(h.molecule, f, h.energy);
+  auto args = base("hf", "sto-3g");
+  args.push_back("task=freq");
+  args.push_back("freq_method=analytic");
+  const Run c = cli(args, "freqan");
+  CHECK(c.exit == 0);
+  CHECK(c.json.find("\"method\": \"analytic\"") != std::string::npos);
+  CHECK(static_cast<int>(numbers(c.json, "\"frequencies\"", "evaluations", 1)[0]) == 1);
+  CHECK(static_cast<int>(numbers(c.json, "\"frequencies\"", "cphf_iterations", 1)[0]) == h.cphf_iterations);
+  const std::vector<double> nu = numbers(c.json, "\"imaginary\"", "frequencies", 3);
+  for (int k = 0; k < 3; ++k) CHECK(std::abs(nu[k] - f.frequencies[k]) < 1e-5);
+  CHECK(std::abs(numbers(c.json, "\"thermo\"", "g", 1)[0] - t.g) < 1e-9);
+  // the finite-difference run of the same input
+  auto fd = base("hf", "sto-3g");
+  fd.push_back("task=freq");
+  const Run cf = cli(fd, "freqfd");
+  CHECK(cf.exit == 0);
+  CHECK(cf.json.find("\"method\": \"fd\"") != std::string::npos);
+  const std::vector<double> nuf = numbers(cf.json, "\"imaginary\"", "frequencies", 3);
+  for (int k = 0; k < 3; ++k) CHECK(std::abs(nu[k] - nuf[k]) < 0.1);
+  // PBE-D3(BJ): the D3 Hessian is added by differences of its gradient; the Kohn-Sham part holds the grid fixed
+  double dmax = 0;
+  {
+    auto a = base("pbe", "sto-3g");
+    a.push_back("task=freq");
+    a.push_back("dispersion=d3bj");
+    a.push_back("grid=4");
+    auto b = a;
+    a.push_back("freq_method=analytic");
+    a.push_back("freq_step=0.002");  // allowed with D3
+    const Run ca = cli(a, "freqand3"), cb = cli(b, "freqfdd3");
+    CHECK(ca.exit == 0);
+    CHECK(cb.exit == 0);
+    const std::vector<double> na = numbers(ca.json, "\"imaginary\"", "frequencies", 3), nb = numbers(cb.json, "\"imaginary\"", "frequencies", 3);
+    for (int k = 0; k < 3; ++k) dmax = std::max(dmax, std::abs(na[k] - nb[k]));
+    CHECK(std::abs(numbers(ca.json, "\"frequencies\"", "energy", 1)[0] - numbers(cb.json, "\"frequencies\"", "energy", 1)[0]) < 1e-9);
+  }
+  MESSAGE("PBE-D3(BJ)/STO-3G water, grid 4: analytic and finite-difference frequencies differ by " << dmax << " cm^-1");
+  CHECK(dmax < 0.5);
+  // refused: the keys of the other method, and what hessian_analytic refuses (an unrestricted reference)
+  for (const char* bad : {"freq_cphf_tolerance=1e-8", "freq_method=numeric"}) {
+    auto a = base("hf", "sto-3g");
+    a.push_back("task=freq");
+    a.push_back(bad);
+    CHECK(cli(a, "freqbad").exit == 2);
+  }
+  for (const char* bad : {"freq_step=0.01", "freq_cphf_tolerance=0", "reference=uhf"}) {
+    auto a = base("hf", "sto-3g");
+    a.push_back("task=freq");
+    a.push_back("freq_method=analytic");
+    a.push_back(bad);
+    const Run cr = cli(a, "freqbad");
+    CHECK(cr.exit == 2);
+    CHECK(cr.json.find("\"error\"") != std::string::npos);
   }
 }
 

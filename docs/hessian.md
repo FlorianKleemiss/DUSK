@@ -6,6 +6,10 @@ projected out, and rigid rotor - harmonic oscillator (RRHO) thermochemistry of t
 symmetry number from the geometry and optional quasi-RRHO corrections. Frequencies and
 thermochemistry follow `pyscf.hessian.thermo` (same masses, projection and formulas), so the numbers are comparable.
 
+The analytic Hessian (`dusk::hessian_analytic`, `dusk_cli freq_method=analytic`; closed-shell HF and LDA / GGA / hybrid
+Kohn-Sham) returns the same `HessianResult` from one SCF: docs/hessian-analytic.md. Everything below about frequencies
+and thermochemistry applies to it unchanged.
+
 ## API
 
 `include/dusk/hessian.hpp` (signatures; the header has the full comments):

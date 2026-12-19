@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -452,13 +453,25 @@ int run(Keys& K) {
     if (!(to.qrrho_bav > 0)) fail("freq_qrrho_bav: molecule or a moment of inertia > 0 (kg m^2)");
   }
   const bool freq_hessian = K.b("freq_hessian", false);
+  // freq_method=analytic: dusk::hessian_analytic from the one SCF of the run (docs/hessian-analytic.md) instead of the
+  // 6N displaced gradients; D3 is then added by differences of its own analytic gradient
+  const bool freq_analytic = K.choice("freq_method", "fd", {"fd", "analytic"}) == "analytic";
+  dusk::HessianAnalyticOptions hao;
+  hao.cphf_tolerance = K.d("freq_cphf_tolerance", hao.cphf_tolerance);
+  hao.verbosity = o.verbosity;
+  if (!(hao.cphf_tolerance > 0)) fail("freq_cphf_tolerance must be > 0");
+  if (K.kv.count("freq_cphf_tolerance") && !freq_analytic) fail("'freq_cphf_tolerance' needs freq_method=analytic");
+  if (K.kv.count("freq_step") && freq_analytic && dispersion != "d3bj" && dispersion != "d3zero")
+    fail("'freq_step' is the finite-difference step: it needs freq_method=fd (or D3, whose Hessian is always by differences)");
   // finite differences of gradients need tightly converged SCFs (docs/hessian.md, step study): unless the convergence
-  // is given, tight with the commutator and the density converged 100x further
+  // is given, tight with the commutator and the density converged 100x further; the analytic Hessian needs tight only
   if (want_freq && !K.kv.count("convergence") &&
       std::none_of(K.kv.begin(), K.kv.end(), [](const auto& kv) { return kv.first.rfind("conv_", 0) == 0; })) {
     o.convergence = dusk::Convergence::tight();
-    o.convergence.commutator = 1e-9, o.convergence.gradient = 1e-8;
-    o.convergence.density_rms = 1e-10, o.convergence.density_max = 1e-9;
+    if (!freq_analytic) {
+      o.convergence.commutator = 1e-9, o.convergence.gradient = 1e-8;
+      o.convergence.density_rms = 1e-10, o.convergence.density_max = 1e-9;
+    }
   }
 
   for (const auto& [k, v] : K.kv)
@@ -640,12 +653,25 @@ int run(Keys& K) {
   if (optimise) res.push_back({"optimization", obj(opt_out)});
   if (want_freq) {  // at the final geometry; the reference SCF starts from the orbitals of the SCF above
     bool first = true;
-    const dusk::HessianResult h = dusk::hessian_fd_scf(mol, [&](const dusk::Molecule& at) {
-      dusk::SCF s = build(at);
-      if (first) s.set_guess(r.wfn);
-      first = false;
-      return s;
-    }, ho, add);
+    const auto freq_t0 = std::chrono::steady_clock::now();
+    dusk::HessianResult h;
+    if (freq_analytic) {
+      h = dusk::hessian_analytic(scf, r, hao);
+      if (add) {  // D3: central differences of its analytic gradient (no SCF)
+        const dusk::HessianResult d = dusk::hessian_fd(mol, add, ho);
+        h.energy += d.energy;
+        for (std::size_t k = 0; k < h.gradient.a.size(); ++k) h.gradient.a[k] += d.gradient.a[k];
+        for (std::size_t k = 0; k < h.hessian.a.size(); ++k) h.hessian.a[k] += d.hessian.a[k];
+      }
+    } else {
+      h = dusk::hessian_fd_scf(mol, [&](const dusk::Molecule& at) {
+        dusk::SCF s = build(at);
+        if (first) s.set_guess(r.wfn);
+        first = false;
+        return s;
+      }, ho, add);
+    }
+    const double freq_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - freq_t0).count();
     const dusk::Frequencies f = dusk::frequencies(h.molecule, h.hessian);
     if (f.imaginary > 0)  // a saddle point or an unconverged optimisation: the thermochemistry leaves those modes out
       std::fprintf(stderr, "dusk_cli: warning: %d imaginary frequenc%s (not a minimum), left out of the thermochemistry\n",
@@ -660,7 +686,8 @@ int run(Keys& K) {
                     {"e_vib", num(t.e_vib)}, {"s_elec", num(t.s_elec)}, {"s_trans", num(t.s_trans)},
                     {"s_rot", num(t.s_rot)}, {"s_vib", num(t.s_vib)}, {"cv", num(t.cv)}, {"u", num(t.u)},
                     {"h", num(t.h)}, {"s", num(t.s)}, {"g", num(t.g)}};
-    Obj fo = {{"step", num(ho.step)}, {"evaluations", num(h.evaluations)}, {"asymmetry", num(h.asymmetry)},
+    Obj fo = {{"method", str(freq_analytic ? "analytic" : "fd")}, {"step", num(ho.step)}, {"evaluations", num(h.evaluations)},
+              {"cphf_iterations", num(h.cphf_iterations)}, {"seconds", num(freq_seconds)}, {"asymmetry", num(h.asymmetry)},
               {"energy", num(h.energy)}, {"linear", boolean(f.linear)}, {"imaginary", num(f.imaginary)},
               {"frequencies", arr(f.frequencies)}, {"reduced_masses", arr(f.reduced_masses)},
               {"masses", arr(f.masses)}, {"thermo", obj(th)}};
