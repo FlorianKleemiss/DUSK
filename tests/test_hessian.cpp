@@ -329,6 +329,15 @@ TEST_CASE("hessian: analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, a
   }
 }
 
+TEST_CASE("hessian: analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B3LYP: CH2 triplet)") {
+  // pyscf hessian.uks without grid response, both on DUSK's grid of level 3 (pyscf's points of weight < 1e-15
+  // removed, as DUSK drops them: tools/gen_hessian_refs.py)
+  for (const char* id : {"ch2_g3_svp_upbe", "nh2_g3_svp_upbe", "ch2_g3_svp_ub3lyp"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-6, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.05, 1e-7, 1e-9);
+  }
+}
+
 TEST_CASE("hessian: analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)") {
   for (const char* id : {"ch2_svp_uhf", "ch2_svp_uhf_ri"}) {
     const HessRef& r = ref(id);
@@ -512,9 +521,9 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     CHECK_THROWS_AS(dusk::hessian_analytic(other, r), std::invalid_argument);
     CHECK_NOTHROW(dusk::hessian_analytic(other, r2));
   }
-  dusk::Options u = o;  // unrestricted Kohn-Sham (UHF is covered)
+  dusk::Options u = o;  // an unrestricted meta-GGA (UHF and UKS with LDA / GGA / hybrids are covered)
   u.reference = dusk::Reference::Unrestricted;
-  u.method = "pbe";
+  u.method = "tpss";
   u.grid_level = 1;
   CHECK_THROWS_AS(dusk::hessian_analytic(m, "sto-3g", u), std::invalid_argument);
   dusk::Options x2c = o;

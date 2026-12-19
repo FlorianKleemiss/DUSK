@@ -519,7 +519,6 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     const dft::Functional& f = xc->functional();
     if (f.family > 1 || f.laplacian) refuse("meta-GGA functionals are not implemented (LDA, GGA and their hybrids; else hessian_fd)");
     if (f.vv10_b != 0) refuse("VV10 non-local correlation is not implemented (hessian_fd)");
-    if (unr) refuse("unrestricted Kohn-Sham is not implemented (UHF is; hessian_fd for UKS)");
   }
   if (unr && (r.wfn.nalpha < 1 || r.wfn.nbeta < 1))
     refuse("an unrestricted reference without electrons of one spin is not covered (hessian_fd)");
@@ -681,8 +680,10 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     for (std::size_t s = 1; s < ns; ++s) Fx[s] = Fx[0];  // h^x is the same for both spins
     lap("one-electron first deriv.");
     if (dft::XC* xc = model.xc()) {  // E_xc^xy and V_xc^x at fixed density, the grid held fixed
-      const double per_thread = 8.0 * (static_cast<double>(n3 + 3) * static_cast<double>(nn) + static_cast<double>(n3 * n3));
-      xc->hessian(mol, r.wfn.D[0], per_thread <= limit ? std::max(budget, per_thread) : budget, H, Fx[0]);
+      const double per_thread = 8.0 * (static_cast<double>(ns * n3 + 3 * ns) * static_cast<double>(nn) + static_cast<double>(n3 * n3));
+      const double b = per_thread <= limit ? std::max(budget, per_thread) : budget;
+      if (unr) xc->hessian_unrestricted(mol, r.wfn.D[0], r.wfn.D[1], b, H, Fx[0], Fx[1]);
+      else xc->hessian(mol, r.wfn.D[0], b, H, Fx[0]);
       lap("XC second derivatives");
     }
     // restricted: J^x[P] - ax/2 K^x[P] (= - ax K^x[P_a]); unrestricted: J^x[P] - ax K^x[P_s] for each spin

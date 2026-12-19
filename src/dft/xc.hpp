@@ -100,6 +100,11 @@ class XC {
   /// std::invalid_argument for meta-GGAs, VV10, a functional without fxc in libxc, shells without atom indices, sizes
   /// that do not match, and when one thread's matrices exceed budget_bytes.
   void hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std::vector<double>& H, std::vector<Matrix>& Vx);
+  /// hessian() for an unrestricted (spin-polarised) density: Da, Db the spin densities, Vxa / Vxb the derivatives of the
+  /// alpha / beta Vxc (as evaluate returns them for two densities). libxc's polarised second derivatives; per thread
+  /// 2 x 3 natom + 6 matrices of nbf^2 doubles. Throws as hessian().
+  void hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matrix& Db, double budget_bytes, std::vector<double>& H,
+                            std::vector<Matrix>& Vxa, std::vector<Matrix>& Vxb);
   /// Integrated electron number of the last evaluate().
   double electrons() const;
   /// Size of the AO cache (the blocks that fit cache_mb, filled during the first call), 0 when it is off.

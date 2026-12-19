@@ -1189,6 +1189,317 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
   }
 }
 
+void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matrix& Db, double budget_bytes, std::vector<double>& H,
+                              std::vector<Matrix>& Vxa, std::vector<Matrix>& Vxb) {
+  // The spin-polarised form of hessian() (docs/hessian-analytic.md, "XC"): u in {rho_a, rho_b, s_aa, s_ab, s_bb},
+  //   E^xy = sum_p w [ sum_uv f_uv u^x v^y + 2 f_saa gr_a^x . gr_a^y + f_sab (gr_a^x . gr_b^y + gr_b^x . gr_a^y)
+  //                    + 2 f_sbb gr_b^x . gr_b^y + sum_s (f_rs rho_s^xy + g_s . grad rho_s^xy) ],
+  // g_s = 2 f_sss grad rho_s + f_sab grad rho_t (the gradient weight of V_s); V_s^x as hessian() per spin with the
+  // spin's kernel A_u^x = sum_v f_uv v^x and the change of g_s.
+  Impl& I = *impl_;
+  const auto refuse = [](const std::string& what) { throw std::invalid_argument("XC::hessian_unrestricted: " + what); };
+  if (I.f.family > 1 || I.f.laplacian) refuse("meta-GGA functionals have no analytic second derivatives here");
+  if (I.f.vv10_b != 0) refuse("VV10 has no analytic second derivatives here");
+  const int fam = I.f.family, order = fam + 2, nc = bite::ao_ncomp(order);
+  const Grid& G = I.grid;
+  const std::size_t na = mol.atoms.size(), n3 = 3 * na, nblk = G.nblocks(), n = I.basis.nbf(), nn = n * n;
+  if (H.size() != n3 * n3 || Vxa.size() != n3 || Vxb.size() != n3) refuse("H is not 3N x 3N or Vx not 3N matrices per spin");
+  std::vector<int> bf_atom(n, -1);
+  for (std::size_t i = 0; i < I.basis.nshell(); ++i) {
+    const auto sh = I.basis.shell(i);
+    if (sh.atom < 0 || sh.atom >= static_cast<int>(na)) refuse("basis shell " + std::to_string(i) + " carries no valid atom index");
+    for (int j = 0; j < sh.nfunc; ++j) bf_atom[sh.offset + j] = sh.atom;
+  }
+  const auto& funcs = I.fun[1];
+  const double cut = I.rho_zero[1];
+  for (const auto& fn : funcs)
+    if (!(fn.info->flags & XC_FLAGS_HAVE_FXC)) refuse("libxc has no second derivatives of this functional");
+  int nt = I.threads > 0 ? I.threads : omp_get_max_threads();
+  // per thread: the 2 x 3N derivative matrices, the 2 x 3 Y matrices and the Hessian
+  const double per_thread = 8.0 * (static_cast<double>(2 * n3 + 6) * nn + static_cast<double>(n3 * n3));
+  if (per_thread > budget_bytes) refuse("the derivative matrices of one thread do not fit the memory budget");
+  nt = std::max(1, std::min<int>(nt, static_cast<int>(budget_bytes / per_thread)));
+  std::vector<std::vector<double>> accV(nt), accY(nt), accH(nt);
+  static constexpr int sym2[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
+  static constexpr int sym3[3][3][3] = {{{0, 1, 2}, {1, 3, 4}, {2, 4, 5}}, {{1, 3, 4}, {3, 6, 7}, {4, 7, 8}}, {{2, 4, 5}, {4, 7, 8}, {5, 8, 9}}};
+  // libxc's polarised second derivatives: v2rho2 (aa, ab, bb), v2rhosigma [rho_s][sigma_k], v2sigma2 (k <= l)
+  static constexpr int rr2[2][2] = {{0, 1}, {1, 2}};
+  static constexpr int ss2[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
+  const Matrix* const Dm[2] = {&Da, &Db};
+  OmpExceptions ex;
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
+#pragma omp parallel num_threads(nt)
+  {
+    const int saved = blas::set_num_threads_local(1);
+    const int tid = omp_get_thread_num();
+    std::vector<double> ao, Pl[2], PF[2], PG[2], PN[2], qv[2], gx[2], rho[2], grad[2], rin, sig, vr1, vs1, f1, f2, f3, vr[2], vs, frr, frs, fss,
+        gw[2], rx[2], grx[2], sx, Ar[2], As, dg, Xm, Vl, Cx, Bx, Nxy;
+    std::vector<std::vector<std::size_t>> members;
+    std::vector<int> slots;
+    ex.run([&] { accV[tid].assign(2 * n3 * nn, 0.0), accY[tid].assign(6 * nn, 0.0), accH[tid].assign(n3 * n3, 0.0); });
+    double* const Hl = accH[tid].data();
+#pragma omp for schedule(static, 1)  // fixed block -> thread map: per-thread sums, same bits every run
+    for (std::ptrdiff_t kk = 0; kk < static_cast<std::ptrdiff_t>(nblk); ++kk)
+      ex.run([&] {
+        const std::size_t k = static_cast<std::size_t>(kk), p0 = G.block[k], np = G.block[k + 1] - p0, nb = I.bfs[k].size();
+        if (nb == 0) return;
+        const std::vector<std::size_t>& bf = I.bfs[k];
+        const int inp = static_cast<int>(np), inb = static_cast<int>(nb);
+        ao.resize(nc * np * nb);
+        bite::ao_values(I.basis, I.shells[k], np, &G.xyz[3 * p0], order, ao.data());
+        const auto phi = [&](int c) { return ao.data() + static_cast<std::size_t>(c) * np * nb; };
+        double rmax = 0;
+        for (int s = 0; s < 2; ++s) {
+          Pl[s].resize(nb * nb);
+          for (std::size_t i = 0; i < nb; ++i)
+            for (std::size_t j = 0; j < nb; ++j) Pl[s][i * nb + j] = (*Dm[s])(bf[i], bf[j]);
+          PF[s].resize(np * nb), rho[s].assign(np, 0.0), grad[s].assign(3 * np, 0.0);
+          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, inp, inb, inb, 1.0, phi(0), inb, Pl[s].data(), inb, 0.0, PF[s].data(), inb);
+          for (std::size_t p = 0; p < np; ++p) {
+            double r = 0;
+            for (std::size_t j = 0; j < nb; ++j) r += PF[s][p * nb + j] * phi(0)[p * nb + j];
+            rho[s][p] = r;
+            for (int c = 0; fam && c < 3; ++c) {
+              double g = 0;
+              for (std::size_t j = 0; j < nb; ++j) g += PF[s][p * nb + j] * phi(1 + c)[p * nb + j];
+              grad[s][c * np + p] = 2 * g;
+            }
+          }
+        }
+        for (std::size_t p = 0; p < np; ++p) rmax = std::max(rmax, rho[0][p] + rho[1][p]);
+        if (rmax < cut) return;  // libxc returns zeros (exact)
+        // libxc input (interleaved spins) and the weighted derivatives
+        rin.resize(2 * np), sig.assign(3 * np, 0.0);
+        for (std::size_t p = 0; p < np; ++p) {
+          rin[2 * p] = rho[0][p], rin[2 * p + 1] = rho[1][p];
+          for (int c = 0; fam && c < 3; ++c) {
+            const double ga = grad[0][c * np + p], gb = grad[1][c * np + p];
+            sig[3 * p] += ga * ga, sig[3 * p + 1] += ga * gb, sig[3 * p + 2] += gb * gb;
+          }
+        }
+        vr[0].assign(np, 0.0), vr[1].assign(np, 0.0), vs.assign(3 * np, 0.0), frr.assign(3 * np, 0.0), frs.assign(6 * np, 0.0),
+            fss.assign(6 * np, 0.0);
+        vr1.resize(2 * np), vs1.resize(3 * np), f1.resize(3 * np), f2.resize(6 * np), f3.resize(6 * np);
+        for (std::size_t q = 0; q < funcs.size(); ++q) {
+          const auto& fn = funcs[q];
+          const double wq = I.f.weights[q];
+          const int ff = family_of(fn.info->family);
+          if (ff == 0) {
+            xc_lda_vxc(&fn, np, rin.data(), vr1.data());
+            xc_lda_fxc(&fn, np, rin.data(), f1.data());
+          }
+          if (ff == 1) xc_gga_vxc_fxc(&fn, np, rin.data(), sig.data(), vr1.data(), vs1.data(), f1.data(), f2.data(), f3.data());
+          for (std::size_t p = 0; p < np; ++p) {
+            for (int s = 0; s < 2; ++s) vr[s][p] += wq * vr1[2 * p + s];
+            for (int i = 0; i < 3; ++i) frr[i * np + p] += wq * f1[3 * p + i];
+            if (ff == 1) {
+              for (int i = 0; i < 3; ++i) vs[i * np + p] += wq * vs1[3 * p + i];
+              for (int i = 0; i < 6; ++i) frs[i * np + p] += wq * f2[6 * p + i], fss[i * np + p] += wq * f3[6 * p + i];
+            }
+          }
+        }
+        for (std::size_t p = 0; p < np; ++p) {
+          const double w = G.w[p0 + p];
+          vr[0][p] *= w, vr[1][p] *= w;
+          for (int i = 0; i < 3; ++i) vs[i * np + p] *= w, frr[i * np + p] *= w;
+          for (int i = 0; i < 6; ++i) frs[i * np + p] *= w, fss[i * np + p] *= w;
+        }
+        // g_s = 2 vs_ss grad rho_s + vs_ab grad rho_t; PG_s = d phi P_s, PN_s = g_s . PG_s, q_s = g_s . d phi, gx_s = g_s . d d_x phi
+        for (int s = 0; s < 2 && fam; ++s) {
+          const int t = 1 - s;
+          gw[s].resize(3 * np);
+          for (int c = 0; c < 3; ++c)
+            for (std::size_t p = 0; p < np; ++p)
+              gw[s][c * np + p] = 2 * vs[(2 * s) * np + p] * grad[s][c * np + p] + vs[np + p] * grad[t][c * np + p];
+          PG[s].resize(3 * np * nb), PN[s].assign(np * nb, 0.0), gx[s].assign(3 * np * nb, 0.0), qv[s].assign(np * nb, 0.0);
+          for (int c = 0; c < 3; ++c)
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, inp, inb, inb, 1.0, phi(1 + c), inb, Pl[s].data(), inb, 0.0,
+                        PG[s].data() + c * np * nb, inb);
+          for (int c = 0; c < 3; ++c)
+            for (std::size_t p = 0; p < np; ++p) {
+              const double g = gw[s][c * np + p];
+              for (std::size_t j = 0; j < nb; ++j) {
+                PN[s][p * nb + j] += g * PG[s][(c * np + p) * nb + j];
+                qv[s][p * nb + j] += g * phi(1 + c)[p * nb + j];
+                for (int x = 0; x < 3; ++x) gx[s][(x * np + p) * nb + j] += g * phi(4 + sym2[c][x])[p * nb + j];
+              }
+            }
+        }
+        // the atoms with functions in this block
+        slots.clear(), members.clear();
+        for (std::size_t j = 0; j < nb; ++j) {
+          const int a = bf_atom[bf[j]];
+          std::size_t u = 0;
+          while (u < slots.size() && slots[u] != a) ++u;
+          if (u == slots.size()) slots.push_back(a), members.emplace_back();
+          members[u].push_back(j);
+        }
+        const std::size_t nu = slots.size();
+        // (i) rho_s^x, grad rho_s^x of every atom and direction; sigma_k^x (aa, ab, bb)
+        for (int s = 0; s < 2; ++s) {
+          rx[s].assign(nu * 3 * np, 0.0), grx[s].assign(nu * 9 * np, 0.0);
+          for (std::size_t u = 0; u < nu; ++u)
+            for (int x = 0; x < 3; ++x) {
+              double* r = &rx[s][(u * 3 + x) * np];
+              for (std::size_t p = 0; p < np; ++p) {
+                double v = 0;
+                for (std::size_t j : members[u]) v += phi(1 + x)[p * nb + j] * PF[s][p * nb + j];
+                r[p] = -2 * v;
+              }
+              for (int c = 0; fam && c < 3; ++c) {
+                double* g = &grx[s][((u * 3 + x) * 3 + c) * np];
+                const double *d2 = phi(4 + sym2[c][x]), *pg = PG[s].data() + c * np * nb;
+                for (std::size_t p = 0; p < np; ++p) {
+                  double v = 0;
+                  for (std::size_t j : members[u]) v += d2[p * nb + j] * PF[s][p * nb + j] + phi(1 + x)[p * nb + j] * pg[p * nb + j];
+                  g[p] = -2 * v;
+                }
+              }
+            }
+        }
+        sx.assign(nu * 3 * 3 * np, 0.0);  // [u][x][k][p]
+        for (std::size_t ux = 0; ux < nu * 3 && fam; ++ux)
+          for (int c = 0; c < 3; ++c)
+            for (std::size_t p = 0; p < np; ++p) {
+              const double ga = grad[0][c * np + p], gb = grad[1][c * np + p];
+              const double xa = grx[0][(ux * 3 + c) * np + p], xb = grx[1][(ux * 3 + c) * np + p];
+              sx[(ux * 3 + 0) * np + p] += 2 * ga * xa;
+              sx[(ux * 3 + 1) * np + p] += xa * gb + ga * xb;
+              sx[(ux * 3 + 2) * np + p] += 2 * gb * xb;
+            }
+        // (ii) the kernel terms of E^xy, and (iii) the kernel part of V_s^x
+        Ar[0].resize(np), Ar[1].resize(np), As.resize(3 * np), dg.resize(3 * np), Xm.resize(np * nb), Vl.resize(nb * nb);
+        for (std::size_t u = 0; u < nu; ++u)
+          for (int x = 0; x < 3; ++x) {
+            const std::size_t ux = u * 3 + x, kx = 3 * static_cast<std::size_t>(slots[u]) + x;
+            for (std::size_t p = 0; p < np; ++p) {
+              const double ra = rx[0][ux * np + p], rb = rx[1][ux * np + p];
+              for (int s = 0; s < 2; ++s) {
+                double v = frr[rr2[s][0] * np + p] * ra + frr[rr2[s][1] * np + p] * rb;
+                for (int kk2 = 0; fam && kk2 < 3; ++kk2) v += frs[(3 * s + kk2) * np + p] * sx[(ux * 3 + kk2) * np + p];
+                Ar[s][p] = v;
+              }
+              for (int k1 = 0; fam && k1 < 3; ++k1) {
+                double v = frs[k1 * np + p] * ra + frs[(3 + k1) * np + p] * rb;
+                for (int k2 = 0; k2 < 3; ++k2) v += fss[ss2[k1][k2] * np + p] * sx[(ux * 3 + k2) * np + p];
+                As[k1 * np + p] = v;
+              }
+            }
+            for (std::size_t v = 0; v < nu; ++v)
+              for (int y = 0; y < 3; ++y) {
+                const std::size_t vy = v * 3 + y;
+                double h = 0;
+                for (std::size_t p = 0; p < np; ++p) {
+                  h += Ar[0][p] * rx[0][vy * np + p] + Ar[1][p] * rx[1][vy * np + p];
+                  for (int k1 = 0; fam && k1 < 3; ++k1) h += As[k1 * np + p] * sx[(vy * 3 + k1) * np + p];
+                }
+                for (int c = 0; fam && c < 3; ++c) {
+                  const double *a1 = &grx[0][(ux * 3 + c) * np], *b1 = &grx[1][(ux * 3 + c) * np];
+                  const double *a2 = &grx[0][(vy * 3 + c) * np], *b2 = &grx[1][(vy * 3 + c) * np];
+                  for (std::size_t p = 0; p < np; ++p)
+                    h += 2 * vs[p] * a1[p] * a2[p] + vs[np + p] * (a1[p] * b2[p] + b1[p] * a2[p]) + 2 * vs[2 * np + p] * b1[p] * b2[p];
+                }
+                Hl[kx * n3 + 3 * static_cast<std::size_t>(slots[v]) + y] += h;
+              }
+            // V_s^x: X = 1/2 A_rho_s phi + dg_s . d phi, dg_s = 2 A_s_ss grad rho_s + A_s_ab grad rho_t + 2 vs_ss grad rho_s^x
+            // + vs_ab grad rho_t^x;  V = X^T phi + phi^T X
+            for (int s = 0; s < 2; ++s) {
+              const int t = 1 - s;
+              for (int c = 0; fam && c < 3; ++c)
+                for (std::size_t p = 0; p < np; ++p)
+                  dg[c * np + p] = 2 * As[(2 * s) * np + p] * grad[s][c * np + p] + As[np + p] * grad[t][c * np + p] +
+                                   2 * vs[(2 * s) * np + p] * grx[s][(ux * 3 + c) * np + p] + vs[np + p] * grx[t][(ux * 3 + c) * np + p];
+              for (std::size_t p = 0; p < np; ++p)
+                for (std::size_t j = 0; j < nb; ++j) {
+                  double v = 0.5 * Ar[s][p] * phi(0)[p * nb + j];
+                  for (int c = 0; fam && c < 3; ++c) v += dg[c * np + p] * phi(1 + c)[p * nb + j];
+                  Xm[p * nb + j] = v;
+                }
+              cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Xm.data(), inb, phi(0), inb, 0.0, Vl.data(), inb);
+              double* V = accV[tid].data() + (s * n3 + kx) * nn;
+              for (std::size_t i = 0; i < nb; ++i)
+                for (std::size_t j = 0; j < nb; ++j) V[bf[i] * n + bf[j]] += Vl[i * nb + j] + Vl[j * nb + i];
+            }
+          }
+        // (iv) Y_s^x = sum_p [ (vr_s d_x phi_m + gx_s,m) phi_n + d_x phi_m q_s,n ] (the AO-derivative part of V_s^x), and
+        // (v) N_s^xy = (B_s^x)^T d_y phi, B_s^x = 1/2 vr_s d_x phi + gx_s, the pair term of rho_s^xy and grad rho_s^xy
+        Cx.resize(np * nb), Bx.resize(3 * np * nb), Nxy.resize(nb * nb);
+        for (int s = 0; s < 2; ++s) {
+          for (int x = 0; x < 3; ++x) {
+            for (std::size_t p = 0; p < np; ++p)
+              for (std::size_t j = 0; j < nb; ++j) {
+                const double a = phi(1 + x)[p * nb + j], g = fam ? gx[s][(x * np + p) * nb + j] : 0.0;
+                Cx[p * nb + j] = vr[s][p] * a + g;
+                Bx[(x * np + p) * nb + j] = 0.5 * vr[s][p] * a + g;
+              }
+            cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Cx.data(), inb, phi(0), inb, 0.0, Vl.data(), inb);
+            if (fam)
+              cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, phi(1 + x), inb, qv[s].data(), inb, 1.0, Vl.data(),
+                          inb);
+            double* Y = accY[tid].data() + (3 * s + x) * nn;
+            for (std::size_t i = 0; i < nb; ++i)
+              for (std::size_t j = 0; j < nb; ++j) Y[bf[i] * n + bf[j]] += Vl[i * nb + j];
+          }
+          for (int x = 0; x < 3; ++x)
+            for (int y = 0; y < 3; ++y) {
+              cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Bx.data() + x * np * nb, inb, phi(1 + y), inb, 0.0,
+                          Nxy.data(), inb);
+              for (std::size_t u = 0; u < nu; ++u)
+                for (std::size_t v = 0; v < nu; ++v) {
+                  double sum = 0;
+                  for (std::size_t i : members[u])
+                    for (std::size_t j : members[v]) sum += Pl[s][i * nb + j] * Nxy[i * nb + j];
+                  const std::size_t kx = 3 * static_cast<std::size_t>(slots[u]) + x, ky = 3 * static_cast<std::size_t>(slots[v]) + y;
+                  Hl[kx * n3 + ky] += 2 * sum, Hl[ky * n3 + kx] += 2 * sum;
+                }
+            }
+          // (vi) both derivatives on one function: 2 vr_s d_xy phi (P_s phi) + 2 (g_s . grad d_xy phi (P_s phi) + d_xy phi PN_s)
+          for (std::size_t u = 0; u < nu; ++u)
+            for (int x = 0; x < 3; ++x)
+              for (int y = 0; y < 3; ++y) {
+                const double* d2 = phi(4 + sym2[x][y]);
+                double h = 0;
+                for (std::size_t p = 0; p < np; ++p) {
+                  double s1 = 0, s2 = 0, s3 = 0;
+                  for (std::size_t j : members[u]) {
+                    s1 += d2[p * nb + j] * PF[s][p * nb + j];
+                    if (fam) {
+                      s2 += d2[p * nb + j] * PN[s][p * nb + j];
+                      double t3 = 0;
+                      for (int c = 0; c < 3; ++c) t3 += gw[s][c * np + p] * phi(10 + sym3[c][x][y])[p * nb + j];
+                      s3 += t3 * PF[s][p * nb + j];
+                    }
+                  }
+                  h += 2 * vr[s][p] * s1 + 2 * (s2 + s3);
+                }
+                const std::size_t ka = 3 * static_cast<std::size_t>(slots[u]);
+                Hl[(ka + x) * n3 + ka + y] += h;
+              }
+        }
+      });
+    blas::set_num_threads_local(saved);
+  }
+  ex.rethrow();
+  std::vector<Matrix>* const Vx[2] = {&Vxa, &Vxb};
+  for (int t = 0; t < nt; ++t) {
+    for (std::size_t i = 0; i < n3 * n3; ++i) H[i] += accH[t][i];
+    for (int s = 0; s < 2; ++s)
+      for (std::size_t k = 0; k < n3; ++k)
+        for (std::size_t i = 0; i < nn; ++i) (*Vx[s])[k].a[i] += accV[t][(s * n3 + k) * nn + i];
+  }
+  // the AO-derivative part: V_s^x_mn -= [m on A] Y_s^x_mn + [n on A] Y_s^x_nm
+  for (int s = 0; s < 2; ++s)
+    for (int x = 0; x < 3; ++x) {
+      std::vector<double> Y(nn, 0.0);
+      for (int t = 0; t < nt; ++t)
+        for (std::size_t i = 0; i < nn; ++i) Y[i] += accY[t][(3 * s + x) * nn + i];
+      for (std::size_t m = 0; m < n; ++m) {
+        Matrix& V = (*Vx[s])[3 * static_cast<std::size_t>(bf_atom[m]) + x];
+        for (std::size_t l = 0; l < n; ++l) V(m, l) -= Y[m * n + l], V(l, m) -= Y[m * n + l];
+      }
+    }
+}
+
 void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dV, double secant) {
   Impl& I = *impl_;
   const int ns = (int)D.size();
