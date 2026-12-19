@@ -1,0 +1,129 @@
+# Analytic SCF Hessian (design note, S10 / F7)
+
+Status line at the end of this file says which stages are implemented. Code: `src/hessian/analytic.cpp`,
+interface in `include/dusk/hessian.hpp`. The result is the `HessianResult` of the finite-difference Hessian
+(`docs/hessian.md`), so `frequencies()` and `thermo()` work unchanged.
+
+## Interface
+
+```cpp
+struct HessianAnalyticOptions {
+  double cphf_tolerance = 1e-9;   // largest element of the CPHF residual (hartree), all 3N right-hand sides
+  int cphf_max_iterations = 60;
+  int verbosity = 0;              // 1: one line per CPHF iteration and the timings of the parts on stdout
+};
+// r: the Result of scf's last run() (the checks of SCF::gradient). Closed-shell RHF / RKS only.
+HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticOptions& o = {});
+// SCF(m, load_basis(m, basis), o) [+ load_ecp], run(), then the above
+HessianResult hessian_analytic(const Molecule& m, const std::string& basis, const Options& o,
+                               const HessianAnalyticOptions& ho = {});
+```
+
+`HessianResult`: `hessian` symmetrised, `asymmetry` = largest |H_ij - H_ji| / 2 before that (here a measure of the
+CPHF and SCF convergence, not of a difference step), `gradient` = `SCF::gradient(r, false)` for DFT (fixed grid, as the
+Hessian) and `SCF::gradient(r)` for HF, `evaluations` = 1, `scf` = r.
+
+## Formulas (closed shell; P = 2 C_o C_o^T the total density, W = 2 C_o eps_o C_o^T; x, y = two of the 3N coordinates)
+
+The layout of pyscf `hessian.rhf` (partial Hessian at fixed density + skeleton derivative Fock matrices + CPHF):
+
+    H_xy = E_nn^xy + Tr(P h^xy) + 1/2 Tr(P G^xy[P]) - Tr(W S^xy) [+ E_xc^xy at fixed P]      (1) fixed-density part
+         + Tr(P^y F^x) - Tr(W^y S^x)                                                         (2) response part
+
+* h = T + V_nuc (+ U_ecp), G[P] = J[P] - ax/2 K[P] (+ range-separated part), `^x` on an integral matrix = total
+  derivative of the integrals with respect to the coordinate (all centres on the atom move), densities fixed.
+* F^x = h^x + G^x[P] (+ V_xc^x at fixed P): the skeleton derivative Fock matrix, one per coordinate.
+* P^y, W^y from the first-order orbitals C^y = C U^y:
+  - occupied-occupied: U^y_ji = -1/2 S^y_ji (S^y in the MO basis),
+  - virtual-occupied: the CPHF equations
+    (eps_a - eps_i) U_ai + [C_v^T R[dP_vo(U)] C_o]_ai = -(F^y_ai - eps_i S^y_ai + [C_v^T R[dP_oo] C_o]_ai),
+    dP_vo(U) = 2 (C_v U C_o^T + C_o U^T C_v^T), dP_oo = -1/2 P S^y P, R[dP] = J[dP] - ax/2 K[dP] (+ f_xc dP),
+  - eps^y_ij = F^y_ij + R[dP^y]_ij - 1/2 (eps_i + eps_j) S^y_ij.
+* In the MO basis (p: all MOs, i, j: occupied), with F^x, S^x transformed to nmo x nocc blocks:
+  (2) = 4 sum_pi F^x_pi U^y_pi - 4 sum_pi S^x_pi U^y_pi eps_i - 2 sum_ij S^x_ij eps^y_ij.
+* The sum (1) + (2) is symmetric in x, y only at convergence; it is symmetrised and the asymmetry reported.
+
+## CPHF solver
+
+All 3N right-hand sides at once, preconditioned conjugate gradients on the symmetric positive definite operator
+L U = (eps_a - eps_i) U + C_v^T R[dP_vo(U)] C_o with the preconditioner 1 / (eps_a - eps_i), one
+`response_products(scf, r, trials, ResponseSpin::Singlet)` call per iteration (trial t = C_v U_t C_o^T + transpose =
+dP/2, the response header's convention; R = J - K + fxc of its result). A right-hand side leaves the iteration when its
+residual is below `cphf_tolerance`. The three translations are linear combinations of the others and are solved like
+every other (no special case). DUSK's response layer does the J/K with the builder of the SCF (exact, RI) and the XC
+kernel, so the CPHF matrix is consistent with the energy that is differentiated. Throws std::runtime_error when
+`cphf_max_iterations` is reached (an unstable or nearly unstable reference).
+
+## Integral derivatives and the BITE functions used
+
+| term | BITE function | remark |
+|---|---|---|
+| Tr(P T^xy), Tr(P V^xy), Tr(W S^xy) | `kinetic_hessian`, `nuclear_hessian`, `overlap_hessian` (hessians.hpp) | contracted 3N x 3N |
+| Tr(P U_ecp^xy) | `ecp_hessian` (ecp.hpp) | |
+| 1/2 Tr(P G^xy[P]) exact | `coulomb_4c_hessian`, one term Da = Db = P, cj = 1/2, ck = -ax/4; second call with omega for short-range K | |
+| S^x, T^x per atom | `overlap_deriv`, `kinetic_deriv` (ip1 form), rows of the atom + transpose | 3 n^2 each |
+| V^x per atom (functions and the nucleus) | `nuclear_deriv_atoms` (hessians.hpp) | batched over atoms |
+| U_ecp^x per atom | `ecp_deriv_atoms` (ecp.hpp) | |
+| G^x[P] exact | `DerivEngine::coulomb(a, b, c, d)` (derivatives.hpp), own quartet loop | see below |
+| RI-J: c gamma^xy, c M^xy c | `coulomb_3c_hessian`, `coulomb_2c_hessian` | |
+| RI: (mn\|P)^x, (P\|Q)^x | `coulomb_3c_deriv_orb`, `coulomb_3c_deriv_aux`, `coulomb_2c_deriv` (dense ip1 tensors) | 3 n^2 naux doubles each |
+| XC: AO values with 2nd / 3rd derivatives | `ao_values` order 2 (LDA), 3 (GGA) | stage 3 |
+
+**G^x[P] with exact integrals.** BITE has no driver for derivative J/K matrices (`coulomb_4c_deriv` is the dense
+3 n^4 tensor: 4.8 GB at 119 functions). `analytic.cpp` therefore loops over the unique shell quartets itself
+(a >= b, c >= d, ab >= cd), takes the twelve derivative blocks [centre][xyz] of `DerivEngine::coulomb`, adds the
+blocks of centres on the same atom and digests each into the J- and K-type matrices of that atom's three coordinates
+(the eight images of the quartet). Screening: a quartet is skipped when max(Qd_ab Q_cd, Q_ab Qd_cd) max|P|
+< `Options::integral_threshold` (rigorous element bounds, `coulomb_3c_deriv_bounds` gives the pair factors Q, Qd).
+Memory: 3N n^2 doubles per thread (the thread count is reduced to fit 3/4 of `Options::memory_mb`).
+Check built into the tests: 1/2 Tr(P G^x[P]) + ... reproduces `SCF::gradient`.
+
+**Density fitting (stage 2).** The fitted energy is differentiated exactly (the auxiliary basis moves, M^-1 is
+differentiated as -M^-1 M^x M^-1; a linearly dependent auxiliary basis is refused as by the gradient). With
+b^ij_P = (ij|P), c^ij = M^-1 b^ij, r^ij,x = b^ij,x - M^x c^ij and the quadratic form q(b) = b M^-1 b
+(E_J = 1/2 q(gamma), gamma = 2 sum_i b^ii; E_K = -ax sum_ij q(b^ij)):
+
+    q^xy = 2 c b^xy - c M^xy c + 2 r^y M^-1 r^x                                     (fixed orbitals)
+    J^x_pj = b^pj,x c + b^pj M^-1 r^x_J,   K^x_pj = 2 sum_i (b^pi,x c^ij + c^pi r^ij,x)   (skeleton Fock, MO basis)
+
+The second-derivative terms `2 c b^xy - c M^xy c` come from `coulomb_3c_hessian(D, c)` and `coulomb_2c_hessian(c, c)`;
+for exchange the weight is not a product D x c, so they are called once per occupied pair i >= j with
+D^ij = C_i C_j^T and c^ij (nocc (nocc + 1) / 2 calls). The first-derivative three-index integrals come from the dense
+ip1 tensors, half-transformed once. Both limit this path to small and medium molecules; the BITE requests below
+remove the limits.
+
+**XC (stage 3).** As pyscf `hessian.rks` without grid response (weights and points fixed): E_xc^xy at fixed P with
+second (LDA) / third (GGA) AO derivatives, V_xc^x at fixed P (AO-derivative part and f_xc rho^x part), the kernel in
+the CPKS through `response_products`. Meta-GGAs and VV10 are refused.
+
+## Refused (std::invalid_argument, before any work)
+
+Everything `SCF::gradient` refuses (ROHF, X2C, COSX, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids),
+and in addition: unrestricted references, perturbations with a non-zero strength and `Options::solvent`, fractional
+occupation, range-separated hybrids with RI-K, meta-GGA and VV10 functionals, and what a stage listed as missing in the
+status line below would need.
+
+## Requests to BITE (not edited here)
+
+1. `coulomb_4c_deriv_jk`: derivative J/K matrices contracted with a density, per listed atom and direction
+   (out[k][x][mu][nu] = sum_ls P_ls d(mu nu|la si)/dR_{atoms[k],x} and the K analogue), with the screening and the
+   pair views of `coulomb_4c_gradient`. Today DUSK loops over `DerivEngine::coulomb(a, b, c, d)` blocks itself.
+2. `coulomb_3c_hessian` / `coulomb_2c_hessian` with general weights (Gamma[mu][nu][P] as a callback or tensor per shell
+   triple; G[P][Q] as a matrix): the RI-K second-derivative term needs nocc (nocc + 1) / 2 calls today.
+3. Per-atom contracted three-index first derivatives (d(mn|P)/dR_A contracted with a density over mn, or with
+   coefficient vectors over P), the 3c analogue of `nuclear_deriv_atoms`, instead of the dense 3 n^2 naux tensors.
+
+## Tests (suite `hessian`)
+
+* "hessian: analytic RHF Hessian against pyscf (water, NH3, CO2; exact and RI)" (water fast, the rest
+  `slow-hessian:`), references `tests/ref/hessian_pyscf.inc` (exact; existing) and the RI rows added by
+  `tools/gen_hessian_refs.py` (pyscf `df.hessian` with `auxbasis_response = 2`), tolerance 1e-7.
+* "hessian: analytic and finite-difference Hessians agree" (F6's Hessian within its step-study error; with ECP: HI).
+* "hessian: analytic RKS PBE Hessian against pyscf" (grid response off in both), 1e-6.
+
+## Status
+
+* Stage 1 (done): RHF, exact four-index integrals, ECPs. def2-SVP against pyscf `hessian.rhf`: water 1.1e-9, NH3
+  5.7e-10, CO2 1.4e-9 hartree/bohr^2 (very tight SCF; 1.9e-9 with `Convergence::tight()`, 3.1e-7 with the default
+  convergence); against the finite-difference Hessian water 4.0e-7, HI (def2-ECP) 1.7e-7; 12 CPHF iterations.
+* Stage 2 (density fitting), stage 3 (RKS), stage 4 (`dusk_cli freq_method=analytic`): not yet.
