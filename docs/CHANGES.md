@@ -73,6 +73,16 @@ covers it. Commits and branches in brackets.
   the energies of those iterations are off by up to 3e-5 Eh (FeCl4-), which the iteration callback and the energy-rise
   checks of the DIIS ladder see; without the option nothing changes. Tests "jk: RI-K in single precision against double: ..." and
   "jk: Options::ri_mixed_precision ends at the double-precision energy: ..." (tests/test_jk.cpp). [p2-rik-dgemm]
+- `Options::ri_mixed_precision` (still opt-in): the single-precision Fock matrices leave the DIIS subspace once a
+  double-precision iteration lowers the commutator by less than a fifth (damped water and stretched water RHF: 18
+  iterations as without the option, before 20); the energy-rise test of the DIIS ladder allows 5e-5 Eh for each
+  single-precision energy it compares; new `IterationInfo::low_precision` flags those iterations (` sp` in the
+  printout; the C API callback is unchanged). Hard cases (tight, def2-SVP, RI, iterations
+  off/on): ferrocene HF 16/16, B3LYP 14/14, core guess 17/17; FeCl4- UHF HF 16/15, B3LYP 14/15; N2 1.9 A RHF 9/11,
+  UHF triplet 18/14; stretched water UHF triplet 15/15, RHF damped 18/18; water damped 18/18; allyl 13/13; sucrose HF
+  damped 15/15, B3LYP core guess 27/27 (scratch/p2b/final.out). Still off by
+  default: stretched N2 RHF and FeCl4- UHF B3LYP need more iterations than without the option. Test "jk:
+  Options::ri_mixed_precision ends at the double-precision energy: ..." (now also checks the flag). [p2b-rik-float-diis]
 
 - Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
   change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so
