@@ -251,20 +251,25 @@ std::vector<int> function_atoms(const bite::Basis& b) {
 // (occ = 2 restricted: one set of orbitals; 1 unrestricted: the orbitals of each spin, i, j of that spin), differentiated
 // exactly (the auxiliary functions move, M^-1 is differentiated). Adds the second derivative at fixed orbitals to H
 // (3N x 3N) and the skeleton derivative J^x[P] - ax K^x[P_s] to Fmo[s] (nmo x nocc MO blocks, one per coordinate).
-// with_k = false: the Coulomb part only. With c^pq = M^-1 b^pq and r^ij,x = b^ij,x - M^x c^ij:
+// with_k = false: the Coulomb part only; with_j = false: the exchange part only (the short-range exchange of a range-
+// separated hybrid: the fitter of the SCF's K(erfc) builder, whose three-index integrals AND metric use erfc(omega r)/r,
+// bite::ExecOptions::omega < 0, ax = its factor bx). With c^pq = M^-1 b^pq and r^ij,x = b^ij,x - M^x c^ij:
 //   second derivative of q(b) = b M^-1 b:   2 c b^xy - c M^xy c + 2 r^y M^-1 r^x
 //   J^x_pj = b^pj,x c + c^pj r^x_J,   K^x[P_s]_pj = sum_i (b^pi,x c^ij + c^pi r^ij,x)
 // Memory: the dense ip1 tensors d(mn|P)/dA (3 nbf^2 naux doubles, two alive at a time), c^pi (nbf nocc naux per spin)
 // and r^ij,x M^-1/2 for all coordinates (3N nocc^2 naux, one spin at a time); std::invalid_argument when they exceed
 // budget_bytes.
-void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const std::vector<Orbitals>& orbs, const Matrix& P, double ax, bool with_k,
-                  int threads, double budget_bytes, std::vector<double>& H, std::vector<std::vector<Matrix>>& Fmo) {
-  if (ri.fit_info().ndropped != 0)
-    throw std::invalid_argument("hessian_analytic: the auxiliary basis is linearly dependent (" + std::to_string(ri.fit_info().ndropped) +
-                                " directions of the fitting metric were dropped); the Hessian of that fit is not implemented");
+void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const std::vector<Orbitals>& orbs, const Matrix& P, double ax, bool with_j,
+                  bool with_k, int threads, double budget_bytes, std::vector<double>& H, std::vector<std::vector<Matrix>>& Fmo) {
   const bite::DensityFitter& fit = ri.fitter();
   const bite::Basis& aux = fit.aux();
   const bite::ExecOptions ef = fit.options().exec;
+  if (ri.fit_info().ndropped != 0)
+    throw std::invalid_argument("hessian_analytic: the auxiliary basis is linearly dependent " +
+                                std::string(ef.omega != 0 ? "in the short-range (erfc) metric of the range-separated exchange " : "") +
+                                "(" + std::to_string(ri.fit_info().ndropped) +
+                                " directions of the fitting metric were dropped); the Hessian of that fit is not implemented" +
+                                std::string(ef.omega != 0 ? " (use jk = Direct or Stored, or hessian_fd)" : ""));
   const std::size_t ns = orbs.size(), n = orbs[0].n, na = fit.naux(), n3 = Fmo[0].size(), nat = n3 / 3;
   const double occ = ns == 1 ? 2.0 : 1.0;
   std::size_t no_all = 0, no_max = 0;
@@ -293,17 +298,19 @@ void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const std::vector<Orb
       cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, static_cast<int>(no), ina, ina, 1.0, bt.data() + p * n * na, ina, X.data(), ina,
                   0.0, cpi[s].data() + p * no * na, ina);
   }
-  std::vector<double> c(na, 0.0);  // M^-1 gamma
-  for (std::size_t s = 0; s < ns; ++s)
+  std::vector<double> c(na, 0.0);  // M^-1 gamma (with_j)
+  for (std::size_t s = 0; s < ns && with_j; ++s)
     for (std::size_t i = 0; i < orbs[s].no; ++i)
       for (std::size_t q = 0; q < na; ++q) c[q] += occ * cpi[s][(i * orbs[s].no + i) * na + q];
 
   // ---- second-derivative integrals at fixed orbitals: 2 c b^xy - c M^xy c per quadratic form ----
   std::vector<double> t(n3 * n3);
-  bite::coulomb_3c_hessian(basis, aux, P.a.data(), c.data(), natom, t.data(), ef);
-  add_scaled(H, 1.0, t);
-  bite::coulomb_2c_hessian(aux, c.data(), c.data(), natom, t.data(), ef);
-  add_scaled(H, -0.5, t);
+  if (with_j) {
+    bite::coulomb_3c_hessian(basis, aux, P.a.data(), c.data(), natom, t.data(), ef);
+    add_scaled(H, 1.0, t);
+    bite::coulomb_2c_hessian(aux, c.data(), c.data(), natom, t.data(), ef);
+    add_scaled(H, -0.5, t);
+  }
   if (with_k) {
     // the weight of (mn|P)^xy is not a product D x c: one call per occupied pair i >= j of each spin, D^ij = C_i C_j^T
     Matrix Dij(n, n);
@@ -392,12 +399,14 @@ void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const std::vector<Orb
           cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, static_cast<int>(noo), ina, static_cast<int>(q1 - q0), -1.0, coo + q0, ina,
                       dM.data() + (x * na + q0) * na, ina, 1.0, rx.data(), ina);
         }
-        double* rJ = rJall.data() + k * na;
-        for (std::size_t i = 0; i < no; ++i)
-          for (std::size_t q = 0; q < na; ++q) rJ[q] += occ * rx[(i * no + i) * na + q];
-        // skeleton derivative Fock matrix, MO block: b^pj,x c here, c^pj r^x_J (r_J of both spins) below
-        cblas_dgemv(CblasRowMajor, CblasNoTrans, static_cast<int>(n * no), ina, 1.0, bx.data(), ina, c.data(), 1, 0.0, J.data(), 1);
-        for (std::size_t i = 0; i < n * no; ++i) Fmo[s][k].a[i] += J[i];
+        if (with_j) {
+          double* rJ = rJall.data() + k * na;
+          for (std::size_t i = 0; i < no; ++i)
+            for (std::size_t q = 0; q < na; ++q) rJ[q] += occ * rx[(i * no + i) * na + q];
+          // skeleton derivative Fock matrix, MO block: b^pj,x c here, c^pj r^x_J (r_J of both spins) below
+          cblas_dgemv(CblasRowMajor, CblasNoTrans, static_cast<int>(n * no), ina, 1.0, bx.data(), ina, c.data(), 1, 0.0, J.data(), 1);
+          for (std::size_t i = 0; i < n * no; ++i) Fmo[s][k].a[i] += J[i];
+        }
         if (with_k) {
           cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, in, ino, static_cast<int>(no * na), 2.0, bx.data(), static_cast<int>(no * na),
                       coo, static_cast<int>(no * na), 0.0, K.data(), ino);
@@ -418,6 +427,7 @@ void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const std::vector<Orb
     }
   }
   // the Coulomb part c^pj r^x_J of the skeleton Fock matrices, and the E_J cross terms r_J^y M^-1 r_J^x
+  if (!with_j) return;
   std::vector<double> rJt(n3 * na), J;
   for (std::size_t k = 0; k < n3; ++k) {
     const double* rJ = rJall.data() + k * na;
@@ -527,10 +537,8 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     refuse("an unrestricted reference without electrons of one spin is not covered (hessian_fd)");
   // J and K as the builders of the run computed them (as SCF::gradient): four-index integrals, or density fitting
   RIBuilder* ri = dynamic_cast<RIBuilder*>(model.jk());
+  // a range-separated hybrid with jk = RI: the short-range exchange fitted in the erfc metric (its own builder and fitter)
   RIBuilder* ri_sr = model.exchange_short() != 0 ? dynamic_cast<RIBuilder*>(model.jk_short()) : nullptr;
-  if (ri_sr)
-    refuse("density-fitted short-range exchange (a range-separated hybrid with jk = RI) is not implemented; use exact "
-           "integrals (jk = Direct or Stored) or hessian_fd");
   const bool k_fitted = ri && model.exchange_full() != 0;
   const auto t_start = std::chrono::steady_clock::now();
   auto t0 = t_start;
@@ -636,7 +644,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
         bite::coulomb_4c_hessian(basis, 1, P.a.data(), P.a.data(), j4 ? &cj : nullptr, k4 ? &ck : nullptr, natom, t.data(), e);
         add_scaled(H, 1.0, t);
       }
-      if (bx != 0) {
+      if (bx != 0 && !ri_sr) {
         bite::ExecOptions es = e;
         es.omega = -omega;
         bite::coulomb_4c_hessian(basis, 1, P.a.data(), P.a.data(), nullptr, &cs, natom, t.data(), es);
@@ -654,7 +662,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
         bite::coulomb_4c_hessian(basis, cj.size(), D.data(), D.data(), cj.data(), ck.data(), natom, t.data(), e);
         add_scaled(H, 1.0, t);
       }
-      if (bx != 0) {
+      if (bx != 0 && !ri_sr) {
         D.clear(), cj.clear(), ck.clear();
         for (std::size_t s = 0; s < ns; ++s) term(r.wfn.D[s], 0.0, -0.5 * bx);
         bite::ExecOptions es = e;
@@ -718,14 +726,18 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     const double cj = ri ? 0.0 : 1.0, ck = k_fitted ? 0.0 : -kf * ax;
     if (cj != 0 || ck != 0)
       add_jk_deriv_exact(basis, P, cj, Pk, ck, 0.0, ctx.opt.integral_threshold, ctx.opt.threads, budget, limit, G);
-    if (bx != 0) add_jk_deriv_exact(basis, P, 0.0, Pk, -kf * bx, -omega, ctx.opt.integral_threshold, ctx.opt.threads, budget, limit, G);
+    if (bx != 0 && !ri_sr) add_jk_deriv_exact(basis, P, 0.0, Pk, -kf * bx, -omega, ctx.opt.integral_threshold, ctx.opt.threads, budget, limit, G);
     lap("derivative Fock matrices");
     for (std::size_t s = 0; s < ns; ++s)
       for (std::size_t k = 0; k < n3; ++k) Fmo[s][k] = mo_block(orbs[s], Fx[s][k]);
   }
   if (ri) {
-    add_ri_parts(basis, *ri, orbs, P, ax, k_fitted, ctx.opt.threads, budget, H, Fmo);
+    add_ri_parts(basis, *ri, orbs, P, ax, true, k_fitted, ctx.opt.threads, budget, H, Fmo);
     lap("density-fitted J/K parts");
+  }
+  if (ri_sr) {  // - bx K(erfc), fitted in the erfc metric
+    add_ri_parts(basis, *ri_sr, orbs, P, bx, false, true, ctx.opt.threads, budget, H, Fmo);
+    lap("density-fitted K(erfc) parts");
   }
 
   // ---- coupled-perturbed equations, all 3N right-hand sides, both spins together ----

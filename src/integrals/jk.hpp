@@ -100,8 +100,11 @@ class ResponseModeScope {
 /// (range-separated exchange); a builder for omega != 0 is always integral-direct.
 /// JKMethod::COSX needs the molecule (its grid): with `mol` the COSX builder (src/cosx), without it the four-index
 /// builder Auto gives without an auxiliary basis (the exact builders of SAD and post-HF code pass none).
+/// Options::eri_file computed in memory is written before the return, or with background_save on a thread of its own
+/// while the builder is used (StoredJK::save_background): the caller then calls finish_eri_save(opt.eri_file) before it
+/// reports the file written (SCF::run does, before it returns) and lets its error through.
 std::unique_ptr<JKBuilder> make_jk(const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
-                                   double omega = 0.0, const Molecule* mol = nullptr);
+                                   double omega = 0.0, const Molecule* mol = nullptr, bool background_save = false);
 
 /// Adapter for the host callback of SCF::set_jk_builder (contract: JKCallback in dusk/scf.hpp). Never prefers orbitals,
 /// so incremental builds and difference densities arrive as described there. Throws std::invalid_argument for more

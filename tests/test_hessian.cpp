@@ -330,6 +330,99 @@ TEST_CASE("hessian: analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, a
   }
 }
 
+TEST_CASE("hessian: analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP; restricted, unrestricted)") {
+  // DUSK fits the short-range exchange with erfc(omega r)/r in the three-index integrals and the metric (its own
+  // fitter); pyscf.df.hessian with auxbasis_response = 2 made to fit the same (dusk_rsh in tools/gen_hessian_refs.py),
+  // on DUSK's grid of level 3 without pyscf's points of weight < 1e-15
+  for (const char* id : {"water_g3_svp_wb97x_ri", "nh3_g3_svp_wb97x_ri", "water_g3_svp_camb3lyp_ri", "ch2_g3_svp_uwb97x_ri",
+                         "ch2_g3_svp_ucamb3lyp_ri"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
+  }
+}
+
+TEST_CASE("hessian: analytic Hessian of a range-separated hybrid with RI-K against finite differences (restricted, unrestricted)") {
+  // The analytic Hessian holds the grid fixed, hessian_fd's gradients move it (grid response): they differ by the grid
+  // error of the second derivative. That error nearly cancels in the difference between the density-fitted and the
+  // exact-integral Hessian (the same functional on the same grids), which holds all of the fitted short-range exchange:
+  // compared here, analytic against finite differences.
+  for (const char* id : {"water_g3_svp_wb97x_ri", "ch2_g3_svp_uwb97x_ri"}) {
+    const HessRef& r = ref(id);
+    const dusk::Options o = scf_options(r);
+    dusk::Matrix a[2], f[2];
+    for (int fit = 0; fit < 2; ++fit) {
+      const auto make = [&](const dusk::Molecule& g) {
+        dusk::SCF scf(g, dusk::load_basis(g, "def2-svp"), o);
+        if (fit) scf.set_aux_basis(dusk::load_basis(g, "def2-universal-jkfit"));
+        return scf;
+      };
+      dusk::SCF scf = make(molecule(r));
+      const dusk::Result res = scf.run();
+      a[fit] = dusk::hessian_analytic(scf, res).hessian;
+      f[fit] = dusk::hessian_fd_scf(molecule(r), make).hessian;
+    }
+    dusk::Matrix da = a[1], df = f[1];
+    for (std::size_t i = 0; i < da.a.size(); ++i) da.a[i] -= a[0].a[i], df.a[i] -= f[0].a[i];
+    const double d = max_diff(da, df);
+    MESSAGE(std::string(id) << ": max |dH_analytic - dH_fd| = " << d << " (dH = H_RI - H_exact, max |dH| " << max_diff(da, dusk::Matrix(da.rows, da.cols))
+                            << "); grid error max |H_analytic - H_fd| = " << max_diff(a[1], f[1]));
+    CHECK(d < 2e-6);
+  }
+}
+
+TEST_CASE("slow-hessian: RI-K range-separated Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet; step study; grid 3 and 5)") {
+  // Independent of pyscf (whose reference generator was made to fit as DUSK, dusk_rsh): five-point differences
+  // (4 H(h) - H(2h)) / 3 of DUSK's own RI gradients (SCF::gradient, grid response) for h = 5e-4, 1e-3, 2e-3 bohr.
+  // dH = H_RI - H_exact holds all of the fitted short-range exchange and cancels the grid error (fixed grid in the
+  // analytic Hessian, moving grid in the differences); at grid level 5 the full RI Hessian is compared as well.
+  const double steps[] = {5e-4, 1e-3, 2e-3, 4e-3};
+  for (const char* id : {"water_g3_svp_wb97x_ri", "ch2_g3_svp_uwb97x_ri"}) {
+    const HessRef& r = ref(id);
+    for (int level : {3, 5}) {
+      dusk::Options o = scf_options(r);
+      o.grid_level = level;
+      dusk::Matrix a[2], f[2][4];
+      for (int fit = 0; fit < 2; ++fit) {
+        const auto make = [&](const dusk::Molecule& g) {
+          dusk::SCF scf(g, dusk::load_basis(g, "def2-svp"), o);
+          if (fit) scf.set_aux_basis(dusk::load_basis(g, "def2-universal-jkfit"));
+          return scf;
+        };
+        dusk::SCF scf = make(molecule(r));
+        const dusk::Result res = scf.run();
+        a[fit] = dusk::hessian_analytic(scf, res).hessian;
+        for (int k = 0; k < 4; ++k) {
+          dusk::HessianOptions ho;
+          ho.step = steps[k];
+          f[fit][k] = dusk::hessian_fd_scf(molecule(r), make, ho).hessian;
+        }
+      }
+      double worst_d = 0, worst_full = 0;  // the largest over the three steps
+      for (int k = 0; k < 3; ++k) {
+        dusk::Matrix da = a[1], d5 = a[1], f5 = a[1];
+        for (std::size_t i = 0; i < da.a.size(); ++i) {
+          const double h5_ri = (4 * f[1][k].a[i] - f[1][k + 1].a[i]) / 3, h5_ex = (4 * f[0][k].a[i] - f[0][k + 1].a[i]) / 3;
+          da.a[i] = a[1].a[i] - a[0].a[i], d5.a[i] = h5_ri - h5_ex, f5.a[i] = h5_ri;
+        }
+        const double d = max_diff(da, d5), full = max_diff(a[1], f5), d3 = [&] {
+          dusk::Matrix t = a[1];
+          for (std::size_t i = 0; i < t.a.size(); ++i) t.a[i] = f[1][k].a[i] - f[0][k].a[i];
+          return max_diff(da, t);
+        }();
+        MESSAGE(std::string(id) << " grid " << level << ", h = " << steps[k] << ": max |dH_analytic - dH_5point| = " << d
+                                << " (3-point " << d3 << "; max |dH| " << max_diff(da, dusk::Matrix(da.rows, da.cols))
+                                << "), max |H_RI,analytic - H_RI,5point| = " << full);
+        worst_d = std::max(worst_d, d), worst_full = std::max(worst_full, full);
+      }
+      // measured, every step: grid 3 9.6e-8 (water) / 1.5e-7 (CH2), grid 5 2.7e-9 / 1.8e-9: the residual does not move
+      // with the step and falls with the grid (what is left is the grid error that does not cancel in dH)
+      CHECK(worst_d < (level == 3 ? 1e-6 : 2e-8));
+      // the fixed-grid error of the whole Hessian: grid 3 5.2e-4 / 9.1e-4, grid 5 9.9e-6 / 2.8e-6 (wB97X; PBE0 5.4e-7)
+      CHECK(worst_full < (level == 3 ? 3e-3 : 3e-5));
+    }
+  }
+}
+
 TEST_CASE("hessian: analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B3LYP: CH2 triplet)") {
   // pyscf hessian.uks without grid response, both on DUSK's grid of level 3 (pyscf's points of weight < 1e-15
   // removed, as DUSK drops them: tools/gen_hessian_refs.py)
@@ -348,7 +441,7 @@ TEST_CASE("hessian: unrestricted analytic Hessian of a closed shell equals the r
     bool hi;
   };
   for (const Case c : {Case{"hf", false, false}, Case{"pbe", false, false}, Case{"b3lyp", false, false}, Case{"wb97x", false, false},
-                       Case{"hf", true, false}, Case{"hf", false, true}}) {
+                       Case{"hf", true, false}, Case{"wb97x", true, false}, Case{"hf", false, true}}) {
     const dusk::Molecule m = c.hi ? testing_dusk::make_mol({{53, {0, 0, 0}}, {1, {0.02, -0.03, 1.62}}}) : testing_dusk::water();
     dusk::HessianResult h[2];
     for (int u = 0; u < 2; ++u) {
@@ -500,10 +593,13 @@ TEST_CASE("hessian: analytic CPHF in batches (memory_mb) gives the unbatched Hes
   // U11: the right-hand sides go through the response products in batches that fit 1/4 of memory_mb
   // (HessianAnalyticOptions::cphf_batch forces the size); only the J/K screening maxima of a call change
   const dusk::Molecule m = testing_dusk::water();
-  for (const char* method : {"hf", "pbe"}) {
+  for (const char* method : {"hf", "pbe", "wb97x"}) {  // wB97X: RI-J/K and the fitted short-range exchange (V8)
     dusk::Options o = testing_dusk::tight();
     o.method = method;
+    const bool rsh = std::string(method) == "wb97x";
+    if (rsh) o.grid_level = 1;
     dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), o);
+    if (rsh) scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
     const dusk::Result r = scf.run();
     dusk::HessianAnalyticOptions ho;
     const dusk::HessianResult a = dusk::hessian_analytic(scf, r, ho);
@@ -584,29 +680,33 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     k.grid_level = 1;
     CHECK_THROWS_AS(dusk::hessian_analytic(m, "sto-3g", k), std::invalid_argument);
   }
-  {  // a range-separated hybrid with fitted exchange
-    dusk::Options k = o;
-    k.method = "wb97x";
-    k.grid_level = 1;
-    dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), k);
-    scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
-    const dusk::Result r = scf.run();
-    CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
-  }
   dusk::Options solv = o;
   solv.solvent.name = "water";
   CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", solv), std::invalid_argument);
-  for (int c = 0; c < 4; ++c) {  // unrestricted references refuse the same: VV10, C-PCM, COSX, fitted short-range exchange
+  for (int c = 0; c < 3; ++c) {  // unrestricted references refuse the same: VV10, C-PCM, COSX
     dusk::Options k = o;
     k.reference = dusk::Reference::Unrestricted;
     k.grid_level = 1;
     if (c == 0) k.method = "wb97x-v";
     if (c == 1) k.solvent.name = "water";
     if (c == 2) k.jk = dusk::JKMethod::COSX;
-    if (c == 3) k.method = "wb97x";
     CAPTURE(c);
     dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), k);
-    if (c == 3) scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
+    const dusk::Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
+  }
+  // range-separated hybrids that stay refused now that RI-K is covered (V8), restricted and unrestricted, with an
+  // auxiliary basis: VV10 (wB97X-V), a range-separated meta-GGA (M11), COSX exchange of wB97X
+  for (int c = 0; c < 6; ++c) {
+    dusk::Options k = o;
+    k.grid_level = 1;
+    if (c % 2) k.reference = dusk::Reference::Unrestricted;
+    k.method = c < 2 ? "wb97x-v" : c < 4 ? "hyb_mgga_x_m11,mgga_c_m11" : "wb97x";
+    if (c >= 4) k.jk = dusk::JKMethod::COSX;
+    CAPTURE(c);
+    dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), k);
+    scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
     const dusk::Result r = scf.run();
     REQUIRE(r.converged);
     CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);

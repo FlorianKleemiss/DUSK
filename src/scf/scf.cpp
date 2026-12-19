@@ -1175,7 +1175,34 @@ void SCF::set_strength(std::size_t i, double strength) {
 double SCF::strength(std::size_t i) const { return impl_->terms.at(i).strength; }
 std::size_t SCF::perturbation_count() const { return impl_->terms.size(); }
 Result SCF::run() {
-  Result r = impl_->run();
+  // Options::eri_file computed by this run is written in the background (make_jk); it is complete when run() returns,
+  // and a write error is thrown from here as the synchronous save did (the builder goes, so the next run writes again)
+  Result r;
+  try {
+    r = impl_->run();
+  } catch (...) {
+    if (!impl_->opt.eri_file.empty()) {
+      try {
+        finish_eri_save(impl_->opt.eri_file);
+      } catch (const std::exception& e) {  // the run's own error goes on
+        if (impl_->opt.verbosity >= 1) std::printf("     integral file %s not written: %s\n", impl_->opt.eri_file.c_str(), e.what());
+        impl_->fock.reset();
+      }
+    }
+    throw;
+  }
+  if (!impl_->opt.eri_file.empty()) {
+    const TimerScope scope(impl_->timers);
+    Timer tm("eri_file_wait");
+    try {
+      const double s = finish_eri_save(impl_->opt.eri_file);
+      if (s >= 0 && impl_->opt.verbosity >= 2) std::printf("     integral file written in the background in %.2f s\n", s);
+    } catch (...) {
+      impl_->fock.reset();
+      impl_->run_stamp = 0;
+      throw;
+    }
+  }
   last_timers() = impl_->timers;  // copy for scf_last_timers(); the public header stays unchanged
   return r;
 }
