@@ -305,7 +305,7 @@ halving; only converged points are returned.
 `write_molden`: spherical, Unit normalisation, shells ordered by atom, l <= 4; MO coefficients are written unchanged (Molden's order
 of components differs from bite's for l >= 1 and is permuted). Checked by an independent reader
 (`tools\molden_eval.py`, test "hard: Molden orbitals ...": max difference 4e-16 for water/def2-SVP and Ne/cc-pVQZ with g functions).
-`write_json`: energy, converged, iterations, lowest_hessian_eigenvalue (null when NaN), components, electron counts, orbital energies,
+`write_json`: energy, converged, iterations, lowest_hessian_eigenvalue (null when NaN), hessian_eigenvalue_converged, components, electron counts, orbital energies,
 optionally C, D, F; non-finite numbers are null.
 
 ## NOT supported

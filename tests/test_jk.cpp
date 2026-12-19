@@ -11,6 +11,8 @@
 #include <random>
 #include <sstream>
 
+#include <bite/drivers.hpp>
+
 #include "doctest.h"
 
 #include "common.hpp"
@@ -935,6 +937,72 @@ TEST_CASE("jk: RI with screened shell pairs: b = 0 for the far pair, kept pairs 
   CHECK(max_diff(f.K, d.K) < 1e-6 * max_abs(d.K));
 }
 
+// Config B (BITE without BLAS) forms B = (mu nu|P) X itself (ri_jk.cpp b_tensor_pairs, LAPACK inverse root); config A
+// calls bite's b_tensor_pairs. Either way B is bite's tensor to rounding, zero rows stay exact zeros, and the same for
+// every thread count.
+TEST_CASE("jk: RI B tensor equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical") {
+  const Molecule mol = make_mol({{8, {0, 0, 0.117790}}, {1, {0, 0.755453, -0.471161}}, {1, {0, -0.755453, -0.471161}},
+                                 {8, {25, 0, 0.117790}}, {1, {25, 0.755453, -0.471161}}, {1, {25, -0.755453, -0.471161}}});
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::size_t n = basis.nbf(), na = aux.nbf();
+  Options o1 = with(JKMethod::RI), o4 = o1;
+  o1.threads = 1, o4.threads = 4;
+  RIBuilder r1(basis, aux, o1, 0.0), r4(basis, aux, o4, 0.0);
+  REQUIRE(r1.in_core());
+  const std::vector<bite::ShellPair> pairs = r1.pairs();
+  std::vector<double> ref(bite::pair_blocks_size(basis, aux, pairs));
+  r1.fitter().b_tensor_pairs(basis, pairs, ref.data());
+  double diff = 0, big = 0;
+  std::size_t o = 0, same = 0, total = 0;
+  for (const auto& p : pairs) {
+    const auto si = basis.shell(p.i), sj = basis.shell(p.j);
+    for (int a = 0; a < si.nfunc; ++a)
+      for (int c = 0; c < sj.nfunc; ++c, o += na)
+        for (std::size_t q = 0; q < na; ++q) {
+          const double b1 = r1.b(si.offset + a, sj.offset + c, q);
+          diff = std::max(diff, std::abs(b1 - ref[o + q]));
+          big = std::max(big, std::abs(ref[o + q]));
+          same += b1 == r4.b(si.offset + a, sj.offset + c, q), ++total;
+          if (ref[o + q] == 0.0) CHECK(b1 == 0.0);
+        }
+  }
+  MESSAGE("max|B - bite B| = ", diff, " (max|B| ", big, "), ", total, " elements, ", n, " bf, ", na, " aux");
+  // A: the same call, 0. B: X from another Cholesky of the metric, ~eps cond(L): 1.4e-12 of max|B| here
+  CHECK(diff <= 1e-11 * big);
+  CHECK(same == total);
+  for (std::size_t q = 0; q < na; ++q) CHECK(r4.b(0, n - 1, q) == 0.0);  // a screened cross pair
+}
+
+// Near-linearly-dependent auxiliary basis (two H atoms 0.00005 A apart): BITE's Auto solver decides Cholesky or the
+// eigen pseudo-inverse from its own factor and condition estimate; config B's own product (ri_jk.cpp) follows that
+// decision, so B is bite's tensor to rounding times the condition on either path.
+TEST_CASE("jk: RI B tensor of an ill-conditioned auxiliary basis equals bite's b_tensor_pairs") {
+  const Molecule mol = make_mol({{1, {0, 0, 0}}, {1, {0, 0, 0.0001}}, {8, {0, 0, 2.5}}});
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::size_t na = aux.nbf();
+  Options o = with(JKMethod::RI);
+  o.threads = 4;
+  RIBuilder r(basis, aux, o, 0.0);
+  const std::vector<bite::ShellPair> pairs = r.pairs();
+  std::vector<double> ref(bite::pair_blocks_size(basis, aux, pairs));
+  r.fitter().b_tensor_pairs(basis, pairs, ref.data());
+  double diff = 0, big = 0;
+  std::size_t o2 = 0;
+  for (const auto& p : pairs) {
+    const auto si = basis.shell(p.i), sj = basis.shell(p.j);
+    for (int a = 0; a < si.nfunc; ++a)
+      for (int c = 0; c < sj.nfunc; ++c, o2 += na)
+        for (std::size_t q = 0; q < na; ++q) {
+          diff = std::max(diff, std::abs(r.b(si.offset + a, sj.offset + c, q) - ref[o2 + q]));
+          big = std::max(big, std::abs(ref[o2 + q]));
+        }
+  }
+  MESSAGE("method ", (int)r.fitter().info().method, ", condition ", r.fitter().info().condition, ", dropped ",
+          r.fitter().info().ndropped, ", max|B - bite B| = ", diff, " (max|B| ", big, ")");
+  CHECK(r.fitter().info().method == bite::FitInfo::Method::EigenPseudoInverse);  // the case exercises the eigen path
+  CHECK(diff <= 1e-8 * big);
+}
+
 TEST_CASE("jk: RI with an empty density: zero rank gives K = 0, a spin without orbitals gives K = 0") {
   const Molecule mol = methyl();
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
@@ -1592,6 +1660,87 @@ TEST_CASE("jk: stored integrals on disk: bit-identical to memory, eri_file kept 
 // The spill choice never changes the result: K stays RI-K under Auto however many passes (B from disk, or recomputed if
 // reading loses), and also without a usable disk (here a scratch directory that does not exist), so the energy is the
 // in-core RI energy. Tolerance fixed before the run: 1e-10.
+// ---- Options::eri_file written in the background (backlog Y2): byte for byte the synchronous file, complete when
+// SCF::run returns, read back by a second builder that waits for it, a write error still thrown by run() ----
+TEST_CASE("jk: stored integrals saved in the background equal the synchronous file and are read back") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const std::size_t n = basis.nbf();
+  const std::vector<Matrix> D = {random_symmetric(n, 41), random_symmetric(n, 42)};
+  const std::string dir = testing_dusk::temp_dir().string();
+  const ScratchName r1(dir, 0), r2(dir, 0), r3(dir, 0);  // unique names, removed at the end
+  const std::filesystem::path sync = r1.path(), bg = r2.path(), via_scf = r3.path();
+  for (const auto& f : {sync, bg, via_scf}) std::filesystem::remove(f);
+  auto content = [](const std::filesystem::path& f) {
+    std::ifstream in(f, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  auto calls = [](const TimerTable& t, const char* name) -> long {
+    for (const auto& e : t.entries())
+      if (std::strcmp(e.name, name) == 0) return static_cast<long>(e.calls);
+    return 0;
+  };
+  const Options o = with(JKMethod::Stored);
+  StoredJK mem(basis, o);
+  mem.save(sync);
+  const Built ref = build(mem, D);
+  REQUIRE(std::filesystem::exists(sync));
+  {
+    Options a = o;
+    a.eri_file = bg.string();
+    const auto jk = make_jk(basis, nullptr, a, 0.0, nullptr, true);
+    const Built b = build(*jk, D);  // while the file may still be written
+    CHECK(identical(b.J, ref.J));
+    CHECK(identical(b.K, ref.K));
+    TimerTable t;
+    std::unique_ptr<JKBuilder> reader;
+    {
+      const TimerScope scope(t);
+      reader = make_jk(basis, nullptr, a);  // waits for the save, then reads the file
+    }
+    CHECK(calls(t, "stored_eri_load") == 1);
+    CHECK(calls(t, "stored_eri_setup") == 0);
+    CHECK(identical(build(*reader, D).K, ref.K));
+    CHECK(finish_eri_save(bg) >= 0);
+    CHECK(finish_eri_save(bg) == -1);  // collected once
+  }
+  REQUIRE(std::filesystem::exists(bg));
+  CHECK_FALSE(std::filesystem::exists(bg.string() + ".tmp"));
+  CHECK(content(bg) == content(sync));
+
+  SCF plain(mol, basis, o);
+  const Result r0 = plain.run();
+  REQUIRE(r0.converged);
+  {
+    Options a = o;
+    a.eri_file = via_scf.string();
+    SCF scf(mol, basis, a);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK(std::abs(r.energy - r0.energy) < 1e-12);
+    CHECK(calls(scf_last_timers(), "stored_eri_setup") == 1);
+    // complete when run() returns, while the SCF and its builder are still alive
+    REQUIRE(std::filesystem::exists(via_scf));
+    CHECK_FALSE(std::filesystem::exists(via_scf.string() + ".tmp"));
+    CHECK(content(via_scf) == content(sync));
+    CHECK(finish_eri_save(via_scf) == -1);  // run() collected it
+    SCF again(mol, basis, a);
+    CHECK(std::abs(again.run().energy - r0.energy) < 1e-12);
+    CHECK(calls(scf_last_timers(), "stored_eri_load") == 1);
+    CHECK(calls(scf_last_timers(), "stored_eri_setup") == 0);
+  }
+  {  // a file that cannot be written: run() throws bite's std::runtime_error, as with the synchronous save
+    Options a = o;
+    const std::filesystem::path bad = std::filesystem::path(dir) / "dusk-no-such-directory" / "eri.bin";
+    a.eri_file = bad.string();
+    SCF scf(mol, basis, a);
+    CHECK_THROWS_AS(scf.run(), std::runtime_error);
+    CHECK_FALSE(std::filesystem::exists(bad));
+    CHECK(finish_eri_save(bad) == -1);
+    CHECK_THROWS_AS(scf.run(), std::runtime_error);  // the builder went with the error: the next run tries again
+  }
+}
+
 TEST_CASE("jk: spill Auto keeps RI-K (the result does not depend on timing), also without a usable disk") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");

@@ -427,6 +427,7 @@ int dusk_run(dusk_scf* scf, dusk_result* result) {
         r.e_pt2 = d.e_pt2, r.e_dispersion = d.e_dispersion;
       }
       r.e_solvent = comp("solvent");
+      r.hessian_eigenvalue_converged = h.res.hessian_eigenvalue_converged ? 1 : 0;
       std::memcpy(result, &r, std::min(result->struct_size, sizeof r));  // caller sets struct_size
     }
     return h.res.converged ? 0 : 1;

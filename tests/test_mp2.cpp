@@ -437,6 +437,13 @@ TEST_CASE("mp2: scratch files only in scratch_dir and removed after the run and 
     for (const auto& e : fs::directory_iterator(d)) k += e.path().filename().string().rfind("dusk-", 0) == 0;
     return k;
   };
+  // the working directory of this process alone: two runs of the suite from one build directory share wd/mp2, and
+  // the other run's spill files there would change the count below
+  struct Cwd {
+    fs::path old = fs::current_path();
+    explicit Cwd(const fs::path& p) { fs::create_directories(p); fs::current_path(p); }
+    ~Cwd() { std::error_code ec; fs::current_path(old, ec); }
+  } own_cwd(temp_dir() / "mp2_cwd");
   const std::size_t cwd0 = files(fs::current_path());
   const Molecule mol = oh();
   SCF scf(mol, load_basis(mol, "def2-svp"), conv(true));

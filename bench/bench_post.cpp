@@ -1,6 +1,7 @@
 // dusk_post <xyz> <basis> <rhf|uhf> <multiplicity> <mp2|mpn|cc> <frozen_core> <variant> <flags>
 // One post-HF call on a tightly converged HF reference; one line of output. Run one call per process (peak memory).
-//   method mp2 | mpn | cc;  flags  mpn: 3 = MP3 (default), s = MP4(SDQ), 4 = MP4, d = density;  mp2: r = relaxed density;  cc: t = (T), d = Lambda + density, T = (T) + density with the (T) part;  - = none
+//   method mp2 | mpn | cc;  flags  mpn: 3 = MP3 (default), s = MP4(SDQ), 4 = MP4, d = density;  mp2: r = relaxed density;  cc: t = (T), d = Lambda + density, T = (T) + density with the (T) part, r = also the orbital-relaxed density (as NoSpherA2's
+//   ccsd_density = "relaxed"; BENCH_DENSITY_OUT then gets D_relaxed);  - = none
 //   variant  new = the default code path; the others switch single optimisations off, for old-against-new timings:
 //            so = cc with the equations on full spin-orbital tensors (CCOptions::spin_adapted = false), not the
 //                 closed-shell (restricted) or spin-blocked (unrestricted) ones
@@ -94,7 +95,8 @@ int main(int argc, char** argv) {
         for (double x : r.D[s].a) dsum += x * x;
       std::printf(" e_hf=%.13f e2=%.14f e3=%.14f e4sdq=%.14f e4t=%.14f dsum=%.12f", r.e_hf, r.e2, r.e3, r.e4_sdq, r.e4_t, dsum);
     } else {
-      CCOptions co{.frozen_core = nfc, .triples = has('t') || has('T'), .density = has('d') || has('T'), .triples_density = has('T')};
+      CCOptions co{.frozen_core = nfc, .triples = has('t') || has('T'), .density = has('d') || has('T') || has('r'), .triples_density = has('T'),
+                   .relaxed_density = has('r')};
       co.spin_adapted = variant == "new";
       const auto t0 = std::chrono::steady_clock::now();
       CCResult r;
@@ -126,7 +128,7 @@ int main(int argc, char** argv) {
           std::FILE* f = std::fopen(e, "w");
           if (!f) throw std::runtime_error(std::string("cannot write ") + e);
           for (int s = 0; s < 2; ++s)
-            for (double x : r.D[s].a) std::fprintf(f, "%.17g\n", x);
+            for (double x : (co.relaxed_density ? r.D_relaxed : r.D)[s].a) std::fprintf(f, "%.17g\n", x);
           std::fclose(f);
         }
       }

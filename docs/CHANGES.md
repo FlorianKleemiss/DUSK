@@ -25,6 +25,20 @@ covers it. Commits and branches in brackets.
   same 50- and 110-point rules there, so level 4 is no better than 3; CH2 triplet TPSS/STO-3G 16.4 / 17.2 / 0.002
   cm^-1 from `fd` at levels 3 / 4 / 5, 0.6 / 0.6 with pruning switched off; docs/hessian-analytic.md stage 9).
   [v9-hessian-meta-gga]
+- Hessian eigenvalue check reports an unconverged stop (W1): `Result::hessian_eigenvalue_converged` (JSON key
+  `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false only when the
+  Davidson behind `lowest_hessian_eigenvalue` stopped at its product cap (60 post-run, 40 stability) with a residual above
+  1e-5, and a verbosity-1 run prints a warning; the value is then only an upper bound. It is true when no check ran (first-order solver, checks off; value NaN).
+  A result struct of the previous size is neither written past nor overrun (tested in "capi: a dusk_options of the previous size ..."). Values themselves are unchanged. Test:
+  "convergence: the Hessian eigenvalue check reports an unconverged stop" (cap forced by the test-only environment variable `DUSK_HESSIAN_CHECK_PRODUCTS`;
+  the python ctest `python` runs `check_layout()` first, also when it then skips for want of a shared library), "capi: ..." second-order case.
+- `Options::eri_file` (NoSpherA2 `save_eri`): stored integrals computed by an SCF are written to the file on a
+  background thread while the SCF iterates, instead of before its first iteration (Y2). The file is byte for byte the
+  one written before (bite's `<path>.tmp` + rename), complete when `SCF::run` returns, and a write error still leaves
+  `run()` as the same `std::runtime_error`; the tensor is streamed from memory, no copy. NoSpherA2 XCW P1 with
+  `save_eri` (2.8 GB file): first run 25.3 -> 23.0 s, 0.911 [0.876, 0.948] (docs/performance.md). Test "jk: stored
+  integrals saved in the background equal the synchronous file and are read back". [y2-xcw-eri-save]
+
 - Lower peak memory of the CCSD amplitude iterations (V2), so NoSpherA2's -occ CCSD / CCSD(T) / LNO-CCSD density
   runs stay closer to `memory_mb`. Every iteration recorded the whole residual on the tape and kept all its
   intermediates until the next one. Now the residual's structure is planned once (`Tape::begin_plan`) and each
@@ -55,6 +69,43 @@ covers it. Commits and branches in brackets.
   auxiliary basis ("hessian: analytic Hessian, what is refused and the options"). Analytic frequencies hold the grid
   fixed: alanine wB97X differs from `hessian_fd` by 4.8 / 5.7 / 0.14 cm^-1 at grid 3 / 4 / 5 (RI and exact integrals
   alike), so `dusk_cli`'s advice for analytic frequencies is now grid 5 (was 4 or 5). [v8-hessian-rsh-ri]
+- Orbital-relaxed CC density (`CCOptions::relaxed_density`, NoSpherA2 `ccsd_density = "relaxed"`) (Y1): no more dense
+  (2 nmo)^4 arrays in the relaxed part (the symmetrised two-particle derivative and <tq||rs> are built a few indices at
+  a time), and a job whose memory estimate exceeds twice `memory_mb` throws `std::runtime_error` before any integral, naming the
+  `memory_mb` it needs, instead of ending in bad_alloc / an OOM kill after the whole CC run; between once and twice
+  `memory_mb` it runs with a note (NoSpherA2 passes half of the available memory, so it refuses only estimates above the
+  whole memory, which the old route, peak 1.2-1.7 times the new one, could not run either). The tape pool takes only what
+  `memory_mb` leaves above the estimate. Estimate against peak RSS at memory_mb = estimate / half of it (MB, def2-SVP,
+  core frozen, 16 threads): water CCSD 169: 315 / 324, CCSD(T) 186: 338 / 327; CH3CHO CCSD 4255: 4534 / 4529, CCSD(T)
+  4912: 5172 / 4692; allyl UHF CCSD 5782: 6130 / 6127, CCSD(T) 6609: 6834 / 6414; benzene CCSD 43518: 43217; alanine CCSD 55462:
+  54217, so the peak stays within the estimate plus the ~0.33 GB process overhead (before: CH3CHO CCSD(T) 406 MB, allyl 642 MB
+  over it, the (T) buffers were not counted; benzene 5.5 GB over, the pool). At half the estimate the (T) part runs on one
+  thread (CH3CHO 272 s instead of 96 s), and at memory_mb = estimate the pool is off: alanine 1174 s (730 s with the 9.6
+  GB pool of the earlier rule at memory_mb 55500, 1173 s before Y1), benzene 504 s (428 s); above the estimate the pool
+  gets half the difference (NoSpherA2 on a 171 GB AKL node: memory_mb about 85 GB, 15 GB of pool for alanine). D_relaxed against the code before Y1: <= 2.2e-16 for CH3CHO CCSD and CCSD(T), allyl
+  UHF CCSD and CCSD(T) with and without frozen core, water CCSD(T); 1 against 16 threads differs by <= 3.2e-16, as before Y1
+  (also the unrelaxed density). Earlier measurement, peak RSS, def2-SVP, chemical
+  core frozen, 16 threads (`dusk_post ... cc <nfc> new r`, flag new in Y1): CH3CHO CCSD 7.8 -> 5.0 GB, CCSD(T) 8.5 -> 6.9
+  GB; benzene CCSD 74.0 -> 45.2 GB (memory_mb 40000; estimate 43.5 GB), alanine CCSD 90.6 -> 57.4 GB (memory_mb 55500 =
+  the estimate; 32000: refused after the SCF, naming 55462); water unchanged
+  (0.34 GB, process overhead). Wall the same or lower (CH3CHO 30.7 -> 27.7 s, interleaved on one node; alanine 1173 -> 730 s on
+  one node; benzene density step 111 -> 43 s). Measured before the V2 merge. D_relaxed unchanged (<= 2.2e-16, water and CH3CHO, CCSD and CCSD(T)). Still the spin-orbital equations:
+  benzene needs about 44 GB; the closed-shell route is planned in docs/TODO.md. Tests "cc: relaxed density that exceeds
+  memory_mb is refused before the CC iterations" (both sides of the threshold) and "cc: relaxed density built one q at a
+  time equals the one-chunk build" (tests/test_cc_relaxed.cpp); the relaxed field-derivative tests (also slow-cc) cover
+  the density; NoSpherA2's CcsdDensity.LocalAndRelaxedCcsdDensities runs the relaxed path. [y1-relaxed-cc-density]
+- Config B (GCC + OpenBLAS, BITE built with `BITE_BLAS=NONE`): RI-JK setup no longer runs BITE's scalar fallback for the
+  metric product of the B tensor. `RIBuilder` takes the three-index integrals and the Cholesky/eigen choice from BITE
+  and forms X = L^-T (LAPACK dpotrf + dtrtri, sequential) and B = (mu nu|P) X (sequential dtrmm, or dgemm on the eigen
+  path, per fixed block of nonzero rows, OpenMP over the blocks) with DUSK's BLAS. The B tensor of sucrose def2-SVP
+  takes 1.7 s instead of 16 s at 8 threads. Ratio B/A, same node, n = 5: sucrose RI-HF 2.78 -> 1.07, sucrose RI-PBE
+  2.47 -> 1.32, alanine RI-HF 1.72 -> 1.30. Config A (MKL) runs the same calls as before, with bit-identical energies.
+  Config B energies change by the rounding of B only (sucrose RI-HF, tight convergence: 1.4e-10 Eh of 1290 Eh; before
+  the change B and A already differed by 1.2e-10). Profile and tables: docs/performance.md, V10. Test "jk: RI B tensor
+  equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical" and, for the eigen-pseudo-inverse path
+  (aux basis of two H atoms 5e-5 A apart, condition ~1e12), "jk: RI B tensor of an ill-conditioned auxiliary basis equals
+  bite's b_tensor_pairs". The switch DUSK_BITE_NO_BLAS is set by CMake only when BITE's BLAS is NONE (a consumer with
+  MKL, e.g. NoSpherA2, takes the unchanged path). The 1e-10 Eh shift is a config-B-only difference. [v10-cfgb-rik]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest

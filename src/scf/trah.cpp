@@ -495,9 +495,13 @@ std::vector<Matrix> Trah::preview(const std::vector<Matrix>& C, const std::vecto
   return D;
 }
 
-double Trah::lowest_eigenvalue() {
+double Trah::lowest_eigenvalue(bool* converged, int max_products) {
+  if (converged) *converged = false;
   const std::size_t nrot = g_.size();
-  if (nrot == 0) return std::numeric_limits<double>::quiet_NaN();
+  if (nrot == 0) {
+    if (converged) *converged = true;  // nothing to rotate: no value, nothing to flag
+    return std::numeric_limits<double>::quiet_NaN();
+  }
   const Vec diag = diagonal();
   std::vector<Vec> B, HB;
   std::mt19937 rng(7);
@@ -510,14 +514,17 @@ double Trah::lowest_eigenvalue() {
   for (double& x : b) x = 1e-2 * gauss(rng) / std::sqrt(double(nrot));
   b[std::min_element(diag.begin(), diag.end()) - diag.begin()] += 1.0;
   double theta = 0;
-  for (int it = 0; it < 60; ++it) {
+  for (int it = 0; it < max_products; ++it) {
     for (int pass = 0; pass < 2; ++pass)
       for (const Vec& Bk : B) {
         const double c = dot(Bk, b);
         for (std::size_t i = 0; i < nrot; ++i) b[i] -= c * Bk[i];
       }
     const double nb = norm(b);
-    if (nb < 1e-10) break;
+    if (nb < 1e-10) {
+      if (converged) *converged = true;  // the subspace is invariant under H
+      break;
+    }
     scale(b, 1.0 / nb);
     HB.push_back(hessian_vector(b));
     learn(b, HB.back());
@@ -532,7 +539,10 @@ double Trah::lowest_eigenvalue() {
     Vec r(nrot, 0.0);
     for (std::size_t j = 0; j < m; ++j)
       for (std::size_t i = 0; i < nrot; ++i) r[i] += U(j, 0) * (HB[j][i] - theta * B[j][i]);
-    if (norm(r) < 1e-5) break;
+    if (norm(r) < 1e-5) {
+      if (converged) *converged = true;
+      break;
+    }
     for (std::size_t i = 0; i < nrot; ++i) {
       const double d = diag[i] - theta;
       b[i] = -r[i] / (std::abs(d) > 1e-2 ? d : (d < 0 ? -1e-2 : 1e-2));
