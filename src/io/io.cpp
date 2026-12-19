@@ -111,7 +111,8 @@ void write_json(const std::filesystem::path& file, const Result& r, bool matrice
   const Wavefunction& w = r.wfn;
   out << "{\"energy\":" << num(r.energy) << ",\"converged\":" << (r.converged ? "true" : "false")
       << ",\"iterations\":" << r.iterations
-      << ",\"lowest_hessian_eigenvalue\":" << num(r.lowest_hessian_eigenvalue) << ",\"s_squared\":" << num(r.s_squared)
+      << ",\"lowest_hessian_eigenvalue\":" << num(r.lowest_hessian_eigenvalue)
+      << ",\"hessian_eigenvalue_converged\":" << (r.hessian_eigenvalue_converged ? "true" : "false") << ",\"s_squared\":" << num(r.s_squared)
       << ",\"stability_follows\":" << r.stability_follows << ",\"components\":{";
   bool first = true;
   for (const auto& [k, v] : r.components) out << (first ? "" : ",") << '"' << k << "\":" << num(v), first = false;

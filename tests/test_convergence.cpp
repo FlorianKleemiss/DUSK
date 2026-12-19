@@ -2,6 +2,9 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <unistd.h>
 #include <limits>
 #include <random>
 #include <sstream>
@@ -12,6 +15,7 @@
 #include <bite/drivers.hpp>
 
 #include "common.hpp"
+#include <dusk/io.hpp>
 #include "core/linalg.hpp"
 #include "guess/sad.hpp"
 #include "scf/fock.hpp"
@@ -247,6 +251,7 @@ TEST_CASE("convergence: second order from the start reaches the DIIS energy") {
     REQUIRE(!std::isnan(b.r.lowest_hessian_eigenvalue));
     CHECK(b.r.lowest_hessian_eigenvalue > 0);
     CHECK(b.r.components.count("lowest_hessian_eigenvalue") == 0);
+    CHECK(b.r.hessian_eigenvalue_converged);
   }
 }
 
@@ -617,3 +622,44 @@ TEST_CASE("slow-convergence: small-basis guess for alanine/def2-SVP") {
   CHECK(std::abs(r[2].energy - r[1].energy) < 1e-8);
 }
 
+
+TEST_CASE("convergence: the Hessian eigenvalue check reports an unconverged stop (flag, JSON, C API, warning)") {
+  Options o = tight();
+  o.second_order = SecondOrder::On;
+  const auto basis = load_basis(water(), "def2-svp");
+  const Result full = SCF(water(), basis, o).run();
+  REQUIRE(full.converged);
+  CHECK(full.hessian_eigenvalue_converged);
+  // a cap of 2 products cannot reach a residual of 1e-5; the run's other results do not change
+  setenv("DUSK_HESSIAN_CHECK_PRODUCTS", "2", 1);
+  o.verbosity = 1;
+  std::fflush(stdout);
+  const auto log = std::filesystem::temp_directory_path() / "dusk_w1_eigen_check.txt";
+  const int saved = dup(1);
+  std::freopen(log.c_str(), "w", stdout);
+  const Result cut = SCF(water(), basis, o).run();
+  std::fflush(stdout);
+  dup2(saved, 1);
+  close(saved);
+  unsetenv("DUSK_HESSIAN_CHECK_PRODUCTS");
+  REQUIRE(cut.converged);
+  CHECK(!cut.hessian_eigenvalue_converged);
+  CHECK(!std::isnan(cut.lowest_hessian_eigenvalue));
+  CHECK(cut.lowest_hessian_eigenvalue >= full.lowest_hessian_eigenvalue - 1e-9);  // a Ritz value bounds from above
+  CHECK(cut.energy == full.energy);
+  std::ifstream in(log);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  CHECK(text.find("lowest-Hessian-eigenvalue check stopped at its 2-product cap") != std::string::npos);
+  std::filesystem::remove(log);
+  const auto js = std::filesystem::temp_directory_path() / "dusk_w1_eigen_check.json";
+  write_json(js, cut, false);
+  std::ifstream jin(js);
+  const std::string j((std::istreambuf_iterator<char>(jin)), std::istreambuf_iterator<char>());
+  CHECK(j.find("\"hessian_eigenvalue_converged\":false") != std::string::npos);
+  std::filesystem::remove(js);
+  write_json(js, full, false);
+  std::ifstream jin2(js);
+  const std::string j2((std::istreambuf_iterator<char>(jin2)), std::istreambuf_iterator<char>());
+  CHECK(j2.find("\"hessian_eigenvalue_converged\":true") != std::string::npos);
+  std::filesystem::remove(js);
+}

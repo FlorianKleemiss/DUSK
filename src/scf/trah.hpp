@@ -61,7 +61,9 @@ class Trah {
   /// density convergence criteria judge under second order (no Fock build).
   std::vector<Matrix> preview(const std::vector<Matrix>& C, const std::vector<Matrix>& F) const;
   /// Lowest eigenvalue of the Hessian at the reference (Davidson, one response build per iteration).
-  double lowest_eigenvalue();
+  /// `converged` (if given) tells whether the residual fell below 1e-5 (or the subspace became invariant) within
+  /// `max_products` Hessian products; false: the value is only a Ritz value (an upper bound of the eigenvalue).
+  double lowest_eigenvalue(bool* converged = nullptr, int max_products = 60);
 
   struct Mode {
     double value = std::numeric_limits<double>::quiet_NaN(), residual = std::numeric_limits<double>::quiet_NaN();
