@@ -153,9 +153,10 @@ given points (no `set_grid_origin`) has no grid response (std::logic_error).
 Not done (stage 2): the overlap fit. With P = S_n^-1 S the energy Tr(D K~[P D]) is not the one the Fock matrix
 K[D] = sym(K~[P D]) minimises (the fitted K is not self-adjoint, see above), so its gradient needs a Z-vector solve for
 that mismatch plus dP/dR (S_n and S derivatives); pyscf's sgx gradient warns that it neglects that term. Refused
-rather than approximated. The point pruning of make_cosx is a step function of the geometry: a point crossing the
-threshold changes the energy by less than 100 x `integral_threshold` x its weight, far below the finite-difference
-noise of the tests. No Hessian: finite differences of these gradients are not tested (`hessian_fd` refuses COSX).
+rather than approximated. The point pruning (`kPrune`) and the K screening (`kKScreen`) of make_cosx, both divided by the
+level's size, are decided anew at every geometry; the gradient differentiates the energy with the kept points held fixed (the
+screening enters only its value contraction H = A L, the derivative contraction is unscreened), so a point or term
+crossing its threshold is a small step in the energy that the gradient does not see (measured below, "Review"). No Hessian: finite differences of these gradients are not tested (`hessian_fd` refuses COSX).
 
 Checks (tests/test_cosx_gradient.cpp): the exchange term at a fixed density against five-point differences, frozen
 and moving grid (water, CH3 UHF); the SCF gradient against five-point differences (h = 5e-3 bohr) of DUSK's own COSX
@@ -183,8 +184,31 @@ on; off in brackets): HF level 1 1.6e-3 / 4.4e-4 (5.7e-4 / 1.8e-4), level 2 2.2e
 8.2e-5 / 2.7e-5 (6.3e-5 / 1.6e-5); B3LYP 3.1e-4 / 8.5e-5 (1.6e-4 / 4.6e-5), 4.5e-5 / 1.7e-5 (6.8e-5 / 3.0e-5), 1.6e-5 /
 5.5e-6 (6.0e-5 / 2.5e-5). The error falls with the grid as the energy's does; on level 1 the grid response is the
 larger part of it (as for coarse DFT grids), but only with it is the gradient the derivative of the energy the
-optimiser sees. For optimisations of larger molecules `cosx_grid_level = 2` is the safer choice. Optimisation (water HF): the COSX minimum lies 3.9e-6 Eh below
+optimiser sees. Optimisation (water HF): the COSX minimum lies 3.9e-6 Eh below
 the exact-K one, distances within 7e-4 bohr, 5 evaluations as with exact K.
+
+Review (2026-12-19, dusk_cli of the branch, config A, 16 threads, five-point differences of the user's energy along one
+random direction, HF def2-SVP, schedule on):
+
+- Default `integral_threshold` (1e-12; the tests use 1e-14): water level 1 analytic - FD -8.9e-9 / 7e-11 (h = 5e-3 /
+  1e-3), alanine level 1 4.7e-9 / 4.0e-9 (5e-3 / 2e-3), alanine B3LYP -3.2e-8 (5e-3); water level 3 4e-9; water level 2 -7.6e-8,
+  2.5e-7, 9.6e-8 at h = 5e-3, 1e-2, 2e-3 (no trend with h: steps of about 1e-10 Eh from the pruning / screening
+  thresholds crossing), 1.4e-9 at 1e-14. So the threshold steps are invisible at the tests' threshold and stay below
+  3e-7 Eh/bohr at the default, three orders below the COSX error and the optimiser's criteria.
+- Thread determinism (alanine level 1 gradient): three runs at 16 threads bit-identical; 8 against 16 threads 5.4e-15.
+- Is 1.6e-3 Eh/bohr the expected level-1 error? Yes, it is the grid's quadrature error, not a defect: the gradient
+  matches the COSX energy to 5e-9 while that energy is 4.1e-5 Eh off exact K (no fit; the fit's level-1 error is
+  1.2e-4 Eh for sucrose), and the error falls with the level as above. But at level 1 it exceeds the optimiser's
+  default criteria (gmax 4.5e-4, grms 3e-4 Eh/bohr), and that matters. Alanine HF def2-SVP `task=opt` from
+  bench/geom/alanine.xyz: exact K (`jk=direct`) 36 evaluations; COSX level 1 93 evaluations and a different structure
+  (interatomic distances up to 0.96 angstrom away, rms 0.28; energy 2.5e-4 Eh above the exact-K minimum); COSX level 2
+  86 evaluations, distances within 7.9e-3 angstrom (rms 2.3e-3), energy 6.3e-5 Eh below. More evaluations than exact K
+  at both levels (the gridless HF surface against a grid's), but only level 2 reaches the same minimum.
+
+Recommendation: for gradients and optimisations use `cosx_grid_level = 2` or higher (and `cosx_overlap_fit = false`).
+The level is not raised automatically: the gradient must stay the derivative of the energy the run reports, and a
+silent switch would change that energy; the level-1 default is kept for energies (the "Accuracy" numbers). A warning in
+`optimize` / `dusk_cli task=opt` for COSX at level 1 is a possible follow-up (not done).
 
 Cost (sucrose def2-SVP HF, 45 atoms, 16 threads, shared node, one run each): RI-J + COSX SCF 52.3 s (12 iterations),
 gradient 45.0 s; RI-JK 8.7 s / 4.8 s; four-index 79.7 s / 22.2 s; four-index J + COSX 125.8 s / 65.2 s. The COSX

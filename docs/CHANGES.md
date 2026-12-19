@@ -61,6 +61,8 @@ covers it. Commits and branches in brackets.
   (water HF and B3LYP, CH3 UHF)", "cosx: exchange gradient at a fixed density against finite differences, frozen and
   moving grid ...", "slow-cosx: gradient against finite differences (HI with ECP ...)", "cosx: opt reaches the exact-K
   minimum ...", "cosx: refusals of the gradient ..." (tests/test_cosx_gradient.cpp). docs/cosx.md "Gradient".
+  Use `cosx_grid_level = 2` or higher for gradients and optimisations: alanine HF opt at level 1 ends on a different
+  structure (distances up to 0.96 angstrom from the exact-K minimum), level 2 within 8e-3 angstrom (review, not a test).
   [u8-cosx-gradient]
 - `dusk_cli` refuses `jk=cosx` with `gradient=true` or `task=opt` while `cosx_overlap_fit` is on, and `jk=cosx` with
   `task=freq`, before the SCF (exit code 2, no molden, density or trajectory file written; they used to fail after
