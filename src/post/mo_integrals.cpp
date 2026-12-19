@@ -1,6 +1,7 @@
 #include "post/mo_integrals.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <span>
 #include <stdexcept>
@@ -20,8 +21,12 @@ std::vector<double> ao_eri(const bite::Basis& basis) {
   return bite::coulomb_4c(basis);
 }
 
-std::vector<double> transform_eri(std::vector<double> ao, std::size_t nbf, const Matrix& C1, const Matrix& C2,
-                                  const Matrix& C3, const Matrix& C4) {
+namespace {
+
+// transform_eri from `ao` (nbf^4, read only); `owned` (null or the vector holding ao) is freed after the first quarter
+// step, so the caller's copy is not held next to the rest of the transformation
+std::vector<double> transform_from(const double* ao, std::vector<double>* owned, std::size_t nbf, const Matrix& C1,
+                                   const Matrix& C2, const Matrix& C3, const Matrix& C4) {
   Timer tm("post_transform");
   // each step contracts the first index and moves the new one to the back: [mu nu la si] -> ... -> [p q r s]. The AO
   // tensor is symmetric under (mu nu) <-> (la si), so it may be read as [la si mu nu] and the second pair transformed
@@ -32,11 +37,24 @@ std::vector<double> transform_eri(std::vector<double> ao, std::size_t nbf, const
     return n * n * n * n * a + n * n * n * a * b + n * n * a * b * c + n * a * b * c * d;
   };
   const bool swap = flops(C3, C4, C1, C2) < flops(C1, C2, C3, C4);
+  const std::array<const Matrix*, 4> order = swap ? std::array<const Matrix*, 4>{&C3, &C4, &C1, &C2}
+                                                  : std::array<const Matrix*, 4>{&C1, &C2, &C3, &C4};
   Matrix X;
-  X.rows = nbf, X.cols = nbf * nbf * nbf;
-  X.a = std::move(ao);
-  for (const Matrix* C : swap ? std::array<const Matrix*, 4>{&C3, &C4, &C1, &C2} : std::array<const Matrix*, 4>{&C1, &C2, &C3, &C4}) {
-    Matrix Y = la::gemm(X, true, *C, false);  // (rest x nbf)(nbf x ncol)
+  {  // the first step reads `ao` in place (la::gemm's call on a matrix view): (rest x nbf)(nbf x ncol)
+    const Matrix& C = *order[0];
+    if (C.rows != nbf) throw std::invalid_argument("transform_eri: coefficient rows differ from nbf");
+    const std::size_t rest = nbf * nbf * nbf;
+    Matrix Y(rest, C.cols);
+    if (rest && C.cols)
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)rest, (int)C.cols, (int)nbf, 1.0, ao, (int)rest, C.data(),
+                  (int)C.cols, 0.0, Y.data(), (int)C.cols);
+    if (owned) std::vector<double>().swap(*owned);
+    X.rows = nbf;
+    X.cols = Y.size() / nbf;
+    X.a = std::move(Y.a);
+  }
+  for (std::size_t k = 1; k < 4; ++k) {
+    Matrix Y = la::gemm(X, true, *order[k], false);  // (rest x nbf)(nbf x ncol)
     X = Matrix();
     X.rows = nbf;
     X.cols = Y.size() / nbf;
@@ -58,6 +76,14 @@ std::vector<double> transform_eri(std::vector<double> ao, std::size_t nbf, const
   });
   ex.rethrow();
   return out;
+}
+
+}  // namespace
+
+std::vector<double> transform_eri(std::vector<double> ao, std::size_t nbf, const Matrix& C1, const Matrix& C2,
+                                  const Matrix& C3, const Matrix& C4) {
+  if (ao.size() != nbf * nbf * nbf * nbf) throw std::invalid_argument("transform_eri: the AO tensor is not nbf^4");
+  return transform_from(ao.data(), &ao, nbf, C1, C2, C3, C4);
 }
 
 namespace {
@@ -264,7 +290,7 @@ MOSource::MOSource(const bite::Basis& basis, const Options& opt, double blocks_b
 }
 
 std::vector<double> MOSource::operator()(const Matrix& C1, const Matrix& C2, const Matrix& C3, const Matrix& C4) const {
-  if (!ao_.empty()) return transform_eri(ao_, basis_.nbf(), C1, C2, C3, C4);
+  if (!ao_.empty()) return transform_from(ao_.data(), nullptr, basis_.nbf(), C1, C2, C3, C4);  // no copy of ao_
   return direct_block(basis_, opt_, C1, C2, C3, C4);
 }
 

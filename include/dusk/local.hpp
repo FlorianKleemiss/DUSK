@@ -98,7 +98,8 @@ struct LocalCorrelationOptions {
   /// Density fitting of every two-electron integral (stage 4; not owned, e.g. load_basis(mol, "def2-svp-rifit")):
   /// the full-molecule (ia|jb) and the cluster integrals, with a domain the auxiliary functions of the domain atoms
   /// only. Zero thresholds then give the canonical density-fitted energies of dusk::df_correlation. nullptr: exact
-  /// four-index integrals.
+  /// four-index integrals: the AO tensor (nbf^4) computed once and kept across the clusters while it fits
+  /// Options::memory_mb, else every block from bite::mo_eri without it (same integrals to rounding).
   const bite::Basis* aux_basis = nullptr;
   /// Unrelaxed one-particle densities (stage 5a; closed shell only, exact integrals only, std::invalid_argument
   /// otherwise): LocalCorrelationResult::D_mp2 and, with ccsd, D_ccsd. Each cluster contributes the dL/df of its

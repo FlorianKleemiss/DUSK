@@ -17,6 +17,23 @@ covers it. Commits and branches in brackets.
   shared node) at 1600; peak RSS unchanged (within 70 MB). Test "cc: grouped integral passes equal the in-memory
   blocks (closed shell, small memory_mb)" (tests/test_cc_closed_shell.cpp, also checks the pass counts).
   [u4-cc-grouped-passes]
+- Local correlation without a fitting basis (NoSpherA2's `-occ` LNO-CCSD density) no longer recomputes the whole AO
+  tensor (nbf^4) for every localised orbital, and no longer holds it whatever `memory_mb` says: the closed-shell canonical
+  (ia|jb) step and the clusters without domains share one AO tensor (read in place, no copy per block) while it fits
+  `memory_mb` with what the largest cluster's CCSD holds (two AO tensors, three nc^4, CCSD's amplitudes; the kept tensor
+  also counts in the tape pool's budget), else every block comes from BITE's mo_eri without it; with domains each cluster basis
+  follows mo_eri's rule; the open-shell path likewise. Same results: default `memory_mb` bit-identical energies and
+  densities (water dimer, alanine def2-SVP, frozen core, LNO 1e-6), the mo_eri route within 4.4e-16 Eh / 1.4e-14 in the
+  density. Alanine (8 threads, n = 5, new/old [95 %]): 0.969 [0.886, 1.058], post_ao_eri 12.6 -> 0.65 s (timing of the
+  first version, which copied the kept tensor per cluster); peak RSS (n = 1, 4 runs on one node) 4849 -> 5913..6338 MB at
+  the default `memory_mb` 8000; at `memory_mb` 5950 mo_eri (3505 MB), from 6050 the AO tensor kept (6050: 5718, 6200:
+  5552 MB); the first version kept it from 5400 with peaks 6139..6417 MB (5400..6000), over `memory_mb`. Three runs
+  each at 8 threads bit-identical (water dimer default and mo_eri route, alanine default and `memory_mb` 1000); at `memory_mb` 1000 1.004 [0.949, 1.062], peak 5068 -> 3282 MB (the
+  cluster's own nc^4 block and CCSD intermediates, not the AO tensor; MP2 only: 2208 -> 359 MB). gly3 (237 functions,
+  AO tensor 25 GB, default `memory_mb`), LMP2 + density: peak 29508 -> 2936 MB, wall 31.9 -> 32.1 s, |dE| 1.3e-15 (its
+  LNO-CCSD, about 37 clusters of up to ~140 orbitals, was not timed: hours). The per-cluster transform (nbf^4 nc, 8 % of
+  the alanine run) stays. Test "local: cluster integrals without the AO tensor equal the
+  in-memory route (small memory_mb), closed and open shell" (tests/test_local.cpp). [u1-local-corr-integrals]
 - Faster RI SCF at high thread counts (P3): the RI tensor B is zeroed by the threads (rows split statically) instead
   of one thread, so on two-socket nodes its pages are spread over both sockets' memory and the bandwidth-bound RI-J
   and RI-K passes read them locally; CDIIS keeps the overlaps of its stored error vectors between iterations. Results are
