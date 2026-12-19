@@ -635,7 +635,7 @@ TEST_CASE("slow-hessian: analytic Hessians in 2-20 point charges against 5-point
         if (dft) d5.a[i] = h5.a[i] - (4 * f0[k].a[i] - f0[k + 1].a[i]) / 3, da.a[i] = a.hessian.a[i] - a0.hessian.a[i];
       }
       const double full = max_diff(a.hessian, h5), three = max_diff(a.hessian, f[k]), part = dft ? max_diff(da, d5) : full;
-      MESSAGE(std::string(c.id) + " " + c.method + (r.mult > 1 ? " (UKS)" : "") << " in " << c.ncharge << " charges, h = " << steps[k]
+      MESSAGE((std::string(c.id) + " " + c.method + (r.mult > 1 ? " (UKS)" : "")) << " in " << c.ncharge << " charges, h = " << steps[k]
                    << ": max |H_analytic - H_5point| = " << full << " (3-point " << three << ")"
                    << ", charges' part max |dH_analytic - dH_5point| = " << part
                    << ", the charges change H by " << max_diff(a.hessian, a0.hessian));
