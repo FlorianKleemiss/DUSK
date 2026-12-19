@@ -6,7 +6,9 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
 
 #include <bite/stored_jk.hpp>
 
@@ -28,12 +30,17 @@ std::size_t budget(const Options& opt) { return static_cast<std::size_t>(opt.mem
 
 // background saves by (lexically normalised) path until finish_eri_save collects them; the value is the save's seconds
 std::mutex pending_mu;
-std::map<std::filesystem::path, std::shared_future<double>> pending_saves;
+struct PendingSave {
+  std::shared_future<double> result;
+  unsigned long id = 0;  ///< tells a builder its own entry from a later save of the same path
+};
+std::map<std::filesystem::path, PendingSave> pending_saves;
+unsigned long next_save_id = 0;
 
 std::shared_future<double> pending_save(const std::filesystem::path& file) {
   const std::lock_guard<std::mutex> lock(pending_mu);
   const auto it = pending_saves.find(file.lexically_normal());
-  return it == pending_saves.end() ? std::shared_future<double>{} : it->second;
+  return it == pending_saves.end() ? std::shared_future<double>{} : it->second.result;
 }
 
 }  // namespace
@@ -48,7 +55,7 @@ double finish_eri_save(const std::filesystem::path& file) {
     const std::lock_guard<std::mutex> lock(pending_mu);
     const auto it = pending_saves.find(file.lexically_normal());
     if (it == pending_saves.end()) return -1;
-    f = it->second;
+    f = it->second.result;
     pending_saves.erase(it);
   }
   return f.get();  // waits; rethrows the save's exception
@@ -59,10 +66,42 @@ struct StoredJK::Impl {
   std::optional<bite::StoredJK> jk;
   std::size_t stream_buffer = 0;  ///< streaming: the read buffer; 0 in memory
   std::thread saver;              ///< save_background: reads jk, joined before jk goes or is written again
+  std::filesystem::path save_file;  ///< the last save_background target (as given) and its pending_saves entry
+  unsigned long save_id = 0;        ///< 0: no entry of this builder
+  int verbosity = 1;
   void join() {
     if (saver.joinable()) saver.join();
   }
-  ~Impl() { join(); }
+  /// A background save nobody collected (finish_eri_save): take its entry, and if the write failed remove the partial
+  /// and the target (never a truncated file that a reader could take as valid) and report it. Never throws.
+  void collect_save() noexcept {
+    if (!save_id) return;
+    const unsigned long id = std::exchange(save_id, 0);
+    try {
+      std::shared_future<double> f;
+      {
+        const std::lock_guard<std::mutex> lock(pending_mu);
+        const auto it = pending_saves.find(save_file.lexically_normal());
+        if (it == pending_saves.end() || it->second.id != id) return;  // collected, or replaced by a later save
+        f = it->second.result;
+        pending_saves.erase(it);
+      }
+      try {
+        f.get();
+      } catch (const std::exception& e) {
+        std::error_code ec;
+        std::filesystem::remove(save_file, ec);
+        std::filesystem::remove(std::filesystem::path(save_file).concat(".tmp"), ec);
+        if (verbosity >= 0)
+          std::fprintf(stderr, "dusk: warning: integral file %s not written: %s (file removed)\n", save_file.string().c_str(), e.what());
+      }
+    } catch (...) {  // allocation or lock failure: nothing more to do in a destructor
+    }
+  }
+  ~Impl() {
+    join();
+    collect_save();
+  }
 };
 
 std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega) {
@@ -78,6 +117,7 @@ JKMethod resolve_jk_method(const bite::Basis& basis, bool has_aux, const Options
 StoredJK::StoredJK(const bite::Basis& basis, const Options& opt, double omega) : p_(std::make_unique<Impl>()) {
   Timer tm("stored_eri_setup");
   p_->exec = exec(opt, omega);
+  p_->verbosity = opt.verbosity;
   p_->jk = bite::StoredJK::create(basis, p_->exec, budget(opt));
   if (!p_->jk) {
     const std::size_t need = bite::StoredJK::bytes_needed(basis, p_->exec);
@@ -90,6 +130,7 @@ StoredJK::StoredJK(const bite::Basis& basis, const Options& opt, const std::file
     : p_(std::make_unique<Impl>()) {
   Timer tm("stored_eri_load");
   p_->exec = exec(opt, omega);
+  p_->verbosity = opt.verbosity;
   std::string reason;
   p_->jk = bite::StoredJK::load(file, basis, p_->exec, budget(opt), &reason);
   if (!p_->jk) throw std::runtime_error("StoredJK: cannot use " + file.string() + ": " + reason);
@@ -100,6 +141,7 @@ StoredJK::StoredJK(const bite::Basis& basis, const Options& opt, const std::file
     : p_(std::make_unique<Impl>()) {
   Timer tm("stored_eri_stream_setup");
   p_->exec = exec(opt, omega);
+  p_->verbosity = opt.verbosity;
   std::string reason;
   p_->stream_buffer = buffer_bytes;
   p_->jk = create ? bite::StoredJK::create_streaming(file, basis, p_->exec, buffer_bytes, &reason)
@@ -203,12 +245,16 @@ void StoredJK::save_background(const std::filesystem::path& file) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   });
   const std::filesystem::path key = file.lexically_normal();
+  unsigned long id;
   {
     const std::lock_guard<std::mutex> lock(pending_mu);
-    pending_saves[key] = task.get_future().share();  // an older entry of this path was waited for above
+    id = ++next_save_id;
+    pending_saves[key] = PendingSave{task.get_future().share(), id};  // an older entry of this path was waited for above
   }
   try {
     p_->saver = std::thread(std::move(task));
+    p_->save_file = file;
+    p_->save_id = id;
   } catch (const std::system_error&) {  // no thread to be had: write it now
     {
       const std::lock_guard<std::mutex> lock(pending_mu);

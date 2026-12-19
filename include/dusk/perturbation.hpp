@@ -57,6 +57,18 @@ class Perturbation {
     return false;
   }
 
+  /// Analytic Hessian (hessian_analytic): add d2E_p/dR dR at fixed D to H (3N x 3N row-major, k = 3 atom + x, hartree/
+  /// bohr^2, unscaled) and dF/dR_k to hx[k] (F of evaluate(), nbf x nbf; hx arrives with 3N zeroed matrices), D the total
+  /// density of the converged run; return true. Enough for a term linear in D (no response(); F does not depend on D):
+  /// the orbital response takes hx in the coupled-perturbed right-hand sides, and the Fock matrix carries strength * F.
+  /// An empty H or hx (size 0) means that part is not wanted (hessian_analytic asks for H first and for hx only when it
+  /// builds the derivative Fock matrices, so that hx is not held through the two-electron stage). The default (false) means "not differentiated twice": hessian_analytic then refuses a run in which the term has a
+  /// non-zero strength (hessian_fd differentiates its gradient).
+  virtual bool nuclear_hessian(const Matrix& D, std::vector<double>& H, std::vector<Matrix>& hx) {
+    (void)D, (void)H, (void)hx;
+    return false;
+  }
+
   /// dE_p/dC at fixed D with respect to the term's own source coordinates (point_charges: ncharge x 3, the force on charge
   /// k is minus row k; unscaled); an empty Matrix (the default) for a term without sources.
   virtual Matrix source_gradient(const Matrix& D) {
@@ -74,7 +86,8 @@ std::shared_ptr<Perturbation> one_electron_perturbation(Matrix V);
 std::shared_ptr<Perturbation> electric_field(const SCF& scf, std::array<double, 3> field,
                                              std::array<double, 3> origin = {});
 /// Electrostatic embedding in point charges: their interaction with the electrons and with the nuclei of `scf`.
-/// Has a nuclear gradient and a source gradient (SCF::source_gradient: dE/dC of the charge positions, for QM/MM).
+/// Has a nuclear gradient and a source gradient (SCF::source_gradient: dE/dC of the charge positions, for QM/MM), and a
+/// nuclear Hessian (hessian_analytic; the charges held fixed: no derivatives with respect to their positions).
 std::shared_ptr<Perturbation> point_charges(const SCF& scf, std::vector<bite::PointCharge> charges);
 /// Any callable with the signature of Perturbation::evaluate.
 std::shared_ptr<Perturbation> callback_perturbation(std::function<double(const Matrix& D, Matrix& F)> f);

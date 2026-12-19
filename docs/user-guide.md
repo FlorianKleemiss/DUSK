@@ -313,13 +313,13 @@ differences of analytic gradients (`hessian_fd`), - = refused with a message tha
 | X2C | Y | Y (X2C term by differences) | F (analytic refused) | Y | MP2, CCSD |
 | ECP | Y | Y | Y analytic, F | Y | MP2 (frozen core), others untested |
 | PCM (C-PCM, IEF-PCM, COSMO) | Y | Y | F (analytic refused) | Y | MP2, CCSD without reaction-field relaxation |
-| fields, point charges | Y | Y | F for a uniform field (library only; point charges not yet tested) | Y | MP2, CC |
+| fields, point charges | Y | Y | point charges: Y analytic (held fixed), F; uniform field: F (analytic refused); library only | Y | MP2, CC |
 | ROHF (experimental) | Y | - | - | - | MP2 (energy), CI |
 | host J/K builder (`set_jk_builder`) | Y | - | - | Y | MP2, CCSD |
 
 C interface: energies, gradient, `dusk_optimize`, `dusk_frequencies` (finite differences only), the options of the table
 at the end of this section; TDDFT and post-HF are C++ and `dusk_cli` only. Planned or in review and not yet documented here: the analytic
-meta-GGA Hessian, Hessians with point charges (finite differences are tested for a uniform field only), local CC memory.
+meta-GGA Hessian, local CC memory.
 
 ### What combines with what (2026-12-19)
 
@@ -346,7 +346,7 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 | VV10 | Y E10 | Y G8 | Y O8 | Y Q6 | Y D8 (against the finite field: pyscf has no VV10 kernel) | R R9 (P9) | Y S9 |
 | laplacian meta-GGA | Y E11 | R R10 (G9) | R R10 (O6) | R R10 (O6) | Y D11 | R R9 (P9) | Y S9 |
 | double hybrid | Y E12 | R R11 (G10) | R R11 (O6) | R R11 (O6) | R R12 (P6) | MP2 energy: Y P6; CC: R R13 (P6) | Y S9 |
-| field / point charges | Y E13 | Y G11 | Y O4 | Y Q7 (library); `dusk_cli`: R R14 | Y D13 | MP2, CC: Y P7; CI: R R15 (P8) | Y S7 |
+| field / point charges | Y E13 | Y G11 | Y O4 | Y Q7 (library; analytic: point charges Y Q11, field R R22); `dusk_cli`: R R14 | Y D13 | MP2, CC: Y P7; CI: R R15 (P8) | Y S7 |
 | external J/K builder (`set_jk_builder`) | Y E14 | R R16 (G12) | R R16 (O6) | R R16 (O6) | Y D6 | MP2, CCSD: Y P13 (post-HF recomputes exact integrals itself; not refused) | Y S8 |
 
 Pairs between the rows (all refusals are in `SCF`'s constructor, `run()` or `gradient()`):
@@ -405,6 +405,7 @@ Tests (file: case name, shortened):
 - Q1 test_hessian: "water HF/def2-SVP finite-difference Hessian and frequencies against pyscf" (slow: NH3, CO2, PBE). Q2 "UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf" (slow: UKS-PBE). Q3 "methods without gradients throw at the reference geometry" (COSX with the overlap fit); test_cosx_gradient "cosx: refusals: gradient and finite-difference Hessian with the overlap fit (default), analytic Hessian" (messages; `hessian_analytic` without the fit).
   Q4 test_combo "hessian: finite-difference Hessians with RI-JK, ECP and C-PCM (HF) against pyscf's analytic Hessians" (<= 2.9e-7 Eh/bohr^2). Q8 test_x2c "slow-x2c: finite-difference Hessian at pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused".
   Q5 test_hessian "analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)" (<= 1.0e-9), "analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B3LYP: CH2 triplet)" (<= 7e-10, fixed grid), "analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)"; ROHF stays refused (R R1).
+  Q11 test_hessian "analytic Hessian with point charges against finite differences (RHF water, UHF CH2 triplet); fields refused" (<= 5.2e-7 against 3-point differences, the field R R22), "analytic Hessian with a point charge 0.5 Angstrom from an atom (water RHF; exact and RI-JK) against 5-point differences" (2.6e-7), "slow-hessian: analytic Hessians in 2-20 point charges against 5-point differences of DUSK's gradients ..." (water, NH3 RHF and PBE, CH2 triplet UKS PBE, grid 5: <= 7.2e-8 at h = 2e-3; pyscf has no QM/MM Hessian).
   Q9 test_hessian "analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP; restricted, unrestricted)" (<= 2.9e-9, fixed grid; pyscf made to fit the short-range exchange as DUSK), "analytic Hessian of a range-separated hybrid with RI-K against finite differences (restricted, unrestricted)" (H_RI - H_exact, <= 1.6e-7), "slow-hessian: RI-K range-separated Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet; step study; grid 3 and 5)" (independent of pyscf; H_RI - H_exact 1.5e-7 at grid 3, 2.7e-9 at grid 5), the RSH refusals with an auxiliary basis (wB97X-V, M11, COSX) of "analytic Hessian, what is refused and the options", the wB97X RI case of "unrestricted analytic Hessian of a closed shell equals the restricted one" (1.5e-12).
   Q10 test_cosx_gradient "cosx: finite-difference frequencies (fit off) agree with exact exchange within the COSX error" (water HF level 2: 0.6 cm^-1 from the exact-K analytic Hessian; asymmetry 1.4e-7, translational sum 8e-8), "slow-cosx: finite-difference frequencies, water B3LYP and CH3 UHF at levels 2 and 3, step study" (docs/cosx.md "Frequencies").
 - D1 test_tddft: "CIS and TDHF against pyscf, water singlets and triplets", "TDA and TDDFT against pyscf, water PBE" (B3LYP, TPSS, meta-GGA in the slow cases). D2 "methyl radical UHF" (same case), "slow-tddft: ... methyl radical UKS PBE".
@@ -435,6 +436,7 @@ Refusals (`std::invalid_argument` unless noted; "test" names the case that check
   R18 `src/scf/fock.cpp:27`, `:29`, `:49` `set_jk_builder` with RI, COSX, or a range-separated functional (test_jk "external J/K builder is refused for range-separated exchange and for RI"; test_cosx.cpp:243 for COSX).
   R19 `scf.cpp:1201` (test_gradient "unsupported combinations throw", one-electron block). R20 `scf.cpp:1191` (test_combo).
   R21 `examples/dusk_cli.cpp:491` "a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here" (test_cli, same case as R14).
+  R22 `src/hessian/analytic.cpp` "a perturbation without a second derivative (electric_field, one-electron matrix, callback) has a non-zero strength" (test_hessian "analytic Hessian with point charges against finite differences ...; fields refused"; `hessian_fd` covers the field, Q7).
 
 Findings after the T1 tests (2026-12-19; U7 then covered most of them, see E16-E20, O7, O8, Q5-Q7, D11; V4 (2026-12-19) then covered COSX with VV10 (E21), TDDFT with fields and point charges (D13) and with `ri_mixed_precision` (D12), post-HF on a host-builder reference (P13) and the `dusk_cli` ECP and VV10 cells (L7); COSX frequencies by finite differences without the overlap fit since Y7 (Q10, L8); the analytic Hessian and the fit stay refused (R6). Still open: the TDDFT excitation energies of laplacian functionals against a second program): TDDFT with laplacian
 meta-GGAs (the VV10 and laplacian kernels are central differences, `xc.cpp:1099`, `tddft.cpp:431`; VV10 is checked against the
@@ -1671,8 +1673,8 @@ and unrestricted Kohn-Sham (LDA, GGA, global and range-separated hybrids) with e
 four-index integrals (`jk` = Direct, Stored, or Auto without an auxiliary basis) or with density fitting (`SCF::set_aux_basis`:
 J and K fitted, the exact second derivative of the fitted energy as for the gradient - for a range-separated hybrid
 also of its short-range exchange, fitted in the erfc metric as in the SCF (2026-12-19, V8); dense derivative tensors,
-so small and medium molecules), with or without ECPs; everything else (ROHF, meta-GGA, VV10, solvent,
-perturbations, and what the gradient refuses) throws `std::invalid_argument` - use `hessian_fd` there. **Kohn-Sham:
+so small and medium molecules), with or without ECPs, in point charges (2026-12-19, Y8; see below); everything else (ROHF, meta-GGA, VV10, solvent,
+other perturbations such as `electric_field`, and what the gradient refuses) throws `std::invalid_argument` - use `hessian_fd` there. **Kohn-Sham:
 the grid is held fixed** (as pyscf's Hessian; the matching gradient is `SCF::gradient(r, false)`), so the result has
 the grid's error of the second derivative and is not translationally invariant: water PBE0/def2-SVP differs from the
 finite-difference Hessian with grid response by 2.9e-4 hartree/bohr^2 (0.09 cm^-1 after the projection) at
@@ -1688,7 +1690,12 @@ the resident memory of every part), `cphf_batch` (0: right-hand sides per respon
 here the asymmetry of the unsymmetrised analytic matrix (1e-10 when converged). Unrestricted (2026-12-19, U9): UHF
 against pyscf `hessian.uhf` / `df.hessian.uhf` <= 1e-9 (NH2, CH2 triplet, CH3, allyl; exact and RI-JK), UKS PBE and
 B3LYP against `hessian.uks` on the same grid <= 7e-10; alanine cation UHF/def2-SVP on 16 threads 43 s against 137 s for
-`hessian_fd` (RI-JK: 55 s against 69 s; frequencies within 0.004 cm^-1 of the FD ones). Range-separated hybrids with RI-JK
+`hessian_fd` (RI-JK: 55 s against 69 s; frequencies within 0.004 cm^-1 of the FD ones). Point charges (2026-12-19, Y8):
+`point_charges` with a non-zero strength is differentiated twice (RHF / UHF / RKS / UKS, exact and RI); the charges stay
+fixed in space, so the Hessian is over the 3N nuclear coordinates only (no derivatives with respect to the charge
+positions; `SCF::source_gradient` has their first derivative) and is not translationally invariant. Water and NH3 in
+2-20 charges, CH2 triplet UKS, def2-SVP: within 7e-8 hartree/bohr^2 of five-point differences of DUSK's gradients (HF;
+PBE grid 5: the charges' part). `electric_field` and the other perturbations stay refused (`hessian_fd`). Range-separated hybrids with RI-JK
 (2026-12-19, V8): against pyscf `df.hessian` fitting the same way <= 2.9e-9 (wB97X, CAM-B3LYP; water, NH3, CH2 triplet
 UKS); alanine/def2-SVP wB97X on 16 threads 41 s against 110 s for `hessian_fd` (UKS cation 156 s against 274 s). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
 keeps (the coupled-perturbed products go in batches, docs/hessian-analytic.md "Memory"): alanine/def2-TZVP HF peak
