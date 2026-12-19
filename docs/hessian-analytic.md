@@ -372,6 +372,18 @@ stage listed as missing in the status line below would need.
   error is gone) and differ from the analytic one by the fixed-grid error, the size of the analytic Hessian's
   translational residual: TPSS 2.7e-5 (water) / 7.0e-5 (CH2), r2SCAN 2.7e-3 / 1.5e-3 hartree/bohr^2 (r2SCAN is
   grid-sensitive, C4); frequencies 0.009 / 0.014 and 0.05 / 0.28 cm^-1.
+  Review (element level, independent of the references): pyscf's MGGA Hessian has every term - central differences
+  of pyscf's analytic gradients on the grid frozen in space (tools/check_hessian_frozen_grid.py; there the gradient
+  without grid response is exact, its derivative the fixed-grid Hessian) match it to 3.2e-8 (water M11 RI-JK), 3.1e-8
+  (CH2 triplet UKS M11 RI-JK), 3.9e-7 (water r2SCAN, grid 3) and 1.5e-7 (CH2 triplet UKS TPSS; the carbon columns
+  need h = 6.25e-5 bohr: on a frozen grid the energy ripples as a nucleus moves through its dense inner points, 3-point
+  h = 1e-3 is off by 3.6e-5). At two displaced geometries per case (gradients up to 0.044 hartree/bohr) DUSK and
+  pyscf agree to 6.3e-10 (water r2SCAN) and 2.8e-10 (CH2 triplet UKS r2SCAN) at grid 3, as at the minima. Memory
+  (alanine cation UKS/def2-SVP, exact integrals, grid 5, 16 threads, `memory_mb` 1000, peak resident): TPSS 2156 MB,
+  PBE 1832 MB; the Hessian adds 686 / 719 MB to what the SCF holds when it starts (1470 / 1113 MB), so the tau
+  terms add nothing the U11 bounds miss; the difference is the meta-GGA SCF's own (its response kernel, 37 against
+  24 doubles per point, and second-order steps). With RI-J both stop at `memory_mb` 1000 on the dense
+  density-fitting tensors (641 MB), as for GGAs.
   Cost: alanine/def2-SVP TPSS with RI-J at grid 5 (16 threads, one node): RKS 496 s against 1452 s for `hessian_fd`
   (frequencies within 0.17 cm^-1, G within 1.2e-6 Eh; the geometry is not a TPSS minimum, 3 imaginary modes), of
   which XC second derivatives 22 s and the CPHF 424 s (14 iterations x 39 trials, one meta-GGA kernel pass over the

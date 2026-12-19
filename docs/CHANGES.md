@@ -15,7 +15,7 @@ covers it. Commits and branches in brackets.
   and CH2 triplet <= 3.7e-9; grid 3 <= 3.2e-10. Against 5-point differences of DUSK's own
   gradients (grid response, grid 5): frequencies within 0.014 cm^-1 (TPSS) and 0.28 cm^-1 (r2SCAN, grid-sensitive).
   Alanine/def2-SVP TPSS with RI-J, grid 5, 16 threads: RKS 496 s against 1452 s for `hessian_fd` (frequencies within
-  0.17 cm^-1; 85 % of it the coupled-perturbed equations, one meta-GGA kernel pass per trial), UKS cation 1147 s against 2916 s (0.36 cm^-1). Laplacian meta-GGAs (SCAN-L, r2SCAN-L) stay refused. Tests "hessian: analytic meta-GGA Hessian against pyscf
+  0.17 cm^-1; 85 % of it the coupled-perturbed equations, one meta-GGA kernel pass per trial), UKS cation 1147 s against 2916 s (0.36 cm^-1). Laplacian meta-GGAs (SCAN-L, r2SCAN-L) stay refused. M11 with an auxiliary basis, refused in V8 (entry below), is now covered: it left the refusal list of "hessian: analytic Hessian, what is refused and the options" (wB97X-V and COSX stay). Review: finite differences of pyscf's gradients on a grid frozen in space match the references at element level (<= 3.9e-7: TPSS UKS, M11 RI-JK, r2SCAN; `tools/check_hessian_frozen_grid.py`), so pyscf's meta-GGA Hessian is complete and not an approximation shared with DUSK. Tests "hessian: analytic meta-GGA Hessian against pyscf
   (TPSS, r2SCAN)", "hessian: analytic UKS meta-GGA Hessian against pyscf (CH2 triplet: TPSS, r2SCAN)", "slow-hessian:
   analytic meta-GGA Hessians against pyscf at grid level 5 (TPSS, r2SCAN, M06-L; water, NH3, CH2 triplet) and finite
   differences", "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11;
