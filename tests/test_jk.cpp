@@ -1106,6 +1106,39 @@ TEST_CASE("jk: external J/K builder, second-order solver (RHF and UHF): response
   hook_vs_plain(methyl(), "sto-3g", u, true);
 }
 
+// Options::confirm_convergence (NoSpherA2): the confirmation iteration builds F again at the converged density; when the
+// last iteration's J/K were a full double-precision build of that density (second order), they are kept: one J/K call
+// fewer than Fock builds + response builds, the same energy. Under DIIS the last build may be incremental: built again.
+TEST_CASE("jk: the confirmation iteration keeps the full J/K build of its density (one J/K call fewer)") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  for (SecondOrder so : {SecondOrder::On, SecondOrder::Off}) {
+    CAPTURE(so == SecondOrder::On);
+    for (const char* method : {"hf", "pbe0"}) {
+      CAPTURE(method);
+      Options o = tight();
+      o.jk = JKMethod::Direct;
+      o.method = method;
+      o.grid_level = 1;
+      o.second_order = so;
+      o.incremental_fock = true;
+      const Result ref = SCF(mol, basis, o).run();
+      o.confirm_convergence = true;
+      HookStats st;
+      SCF s(mol, basis, o);
+      s.set_jk_builder(exact_hook(basis, o, st));
+      const Result r = s.run();
+      const std::string what = std::string(method) + (so == SecondOrder::On ? " second order" : " DIIS");
+      MESSAGE(what, ": ", r.iterations, " iterations, ", r.fock_builds,
+              " Fock + ", r.response_builds, " response builds, ", st.calls, " J/K calls, E - E(unconfirmed) ", r.energy - ref.energy);
+      REQUIRE(r.converged);
+      CHECK(std::abs(r.energy - ref.energy) < 1e-9);
+      if (so == SecondOrder::On) CHECK(st.calls == r.fock_builds + r.response_builds - 1);
+      else CHECK(st.calls >= r.fock_builds + r.response_builds - 1);
+    }
+  }
+}
+
 TEST_CASE("jk: external J/K builder is refused for range-separated exchange and for RI, and can be removed") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "sto-3g");

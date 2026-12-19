@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace dusk {
 
@@ -113,16 +114,20 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   const double w = uhf_ ? 1.0 : 2.0;  // restricted: the stored spin density stands for both spins
   const bool occ = Cocc && jk_->prefers_orbitals() && (!jk_sr_ || jk_sr_->prefers_orbitals());
   const bool xc_incremental = !full;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
-  const bool low = low_precision_k && ax_ != 0 && jk_->set_low_precision(true);
+  // reuse_built: D is the density of the last build, whose J/K were a full double-precision build: keep them (and its
+  // Vxc if that was a full evaluation)
+  bool same = std::exchange(reuse_built, false) && jk_full_ && Dbuilt_.size() == D.size();
+  for (int s = 0; same && s < ns; ++s) same = D[s].a == Dbuilt_[s].a;
+  const bool low = !same && low_precision_k && ax_ != 0 && jk_->set_low_precision(true);
   struct LowOff {  // the builder back in double after this build, also when it throws
     JKBuilder* jk;
     ~LowOff() { if (jk) jk->set_low_precision(false); }
   } low_off{low ? jk_.get() : nullptr};
   full = full || occ || (kacc_low_ && !low);  // a double K after single-precision ones: not on top of them
-  std::vector<Matrix> dd = D, J, K, KS;
-  if (!full)
+  std::vector<Matrix> dd = same ? std::vector<Matrix>() : D, J, K, KS;
+  if (!full && !same)
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
-  {
+  if (!same) {
     Timer tm("jk_build");
     if (occ) {
       jk_->build_occ(*Cocc, D, &J, ax_ != 0 ? &K : nullptr);
@@ -138,14 +143,18 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     if (full) acc = std::move(part);
     else for (std::size_t s = 0; s < part.size(); ++s) la::axpy(acc[s], 1.0, part[s]);
   };
-  accumulate(Jacc_, J);
-  accumulate(Kacc_, K);
-  accumulate(KSacc_, KS);
-  Dbuilt_ = D;
-  double exc = 0;
-  if (xc_) {
+  if (!same) {
+    accumulate(Jacc_, J);
+    accumulate(Kacc_, K);
+    accumulate(KSacc_, KS);
+    Dbuilt_ = D;
+    jk_full_ = full && !low;
+  }
+  double exc = exc_;
+  if (xc_ && !(same && xc_full_)) {
     Timer tm("xc");
-    exc = xc_->evaluate(D, Vxc_, xc_incremental);
+    exc = exc_ = xc_->evaluate(D, Vxc_, xc_incremental);
+    xc_full_ = !xc_incremental;
   }
   Matrix Jt = Jacc_[0];
   if (uhf_) la::axpy(Jt, 1.0, Jacc_[1]); else la::axpy(Jt, 1.0, Jacc_[0]);
