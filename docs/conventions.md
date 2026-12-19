@@ -74,7 +74,7 @@ point (lowest Hessian eigenvalue -0.026); `stability_check` follows it 2.6e-4 Eh
   symmetric spin densities, difference densities with `incremental_fock`, K == nullptr when not needed); refused for `jk = RI` and
   range-separated functionals.
   `SCF::set_iteration_callback` sees every iteration (energy, change, commutator, second order, per-term E_p).
-  `Result::fock_builds` / `response_builds` count the J/K builds of one run. `warm_start_second_order` (default off) sends a
+  `Result::fock_builds` / `response_builds` count the J/K builds of one run. `warm_start_second_order` (default on, `options.hpp`) sends a
   warm-started run under `second_order = Auto` straight to TRAH; measured, it costs more J/K builds than DIIS (see
   test_interface.cpp and the XCW A/B), because TRAH's diagonal preconditioner needs ~10 response builds per step.
 - `eri_file` (JKMethod::Stored, also when Auto picks it): load if bite accepts the file for this basis, geometry and threshold,

@@ -29,6 +29,22 @@ covers it. Commits and branches in brackets.
   API, and no C caller has a response costly enough to need it (dusk.h unchanged). New timer
   sections `perturbation_response`, `trah_precondition` (verbosity 2). Test "convergence: trah_refine_steps changes the
   second-order path, not the minimum". [u3-xcw-profile]
+- C API fix (ABI): `dusk_options_default` wrote the library's whole `dusk_options`, so a program compiled against an
+  older (smaller) `dusk.h` that loads a newer shared library had its struct overrun; the same held for
+  `dusk_opt_options_default` and `dusk_freq_options_default`. New `dusk_options_init(out, struct_size)`,
+  `dusk_opt_options_init`, `dusk_freq_options_init`: the defaults of the first `struct_size` bytes (at most the
+  library's struct), `out->struct_size = struct_size`, nothing written beyond; `struct_size < 2 * sizeof(size_t)` (also refused by dusk_set_options, dusk_optimize, dusk_frequencies) or NULL is
+  `DUSK_ERR_INVALID_ARGUMENT`. Every C API function now writes or reads at most the caller's `struct_size`. MIGRATION:
+  C/C++ source needs no change: `dusk_options_default(&o)` (and the opt/freq ones) are now macros in `dusk.h` for
+  `*_init(&o, sizeof(...))` of the compiling header. The exported functions of those names (the ABI of existing binaries)
+  write only the struct of the last published header: `dusk_options` of main 6567afa (up to `spill`; the fields appended
+  since keep their defaults through `struct_size`), `dusk_freq_options` without the qrrho fields. Bindings that call the
+  symbols directly (ctypes, Fortran `bind(C)`) must switch to the `*_init` functions with their own struct size to get
+  the newer fields; `examples/python_ctypes/dusk_ctypes.py` does. NoSpherA2 uses the C++ API only (unaffected). Tests
+  "capi: dusk_options_default never writes past an older caller's struct (guard bytes)" and "capi: dusk_opt_options_default
+  and dusk_freq_options_default never write past an older caller's struct" (guard bytes; exact-size heap blocks under
+  ASan); ctest `python`. Docs: user guide section 10; stale `warm_start_second_order` default (on) in conventions.md
+  and STATUS.md, HANDOVER.md on `build_response`. [u6-capi-default-abi]
 - Local correlation without a fitting basis (NoSpherA2's `-occ` LNO-CCSD density) no longer recomputes the whole AO
   tensor (nbf^4) for every localised orbital, and no longer holds it whatever `memory_mb` says: the closed-shell canonical
   (ia|jb) step and the clusters without domains share one AO tensor (read in place, no copy per block) while it fits

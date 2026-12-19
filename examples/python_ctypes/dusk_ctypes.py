@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover
     np = None
 
 __all__ = ["load", "Lib", "Scf", "Options", "Result", "OptOptions", "OptResult", "FreqOptions", "FreqResult",
-           "DuskError", "WATER_Z", "WATER_XYZ"]
+           "DuskError", "check_layout", "WATER_Z", "WATER_XYZ"]
 
 ANGSTROM = 1.8897261246  # as examples/c_api_demo.c
 WATER_Z = [8, 1, 1]
@@ -69,11 +69,6 @@ class Options(C.Structure):
         ("solvent_radii_scale", C.c_double), ("solvent_probe_radius", C.c_double), ("cosx_overlap_fit", C.c_int),
         ("ri_mixed_precision", C.c_int),
     ]
-
-
-class _OptionsBuffer(C.Structure):
-    # dusk_options_default writes the library's whole struct, which may be newer (larger) than Options: room for that
-    _fields_ = [("opt", Options), ("_room", C.c_char * 1024)]
 
 
 class Result(C.Structure):
@@ -132,9 +127,52 @@ class FreqResult(C.Structure):
     ]
 
 
-class _Room(C.Structure):
-    # the *_options_default functions write the library's whole struct, which may be newer (larger): room for that
-    _fields_ = [("_room", C.c_char * 1024)]
+_C_TYPES = {"size_t": (C.c_size_t, "size_t"), "int": (C.c_int, "int"), "double": (C.c_double, "double"),
+            "const char*": (C.c_char_p, "ptr")}
+
+
+def check_layout(header=None):
+    """Compares every struct mirror above with its typedef in dusk.h: field names, order, offsets and total size (natural
+    alignment of the C compiler on this platform). Raises DuskError on the first difference; returns the number of fields
+    checked. Run by ctest python, so a header change that is not mirrored here fails the test."""
+    import re
+    header = header or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "include", "dusk", "dusk.h")
+    text = re.sub(r"/\*.*?\*/", "", open(header).read(), flags=re.S)
+    mirrors = {"dusk_options": Options, "dusk_result": Result, "dusk_opt_options": OptOptions,
+               "dusk_opt_result": OptResult, "dusk_freq_options": FreqOptions, "dusk_freq_result": FreqResult}
+    n = 0
+    for cname, cls in mirrors.items():
+        m = re.search(r"typedef struct %s \{(.*?)\} %s;" % (cname, cname), text, flags=re.S)
+        if not m:
+            raise DuskError("check_layout: %s not found in %s" % (cname, header))
+        fields = []  # (name, ctype, count)
+        for decl in m.group(1).split(";"):
+            decl = " ".join(decl.split())
+            if not decl:
+                continue
+            tm = re.match(r"(const char ?\*|size_t|int|double) ?(.*)$", decl)
+            if not tm:
+                raise DuskError("check_layout: cannot parse '%s' in %s" % (decl, cname))
+            tname = "const char*" if tm.group(1).startswith("const char") else tm.group(1)
+            for item in tm.group(2).split(","):
+                item = item.strip().lstrip("*").strip()
+                am = re.match(r"(\w+)\[(\d+)\]$", item)
+                fields.append((am.group(1), tname, int(am.group(2))) if am else (item, tname, 1))
+        off, maxal, expect = 0, 1, []
+        for name, tname, cnt in fields:
+            size = C.sizeof(_C_TYPES[tname][0])
+            off = (off + size - 1) // size * size
+            expect.append((name, off, size * cnt))
+            off += size * cnt
+            maxal = max(maxal, size)
+        total = (off + maxal - 1) // maxal * maxal
+        got = [(f[0], getattr(cls, f[0]).offset, getattr(cls, f[0]).size) for f in cls._fields_]
+        if got != expect or C.sizeof(cls) != total:
+            bad = next((g for g, e in zip(got + [None], expect + [None]) if g != e), None)
+            raise DuskError("check_layout: %s mirror differs from dusk.h (first difference at %s; sizeof %d vs %d)"
+                            % (cname, bad, C.sizeof(cls), total))
+        n += len(fields)
+    return n
 
 
 _dp = C.POINTER(C.c_double)
@@ -173,7 +211,7 @@ class Lib:
             "dusk_destroy": (ci, [vp]),
             "dusk_set_ecp": (ci, [vp, cs]),
             "dusk_set_hessian_aux_basis": (ci, [vp, cs]),
-            "dusk_options_default": (ci, [C.c_void_p]),
+            "dusk_options_init": (ci, [C.c_void_p, sz]),
             "dusk_set_options": (ci, [vp, C.POINTER(Options)]),
             "dusk_run": (ci, [vp, C.POINTER(Result)]),
             "dusk_get_dims": (ci, [vp, C.POINTER(sz), C.POINTER(sz), C.POINTER(ci), C.POINTER(ci)]),
@@ -186,9 +224,9 @@ class Lib:
             "dusk_add_point_charges": (C.c_ssize_t, [vp, sz, _dp, _dp, cd]),
             "dusk_set_strength": (ci, [vp, sz, cd]),
             "dusk_write_molden": (ci, [vp, cs]),
-            "dusk_opt_options_default": (ci, [C.c_void_p]),
+            "dusk_opt_options_init": (ci, [C.c_void_p, sz]),
             "dusk_optimize": (ci, [vp, C.POINTER(OptOptions), C.POINTER(OptResult), _dp, sz]),
-            "dusk_freq_options_default": (ci, [C.c_void_p]),
+            "dusk_freq_options_init": (ci, [C.c_void_p, sz]),
             "dusk_frequencies": (ci, [vp, C.POINTER(FreqOptions), C.POINTER(FreqResult), _dp, sz, _dp, sz]),
         }
         for name, (res, args) in sig.items():
@@ -203,26 +241,21 @@ class Lib:
             raise DuskError("%s failed (%d): %s" % (what, status, self.last_error()))
         return status
 
-    def default_options(self):
-        buf = _OptionsBuffer()
-        self.check(self.c.dusk_options_default(C.byref(buf)), "dusk_options_default")
-        o = buf.opt
-        o._buf = buf  # the library wrote past Options when it is newer: keep the room alive
-        o.struct_size = C.sizeof(Options)  # what this file knows
+    def _default(self, cls, fn):
+        # the sized call: the library writes the defaults of the fields this file knows (struct_size = sizeof(cls))
+        # and nothing beyond, whichever of the two is newer
+        o = cls()
+        self.check(getattr(self.c, fn)(C.byref(o), C.sizeof(cls)), fn)
         return o
 
-    def _default(self, cls, fn):
-        buf = _Room()
-        self.check(getattr(self.c, fn)(C.byref(buf)), fn)
-        o = cls.from_buffer_copy(buf, 0)  # the fields this file knows
-        o.struct_size = C.sizeof(cls)
-        return o
+    def default_options(self):
+        return self._default(Options, "dusk_options_init")
 
     def default_opt_options(self):
-        return self._default(OptOptions, "dusk_opt_options_default")
+        return self._default(OptOptions, "dusk_opt_options_init")
 
     def default_freq_options(self):
-        return self._default(FreqOptions, "dusk_freq_options_default")
+        return self._default(FreqOptions, "dusk_freq_options_init")
 
 
 def load(path=None):
