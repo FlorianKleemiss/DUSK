@@ -974,7 +974,7 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    `coulomb_4c_gradient`, `coulomb_3c_gradient`, `coulomb_2c_gradient`, `DerivEngine::coulomb` for (mu nu|P),
    `coulomb_2c_deriv`), gradients of laplacian functionals and of a run with `set_jk_builder` (both throw; VV10 gradients exist
    since 2026-12-18, `XC::Impl::nl_gradient`),
-   second derivatives, X2C gradients (the sfX2C-1e energy exists since 2026-12-18: `Options::relativity`, docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
+   second derivatives, analytic X2C gradients (the sfX2C-1e energy exists since 2026-12-18, its gradient with a finite-difference X2C term since 2026-12-19: docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
    double hybrids (not detected: they would run without the MP2 part), `nl_grid_level` in the C API (it uses the
    default), a shared-library build (needed for Python ctypes), Fortran bindings, install rules
    (`find_package(dusk)`).

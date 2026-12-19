@@ -366,10 +366,8 @@ TEST_CASE("opt: water in an electric field: Cartesian coordinates, a stationary 
 }
 
 TEST_CASE("opt: methods without gradients throw from the optimiser") {
+  // (X2C has a gradient since V6, 2026-12-19: test_x2c "x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)")
   const dusk::Molecule m = testing_dusk::water();
-  dusk::Options x2c = scf_options("hf");
-  x2c.relativity = dusk::Relativity::X2C;
-  CHECK_THROWS(dusk::optimize(m, "def2-svp", x2c));
   dusk::Options rohf = scf_options("hf");
   rohf.reference = dusk::Reference::RestrictedOpen;
   dusk::Molecule cation = m;

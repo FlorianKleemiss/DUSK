@@ -5,6 +5,18 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
+  `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
+  differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest
+  analytically, since BITE has no `pnucp` derivative. Against pyscf's analytic sfx2c1e gradient <= 1.5e-8 Eh/bohr (HF
+  and PBE: HBr def2-SVP, HI DZP-DKH, CH3I DZP-DKH; HI+ UHF), against four-point differences of the X2C energy
+  <= 1.7e-7; HBr optimisation ends 8e-6 bohr / 4e-11 Eh from pyscf's minimum, its FD force constant within 3.2e-6
+  Eh/bohr^2 of pyscf's. Step study and cost in docs/x2c.md (iodobenzene: the X2C term 0.7 s at 16 threads against an SCF
+  of 1.0 s). `hessian_analytic` still refuses X2C. Tests "x2c: gradient against pyscf and finite differences of the
+  energy (HBr HF, def2-SVP)", "x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)", "slow-x2c: gradient against
+  pyscf and finite differences (...)", "slow-x2c: gradient step study ...", "slow-x2c: finite-difference Hessian at
+  pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused" (tests/test_x2c.cpp). [v6-x2c-gradient]
+
 - Lower peak memory of the CC Lambda equations and density (U12), so NoSpherA2's ccsd_density and LNO-CCSD density
   (-occ) runs stay closer to `memory_mb`. `Tape::backward` used to keep the gradient of every intermediate until the
   next backward pass. Now it gives each one back as soon as the operation that made it has been processed. Before the

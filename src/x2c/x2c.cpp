@@ -9,10 +9,14 @@
 #include <string>
 #include <vector>
 
+#include <omp.h>
+
 #include <bite/drivers.hpp>
 #include <bite/relativistic.hpp>
 
+#include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 
 namespace dusk {
 namespace {
@@ -90,19 +94,20 @@ Matrix square(std::size_t n, std::vector<double> v) {
   return m;
 }
 
-}  // namespace
-
-Matrix x2c_core_hamiltonian(const bite::Basis& basis, std::span<const bite::PointCharge> nuclei, const Options& opt) {
+// h_X2C in the primitive basis P (np x np, not projected); with tv != nullptr also T + V there
+Matrix x2c_primitive(const bite::Basis& P, std::span<const bite::PointCharge> nuclei, const Options& opt, Matrix* tv) {
   const double c = opt.light_speed;
   if (!(std::isfinite(c) && c > 0)) throw std::invalid_argument("X2C: Options::light_speed must be finite and > 0");
-  const Decontracted d = decontract(basis);
-  const bite::Basis& P = d.prim;
   const std::size_t np = P.nbf();
   bite::ExecOptions e;
   e.nthreads = opt.threads;
   e.screening.threshold = opt.integral_threshold;
   const Matrix S = square(np, bite::overlap(P, e)), T = square(np, bite::kinetic(P, e)),
                V = square(np, bite::nuclear(P, nuclei, e)), W = square(np, bite::pnucp(P, nuclei, e));
+  if (tv) {
+    *tv = T;
+    la::axpy(*tv, 1.0, V);
+  }
 
   // the metric diag(S, T / 2c^2) by canonical orthogonalisation of S and of T (scaled after, so that the threshold
   // refers to T); both are positive definite for a basis that is not linearly dependent
@@ -152,11 +157,73 @@ Matrix x2c_core_hamiltonian(const bite::Basis& basis, std::span<const bite::Poin
   Matrix ER = R;
   for (std::size_t k = 0; k < ne; ++k)
     for (std::size_t j = 0; j < np; ++j) ER(k, j) *= E[k];
-  const Matrix h1 = la::gemm(R, true, ER, false);
-  Matrix h = la::gemm(la::gemm(d.C, true, h1, false), false, d.C, false);
+  return la::gemm(R, true, ER, false);
+}
+
+// C^T M C, symmetrised
+Matrix project(const Matrix& C, const Matrix& M) {
+  Matrix h = la::gemm(la::gemm(C, true, M, false), false, C, false);
   for (std::size_t i = 0; i < h.rows; ++i)
     for (std::size_t j = 0; j < i; ++j) h(i, j) = h(j, i) = 0.5 * (h(i, j) + h(j, i));
   return h;
+}
+
+}  // namespace
+
+Matrix x2c_core_hamiltonian(const bite::Basis& basis, std::span<const bite::PointCharge> nuclei, const Options& opt) {
+  const Decontracted d = decontract(basis);
+  return project(d.C, x2c_primitive(d.prim, nuclei, opt, nullptr));
+}
+
+Matrix x2c_core_gradient(const bite::Basis& basis, std::span<const bite::PointCharge> nuclei, const Matrix& D,
+                         const Options& opt, double step) {
+  if (!(std::isfinite(step) && step > 0)) throw std::invalid_argument("X2C gradient: the step must be finite and > 0");
+  const std::size_t na = nuclei.size(), n = basis.nbf();
+  if (D.rows != n || D.cols != n) throw std::invalid_argument("X2C gradient: D must be nbf x nbf");
+  for (std::size_t i = 0; i < basis.nshell(); ++i) {
+    const int a = basis.shell(i).atom;
+    if (a < 0 || static_cast<std::size_t>(a) >= na)
+      throw std::invalid_argument("X2C gradient: every shell needs an owner atom with a nucleus (shell " + std::to_string(i) + ")");
+  }
+  const std::span<const bite::Shell> input = basis.input_shells();
+  // Tr(D (h_X2C - T - V)) with the shells and the nucleus of atom a moved by dx along x
+  const auto correction = [&](const Options& o, std::size_t a, int x, double dx) {
+    std::vector<bite::Shell> shells(input.begin(), input.end());
+    for (bite::Shell& s : shells)
+      if (s.atom == static_cast<int>(a)) s.center[x] += dx;
+    std::vector<bite::PointCharge> q(nuclei.begin(), nuclei.end());
+    q[a].position[x] += dx;
+    const Decontracted d = decontract(bite::Basis(std::move(shells), basis.angular(), basis.normalization()));
+    Matrix tv;
+    Matrix h1 = x2c_primitive(d.prim, q, o, &tv);
+    la::axpy(h1, -1.0, tv);
+    const Matrix h = project(d.C, h1);
+    double t = 0;
+    for (std::size_t k = 0; k < n * n; ++k) t += D.a[k] * h.a[k];
+    return t;
+  };
+  // the 6 natom displaced builds are independent: one per thread (sequential bite and BLAS inside), as many at once as
+  // half of memory_mb holds (about 26 np^2 doubles each: the 2np x 2np eigenproblem, its vectors and the np x np
+  // matrices); with one worker the build itself is threaded
+  const std::size_t np = decontract(basis).prim.nbf();
+  const int nt = opt.threads > 0 ? opt.threads : omp_get_max_threads();
+  const double fit = 0.5 * opt.memory_mb * 1048576.0 / (26.0 * 8.0 * static_cast<double>(np * np));
+  const int workers = static_cast<int>(std::max(1.0, std::min({static_cast<double>(nt), 6.0 * na, std::floor(fit)})));
+  Options inner = opt;
+  if (workers > 1) inner.threads = 1;
+  std::vector<double> val(6 * na);
+  OmpExceptions ex;
+  const blas::ThreadScope serial(workers > 1 ? 1 : 0);
+#pragma omp parallel for num_threads(workers) schedule(dynamic, 1) if (workers > 1)
+  for (std::ptrdiff_t k = 0; k < static_cast<std::ptrdiff_t>(6 * na); ++k) ex.run([&] {
+    const blas::ThreadScope one(workers > 1 ? 1 : 0);
+    val[k] = correction(inner, k / 6, static_cast<int>(k % 6) / 2, k % 2 ? -step : step);
+  });
+  ex.rethrow();
+  Matrix g(na, 3);
+  for (std::size_t a = 0; a < na; ++a)
+    for (int x = 0; x < 3; ++x) g(a, x) = (val[6 * a + 2 * x] - val[6 * a + 2 * x + 1]) / (2 * step);
+  return g;
 }
 
 }  // namespace dusk
