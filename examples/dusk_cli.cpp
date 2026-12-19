@@ -630,6 +630,9 @@ int run(Keys& K) {
       return s;
     }, ho, add);
     const dusk::Frequencies f = dusk::frequencies(h.molecule, h.hessian);
+    if (f.imaginary > 0)  // a saddle point or an unconverged optimisation: the thermochemistry leaves those modes out
+      std::fprintf(stderr, "dusk_cli: warning: %d imaginary frequenc%s (not a minimum), left out of the thermochemistry\n",
+                   f.imaginary, f.imaginary == 1 ? "y" : "ies");
     const dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, freq_T, freq_p, freq_sigma);
     const Obj th = {{"temperature", num(t.temperature)}, {"pressure", num(t.pressure)},
                     {"symmetry_number", num(t.symmetry_number)}, {"rotational_constants", arr3(t.rotational_constants)},

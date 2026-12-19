@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -183,6 +184,20 @@ TEST_CASE("cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies 
   CHECK(c2.json.find("\"converged\": true", c2.json.find("\"optimization\"")) != std::string::npos);
   CHECK(numbers(c2.json, "\"frequencies\"", "imaginary", 1)[0] == 0);
   CHECK(std::abs(numbers(c2.json, "\"frequencies\"", "energy", 1)[0] - numbers(c2.json, "\"optimization\"", "energy", 1)[0]) < 1e-9);
+  // a saddle point (planar NH3): the imaginary mode is reported negative, counted, warned about on stderr
+  const std::string planar = (temp_dir() / "nh3_planar.xyz").string();
+  std::ofstream(planar) << "4\n\nN 0 0 0\nH 0 1.0 0\nH 0.866025403784 -0.5 0\nH -0.866025403784 -0.5 0\n";
+  auto a5 = base("hf", "sto-3g");
+  for (auto& a : a5)
+    if (a.rfind("xyz=", 0) == 0) a = "xyz=" + planar;
+  a5.push_back("task=freq");
+  const Run c5 = cli(a5, "freqsaddle");
+  CHECK(c5.exit == 0);
+  CHECK(numbers(c5.json, "\"frequencies\"", "imaginary", 1)[0] == 1);
+  CHECK(numbers(c5.json, "\"imaginary\"", "frequencies", 1)[0] < 0);
+  std::ifstream so(temp_dir() / "stdout.txt");
+  const std::string out5((std::istreambuf_iterator<char>(so)), std::istreambuf_iterator<char>());
+  CHECK(out5.find("warning: 1 imaginary frequency") != std::string::npos);
   // refused: freq_ keys without the task, a field
   auto a3 = base("hf", "sto-3g");
   a3.push_back("freq_step=0.01");

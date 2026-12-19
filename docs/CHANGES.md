@@ -23,8 +23,9 @@ covers it. Commits and branches in brackets.
 - `dusk_cli task=freq` and `task=opt+freq`: Hessian, frequencies and thermochemistry at the (optimised) geometry, keys
   `freq_step`, `freq_temperature`, `freq_pressure`, `freq_symmetry`, `freq_hessian`, JSON `frequencies` (with
   `thermo`); without convergence keys the SCF is converged tightly (tight, commutator 1e-9); D3 included; D4, double
-  hybrids, field and point charges refused (before: `task=freq` and every `freq_` key were errors). Test "cli: task=freq
-  and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry". [f6-fd-hessian]
+  hybrids, field and point charges refused (before: `task=freq` and every `freq_` key were errors); imaginary
+  frequencies (left out of the thermochemistry) print a warning on stderr. Test "cli: task=freq and task=opt+freq give
+  dusk::hessian_fd's frequencies and thermochemistry" (planar NH3 for the warning). [f6-fd-hessian]
 - `OptOptions::hessian`: an initial Cartesian Hessian for `optimize` (e.g. from `hessian_fd`) instead of the Lindh
   model. Test "opt: an initial Hessian from dusk::hessian_fd (internal and Cartesian coordinates)". [f6-fd-hessian]
 

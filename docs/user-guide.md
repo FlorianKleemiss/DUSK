@@ -1421,7 +1421,7 @@ A UHF reference sets `open_shell` of the DF and local methods.
   every other entry belongs to the final geometry;
 - `frequencies` (`task=freq`, `opt+freq`): `step`, `evaluations`, `asymmetry` (largest |H_ij - H_ji| / 2 of the
   differences), `energy` (the reference energy, D3 included), `linear`, `imaginary` (count), `frequencies` (cm^-1,
-  imaginary ones negative), `reduced_masses`, `masses` (amu), `thermo` (`temperature`, `pressure`, `symmetry_number`,
+  imaginary ones negative; any imaginary one also prints a warning on stderr), `reduced_masses`, `masses` (amu), `thermo` (`temperature`, `pressure`, `symmetry_number`,
   `rotational_constants` (GHz), `energy`, `zpe`, `e_trans`, `e_rot`, `e_vib`, `s_elec`, `s_trans`, `s_rot`, `s_vib`,
   `cv`, `u`, `h`, `s`, `g`; hartree and hartree/K), and with `freq_hessian=true` `hessian`;
 - `excited_states`: `kind`, `spin` (`singlet`, `triplet` or `unrestricted`), `solver` (`dense` or `davidson`), `pairs`,
