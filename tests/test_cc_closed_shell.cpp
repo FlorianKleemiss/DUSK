@@ -177,7 +177,7 @@ TEST_CASE("cc: closed-shell CCSD(T) and density with (ia|bc) and (ac|bd) on disk
 // The per-block route (all nmo^4 does not fit memory_mb) cuts the blocks from grouped integral passes: the same CCSD,
 // (T) and density as the all-MO route. Water def2-SVP: memory_mb 6 is below the all-MO route (9.6 MB, no AO tensor
 // asserted below) with (ac|bd) and (ia|bc) in memory (asserted); 4 puts (ac|bd) on disk, 2.8 (ia|bc) too (the two tests
-// above). Prints the bite integral passes of each run: mo_eri (post_mo_eri) and half transforms to disk
+// above). Counts the bite integral passes of each run: mo_eri (post_mo_eri) and half transforms to disk
 // (post_mo_block_disk). Tolerances of this file, fixed before the run.
 TEST_CASE("cc: grouped integral passes equal the in-memory blocks (closed shell, small memory_mb)") {
   const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/water.xyz", 0, 1);
@@ -189,11 +189,14 @@ TEST_CASE("cc: grouped integral passes equal the in-memory blocks (closed shell,
   const CCOptions co{.conv_energy = 1e-13, .conv_residual = 1e-12, .triples = true, .density = true};
   const CCResult a = cc(scf, hf, co);
   const std::size_t no = static_cast<std::size_t>(hf.wfn.nalpha), nv = hf.wfn.nmo - no;
+  // passes: blocks in memory, (vv) and (oo) one mo_eri pass each (one per block, 7, before U4); (ac|bd) on disk: its
+  // half transform, (ov|vv) with (oo|vv) one mo_eri pass (before: 6 + 1); (ia|bc) on disk too: oovv, ovvv and vvvv one
+  // half transform (before: 5 + 2)
   struct Run {
     double mb;
-    long mo_eri, disk, ao;
+    long want_mo_eri, want_disk, mo_eri, disk, ao;
   };
-  std::vector<Run> runs = {{6, 0, 0, 0}, {4, 0, 0, 0}, {2.8, 0, 0, 0}};
+  std::vector<Run> runs = {{6, 2, 0, 0, 0, 0}, {4, 2, 1, 0, 0, 0}, {2.8, 1, 1, 0, 0, 0}};
   for (Run& r : runs) {
     scf.options().memory_mb = r.mb;
     if (r.mb == 6) {
@@ -218,6 +221,8 @@ TEST_CASE("cc: grouped integral passes equal the in-memory blocks (closed shell,
                 "per-block route: CCSD %.2e, (T) %.2e, density %.2e\n",
                 r.mb, r.mo_eri, r.disk, r.ao, a.e_ccsd_corr - b.e_ccsd_corr, a.e_triples - b.e_triples, dd);
     CHECK(r.ao == 0);  // the per-block route without the AO tensor
+    CHECK(r.mo_eri == r.want_mo_eri);
+    CHECK(r.disk == r.want_disk);
     CHECK(std::abs(a.e_ccsd_corr - b.e_ccsd_corr) < kEnergyTol);
     CHECK(std::abs(a.e_triples - b.e_triples) < kEnergyTol);
     CHECK(dd < kDensityTol);
