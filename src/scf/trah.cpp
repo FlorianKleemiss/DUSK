@@ -9,6 +9,7 @@
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/timer.hpp"
 #include "scf/rohf.hpp"
 
 namespace dusk {
@@ -305,6 +306,7 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine) {
   Vec d(r.size()), x(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), x[i] = r[i] / d[i];
   if (!refine || (!model_terms_ && Q_.empty())) return x;
+  Timer tm("trah_precondition");
   const std::size_t m = Q_.size();
   Matrix QW(m, m);
   for (std::size_t k = 0; k < m; ++k)
