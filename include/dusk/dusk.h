@@ -281,11 +281,18 @@ typedef struct dusk_freq_options {      /* dusk::HessianOptions and the argument
   double step;                          /* central-difference step, bohr, finite and > 0 (default 1e-3) */
   double temperature;                   /* K, finite and > 0 (298.15) */
   double pressure;                      /* Pa, finite and > 0 (101325) */
-  int symmetry_number;                  /* rotational symmetry number, >= 1 (1; water 2, NH3 3, CH4 12) */
+  int symmetry_number;                  /* rotational symmetry number, >= 1 (water 2, NH3 3, CH4 12); 0 (default):
+                                           detected from the geometry (dusk::rotational_symmetry_number) */
   int grid_response;                    /* as dusk_nuclear_gradient; default 1 */
   int verbosity;                        /* 1: one line per displacement on stdout */
-  int reserved0;                        /* padding */
+  int qrrho;                            /* 0 (default): RRHO; DUSK_QRRHO_ENTROPY | DUSK_QRRHO_ENTHALPY: quasi-RRHO */
+  /* appended 2026-12-19 (older struct_size: the defaults) */
+  double qrrho_freq0;                   /* cm^-1, > 0 (100) */
+  double qrrho_bav;                     /* kg m^2, >= 0 (1e-44); 0: the molecule's mean moment of inertia */
+  double symmetry_tolerance;            /* bohr, > 0 (1e-2), for symmetry_number 0 */
 } dusk_freq_options;
+enum { DUSK_QRRHO_ENTROPY = 1,          /* Grimme 2012 entropy (ThermoOptions::qrrho_entropy) */
+       DUSK_QRRHO_ENTHALPY = 2 };       /* Li/Head-Gordon 2015 energy (ThermoOptions::qrrho_enthalpy) */
 typedef struct dusk_freq_result {       /* dusk::HessianResult, Frequencies, Thermo; struct_size as dusk_result */
   size_t struct_size;
   double energy;                        /* electronic energy E0 at the handle's geometry */
@@ -300,10 +307,12 @@ typedef struct dusk_freq_result {       /* dusk::HessianResult, Frequencies, The
   double cv;                            /* heat capacity at constant volume, hartree/K */
   double u, h, s, g;                    /* E0 + thermal energies; u + kT; total entropy (hartree/K); h - T s */
   double rotational_constants[3];       /* GHz, A >= B >= C (0 for a vanishing moment) */
+  int symmetry_number;                  /* the one used (appended 2026-12-19) */
+  int symmetry_detected;                /* 1: symmetry_number came from the geometry */
 } dusk_freq_result;
 DUSK_API int dusk_freq_options_default(dusk_freq_options* out);
 /* Hessian by central differences of analytic gradients at the handle's geometry (dusk::hessian_fd_scf), harmonic
- * frequencies (dusk::frequencies, isotope-averaged masses) and RRHO thermochemistry (dusk::thermo). It is only as
+ * frequencies (dusk::frequencies, isotope-averaged masses) and (quasi-)RRHO thermochemistry (dusk::thermo). It is only as
  * exact as the gradients: tighten the SCF convergence (dusk_cli task=freq uses tight and commutator 1e-9; the
  * default convergence is ~2e-4 hartree/bohr^2 off). freq NULL = defaults; result may be NULL. frequencies: NULL or
  * out[>= 3*natom], cm^-1, ascending, imaginary ones negative, the first result.nvib written. hessian: NULL or

@@ -538,8 +538,9 @@ int dusk_optimize(dusk_scf* scf, const dusk_opt_options* opt, dusk_opt_result* r
 int dusk_freq_options_default(dusk_freq_options* out) {
   return guard([&] {
     const dusk::HessianOptions d;
-    need(out) = dusk_freq_options{sizeof(dusk_freq_options), d.step, 298.15, 101325.0, 1, d.grid_response,
-                                  d.verbosity, 0};
+    const dusk::ThermoOptions t;
+    need(out) = dusk_freq_options{sizeof(dusk_freq_options), d.step, t.temperature, t.pressure, t.symmetry_number,
+                                  d.grid_response, d.verbosity, 0, t.qrrho_freq0, t.qrrho_bav, t.symmetry_tolerance};
     return 0;
   });
 }
@@ -557,7 +558,16 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
     if (!finite_positive(c.step)) bad("invalid dusk_freq_options.step (finite and > 0)");
     if (!finite_positive(c.temperature)) bad("invalid dusk_freq_options.temperature (finite and > 0)");
     if (!finite_positive(c.pressure)) bad("invalid dusk_freq_options.pressure (finite and > 0)");
-    if (c.symmetry_number < 1) bad("invalid dusk_freq_options.symmetry_number (>= 1)");
+    if (c.symmetry_number < 0) bad("invalid dusk_freq_options.symmetry_number (>= 1, 0: detected)");
+    if (c.qrrho & ~(DUSK_QRRHO_ENTROPY | DUSK_QRRHO_ENTHALPY)) bad("invalid dusk_freq_options.qrrho (DUSK_QRRHO_* bits)");
+    if (!finite_positive(c.qrrho_freq0)) bad("invalid dusk_freq_options.qrrho_freq0 (finite and > 0)");
+    if (!(c.qrrho_bav >= 0) || !std::isfinite(c.qrrho_bav)) bad("invalid dusk_freq_options.qrrho_bav (finite and >= 0)");
+    if (!finite_positive(c.symmetry_tolerance)) bad("invalid dusk_freq_options.symmetry_tolerance (finite and > 0)");
+    dusk::ThermoOptions to;
+    to.temperature = c.temperature, to.pressure = c.pressure, to.symmetry_number = c.symmetry_number;
+    to.symmetry_tolerance = c.symmetry_tolerance;
+    to.qrrho_entropy = (c.qrrho & DUSK_QRRHO_ENTROPY) != 0, to.qrrho_enthalpy = (c.qrrho & DUSK_QRRHO_ENTHALPY) != 0;
+    to.qrrho_freq0 = c.qrrho_freq0, to.qrrho_bav = c.qrrho_bav;
     dusk::HessianOptions ho;
     ho.step = c.step;
     ho.grid_response = c.grid_response != 0;
@@ -568,7 +578,7 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
     need_room(hessian, nhessian, n3 * n3, true, "dusk_frequencies hessian");
     const dusk::HessianResult hr = dusk::hessian_fd_scf(m0, [&](const dusk::Molecule& m) { return scf_at(h, m); }, ho);
     const dusk::Frequencies f = dusk::frequencies(hr.molecule, hr.hessian);
-    const dusk::Thermo t = dusk::thermo(hr.molecule, f, hr.energy, c.temperature, c.pressure, c.symmetry_number);
+    const dusk::Thermo t = dusk::thermo(hr.molecule, f, hr.energy, to);
     write_out(frequencies, nfrequencies, f.frequencies);
     write_out(hessian, nhessian, hr.hessian.a);
     if (result) {
@@ -584,6 +594,8 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
       o.s_elec = t.s_elec, o.s_trans = t.s_trans, o.s_rot = t.s_rot, o.s_vib = t.s_vib;
       o.cv = t.cv, o.u = t.u, o.h = t.h, o.s = t.s, o.g = t.g;
       for (int k = 0; k < 3; ++k) o.rotational_constants[k] = t.rotational_constants[k];
+      o.symmetry_number = t.symmetry_number;
+      o.symmetry_detected = t.symmetry_detected;
       std::memcpy(result, &o, std::min(result->struct_size, sizeof o));
     }
     return 0;
