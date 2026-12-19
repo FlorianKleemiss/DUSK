@@ -336,6 +336,7 @@ int run(Keys& K) {
   o.solvent.probe_radius = K.d("solvent_probe_radius", o.solvent.probe_radius);
   o.cosx_grid_level = K.i("cosx_grid", o.cosx_grid_level);
   o.cosx_overlap_fit = K.b("cosx_overlap_fit", o.cosx_overlap_fit);
+  o.cosx_grid_schedule = K.b("cosx_schedule", o.cosx_grid_schedule);
 
   const std::string dispersion = K.choice("dispersion", "none", {"none", "d4", "d3bj", "d3zero"});
   const std::string d4_name = K.s("d4_functional", o.method);
@@ -432,8 +433,24 @@ int run(Keys& K) {
   ho.step = K.d("freq_step", ho.step);
   ho.grid_response = grid_response;
   ho.verbosity = o.verbosity;
-  const double freq_T = K.d("freq_temperature", 298.15), freq_p = K.d("freq_pressure", 101325.0);
-  const int freq_sigma = K.i("freq_symmetry", 1);
+  dusk::ThermoOptions to;  // freq_symmetry=auto (the default): the rotational symmetry number from the geometry
+  to.temperature = K.d("freq_temperature", to.temperature), to.pressure = K.d("freq_pressure", to.pressure);
+  if (lower(K.s("freq_symmetry", "auto")) != "auto") {
+    to.symmetry_number = K.i("freq_symmetry", 1);
+    if (to.symmetry_number < 1) fail("freq_symmetry=" + K.kv["freq_symmetry"] + ": auto or an integer >= 1");
+  }
+  to.symmetry_tolerance = K.d("freq_symmetry_tolerance", to.symmetry_tolerance);
+  if (!(to.symmetry_tolerance > 0)) fail("freq_symmetry_tolerance must be > 0 (bohr)");
+  to.qrrho_entropy = K.b("freq_qrrho", false);
+  to.qrrho_enthalpy = K.b("freq_qrrho_enthalpy", false);
+  to.qrrho_freq0 = K.d("freq_qrrho_freq0", to.qrrho_freq0);
+  if (!(to.qrrho_freq0 > 0)) fail("freq_qrrho_freq0 must be > 0 (cm^-1)");
+  if (lower(K.s("freq_qrrho_bav", "1e-44")) == "molecule") {
+    to.qrrho_bav = 0;
+  } else {
+    to.qrrho_bav = K.d("freq_qrrho_bav", to.qrrho_bav);
+    if (!(to.qrrho_bav > 0)) fail("freq_qrrho_bav: molecule or a moment of inertia > 0 (kg m^2)");
+  }
   const bool freq_hessian = K.b("freq_hessian", false);
   // finite differences of gradients need tightly converged SCFs (docs/hessian.md, step study): unless the convergence
   // is given, tight with the commutator and the density converged 100x further
@@ -633,9 +650,12 @@ int run(Keys& K) {
     if (f.imaginary > 0)  // a saddle point or an unconverged optimisation: the thermochemistry leaves those modes out
       std::fprintf(stderr, "dusk_cli: warning: %d imaginary frequenc%s (not a minimum), left out of the thermochemistry\n",
                    f.imaginary, f.imaginary == 1 ? "y" : "ies");
-    const dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, freq_T, freq_p, freq_sigma);
+    const dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, to);
     const Obj th = {{"temperature", num(t.temperature)}, {"pressure", num(t.pressure)},
-                    {"symmetry_number", num(t.symmetry_number)}, {"rotational_constants", arr3(t.rotational_constants)},
+                    {"symmetry_number", num(t.symmetry_number)}, {"symmetry_detected", boolean(t.symmetry_detected)},
+                    {"qrrho_entropy", boolean(t.qrrho_entropy)}, {"qrrho_enthalpy", boolean(t.qrrho_enthalpy)},
+                    {"qrrho_freq0", num(t.qrrho_freq0)}, {"qrrho_bav", num(t.qrrho_bav)},
+                    {"rotational_constants", arr3(t.rotational_constants)},
                     {"energy", num(t.energy)}, {"zpe", num(t.zpe)}, {"e_trans", num(t.e_trans)}, {"e_rot", num(t.e_rot)},
                     {"e_vib", num(t.e_vib)}, {"s_elec", num(t.s_elec)}, {"s_trans", num(t.s_trans)},
                     {"s_rot", num(t.s_rot)}, {"s_vib", num(t.s_vib)}, {"cv", num(t.cv)}, {"u", num(t.u)},

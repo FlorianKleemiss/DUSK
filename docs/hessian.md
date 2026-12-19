@@ -2,7 +2,8 @@
 
 The nuclear Hessian by central differences of DUSK's analytic gradients (`SCF::gradient`, or any other energy-and-
 gradient function), harmonic vibrational frequencies of the mass-weighted Hessian with overall translations and rotations
-projected out, and rigid rotor - harmonic oscillator (RRHO) thermochemistry of the ideal gas. Frequencies and
+projected out, and rigid rotor - harmonic oscillator (RRHO) thermochemistry of the ideal gas with the rotational
+symmetry number from the geometry and optional quasi-RRHO corrections. Frequencies and
 thermochemistry follow `pyscf.hessian.thermo` (same masses, projection and formulas), so the numbers are comparable.
 
 ## API
@@ -40,15 +41,26 @@ struct Frequencies {
 };
 Frequencies frequencies(const Molecule& m, const Matrix& hessian, const std::vector<double>& masses = {});
 
+int rotational_symmetry_number(const Molecule& m, double tolerance = kSymmetryTolerance /* 1e-2 bohr */,
+                               const std::vector<double>& masses = {});
+struct ThermoOptions {
+  double temperature = 298.15, pressure = 101325.0;
+  int symmetry_number = 0;                       ///< 0: rotational_symmetry_number(m, symmetry_tolerance, f.masses)
+  double symmetry_tolerance = kSymmetryTolerance;
+  bool qrrho_entropy = false, qrrho_enthalpy = false;  ///< Grimme 2012 entropy, Li/Head-Gordon 2015 energy
+  double qrrho_freq0 = 100.0, qrrho_bav = 1e-44; ///< cm^-1; kg m^2 (0: the molecule's mean moment)
+};
 struct Thermo {
-  double temperature, pressure; int symmetry_number;
+  double temperature, pressure; int symmetry_number; bool symmetry_detected;
+  bool qrrho_entropy, qrrho_enthalpy; double qrrho_freq0, qrrho_bav;
   std::array<double, 3> rotational_constants;   ///< GHz
   double energy, zpe, e_trans, e_rot, e_vib;     ///< hartree (e_vib includes the ZPE)
   double s_elec, s_trans, s_rot, s_vib, cv;      ///< hartree/K
   double u, h, s, g;                             ///< E0 + thermal energy, + k_B T, entropy, h - T s
 };
+Thermo thermo(const Molecule& m, const Frequencies& f, double energy, const ThermoOptions& o);
 Thermo thermo(const Molecule& m, const Frequencies& f, double energy, double T = 298.15, double p = 101325.0,
-              int symmetry_number = 1);
+              int symmetry_number = 0);         // 0: detected (the default since 2026-12-19; 1 before)
 ```
 
 `OptOptions::hessian` (dusk/opt.hpp): an initial Cartesian Hessian for `optimize`, e.g. `HessianResult::hessian`.
@@ -81,8 +93,35 @@ translations from the Sackur-Tetrode partition function at (T, p); rotations of 
 symmetry number (linear: q = kT / (sigma h B)); vibrations: the harmonic oscillator of every real frequency, ZPE = sum
 h nu / 2 included in e_vib; imaginary frequencies are left out. u = E0 + e_trans + e_rot + e_vib, h = u + kT,
 g = h - T s. Constants CODATA 2018 (pyscf uses 2014: its k_B is 3.5e-7 smaller, so S differs by ~3e-11 Eh/K and
-T S at 500 K by ~1.5e-8 Eh). Not implemented: quasi-RRHO (Grimme), point-group detection (the symmetry number is an input),
-hindered rotors, isotopologues by name (give the masses).
+T S at 500 K by ~1.5e-8 Eh). Not implemented: hindered rotors, isotopologues by name (give the masses), the point-group
+label (only the rotational symmetry number is determined).
+
+**Rotational symmetry number** (`rotational_symmetry_number`, used by `thermo` unless a symmetry number is given; pyscf's
+`rotational_symmetry_number` from its `detect_symm`): sigma is the number of proper rotations, the identity included,
+that map the molecule onto itself, exchanging only atoms of the same element and mass (the order of the point group's
+rotational subgroup: C_n, C_nv, C_nh n; D_n, D_nd, D_nh 2n; S_2n n; T, T_d 12; O_h 24; I_h 60). With the centre of mass
+at the origin: an atom gives 1; a linear molecule (every atom within the tolerance of the axis of the smallest moment)
+2 with an inversion centre, else 1. Otherwise two atoms a and b fix every rotation: a far from the centre (|r_a| >=
+|r|max / 2) and b far from the line of a, each with the fewest candidate images (same element and mass, same distance
+from the centre within 2 tol). For each candidate pair (a', b') the rotation taking the frame of (a, b) to that of
+(a', b') maps every atom to its nearest atom of the same kind (one-to-one, within a bound that allows for the noise of
+a and b); that permutation is refitted by the best rotation over all atoms (Horn's unit-quaternion fit, mass-weighted)
+and counts when every atom then lies within the tolerance of its image. Distinct permutations are distinct rotations.
+Default tolerance 1e-2 bohr (`kSymmetryTolerance`): above the noise of xyz files with 4-5 decimals and of the last
+step of a default dusk::optimize run (<= 3.4e-3 bohr per atom; the five geomeTRIC minima of the Hessian references and
+the dusk_cli opt+freq water minimum are detected right), below a real distortion (a bond 0.05 bohr longer: sigma 1). pyscf's detect_symm (tolerance 1e-5) already loses the symmetry
+of 14 of the 15 test molecules displaced by 1e-5 bohr (all but H2); DUSK keeps it with another 1e-3 bohr of noise.
+Cost: (candidate images of a) x (of b) x N^2 distance checks; the 15 molecules three times each are a negligible part
+of the hessian suite's 0.4 s.
+
+**Quasi-RRHO** (`ThermoOptions::qrrho_entropy`, `qrrho_enthalpy`; pyscf 2.15's `thermo(qrrho=..., qrrho_enthalpy=...,
+qrrho_freq0=..., qrrho_bav=...)`, formula by formula). Per real mode nu (cm^-1) the weight w = 1 / (1 + (nu0 / nu)^4),
+nu0 = `qrrho_freq0` = 100 cm^-1, alpha = 4 (Grimme 2012, eq. 6). Entropy (Grimme, Chem. Eur. J. 18, 9955 (2012), eqs.
+2-5): S = w S_HO + (1 - w) S_FR, S_FR = R (1/2 + ln sqrt(8 pi^3 mu' k T / h^2)), mu' = mu B_av / (mu + B_av), mu = h /
+(8 pi^2 c nu), B_av = `qrrho_bav` = 1e-44 kg m^2 (0: one third of the trace of the molecule's inertia tensor, pyscf's
+'molecule', as xtb). Energy (Li, Gomes, Head-Gordon, J. Phys. Chem. C 119, 1840 (2015)): E = w E_HO + (1 - w) RT / 2
+with E_HO = h nu (1/2 + 1 / (e^x - 1)), ZPE included. `zpe` and `cv` stay harmonic. Both off by default (pyscf's
+default; ORCA uses the quasi-RRHO entropy by default, so compare G with ORCA with `qrrho_entropy`).
 
 ## Step size
 
@@ -137,7 +176,20 @@ above is that constant; the Hessian's own share is below 1e-8 Eh.
 - "hessian: methods without gradients throw at the reference geometry" (X2C, COSX; no displacement evaluated).
 - "slow-hessian: NH3 HF, CO2 HF (linear), water and NH3 PBE (grid 5) against pyscf" (the other rows).
 - "slow-hessian: step study, water HF and PBE/def2-SVP, two SCF convergences" (the step table).
-- "cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry".
+- "hessian: rotational symmetry numbers against pyscf (15 molecules, perturbed)": H2O 2, NH3 3, CH4 12, C6H6 12, CO2 2,
+  HCN 1, staggered C2H6 6, SF6 24, H2 2, CH3Cl 3, allene 4, chair C6H12 6, BF3 6, adamantane 12, ethanol 1, randomly
+  turned and displaced by 1e-5 bohr (`tools/gen_thermo_refs.py`, `tests/ref/thermo_pyscf.inc`; pyscf's sigma of the
+  undisplaced geometry), the same with another 1e-3 bohr of noise, tolerance 1e-7 (only the identity), atoms reordered,
+  HDO masses (1), a 0.05 bohr distortion (1), the five geomeTRIC minima of the Hessian references (thermo detects 2, 3,
+  2, 2, 3).
+- "hessian: quasi-RRHO thermochemistry against pyscf.hessian.thermo (Grimme entropy, Head-Gordon energy)": ethanol
+  with 21 fixed frequencies (one imaginary, low modes from 12 cm^-1), six option sets (RRHO, entropy, energy, both,
+  both with B_av of the molecule, both with nu0 50 cm^-1 and B_av 2e-44) at 298.15 K / 1 atm and 150 K / 2 bar:
+  S_vib <= 5e-11 Eh/K, E_vib and H <= 5e-9 Eh, S <= 1e-10 Eh/K, G <= 5e-8 Eh (pyscf's CODATA 2014 constants: S_vib
+  differs by 5e-7 relative). The generator checks pyscf against its own implementation of the papers' formulas
+  (CODATA 2018) to 5.5e-7 relative (S) and 3e-8 (E).
+- "cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry" (with `freq_symmetry=auto`
+  and the `freq_qrrho*` keys; "capi: dusk_optimize and dusk_frequencies equal the C++ results" the C fields).
 - "opt: an initial Hessian from dusk::hessian_fd (internal and Cartesian coordinates)": `OptOptions::hessian`, the
   exact Hessian of the start instead of the Lindh model, same minimum (water converges in 5 evaluations either way).
 
