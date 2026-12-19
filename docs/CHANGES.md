@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Faster DFT gradients with the grid response (same results; gradients within 4.4e-16 Eh/bohr of before): the Becke
+  weight gradient skips the cells of atoms far from a grid point, nearest atoms first, as the grid build already did
+  (cells below 1e-30 leave the derivative; the point's own cell is always formed in full). PBE RI gradient, def2-SVP,
+  8 threads, wall of the whole run: sucrose 0.919 [0.914, 0.925], gly15 0.758 [0.752, 0.763], alanine no difference.
+  `dft::becke_weight_gradient` takes an optional `screen` (default 1e-30, 0 = full products). Test "gradient: screened
+  Becke weight gradient equals the full product (alanine PBE, grids 3 and 5) to 1e-12" and the `gradient` suite's
+  pyscf and finite-difference cases. Numbers: docs/performance-xc.md, "S2 Becke weight gradient". [s2-becke-grad-screen]
 - Hessian by central differences of the analytic gradients, harmonic frequencies and RRHO thermochemistry, new header
   `dusk/hessian.hpp`: `hessian_fd(molecule, basis, Options)`, `hessian_fd(Input)`, `hessian_fd_scf(molecule, SCFFactory,
   HessianOptions, add)`, `hessian_fd(molecule, energy-and-gradient function)`; `frequencies(molecule, H, masses)`
