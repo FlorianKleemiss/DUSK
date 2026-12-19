@@ -5,7 +5,9 @@
 //   o.convergence.commutator = 1e-9;                        // (docs/hessian.md: the step study)
 //   dusk::HessianResult h = dusk::hessian_fd(mol, "def2-svp", o);
 //   dusk::Frequencies f = dusk::frequencies(h.molecule, h.hessian);
-//   dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, 298.15, 101325.0, 2);   // sigma = 2 (C2v)
+//   dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy);   // 298.15 K, 1 atm, sigma from the geometry (2: C2v)
+//   dusk::ThermoOptions to;  to.qrrho_entropy = to.qrrho_enthalpy = true;       // quasi-RRHO (Grimme; Li, Head-Gordon)
+//   dusk::Thermo q = dusk::thermo(h.molecule, f, h.energy, to);
 //   f.frequencies;   // cm^-1, ascending, imaginary ones negative
 //   t.zpe; t.h; t.g; // hartree
 //
@@ -13,7 +15,8 @@
 // object per geometry (as dusk/opt.hpp), each run() started from the reference geometry's orbitals (Loewdin-
 // orthonormalised in the new overlap metric), the displacements run one after the other (each SCF uses
 // Options::threads). Frequencies and thermochemistry follow pyscf.hessian.thermo (isotope-averaged masses, translations
-// and rotations projected out of the mass-weighted Hessian, rigid rotor - harmonic oscillator, ideal gas).
+// and rotations projected out of the mass-weighted Hessian, rigid rotor - harmonic oscillator, ideal gas, the rotational
+// symmetry number from the geometry, optional quasi-RRHO).
 // docs/hessian.md describes the method, the step size and the tests.
 #pragma once
 
@@ -95,28 +98,70 @@ struct Frequencies {
 /// std::invalid_argument for a Hessian that is not 3N x 3N or not finite, or masses of the wrong count or <= 0.
 Frequencies frequencies(const Molecule& m, const Matrix& hessian, const std::vector<double>& masses = {});
 
+/// Default tolerance of rotational_symmetry_number, bohr: the largest displacement of an atom from its symmetric image
+/// that still counts as symmetric. Loose enough for geometries from dusk::optimize (default criteria: last step
+/// <= 3.4e-3 bohr per atom; a symmetric start stays symmetric to ~1e-6 bohr) or xyz files with 4-5 decimals, tight
+/// enough that a real distortion (bonds differing by 0.01 bohr) lowers the symmetry.
+inline constexpr double kSymmetryTolerance = 1e-2;
+
+/// Rotational symmetry number sigma: the number of proper rotations (the identity included) that map the molecule onto
+/// itself, exchanging only atoms of the same element and mass; the order of the rotational subgroup of the point group,
+/// as pyscf.hessian.thermo.rotational_symmetry_number (H2O 2, NH3 3, CH4 12, C6H6 12, SF6 24, C60 60, CO2 2, HCN 1).
+/// An atom: 1; a linear molecule (every atom within `tolerance` of one line through the centre of mass): 2 with an
+/// inversion centre, else 1. A symmetry operation counts when, after the best-fit rotation over all atoms (Horn's
+/// quaternion fit to the permuted positions), every atom lies within `tolerance` (bohr) of its image. masses: amu, one
+/// per atom (isotopes: HDO has 1); empty = atomic_mass(Z). Throws std::invalid_argument for no atoms, masses of the
+/// wrong count or <= 0, or tolerance not finite and > 0.
+int rotational_symmetry_number(const Molecule& m, double tolerance = kSymmetryTolerance,
+                               const std::vector<double>& masses = {});
+
+struct ThermoOptions {
+  double temperature = 298.15;  ///< K, > 0
+  double pressure = 101325.0;   ///< Pa, > 0
+  /// rotational symmetry number; 0 = rotational_symmetry_number(m, symmetry_tolerance, f.masses) (the default, as pyscf)
+  int symmetry_number = 0;
+  double symmetry_tolerance = kSymmetryTolerance;  ///< bohr, see rotational_symmetry_number
+  /// Quasi-RRHO vibrational entropy (Grimme, Chem. Eur. J. 18, 9955 (2012); pyscf thermo(qrrho=True)): per real mode
+  /// S = w S_HO + (1 - w) S_FR, w = 1 / (1 + (qrrho_freq0 / nu)^4), S_FR = R (1/2 + ln sqrt(8 pi^3 mu' k T / h^2)) the
+  /// free rotor of moment mu' = mu B_av / (mu + B_av), mu = h / (8 pi^2 nu).
+  bool qrrho_entropy = false;
+  /// Quasi-RRHO vibrational energy (Li, Gomes, Head-Gordon, J. Phys. Chem. C 119, 1840 (2015); pyscf
+  /// thermo(qrrho_enthalpy=True)): per real mode E = w E_HO + (1 - w) RT/2, E_HO with its zero-point energy.
+  bool qrrho_enthalpy = false;
+  double qrrho_freq0 = 100.0;   ///< cm^-1, > 0: the frequency where w = 1/2
+  /// kg m^2, B_av of the free rotor (Grimme's 1e-44); 0 = one third of the trace of the molecule's inertia tensor
+  /// (pyscf qrrho_bav='molecule', as xtb)
+  double qrrho_bav = 1e-44;
+};
+
 struct Thermo {
   double temperature = 0, pressure = 0;  ///< K, Pa
-  int symmetry_number = 1;
+  int symmetry_number = 1;            ///< the one used (given or detected)
+  bool symmetry_detected = false;     ///< symmetry_number came from rotational_symmetry_number
+  bool qrrho_entropy = false, qrrho_enthalpy = false;  ///< as ThermoOptions
+  double qrrho_freq0 = 0, qrrho_bav = 0;  ///< used (cm^-1, kg m^2; bav as resolved), 0 without quasi-RRHO
   /// GHz, in the order of ascending principal moments (A >= B >= C); 0 in place of a vanishing moment (linear: 0, B, B)
   std::array<double, 3> rotational_constants{};
   double energy = 0;                  ///< the electronic energy E0, hartree
-  double zpe = 0;                     ///< zero-point energy, hartree (included in e_vib)
+  double zpe = 0;                     ///< harmonic zero-point energy, hartree (in e_vib; damped there by qrrho_enthalpy)
   double e_trans = 0, e_rot = 0, e_vib = 0;  ///< thermal energies, hartree
   double s_elec = 0, s_trans = 0, s_rot = 0, s_vib = 0;  ///< entropies, hartree/K
-  double cv = 0;                      ///< heat capacity at constant volume, hartree/K
+  double cv = 0;                      ///< heat capacity at constant volume (harmonic), hartree/K
   double u = 0;                       ///< E0 + e_trans + e_rot + e_vib
   double h = 0;                       ///< u + k_B T
   double s = 0;                       ///< total entropy, hartree/K
   double g = 0;                       ///< h - T s
 };
 
-/// Rigid rotor - harmonic oscillator, ideal gas at temperature T (K, > 0) and pressure p (Pa, > 0), as
-/// pyscf.hessian.thermo.thermo: translations (Sackur-Tetrode), rotations (classical rotor, rotational symmetry number
-/// sigma >= 1 to be given, e.g. 2 for water, 3 for ammonia, 12 for methane), vibrations (the real frequencies of f;
-/// imaginary ones are left out), electronic entropy R ln(2S + 1) of m.multiplicity. CODATA 2018 constants. Throws
-/// std::invalid_argument for T, p or sigma out of range or f of another molecule.
+/// Rigid rotor - harmonic oscillator, ideal gas at o.temperature and o.pressure, as pyscf.hessian.thermo.thermo:
+/// translations (Sackur-Tetrode), rotations (classical rotor with the rotational symmetry number, detected unless
+/// given), vibrations (the real frequencies of f; imaginary ones are left out; quasi-RRHO if asked), electronic entropy
+/// R ln(2S + 1) of m.multiplicity. CODATA 2018 constants. Throws std::invalid_argument for T, p, sigma (< 0),
+/// symmetry_tolerance, qrrho_freq0 or qrrho_bav (< 0) out of range or f of another molecule.
+Thermo thermo(const Molecule& m, const Frequencies& f, double energy, const ThermoOptions& o);
+/// thermo(m, f, energy, o) with o.temperature = T, o.pressure = p, o.symmetry_number = symmetry_number (0: detected,
+/// the default; until 2026-12-19 the default was 1), plain RRHO.
 Thermo thermo(const Molecule& m, const Frequencies& f, double energy, double T = 298.15, double p = 101325.0,
-              int symmetry_number = 1);
+              int symmetry_number = 0);
 
 }  // namespace dusk
