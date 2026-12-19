@@ -176,7 +176,7 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
       // the per-thread buffers come first; if they leave nothing, B is direct with one row per batch and one column of Z per pass
       budget_(std::max(0.0, 0.75 * opt.memory_mb * kMB - static_cast<double>(thread_bytes_))),
       temp_bytes_(static_cast<std::size_t>(std::min(opt.memory_mb / 4, 256.0) * kMB)), fitter_(make_fitter(aux, opt, omega)),
-      scratch_dir_(opt.scratch_dir), meter_(opt.spill, opt.verbosity, "RI-K tensor B") {
+      scratch_dir_(opt.scratch_dir), meter_(opt.spill, opt.verbosity, "RI-K tensor B"), verbosity_(opt.verbosity) {
   Timer tm("ri_btensor");
   const auto pairs = bite::coulomb_3c_significant_pairs(basis, aux, fit_options(opt, omega).exec);
   std::size_t rows = 0;
@@ -333,6 +333,7 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
   const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped, rtot = W.cols;
   const int nt = team(threads_);
   K.assign(nd, Matrix(n, n));
+  last_passes_ = 0;
   if (rtot == 0) return;
   // per thread and density a private upper triangle of K, summed at the end (measured against one threaded dsyrk
   // per segment, sucrose def2-SVP: no difference at 8 threads, 1.2x faster at 24; docs\performance-rijk.md)
@@ -444,6 +445,22 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
     // shortcut: B is recomputed once per block of W columns that fits half the budget as Z; with
     // nbf * rank * naux * 8 bytes above it the integrals are done several times per build. Upgrade: Q-blocked B batches.
     const std::size_t nq = na - q0, rb = direct_columns(rtot);
+    last_passes_ = (rtot + rb - 1) / rb;
+    // K stays RI-K however many passes (memory_mb and spill never change the result); recomputing B many times per build
+    // is slow (sucrose def2-SVP HF, 8 threads, spill Never: 7 passes 1.5x, 46 passes > 13x the SCF time of the exact
+    // K that used to take over here), so say once what would avoid it
+    if (last_passes_ > 2 && !meter_.wanted() && !passes_noted_ && verbosity_ >= 1) {
+      passes_noted_ = true;
+      std::size_t rows = 0;
+      for (const Batch& b : batches_) rows += b.nrow;
+      const double tb = static_cast<double>(thread_bytes_), core = std::ceil((8.0 * rows * na + tb) / 0.75 / kMB),
+                   once = std::ceil((2.0 * 8.0 * n * nq * rtot + tb) / 0.75 / kMB);  // Z gets half the budget
+      char alt[64] = "";
+      if (once < core) std::snprintf(alt, sizeof alt, ", %.0f: B once per build", once);
+      std::printf("     RI-K tensor B (%.0f MB) does not fit memory_mb and is not on disk: computed %zu times per build "
+                  "(memory_mb %.0f: B in memory%s; or spill Auto with a usable scratch_dir)\n",
+                  8.0 * rows * na / kMB, last_passes_, core, alt);
+    }
     z_.resize(n * rb * nq);
     double read_seconds = 0;
     std::size_t read_batches = 0;

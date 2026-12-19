@@ -21,7 +21,7 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   (`MOSource` without the AO tensor) still make one pass per block (UHF propane at memory_mb 900: 3.5 x of in memory
   before P4, mostly those passes); local and DF correlation not checked. BITE has what
   the rest needs since f3438fc (`mo_eri`, `mo_eri_half`; BITE #36 / DUSK #45, BITE #37 / DUSK #44).
-- RI gradient (2026-12-03): no throw; B streamed for (ij|P), the exact-K gradient when K came from the exact builder.
+- RI gradient (2026-12-03): no throw; B streamed for (ij|P) (the exact-K gradient branch went with the exact-K substitution, 2026-12-19).
   Its Y (nocc nbf naux) is always held.
 - A same-sitting cluster A/B of `spill` Never vs Always on gly15 HF RI with a small `memory_mb` and `scratch_dir` on
   node-local `/scratch`, to see where the measured rule lands on a real disk.

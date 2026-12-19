@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- RI-K recomputing B more than twice per build (B not in `memory_mb`, not on disk: `spill = Never`, no room, an I/O
+  failure, or reads dropped as slower) prints one line at verbosity 1: the passes per build and the `memory_mb` for one
+  pass and for B in memory. Since x3-spill-never K stays RI-K there however many passes, and that costs time: sucrose
+  def2-SVP RI HF, 8 threads, `spill = Never`, SCF 122 s at `memory_mb` 300 (7 passes; 82 s with the old exact K) and
+  > 1200 s at 100 (46 passes; 92 s). No refusal and no exact K: the method stays what was asked. Stale mentions of the
+  exact-K fallback removed from conventions.md (RI gradient row), user-guide.md, performance-rijk.md, TODO.md. Test "jk:
+  direct RI-K: more than two passes and one pass both give the in-core RI-K" (`last_passes`: > 2 at 0.01 MB, 2 at six columns of Z). [x3b-ri-passes]
 - Tests only (T1): the untested cells of the feature table (user-guide section 3) now have tests or refusal tests, in
   `tests/test_combo.cpp` (new cases under the prefixes pcm, opt, hessian, tddft, x2c, solver, mp2, cc, response, gradient, jk),
   `tests/test_tddft.cpp` (polarisability with ECP and VV10) and `tests/test_cli.cpp`. References: `tools/gen_combo_refs.py`
