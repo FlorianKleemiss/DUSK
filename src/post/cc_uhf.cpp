@@ -564,12 +564,48 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
       };
       return T.stream_leaf(std::make_shared<const tn::Streamed>(std::move(s)));
     };
+    auto disk_constant = [&](Const k) {
+      return (k == VVVV && vvvv_disk) || ((k == OVVV || k == VOVV || k == VVVO) && ovvv_disk);
+    };
+    {  // the row blocks that go to disk, in groups sharing C3 C4, one integral pass per group (MOBlock::on_disk): the
+       // blocks streamed() asks for below, made here first
+      std::vector<std::array<const Matrix*, 4>> keys;
+      for (const auto& [k, types] : kTypes) {
+        if (!disk_constant(k)) continue;
+        for (int m = 0; m < 16; ++m) {
+          const int sp[4] = {(m >> 3) & 1, (m >> 2) & 1, (m >> 1) & 1, m & 1};
+          if (sp[0] + sp[1] != sp[2] + sp[3]) continue;
+          const Matrix* C[4];
+          for (int x = 0; x < 4; ++x) C[x] = &Cs[sp[x]][types[x] == 'o' ? 0 : 1];
+          auto want = [&](const std::array<const Matrix*, 4>& key) {
+            if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+          };
+          if (sp[0] == sp[2] && sp[1] == sp[3]) want({C[0], C[2], C[1], C[3]});  // direct, as in streamed()
+          if (sp[0] == sp[3] && sp[1] == sp[2]) want({C[0], C[3], C[1], C[2]});  // exchange
+        }
+      }
+      auto on_disk = [&](const std::array<const Matrix*, 4>& key) {
+        const double bytes = 8.0 * double(key[0]->cols) * double(key[1]->cols) * double(key[2]->cols) * double(key[3]->cols);
+        return !MOBlock::fits(bytes, share / 2, scf.options());
+      };
+      std::vector<bool> made(keys.size(), false);
+      for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (made[i] || !on_disk(keys[i])) continue;
+        std::vector<std::size_t> group;
+        std::vector<std::array<const Matrix*, 2>> c12;
+        for (std::size_t j = i; j < keys.size(); ++j)
+          if (!made[j] && keys[j][2] == keys[i][2] && keys[j][3] == keys[i][3] && on_disk(keys[j]))
+            group.push_back(j), c12.push_back({keys[j][0], keys[j][1]}), made[j] = true;
+        std::vector<MOBlock> v = MOBlock::on_disk(scf.basis(), scf.options(), share / 2, c12, *keys[i][2], *keys[i][3]);
+        for (std::size_t g = 0; g < group.size(); ++g) rows[keys[group[g]]] = std::make_shared<MOBlock>(std::move(v[g]));
+      }
+    }
     for (const auto& [k, types] : kTypes) {
       LeafDef& d = defs[k];
       d.rank = 4;
       if (types[0] == types[1]) d.asym.push_back({0, 1});
       if (types[2] == types[3]) d.asym.push_back({2, 3});
-      if ((k == VVVV && vvvv_disk) || ((k == OVVV || k == VOVV || k == VVVO) && ovvv_disk)) {
+      if (disk_constant(k)) {
         for (int m = 0; m < 16; ++m) {  // every nonzero spin block stored (a streamed leaf cannot be permuted)
           const int sp[4] = {(m >> 3) & 1, (m >> 2) & 1, (m >> 1) & 1, m & 1};
           if (sp[0] + sp[1] != sp[2] + sp[3]) continue;

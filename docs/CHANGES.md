@@ -11,6 +11,20 @@ covers it. Commits and branches in brackets.
   (pyscf 2.15.1, geomeTRIC 1.1.1) -> `tests/ref/combo_{pcm,opt,hess,td,x2c}.inc`: PCM with RI-JK, ECP and X2C (energies and
   MP2/CCSD, <= 7e-11 Eh), optimisation and finite-difference Hessians with RI-JK, ECP and PCM, TDA/RPA with an ECP, MP2, CCSD and
   TDA/RPA on an X2C reference, second order with X2C, ECP, VV10, laplacian functionals and double hybrids. No library change.
+- MP2 under a memory limit cheaper and smaller: the amplitudes are made per occupied j from the rows of j of one
+  integral block (pq|jb) at a time and never stored (before: o^2 v^2 per spin pair, four copies for RHF with the
+  relaxed density, all blocks held at once and read twice); without the relaxed density only (ia|jb) is transformed
+  (o^2 v^2 instead of n^2 o v); blocks on disk that share their last two indices come from one BITE integral pass
+  (`MOBlock::on_disk`: UHF MP2 2 passes instead of 4, UHF CC's streamed <ab||cd> / ovvv blocks one pass per group).
+  Same energies (|dE| <= 1e-13 Eh; densities 2e-12). def2-SVP, 8 threads, n = 5, time new/old [95 %], peak RSS:
+  benzene MP2 energy + unrelaxed density 0.784 [0.776, 0.792] (fits, 1910 -> 1911 MB), at `memory_mb` 100
+  7.41 -> 0.82 s, 0.111 [0.107, 0.114], 320 -> 282 MB (scratch on node-local /tmp; on /work 41.2 -> 0.91 s); relaxed
+  at 100 MB 7.25 -> 2.34 s, 0.323 [0.320, 0.326], 408 -> 340 MB; alanine relaxed at 150 MB 11.17 -> 3.66 s, 0.328
+  [0.320, 0.335], 520 -> 423 MB; UHF allyl relaxed at 30 MB 0.547 [0.537, 0.558] (105 -> 134 MB: the read buffers now
+  use the budget the amplitudes left), energy only 0.394 [0.379, 0.409]; UHF CH3 CCSD(T) at 20 MB 0.925 [0.908, 0.943].
+  Tests "mp2: batched amplitudes equal stored ones at a small memory_mb" (tests/test_mp2.cpp), "mp2: integral blocks
+  on disk equal the ones in memory ...", "cc: UHF CCSD(T) and density with <ab||cd> streamed from disk equal the
+  in-memory run". [p4-post-ooc]
 - COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
   the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
   they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the
