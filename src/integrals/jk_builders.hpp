@@ -210,6 +210,7 @@ class RIBuilder final : public JKBuilder {
   std::vector<double, NoInit<double>> B_;
   std::vector<float, NoInit<float>> B32_;
   std::vector<double> z_, buf_, kpriv_;  ///< kept between builds
+  std::vector<double> xroot_;            ///< DUSK_BITE_NO_BLAS: the inverse root of the metric (ri_jk.cpp)
   std::vector<double> zo_;               ///< build_response: B Co, Q blocks of zo_nq_ as z_, for the factors zo_w_
   Matrix zo_w_;
   std::size_t zo_nq_ = 0;
