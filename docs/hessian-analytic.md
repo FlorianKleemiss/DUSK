@@ -224,10 +224,19 @@ status line below would need.
   | PBE | 1000 | 2142 | 1615 | 169 / 194 | 9.2e-10 |
   | PBE | 4000 | - | 4257 | - / 150 | - |
 
-  HF meets `memory_mb` + 0.5 GB at all three sizes. PBE does not at 300 and 1000 (by 0.18 and 0.12 GB): the RKS SCF
-  object alone already holds 0.67 / 0.93 GB there (its XC AO cache and grid, 334 / 985 MB by its own estimate, kept
-  through the Hessian), and BITE's four-index second derivatives and the CPHF builds add 0.3 GB on top. Dropping the
-  XC cache for the Hessian is the next step. The price of the bound is time where the budget is small: PBE at 300 runs
+  HF meets `memory_mb` + 0.5 GB at all three sizes. PBE did not at 300 and 1000 (by 0.18 and 0.12 GB). U9 review:
+  `hessian_analytic` now frees the XC object's AO cache while it runs (`dft::XC::suspend_ao_cache`; the response
+  products evaluate the AO values per call, the next SCF call fills the cache again) when what the SCF keeps, cache
+  included, leaves less than 1/4 of `memory_mb`; the work budget is then computed without the cache. Same runs, 16
+  threads, one run each: PBE at 1000 frees 128 MB, peak 1309 MB (was 1615; meets `memory_mb` + 0.5 GB), 151 s Hessian;
+  at 4000 it frees 736 MB, peak 3524 MB (was 4257), 121 s (was 145); frequencies bit-identical to the runs before. At
+  300 the cache is empty (the SCF's plan leaves the XC object nothing beyond its accumulation buffers) and the peak
+  stays 950 MB, 0.14 GB above `memory_mb` + 0.5 GB. That is not the AO cache: the RKS SCF object holds 662 MB resident
+  when the Hessian starts (HF 273 MB; both stream their spilled integrals through a 225 MB buffer; the SCF's estimate counts
+  0.11 GB beyond that buffer, so about 0.3 GB of the RKS object is counted nowhere), and BITE's
+  `coulomb_4c_hessian` adds about 0.28 GB beyond its 64 MB `buffer_bytes` on 16 threads (per-thread quartet scratch,
+  not bounded by `ExecOptions`). Bounding those needs an inventory of the RKS SCF object and a per-thread bound in
+  BITE (not done). The price of the bound is time where the budget is small: PBE at 300 runs
   its derivative Fock and XC accumulators on fewer threads (+41 % wall); at 1000 and 4000 the cost is 1-15 %.
 
   The batched Hessian equals the unbatched one to rounding: water HF / PBE def2-SVP with batches of 1 and 4 of 9:
@@ -247,6 +256,13 @@ status line below would need.
   fixed. Against pyscf `hessian.uks` on DUSK's grid of level 3 (pyscf's points of weight < 1e-15 removed): CH2
   triplet PBE 7.0e-10, B3LYP 3.8e-10, NH2 PBE 3.6e-10; at level 5 against the S6 rows (those points kept) 8.9e-8 /
   2.3e-7 and against DUSK's finite differences with grid response 6.6e-7 / 5.4e-7 (0.002 cm^-1).
+* U9 review (open-shell edge cases, def2-TZVP, `dusk_cli freq_method=analytic` against pyscf 2.15.1 `hessian.uhf`
+  and DUSK's finite differences): O2 triplet UHF (<S^2> 2.046) 3.1e-9 / 1.7e-6, CN doublet UHF (<S^2> 1.160) 1.1e-8 /
+  3.7e-6, broken-symmetry H2 at 2.0 A (`broken_symmetry` 45, <S^2> 0.904) 8.7e-10 / 2.2e-9; UKS (grid 5, against
+  finite differences with grid response) CH2 triplet B3LYP 7.1e-7, O2 triplet PBE 4.2e-6. CH3 UHF/def2-SVP at its
+  minimum: translational sum rule 7e-11 (FD 7e-8), rotations 2.4e-6 in both (the residual gradient), frequencies
+  within 0.002 cm^-1 and G within 1.3e-8 Eh of `hessian_fd`. With UHF, meta-GGA, VV10, C-PCM, COSX, RI short-range
+  exchange, ROHF and a reference without beta electrons are refused (exit code 2 in `dusk_cli`).
 
 Not done (what remains): ROHF / ROKS; meta-GGA and VV10 functionals; grid response of the
 Kohn-Sham Hessian (weight derivatives); RI-K for range-separated hybrids; COSX; solvent and external-field terms;

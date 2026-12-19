@@ -5,6 +5,16 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Analytic Hessian frees the SCF's XC AO cache while it runs when the cache crowds `memory_mb` (U9 review): when
+  what the SCF object keeps, cache included, leaves less than 1/4 of `memory_mb`, `hessian_analytic` switches the cache
+  off (`dft::XC::suspend_ao_cache`; the response products evaluate the AO values per call, the next SCF call fills it
+  again) and computes its work budget without it. Alanine/def2-TZVP PBE, 16 threads, peak resident memory at
+  `memory_mb` 1000 / 4000: 1.31 / 3.52 GB (was 1.62 / 4.26), Hessian 151 / 121 s, frequencies bit-identical. At 300
+  the cache is empty and the peak stays 0.95 GB (0.14 GB above `memory_mb` + 0.5 GB): the RKS SCF object's
+  uncounted ~0.3 GB and BITE's per-thread scratch in the four-index second derivatives, not the cache
+  (docs/hessian-analytic.md, stage 5). Tests "dft: AO cache and thread count do not change E_xc, Vxc or the
+  response" (suspended and refilled cache) and "hessian: analytic Hessian, what is refused and the options" (now
+  also UHF / UKS with VV10, C-PCM, COSX and RI short-range exchange). [u9-uhf-analytic-hessian]
 - Analytic Hessian for unrestricted references (U9): `dusk::hessian_analytic` and `dusk_cli freq_method=analytic` now
   take UHF (exact integrals and RI-JK) and UKS (LDA, GGA, hybrids; the grid held fixed as for RKS) and return the same
   `HessianResult`. Against pyscf 2.15.1 `hessian.uhf` / `df.hessian.uhf` (auxbasis_response = 2): NH2, CH2 triplet,
