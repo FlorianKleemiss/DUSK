@@ -5,6 +5,17 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Analytic Hessian, stage 1 (S10): `dusk::hessian_analytic(scf, result)` / `(mol, basis, Options)` in
+  `dusk/hessian.hpp` for closed-shell RHF with exact four-index integrals, with or without ECPs; the result is the
+  `HessianResult` of `hessian_fd` (new field `cphf_iterations`), so `frequencies` and `thermo` work unchanged. Second
+  derivatives from bite's Hessian drivers, derivative Fock matrices from `DerivEngine::coulomb` quartets, CPHF by
+  preconditioned conjugate gradients over `response_products`. Against pyscf `hessian.rhf` (def2-SVP): water 1.1e-9,
+  NH3 5.7e-10, CO2 1.4e-9 hartree/bohr^2 (finite differences: 4e-7); HI with def2-ECP 1.7e-7 from the finite-difference
+  Hessian. Unrestricted, Kohn-Sham, density fitting, solvent and perturbations are refused. `SCF::gradient`'s checks
+  moved into one function shared with it (messages unchanged). Tests "hessian: analytic RHF Hessian against pyscf
+  (water, NH3, CO2; exact and RI)", "hessian: analytic and finite-difference Hessians agree (with ECP: HI)",
+  "hessian: analytic Hessian, what is refused and the options". docs/hessian-analytic.md (design, BITE requests),
+  user guide section 12. [f7-analytic-hessian]
 - COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
   the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
   they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the

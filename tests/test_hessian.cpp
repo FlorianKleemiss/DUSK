@@ -118,6 +118,33 @@ void check_fd(const char* id) {
   check_analysis(r, h.hessian, h.energy, 0.5, 1e-6, 1e-8);
 }
 
+// DUSK's analytic Hessian (hessian_analytic) at pyscf's minimum against pyscf's analytic one; returns it
+dusk::HessianResult check_analytic(const char* id, double tol, const dusk::Options& o) {
+  const HessRef& r = ref(id);
+  const dusk::HessianResult h = dusk::hessian_analytic(molecule(r), "def2-svp", o);
+  const std::size_t n3 = 3 * r.Z.size();
+  double dmax = 0, rowsum = 0;
+  for (std::size_t i = 0; i < n3; ++i) {
+    for (std::size_t j = 0; j < n3; ++j) dmax = std::max(dmax, std::abs(h.hessian(i, j) - r.H[i * n3 + j]));
+    for (int k = 0; k < 3; ++k) {
+      double s = 0;
+      for (std::size_t a = 0; a < r.Z.size(); ++a) s += h.hessian(i, 3 * a + k);
+      rowsum = std::max(rowsum, std::abs(s));
+    }
+  }
+  MESSAGE(std::string(id) << " analytic: max |H - H_pyscf| = " << dmax << ", asymmetry " << h.asymmetry
+             << ", translational residual " << rowsum << ", " << h.cphf_iterations << " CPHF iterations, E - E_pyscf = "
+             << h.energy - r.e0);
+  CHECK(h.evaluations == 1);
+  REQUIRE(h.scf);
+  CHECK(h.scf->energy == h.energy);
+  CHECK(std::abs(h.energy - r.e0) < 1e-8);
+  CHECK(dmax < tol);
+  CHECK(h.asymmetry < tol);
+  CHECK(rowsum < tol);
+  return h;
+}
+
 // A model energy with known derivatives: Morse bonds between all pairs plus an external harmonic tether on atom 0
 dusk::EnergyGradient model(const dusk::Molecule& m) {
   const std::size_t n = m.atoms.size();
@@ -233,6 +260,104 @@ TEST_CASE("hessian: water HF/def2-SVP finite-difference Hessian and frequencies 
 TEST_CASE("hessian: UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf") {
   check_fd("nh2_svp_uhf");
   check_fd("ch2_svp_uhf");
+}
+
+// max |A - B| over the elements
+double max_diff(const dusk::Matrix& A, const dusk::Matrix& B) {
+  REQUIRE(A.a.size() == B.a.size());
+  double d = 0;
+  for (std::size_t k = 0; k < A.a.size(); ++k) d = std::max(d, std::abs(A.a[k] - B.a[k]));
+  return d;
+}
+
+TEST_CASE("hessian: analytic RHF Hessian against pyscf (water, NH3, CO2; exact and RI)") {
+  for (const char* id : {"water_svp_hf", "nh3_svp_hf", "co2_svp_hf"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
+  }
+  // the Hessian is as converged as the SCF: Options' default convergence and Convergence::tight() (water)
+  const HessRef& w = ref("water_svp_hf");
+  for (int c = 0; c < 2; ++c) {
+    dusk::Options o = c ? testing_dusk::tight() : dusk::Options{};
+    o.verbosity = 0;
+    const dusk::HessianResult h = dusk::hessian_analytic(molecule(w), "def2-svp", o);
+    const double d = max_diff(h.hessian, matrix(w.H));
+    MESSAGE(std::string("water HF, ") << std::string(c ? "Convergence::tight()" : "default convergence")
+               << ": max |H - H_pyscf| = " << d << ", asymmetry " << h.asymmetry);
+    CHECK(d < (c ? 1e-7 : 1e-5));  // measured 1.9e-9 and 3.1e-7
+  }
+}
+
+TEST_CASE("hessian: analytic and finite-difference Hessians agree (with ECP: HI)") {
+  // F6's central differences of analytic gradients: 4e-7 hartree/bohr^2 at step 1e-3 with this convergence (step study)
+  {
+    const HessRef& r = ref("water_svp_hf");
+    const dusk::HessianResult a = dusk::hessian_analytic(molecule(r), "def2-svp", scf_options(r));
+    const dusk::HessianResult f = dusk::hessian_fd(molecule(r), "def2-svp", scf_options(r));
+    const double d = max_diff(a.hessian, f.hessian), dg = max_diff(a.gradient, f.gradient);
+    MESSAGE("water HF: max |H_analytic - H_fd| = " << d << ", gradients differ by " << dg);
+    CHECK(d < 2e-6);
+    CHECK(dg < 1e-10);
+    CHECK(a.energy == f.energy);
+  }
+  {  // iodine: def2-ECP (28 core electrons), the ECP second derivatives and derivative matrices of bite
+    const dusk::Molecule hi = testing_dusk::make_mol({{53, {0, 0, 0}}, {1, {0.02, -0.03, 1.62}}});
+    const dusk::Options o = very_tight();
+    const dusk::HessianResult a = dusk::hessian_analytic(hi, "def2-svp", o);
+    const dusk::HessianResult f = dusk::hessian_fd(hi, "def2-svp", o);
+    const double d = max_diff(a.hessian, f.hessian);
+    MESSAGE("HI HF (ECP): max |H_analytic - H_fd| = " << d << ", asymmetry " << a.asymmetry << " / " << f.asymmetry
+               << ", H(z_I, z_I) = " << a.hessian(2, 2));
+    CHECK(a.molecule.ncore.at(0) == 28);
+    CHECK(d < 2e-6);
+    CHECK(a.asymmetry < 1e-7);
+    const dusk::Frequencies fa = dusk::frequencies(a.molecule, a.hessian), ff = dusk::frequencies(f.molecule, f.hessian);
+    REQUIRE(fa.frequencies.size() == 1);
+    MESSAGE("HI stretch: " << fa.frequencies[0] << " cm^-1 (analytic), " << ff.frequencies[0] << " (finite differences)");
+    CHECK(std::abs(fa.frequencies[0] - ff.frequencies[0]) < 0.1);
+  }
+}
+
+TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
+  const dusk::Molecule m = testing_dusk::water();
+  dusk::Options o = testing_dusk::tight();
+  {
+    dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), o);
+    const dusk::Result r = scf.run();
+    dusk::HessianAnalyticOptions ho;
+    ho.cphf_tolerance = 0;
+    CHECK_THROWS_AS(dusk::hessian_analytic(scf, r, ho), std::invalid_argument);
+    ho = {};
+    ho.cphf_max_iterations = 0;
+    CHECK_THROWS_AS(dusk::hessian_analytic(scf, r, ho), std::invalid_argument);
+    ho.cphf_max_iterations = 2;  // not enough
+    CHECK_THROWS_AS(dusk::hessian_analytic(scf, r, ho), std::runtime_error);
+    // a loose CPHF tolerance shows in the asymmetry and the error, the default does not
+    ho = {};
+    const dusk::HessianResult tight = dusk::hessian_analytic(scf, r, ho);
+    ho.cphf_tolerance = 1e-4;
+    const dusk::HessianResult loose = dusk::hessian_analytic(scf, r, ho);
+    MESSAGE("water HF, tight SCF: CPHF 1e-9 " << tight.cphf_iterations << " iterations, asymmetry " << tight.asymmetry
+               << "; CPHF 1e-4 " << loose.cphf_iterations << " iterations, asymmetry " << loose.asymmetry
+               << ", max |dH| = " << max_diff(tight.hessian, loose.hessian));
+    CHECK(loose.cphf_iterations < tight.cphf_iterations);
+    CHECK(max_diff(tight.hessian, loose.hessian) < 1e-4);
+    // another object's Result
+    dusk::SCF other(m, dusk::load_basis(m, "def2-svp"), o);
+    CHECK_THROWS_AS(dusk::hessian_analytic(other, r), std::logic_error);
+    const dusk::Result r2 = other.run();
+    CHECK_THROWS_AS(dusk::hessian_analytic(other, r), std::invalid_argument);
+    CHECK_NOTHROW(dusk::hessian_analytic(other, r2));
+  }
+  dusk::Options u = o;
+  u.reference = dusk::Reference::Unrestricted;
+  CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", u), std::invalid_argument);
+  dusk::Options x2c = o;
+  x2c.relativity = dusk::Relativity::X2C;
+  CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", x2c), std::invalid_argument);
+  dusk::Options solv = o;
+  solv.solvent.name = "water";
+  CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", solv), std::invalid_argument);
 }
 
 TEST_CASE("hessian: methods without gradients throw at the reference geometry") {

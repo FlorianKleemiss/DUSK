@@ -20,6 +20,7 @@
 #include "guess/small_basis.hpp"
 #include "scf/diis.hpp"
 #include "scf/fock.hpp"
+#include "hessian/analytic_context.hpp"
 #include "scf/gradient.hpp"
 #include "integrals/jk_builders.hpp"
 #include "scf/rohf.hpp"
@@ -237,6 +238,9 @@ struct SCF::Impl {
   }
 
   Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { init(); }
+
+  /// The checks SCF::gradient and hessian_analytic share; `who` starts every message
+  void check_derivative(const Result& r, const std::string& who);
 
   void set_ecp(std::vector<bite::EcpCenter> centers) {
     if (centers.empty()) return;  // nothing changes, not even the bits of H
@@ -1152,11 +1156,11 @@ Result SCF::run() {
   last_timers() = impl_->timers;  // copy for scf_last_timers(); the public header stays unchanged
   return r;
 }
-Matrix SCF::gradient(const Result& r, bool grid_response) {
-  Impl& I = *impl_;
-  const auto unsupported = [](const std::string& what) { throw std::invalid_argument("SCF::gradient: " + what); };
+void SCF::Impl::check_derivative(const Result& r, const std::string& who) {
+  Impl& I = *this;
+  const auto unsupported = [&](const std::string& what) { throw std::invalid_argument(who + ": " + what); };
   if (!I.fock || I.fock_key != I.model_key() || I.h_stale())
-    throw std::logic_error("SCF::gradient: call run() first, and do not change the method, integral, relativity or grid options after it");
+    throw std::logic_error(who + ": call run() first, and do not change the method, integral, relativity or grid options after it");
   if (I.opt.relativity != Relativity::None)
     unsupported("Relativity::X2C has no analytic gradient (it needs derivatives of bite's pnucp and of the X2C "
                 "decoupling, which BITE does not offer; docs/x2c.md)");
@@ -1169,7 +1173,7 @@ Matrix SCF::gradient(const Result& r, bool grid_response) {
     bool same = I.run_strengths.size() == I.terms.size();
     for (std::size_t i = 0; same && i < I.terms.size(); ++i) same = I.terms[i].strength == I.run_strengths[i];
     if (!same)
-      throw std::logic_error("SCF::gradient: a perturbation was added or its strength changed after run(); call run() again");
+      throw std::logic_error(who + ": a perturbation was added or its strength changed after run(); call run() again");
   }
   const Wavefunction& wf = r.wfn;
   const std::size_t n = I.basis.nbf();
@@ -1186,9 +1190,16 @@ Matrix SCF::gradient(const Result& r, bool grid_response) {
   // the gradient differentiates DUSK's exact integrals, not what the host's builder computed
   if (I.jk_hook) unsupported("a run with set_jk_builder has no gradient (the host's J/K are not differentiated)");
   if (I.opt.jk == JKMethod::COSX) unsupported("COSX exchange (jk = COSX) has no gradient yet");
-  if (!r.converged) throw std::runtime_error("SCF::gradient: the SCF did not converge; the gradient formula needs a stationary energy");
+  if (!r.converged) throw std::runtime_error(who + ": the SCF did not converge; the gradient formula needs a stationary energy");
   if (wf.nmo != n)
     unsupported("linear dependencies were projected out (nmo < nbf); the gradient of the projected energy is not implemented");
+}
+
+Matrix SCF::gradient(const Result& r, bool grid_response) {
+  Impl& I = *impl_;
+  const auto unsupported = [](const std::string& what) { throw std::invalid_argument("SCF::gradient: " + what); };
+  I.check_derivative(r, "SCF::gradient");
+  const Wavefunction& wf = r.wfn;
   const TimerScope scope(I.timers);
   Timer tm("gradient");
   // the perturbations at fixed density first (cheap, and a term without a gradient refuses before the costly part)
@@ -1235,6 +1246,18 @@ FockModel& response_model(SCF& scf, const Result& r) {
   if (I.fock->xc() && I.fock->xc()->functional().double_hybrid())
     refuse("double hybrids (" + I.opt.method + ") are not covered: the MP2 part has no response here");
   return *I.fock;
+}
+
+AnalyticHessianContext analytic_hessian_context(SCF& scf, const Result& r) {
+  SCF::Impl& I = *scf.impl_;
+  const std::string who = "hessian_analytic";
+  I.check_derivative(r, who);
+  if (r.wfn.unrestricted)
+    throw std::invalid_argument(who + ": closed-shell RHF / RKS only (unrestricted references: hessian_fd)");
+  for (const Term& t : I.model_terms)
+    if (t.strength != 0)
+      throw std::invalid_argument(who + ": perturbations and Options::solvent are not differentiated twice (hessian_fd, or strength 0)");
+  return {I.mol, I.basis, I.opt, I.ecp, *I.fock};
 }
 
 const TimerTable& scf_last_timers() { return last_timers(); }
