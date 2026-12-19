@@ -15,6 +15,7 @@
 #include "common.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/mpn.hpp"
+#include "post/cc_internal.hpp"
 #include "post/tape.hpp"
 
 using namespace dusk;
@@ -300,5 +301,119 @@ TEST_CASE("cc: the tape pool stays within memory_mb") {
     CHECK(capped.cap_min < free.peak);
     CHECK(capped.peak <= capped.cap_min);
     CHECK(std::abs(e_capped - e_free) < 1e-10);
+  }
+}
+
+// Tape passes (begin_plan / begin_pass, the CCSD amplitude iterations): a Forward pass computes the recorded values and
+// gives every intermediate but the output back after its last read (nothing to differentiate: backward throws); a Lean
+// pass keeps what backward reads and gives the same gradients; a pass that leaves its plan throws. Bit for bit: the
+// same operations on the same numbers (a sum that takes over a term's buffer adds in the same order).
+TEST_CASE("cc: a tape pass gives intermediates back after their last read and computes what recording computes") {
+  unsigned sd = 777u;
+  tn::Tape T;
+  const int x = T.leaf(random_tensor("ia", sd)), y = T.leaf(random_tensor("iiaa", sd)), w = T.leaf(random_tensor("aaaa", sd), false);
+  const std::size_t base = T.v.size();
+  int tau = -1;
+  auto chain = [&] {
+    tau = T.add({{T.ein("ia,jb->ijab", x, x), 0.5}, {y, 1}});
+    const int z = T.add({{T.ein("abcd,ijcd->ijab", w, tau), 0.5}, {T.perm("ijab->jiba", tau), -2}, {y, 0.25}});
+    const int u = T.add({{y, 2}, {T.perm("ijab->ijba", z), 1}});  // the second term's buffer taken over
+    return T.add({{T.ein("ijab,ijab->", z, tau), 1}, {T.ein("ia,ia->", T.ein("ijab,jb->ia", u, x), x), 3}});
+  };
+  const int f = chain();
+  const double f0 = T.v[f].d[0];
+  T.backward(f);
+  const tn::Tensor gx = T.g[x], gy = T.g[y];
+  T.reset(base);
+  T.begin_plan();
+  const int fp = chain();
+  T.end_plan({fp});
+  CHECK(T.v.size() == base);
+  T.begin_pass(tn::Tape::Pass::Forward);
+  CHECK(chain() == fp);
+  T.end_pass();
+  CHECK(T.v[fp].d[0] == f0);
+  std::size_t held = 0;
+  for (std::size_t k = base; k < T.v.size(); ++k) held += !T.v[k].d.empty();
+  CHECK(held == 1);  // the output only
+  CHECK(T.pass_peak_bytes() > 0);
+  CHECK_THROWS_AS(T.backward(fp), std::logic_error);
+  T.reset(base);
+  T.begin_pass(tn::Tape::Pass::Lean);
+  chain();
+  T.end_pass();
+  CHECK(T.v[fp].d[0] == f0);
+  CHECK_FALSE(T.v[tau].d.empty());  // backward reads it (z . tau)
+  T.backward(fp);
+  CHECK(max_diff(T.g[x], gx) == 0.0);
+  CHECK(max_diff(T.g[y], gy) == 0.0);
+  CHECK(T.planned_peak_bytes(tn::Tape::Pass::Lean) >= T.pass_peak_bytes());  // a bound (a taken-over buffer counted twice)
+  T.reset(base);
+  T.begin_pass(tn::Tape::Pass::Forward);
+  chain();
+  CHECK(T.planned_peak_bytes(tn::Tape::Pass::Forward) >= T.pass_peak_bytes());
+  CHECK_THROWS_AS(T.ein("ia,ia->", x, x), std::logic_error);  // not in the plan
+  T.reset(base);
+  T.begin_pass(tn::Tape::Pass::Forward);
+  T.ein("ia,jb->ijab", x, x);  // the pass stops early
+  CHECK_THROWS_AS(T.end_pass(), std::logic_error);
+  T.reset(base);
+  CHECK_THROWS_AS(T.begin_pass(tn::Tape::Pass::Record), std::logic_error);
+}
+
+// The amplitude iterations as passes (intermediates given back after their last read; recorded only when Lambda
+// follows) against every intermediate recorded and kept (tn::keep_pass_values): water RHF with the blocks in memory
+// and with (ia|bc) streamed from disk (memory_mb 2.8, as "cc: ovvv on disk ..."), OH UHF with a frozen core; CCSD,
+// (T) and density. The same operations on the same numbers: bit for bit expected, 1e-12 allowed (fixed before the run).
+TEST_CASE("cc: amplitudes without recording equal the recorded iterations (energy, density; closed and open shell)") {
+  struct KeepPassValues {
+    KeepPassValues() { tn::keep_pass_values = true; }
+    ~KeepPassValues() { tn::keep_pass_values = false; }
+  };
+  const Molecule water = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/water.xyz", 0, 1);
+  const Molecule oh = make_mol({{8, {0, 0, 0}}, {1, {0, 0, 0.9697}}}, 0, 2);
+  struct Case {
+    const char* label;
+    const Molecule* mol;
+    bool uhf;
+    double memory_mb;  // 0: default
+    int frozen;
+  };
+  for (const Case& k : {Case{"water RHF", &water, false, 0, 0}, Case{"water RHF, ovvv on disk", &water, false, 2.8, 0},
+                        Case{"OH UHF, 1 frozen", &oh, true, 0, 1}}) {
+    const auto basis = load_basis(*k.mol, "def2-svp");
+    Options o = tight(k.uhf);
+    o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+    SCF scf(*k.mol, basis, o);
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    if (k.memory_mb > 0) {
+      scf.options().memory_mb = k.memory_mb;
+      const std::size_t no = static_cast<std::size_t>(hf.wfn.nalpha), nv = hf.wfn.nmo - no;
+      REQUIRE(ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()));
+    }
+    const CCOptions co{.frozen_core = k.frozen, .triples = true, .density = true};
+    const CCResult a = cc(scf, hf, co);
+    CCResult b;
+    {
+      KeepPassValues on;
+      b = cc(scf, hf, co);
+    }
+    double dd = 0;
+    for (int s = 0; s < 2; ++s)
+      for (std::size_t i = 0; i < a.D[s].size(); ++i) dd = std::max(dd, std::abs(a.D[s].a[i] - b.D[s].a[i]));
+    std::printf("cc PRINT passes vs recorded iterations, %s def2-svp: E_CCSD,c diff %.2e, E_(T) diff %.2e, density max diff %.2e, "
+                "iterations %d/%d, Lambda %d/%d\n", k.label, a.e_ccsd_corr - b.e_ccsd_corr, a.e_triples - b.e_triples, dd,
+                a.iterations, b.iterations, a.iterations_lambda, b.iterations_lambda);
+    CHECK(a.iterations == b.iterations);
+    CHECK(std::abs(a.e_ccsd_corr - b.e_ccsd_corr) <= 1e-12);
+    CHECK(std::abs(a.e_triples - b.e_triples) <= 1e-12);
+    CHECK(dd <= 1e-12);
+    // without density the iterations are not recorded at all: the same energies
+    CCOptions ce = co;
+    ce.density = false;
+    const CCResult e = cc(scf, hf, ce);
+    CHECK(std::abs(e.e_ccsd_corr - b.e_ccsd_corr) <= 1e-12);
+    CHECK(std::abs(e.e_triples - b.e_triples) <= 1e-12);
   }
 }
