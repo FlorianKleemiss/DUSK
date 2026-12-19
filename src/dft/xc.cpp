@@ -42,9 +42,12 @@ const std::map<std::string, std::string> kAlias = {
 constexpr double kNlRho = 1e-8;
 
 // Per-block buffers of one accumulation chunk: the blocks' compact Vxc triangles are written in parallel, then added to
-// the global matrix in block order. shortcut: 64 MB chosen, not tuned (a chunk ends in two barriers; sucrose: about
-// 20 chunks per pass); measure if the scatter shows up for many threads.
+// the global matrix in block order. A chunk ends in two barriers, so it holds at least kChunkBlocksPerThread blocks per
+// thread (else the dynamic schedule leaves threads idle: 64 MB were 11 def2-TZVP sucrose blocks for 23 threads) and
+// beyond that at most about kChunkBytes; the buffers beyond kChunkBytes come out of cache_mb (at most half of it, before
+// the AO cache). The chunking does not change any sum (each element is added in block order).
 constexpr double kChunkBytes = 64.0 * 1048576;
+constexpr std::size_t kChunkBlocksPerThread = 8;  // 8 against 4: 0.96x on sucrose PBE and r2SCAN
 
 // Incremental evaluate: a function's part of a block's Vxc change is left out when its bound is at most kIncTheta; a
 // full pass follows once the bound on the accumulated error of any Vxc element exceeds kIncCap (100 x below the
@@ -213,14 +216,17 @@ struct XC::Impl {
   std::vector<xc_func_type> fun[2];                   // unpolarised, polarised
   double rho_zero[2] = {0, 0};                        // per polarisation: libxc returns zeros below this total density
   double nelec = 0;
-  // AO values (and gradients) per block, density-independent: kept across calls when they fit the budget
-  bool cache = false;
+  // AO values (and gradients) per block, density-independent: kept across calls for the blocks that fit the budget
+  // (in block order, each block whole or not at all)
+  std::vector<char> keep;   // per block: its AO values are cached
   std::size_t cache_bytes = 0;
   std::vector<std::vector<double>> ao;
   std::vector<std::size_t> chunk_end;  // accumulation chunks: blocks [chunk_end[i-1], chunk_end[i])
-  // shortcut: the block triangles of one chunk (at most about kChunkBytes) stay allocated for the life of the XC object
-  // and are not counted against memory_mb; free them after the SCF if a caller keeps the object for long
+  // the block triangles of one chunk stay allocated for the life of the XC object; buf_bytes (counted in cache_mb) is
+  // what they can grow to. shortcut: a budget below kChunkBytes does not limit them (they may take about kChunkBytes
+  // beyond it, as before chunks had a minimum size); free them after the SCF if a caller keeps the object for long
   std::vector<std::vector<double>> blockbuf;
+  double buf_bytes = 0;
   std::vector<Matrix> kern_D;               // reference density of the kept response kernel
   std::vector<std::vector<double>> kern;    // per block, see response()
   // incremental evaluate: Vref = the semi-local Vxc of the last evaluate; per block, vref = the potential quantities at
@@ -236,13 +242,12 @@ struct XC::Impl {
   double bound = 0;
   bool incremental = false;  // the state above is kept (and counted against cache_mb) only when this is set
 
-  // Fills the per-block lists of one grid and its accumulation chunks; returns the bytes of its AO values (nc components)
-  double block_lists(const Grid& g, const std::vector<double>& R, int nc, std::vector<std::vector<std::size_t>>& sh,
-                     std::vector<std::vector<std::size_t>>& bf, std::vector<std::size_t>& chunks) const {
+  // Fills the per-block shell and function lists of one grid
+  void block_lists(const Grid& g, const std::vector<double>& R, std::vector<std::vector<std::size_t>>& sh,
+                   std::vector<std::vector<std::size_t>>& bf) const {
     const std::size_t nblk = g.nblocks();
     sh.resize(nblk);
     bf.resize(nblk);
-    double bytes = 0, chunk = 0;
     for (std::size_t k = 0; k < nblk; ++k) {
       for (std::size_t i = 0; i < basis.nshell(); ++i) {
         const auto s = basis.shell(i);
@@ -254,13 +259,31 @@ struct XC::Impl {
       }
       // the compact triangles are scattered as upper triangles: local order must be global order
       if (!std::is_sorted(bf[k].begin(), bf[k].end())) throw std::logic_error("XC: basis functions out of order");
-      const double nb = (double)bf[k].size();
-      bytes += 8.0 * nc * nb * double(g.block[k + 1] - g.block[k]);
-      chunk += 8.0 * 2 * nb * nb;  // two spins at most
-      if (chunk > kChunkBytes) chunks.push_back(k), chunk = 8.0 * 2 * nb * nb;
     }
-    chunks.push_back(nblk);
-    return bytes;
+  }
+
+  // Splits one grid's blocks into accumulation chunks: a chunk is closed before a block that would take it above
+  // kChunkBytes of block triangles (two spins) once it holds kChunkBlocksPerThread blocks per thread, or once that
+  // block's buffer would take the buffers' total above cap. slot[j]: bytes of the j-th buffer of a chunk, the largest
+  // triangle it holds in any chunk of any grid (over_blocks keeps each at that size).
+  void chunk_blocks(const std::vector<std::vector<std::size_t>>& bf, double cap, std::vector<std::size_t>& chunks,
+                    std::vector<double>& slot) const {
+    const std::size_t min_blocks = kChunkBlocksPerThread * (std::size_t)(threads > 0 ? threads : omp_get_max_threads());
+    double total = 0, chunk = 0;
+    for (const double b : slot) total += b;
+    for (std::size_t k = 0, c0 = 0; k < bf.size(); ++k) {
+      const double b = 8.0 * 2 * (double)bf[k].size() * (double)bf[k].size();  // two spins at most
+      if (k > c0 && chunk + b > kChunkBytes) {
+        const std::size_t j = k - c0;
+        const double grow = j < slot.size() ? std::max(0.0, b - slot[j]) : b;
+        if (j >= min_blocks || total + grow > cap) chunks.push_back(k), c0 = k, chunk = 0;
+      }
+      const std::size_t j = k - c0;
+      if (slot.size() <= j) slot.resize(j + 1, 0.0);
+      if (b > slot[j]) total += b - slot[j], slot[j] = b;
+      chunk += b;
+    }
+    chunks.push_back(bf.size());
   }
 
   Impl(const Molecule& mol, const bite::Basis& b, const std::string& method, int level, int nt, double cache_mb,
@@ -286,8 +309,12 @@ struct XC::Impl {
     // tighter than the value threshold because gradients enter GGA and meta-GGA terms; with the laplacian the bound
     // covers the second derivatives themselves
     const std::vector<double> R = bite::ao_shell_radii(basis, 1e-12, lapl ? 2 : 0);
-    const double bytes = block_lists(grid, R, ncomp, shells, bfs, chunk_end);
-    cache_bytes = (std::size_t)bytes;
+    block_lists(grid, R, shells, bfs);
+    if (f.vv10_b != 0) {
+      nl_grid = timed_grid(mol, nl_level > 0 ? nl_level : nl_grid_default(level), nt, 0);
+      block_lists(nl_grid, R, nl_shells, nl_bfs);
+    } else
+      nl_grid.block.push_back(0);  // no blocks
     // the incremental state comes out of the AO cache budget: per point the potential quantities of two spins, Vref and
     // the old Vref (two spins each), per block function bprof (2), drop (1) and sub_bf (1)
     double inc_bytes = 0;
@@ -299,13 +326,24 @@ struct XC::Impl {
       vref.resize(grid.nblocks()), drop.resize(grid.nblocks()), bprof.resize(grid.nblocks()), sub_bf.resize(grid.nblocks());
     }
     drop_kind.assign(grid.nblocks(), 0);
-    cache = bytes <= cache_mb * 1048576.0 - inc_bytes;
-    if (cache) ao.resize(grid.nblocks());
-    if (f.vv10_b != 0) {
-      nl_grid = timed_grid(mol, nl_level > 0 ? nl_level : nl_grid_default(level), nt, 0);
-      block_lists(nl_grid, R, 4, nl_shells, nl_bfs, nl_chunk_end);
-    } else
-      nl_grid.block.push_back(0);  // no blocks
+    // a block's AO values cost the same to recompute per byte everywhere: cache every block that still fits, so a
+    // budget below the whole grid saves its share of the ao_values time instead of nothing
+    double budget = cache_mb * 1048576.0 - inc_bytes;
+    // the Vxc accumulation buffers (shared by both grids) come first, up to half of what is left: kChunkBlocksPerThread
+    // blocks per thread in a chunk saves more than the AO values those bytes would cache (def2-TZVP sucrose, 23 threads)
+    std::vector<double> slot;
+    chunk_blocks(bfs, 0.5 * budget, chunk_end, slot);
+    if (f.vv10_b != 0) chunk_blocks(nl_bfs, 0.5 * budget, nl_chunk_end, slot);
+    for (const double b : slot) buf_bytes += b;
+    budget -= buf_bytes;
+    keep.assign(grid.nblocks(), 0);
+    double used = 0;
+    for (std::size_t k = 0; k < grid.nblocks(); ++k) {
+      const double b = 8.0 * ncomp * (double)bfs[k].size() * double(grid.block[k + 1] - grid.block[k]);
+      if (b > 0 && used + b <= budget) keep[k] = 1, used += b;
+    }
+    cache_bytes = (std::size_t)used;
+    if (cache_bytes > 0) ao.resize(grid.nblocks());
   }
   ~Impl() {
     for (auto& v : fun)
@@ -315,8 +353,8 @@ struct XC::Impl {
   // AO values of block k: from the cache, or evaluated into buf (and kept when the cache is on)
   const double* ao_block(std::size_t k, std::vector<double>& buf) {
     const std::size_t p0 = grid.block[k], np = grid.block[k + 1] - p0, nb = bfs[k].size();
-    if (cache && !ao[k].empty()) return ao[k].data();
-    std::vector<double>& out = cache ? ao[k] : buf;  // each block is written by one thread per pass
+    if (keep[k] && !ao[k].empty()) return ao[k].data();
+    std::vector<double>& out = keep[k] ? ao[k] : buf;  // each block is written by one thread per pass
     out.resize(ncomp * np * nb);
     if (!lapl) {
       bite::ao_values(basis, shells[k], np, &grid.xyz[3 * p0], deriv, out.data());
@@ -355,7 +393,8 @@ const Grid& XC::grid() const { return impl_->grid; }
 const Grid& XC::nl_grid() const { return impl_->nl_grid; }
 double XC::nl_energy() const { return impl_->e_nl; }
 double XC::electrons() const { return impl_->nelec; }
-std::size_t XC::ao_cache_bytes() const { return impl_->cache ? impl_->cache_bytes : 0; }
+std::size_t XC::ao_cache_bytes() const { return impl_->cache_bytes; }
+std::size_t XC::buffer_bytes() const { return (std::size_t)impl_->buf_bytes; }
 double XC::incremental_bound() const { return impl_->bound; }
 bool XC::analytic_kernel() const {
   if (impl_->lapl) return false;
@@ -395,28 +434,36 @@ double densities(const Block& B, const std::vector<Matrix>& M, double fac, bool 
     // X_c = phi_c Dl for the value (and, for tau, the three gradient components) in one product
     cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)nb, (int)nb, 1.0, B.ao, (int)nb,
                 Dl.data(), (int)nb, 0.0, X.data(), (int)nb);
+    // the dot products over the block's functions are simd reductions (several partial sums: the order of the
+    // additions depends on the vector width, not on the thread count); value and gradient in one pass over X
     for (std::size_t p = 0; p < np; ++p) {
       const double *x = &X[p * nb], *f0 = B.phi(0) + p * nb;
-      double r = 0, g[3] = {0, 0, 0};
-      for (std::size_t j = 0; j < nb; ++j) r += x[j] * f0[j];
-      for (int c = 0; c < 3 * B.deriv; ++c) {
-        const double* fc = B.phi(c + 1) + p * nb;
-        for (std::size_t j = 0; j < nb; ++j) g[c] += x[j] * fc[j];
+      double r = 0;
+      if (B.deriv) {
+        const double *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb, *fz = B.phi(3) + p * nb;
+        double gx = 0, gy = 0, gz = 0;
+#pragma omp simd reduction(+ : r, gx, gy, gz)
+        for (std::size_t j = 0; j < nb; ++j) r += x[j] * f0[j], gx += x[j] * fx[j], gy += x[j] * fy[j], gz += x[j] * fz[j];
+        grad[(s * 3 + 0) * np + p] = 2 * gx, grad[(s * 3 + 1) * np + p] = 2 * gy, grad[(s * 3 + 2) * np + p] = 2 * gz;
+      } else {
+#pragma omp simd reduction(+ : r)
+        for (std::size_t j = 0; j < nb; ++j) r += x[j] * f0[j];
       }
       rho[s * np + p] = r;
-      for (int c = 0; c < 3 * B.deriv; ++c) grad[(s * 3 + c) * np + p] = 2 * g[c];
     }
-    for (int c = 1; with_tau && c < 4; ++c)
-      for (std::size_t p = 0; p < np; ++p) {
-        const double *x = &X[(c * np + p) * nb], *fc = B.phi(c) + p * nb;
-        double t = 0;
-        for (std::size_t j = 0; j < nb; ++j) t += x[j] * fc[j];
-        tau[s * np + p] += 0.5 * t;
-      }
+    for (std::size_t p = 0; with_tau && p < np; ++p) {
+      const double *x1 = &X[(np + p) * nb], *x2 = &X[(2 * np + p) * nb], *x3 = &X[(3 * np + p) * nb];
+      const double *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb, *fz = B.phi(3) + p * nb;
+      double t = 0;
+#pragma omp simd reduction(+ : t)
+      for (std::size_t j = 0; j < nb; ++j) t += x1[j] * fx[j] + x2[j] * fy[j] + x3[j] * fz[j];
+      tau[s * np + p] = 0.5 * t;
+    }
     // lap rho = sum_ij D_ij (2 phi_i lap phi_j + 2 grad phi_i . grad phi_j) = 2 X_0 . lap phi + 4 tau
     for (std::size_t p = 0; lap && p < np; ++p) {
       const double *x = &X[p * nb], *fl = B.phi(4) + p * nb;
       double l = 0;
+#pragma omp simd reduction(+ : l)
       for (std::size_t j = 0; j < nb; ++j) l += x[j] * fl[j];
       (*lap)[s * np + p] = 2 * l + 4 * tau[s * np + p];
     }
@@ -589,7 +636,10 @@ static std::vector<Matrix> over_blocks(std::vector<std::vector<double>>& buf, co
         used[k - c0] = nullptr;
         ex.run([&] {
           omp_fault_point(2);
-          b.resize(ns * bfs[k].size() * bfs[k].size());
+          // grown to the exact size (resize may double the capacity): the buffers stay within what chunk_blocks counted
+          const std::size_t need = ns * bfs[k].size() * bfs[k].size();
+          if (b.capacity() < need) std::vector<double>(need).swap(b);
+          b.resize(need);
           used[k - c0] = body(tid, (std::size_t)k, b.data());
         });
       }
