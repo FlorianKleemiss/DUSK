@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- More feature-combination tests (U7, tests only, no code change): X2C with RI-JK, wB97X-V, an electric field and COSX, C-PCM
+  with COSX and with VV10, a double hybrid with COSX in the SCF part (supported), opt and finite-difference Hessian with VV10
+  and with `ri_mixed_precision`, a finite-difference Hessian in a field, and the TDDFT polarisability with laplacian
+  meta-GGAs, all against pyscf 2.15.1 or finite differences (<= 2.8e-7 Eh/bohr^2 for Hessians, <= 1e-10 Eh for energies;
+  grids matched including DUSK's weight cut-off, tools/gen_combo_refs.py `vv|x2cx|cosx`). Tests: the "combo" cases
+  at the end of tests/test_combo.cpp ("x2c: RI-JK, wB97X-V ...", "x2c: COSX ...", "pcm: C-PCM with COSX ...", "pcm: C-PCM
+  with VV10 ...", "dh: B2PLYP with COSX ...", "opt: ri_mixed_precision ...", "opt: VV10 ...", "hessian: ... with VV10 ...",
+  "hessian: ... in a uniform electric field ...", "tddft: z_vector polarisability with laplacian meta-GGAs ..."); matrix
+  cells in docs/user-guide.md section 3. [u7-combo-tests-2]
 - Local correlation without a fitting basis (NoSpherA2's `-occ` LNO-CCSD density) no longer recomputes the whole AO
   tensor (nbf^4) for every localised orbital, and no longer holds it whatever `memory_mb` says: the closed-shell canonical
   (ia|jb) step and the clusters without domains share one AO tensor (read in place, no copy per block) while it fits
