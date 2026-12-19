@@ -43,6 +43,17 @@ them every OpenBLAS call is sequential and none reaches the callback (alanine PB
 inside a region, counted with an LD_PRELOAD shim). `DUSK_OPENBLAS_POOL=1` keeps OpenBLAS's own pool. CMake checks
 `openblas_get_num_threads` and `openblas_set_threads_callback_function` (NoSpherA2 adds DUSK with its own BLAS: without
 them both are no-ops; an OpenBLAS older than 0.3.27 now also links, `openblas_set_num_threads_local` is no longer used).
+**Correction (2026-12-19, branch `claude/x2-cfgb-rihf`).** The RI-K half transform (`half_transform` in
+src/integrals/ri_jk.cpp, the dgemm part of every RI-K build) had no `ThreadScope(1)`, so its dgemms reached the callback
+from inside the region (1547 calls in an alanine RI-HF): serialised by the mutex, each on freshly started std::threads,
+which inherit the caller's affinity (with `OMP_PROC_BIND=close` all on one core). Config B RI-HF was therefore slower
+than before P7 (bisect over the first-parent merges, sucrose def2-SVP RI-HF, 8 threads, n = 3, AKL005: P2 1.02x,
+P2b 0.98x, P7 1.58x of START; `DUSK_OPENBLAS_POOL=1` on 5412458 0.98x). With the guard (n = 5, AKL006, 8 threads,
+unpinned): sucrose 21.5 s START, 39.1 s before, 16.6 s after (0.77x [0.70, 0.86] of START); alanine 0.42 / 0.84 /
+0.30 s; alanine PBE RI 2.39 / 1.12 / 1.12 s; pinned (`OMP_PLACES=cores OMP_PROC_BIND=close`) now equal to unpinned
+(sucrose 1.02x [0.91, 1.14]) instead of 176x slower. `blas::detail::nested_calls` counts such calls; the test "jk: RI-J/K
+make no threaded OpenBLAS call from inside their OpenMP regions (config B)" keeps it at 0 for the RI-J/K paths.
+Raw data `$D/bench/x2/out_{bis,ev}`.
 **Who installs it (review, 2026-12-19).** The callback is process-wide and cannot be undone (OpenBLAS has no getter, a
 host's earlier callback cannot be restored), and once set it routes *every* threaded OpenBLAS call of the process: a
 host program's too, serialised by the mutex, on std::threads from inside the host's regions. So the library does not

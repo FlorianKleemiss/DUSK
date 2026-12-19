@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Config B (pthreads OpenBLAS): RI-K's half transform runs its dgemms sequentially inside its OpenMP region (a
+  `blas::ThreadScope(1)` was missing there in P7). Since P7 each of those dgemms went through the OpenBLAS-on-OpenMP
+  callback (serialised, own std::threads; with `OMP_PROC_BIND` all on one core: alanine RI-HF 36 s instead of 0.3 s).
+  Sucrose def2-SVP RI-HF, 8 threads, n = 5: 39.1 s before -> 16.6 s, 0.77x [0.70, 0.86] of START (21.5 s); alanine
+  RI-HF 0.84 -> 0.30 s; PBE RI unchanged; config A no difference. Test "jk: RI-J/K make no threaded OpenBLAS call from
+  inside their OpenMP regions (config B)" (tests/test_jk.cpp, counts such calls; 476 before). docs/performance.md. [x2-cfgb-rihf]
 - COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
   the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
   they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the
