@@ -127,6 +127,9 @@ all-electron and with pyscf's def2-SVP ECP (Ce-Lu: pyscf has none, a dummy ECP w
 B2PLYP/def2-SVP HBr (`geom/hbr.xyz`, experimental r = 1.4145 A) and HI (def2 ECP on I), SCF part and unscaled MP2 parts
 with frozen = `chemcore(mol)`, grid as `dh_refs.inc`; read by "dh: automatic frozen core beyond Ar and with ECPs
 against pyscf".
+`dh_lightcore.inc` (2026-12-19, `gen_chemcore_refs.py --only-light`, Slurm job 2680196): B2PLYP and DSD-PBEP86 (P86 on PZ81)
+def2-SVP of LiH, BeH2, NaH, MgH2, LiF (`geom/*.xyz`, experimental or standard bond lengths), same grid and frozen = `chemcore(mol)`
+(Li, Be 0; Na, Mg 1); read by "dh: automatic frozen core of Li-Mg compounds ..." (LiH, NaH) and its slow-dh twin (rest).
 ## CASCI / full CI (`ci_pyscf.inc`, 7 cases, 2026-12-04, issue #42)
 Written by `tools/gen_ci_refs.py` (pyscf 2.15.1 `mcscf.CASCI` with `fci.direct_spin1`; its docstring gives the definition, the
 orbital-phase rule and what is stored); included as C++ initialisers by `tests/test_ci.cpp`. Tolerances fixed before the first

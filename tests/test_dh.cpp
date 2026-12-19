@@ -57,6 +57,16 @@ const ChemcoreRef kChemcore[] = {
 #include "ref/dh_chemcore.inc"
 };
 
+struct LightRef {  // def2-SVP, MP2 part with pyscf's chemcore(mol) frozen (Li, Be: 0; Na, Mg: 1)
+  const char *xyz, *method;
+  bool fast;
+  int frozen;
+  double scf, os, ss;
+};
+const LightRef kLight[] = {
+#include "ref/dh_lightcore.inc"
+};
+
 Molecule geom(const std::string& name, int mult) {
   return read_xyz(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom" / (name + ".xyz"), 0, mult);
 }
@@ -241,3 +251,37 @@ TEST_CASE("dh: automatic frozen core beyond Ar and with ECPs against pyscf") {
     CHECK(std::abs(x.e_mp2_ss - c.ss) < kPyscfMp2);
   }
 }
+
+namespace {
+// shared by the fast and the slow part: the rows with fast == (not slow)
+void light_core(bool slow) {
+  for (const LightRef& c : kLight) {
+    if (c.fast == slow) continue;
+    CAPTURE(c.xyz);
+    CAPTURE(c.method);
+    const Molecule mol = geom(c.xyz, 1);
+    Options o = dh_options(c.method, false, 5);
+    o.grid_radial_points = 400;
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const DoubleHybridResult x = double_hybrid(scf, r);
+    std::printf("dh PRINT %s %s def2-SVP: frozen core %d (pyscf %d), DUSK - pyscf: scf %.2e os %.2e ss %.2e\n", c.xyz, c.method,
+                x.frozen_core, c.frozen, x.e_scf - c.scf, x.e_mp2_os - c.os, x.e_mp2_ss - c.ss);
+    CHECK(x.frozen_core == c.frozen);
+    CHECK(x.frozen_core == chemical_core(scf.molecule()));
+    CHECK(std::abs(x.e_scf - c.scf) < kPyscfScf);
+    CHECK(std::abs(x.e_mp2_os - c.os) < kPyscfMp2);
+    CHECK(std::abs(x.e_mp2_ss - c.ss) < kPyscfMp2);
+  }
+}
+}  // namespace
+
+TEST_CASE("dh: automatic frozen core of Li-Mg compounds against pyscf (LiH, NaH)") {
+  // tools/gen_chemcore_refs.py -> tests/ref/dh_lightcore.inc (pyscf 2.15.1, 2026-12-19, AKL007): B2PLYP and DSD-PBEP86 (P86
+  // on PZ81 as DUSK), def2-SVP; the automatic frozen core of N1 (830901f: Li/Be 0, Na/Mg 1) must equal chemcore(mol).
+  // Grids and tolerances as the HBr/HI case above. BeH2, MgH2 and LiF: "slow-dh" below.
+  light_core(false);
+}
+
+TEST_CASE("slow-dh: automatic frozen core of Li-Mg compounds against pyscf (BeH2, MgH2, LiF)") { light_core(true); }
