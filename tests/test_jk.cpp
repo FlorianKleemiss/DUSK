@@ -1592,6 +1592,87 @@ TEST_CASE("jk: stored integrals on disk: bit-identical to memory, eri_file kept 
 // The spill choice never changes the result: K stays RI-K under Auto however many passes (B from disk, or recomputed if
 // reading loses), and also without a usable disk (here a scratch directory that does not exist), so the energy is the
 // in-core RI energy. Tolerance fixed before the run: 1e-10.
+// ---- Options::eri_file written in the background (backlog Y2): byte for byte the synchronous file, complete when
+// SCF::run returns, read back by a second builder that waits for it, a write error still thrown by run() ----
+TEST_CASE("jk: stored integrals saved in the background equal the synchronous file and are read back") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const std::size_t n = basis.nbf();
+  const std::vector<Matrix> D = {random_symmetric(n, 41), random_symmetric(n, 42)};
+  const std::string dir = testing_dusk::temp_dir().string();
+  const ScratchName r1(dir, 0), r2(dir, 0), r3(dir, 0);  // unique names, removed at the end
+  const std::filesystem::path sync = r1.path(), bg = r2.path(), via_scf = r3.path();
+  for (const auto& f : {sync, bg, via_scf}) std::filesystem::remove(f);
+  auto content = [](const std::filesystem::path& f) {
+    std::ifstream in(f, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  auto calls = [](const TimerTable& t, const char* name) -> long {
+    for (const auto& e : t.entries())
+      if (std::strcmp(e.name, name) == 0) return static_cast<long>(e.calls);
+    return 0;
+  };
+  const Options o = with(JKMethod::Stored);
+  StoredJK mem(basis, o);
+  mem.save(sync);
+  const Built ref = build(mem, D);
+  REQUIRE(std::filesystem::exists(sync));
+  {
+    Options a = o;
+    a.eri_file = bg.string();
+    const auto jk = make_jk(basis, nullptr, a, 0.0, nullptr, true);
+    const Built b = build(*jk, D);  // while the file may still be written
+    CHECK(identical(b.J, ref.J));
+    CHECK(identical(b.K, ref.K));
+    TimerTable t;
+    std::unique_ptr<JKBuilder> reader;
+    {
+      const TimerScope scope(t);
+      reader = make_jk(basis, nullptr, a);  // waits for the save, then reads the file
+    }
+    CHECK(calls(t, "stored_eri_load") == 1);
+    CHECK(calls(t, "stored_eri_setup") == 0);
+    CHECK(identical(build(*reader, D).K, ref.K));
+    CHECK(finish_eri_save(bg) >= 0);
+    CHECK(finish_eri_save(bg) == -1);  // collected once
+  }
+  REQUIRE(std::filesystem::exists(bg));
+  CHECK_FALSE(std::filesystem::exists(bg.string() + ".tmp"));
+  CHECK(content(bg) == content(sync));
+
+  SCF plain(mol, basis, o);
+  const Result r0 = plain.run();
+  REQUIRE(r0.converged);
+  {
+    Options a = o;
+    a.eri_file = via_scf.string();
+    SCF scf(mol, basis, a);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK(std::abs(r.energy - r0.energy) < 1e-12);
+    CHECK(calls(scf_last_timers(), "stored_eri_setup") == 1);
+    // complete when run() returns, while the SCF and its builder are still alive
+    REQUIRE(std::filesystem::exists(via_scf));
+    CHECK_FALSE(std::filesystem::exists(via_scf.string() + ".tmp"));
+    CHECK(content(via_scf) == content(sync));
+    CHECK(finish_eri_save(via_scf) == -1);  // run() collected it
+    SCF again(mol, basis, a);
+    CHECK(std::abs(again.run().energy - r0.energy) < 1e-12);
+    CHECK(calls(scf_last_timers(), "stored_eri_load") == 1);
+    CHECK(calls(scf_last_timers(), "stored_eri_setup") == 0);
+  }
+  {  // a file that cannot be written: run() throws bite's std::runtime_error, as with the synchronous save
+    Options a = o;
+    const std::filesystem::path bad = std::filesystem::path(dir) / "dusk-no-such-directory" / "eri.bin";
+    a.eri_file = bad.string();
+    SCF scf(mol, basis, a);
+    CHECK_THROWS_AS(scf.run(), std::runtime_error);
+    CHECK_FALSE(std::filesystem::exists(bad));
+    CHECK(finish_eri_save(bad) == -1);
+    CHECK_THROWS_AS(scf.run(), std::runtime_error);  // the builder went with the error: the next run tries again
+  }
+}
+
 TEST_CASE("jk: spill Auto keeps RI-K (the result does not depend on timing), also without a usable disk") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
