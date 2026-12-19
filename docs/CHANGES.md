@@ -13,7 +13,10 @@ covers it. Commits and branches in brackets.
   data/basis/def2-svp-rifit.gbs (water nfc 0/1, NH3, UHF NH3+ def2-SVP): natural occupations <= 1.3e-12, dipole
   <= 2.2e-11, Tr(D h) <= 8.3e-10, |gamma_MO| (water) <= 3.9e-11, energies <= 4.7e-12. No (T), MP2 or orbital-relaxed
   fitted density (refused with a message). Memory: the n^4 fitted (pq|rs) is still built, so no saving over `cc` (see
-  user guide s.8). `dusk_post` variant `df`. Tests: "cc: fitted CCSD unrelaxed density equals pyscf's dfccsd make_rdm1
+  user guide s.8), and there is no disk route: an up-front estimate (alanine def2-TZVP 42.7 GB, 45.1 GB measured) is
+  refused above twice `memory_mb` with the memory_mb it needs (the relaxed-CC rule, Y1), a note between once and twice
+  (test "cc: fitted CCSD density refused above twice memory_mb, runs between once and twice (RHF water, UHF water+)";
+  at the default 8000 MB the alanine TZVP case is refused). `dusk_post` variant `df`. Tests: "cc: fitted CCSD unrelaxed density equals pyscf's dfccsd make_rdm1
   (RHF water, frozen core 0 and 1; NH3)", "cc: fitted CCSD unrelaxed density of a UHF reference equals pyscf's dfuccsd
   make_rdm1 (NH3+)", "cc: fitted CCSD density refusals" (tests/test_df_cc_density.cpp, refs tools/gen_df_ccsd_density_refs.py).
   NoSpherA2 needs a patch to use it (`ccsd_backend = "df"` / `df-ccsd`; series in the run's logs/z4). [z4-df-ccsd-density]

@@ -155,3 +155,38 @@ TEST_CASE("cc: fitted CCSD density refusals") {
   refuses({.aux_basis = &aux, .density = true}, "needs ccsd");
   refuses({.aux_basis = &aux, .ccsd = true, .triples = true, .density = true}, "no CCSD(T) density");
 }
+
+// memory_mb (the relaxed-CC rule of cc(), docs/CHANGES.md Y1): the DF-CCSD density holds all fitted integrals with no
+// disk route, so above twice memory_mb it is refused before any integral, with the memory_mb it needs; between once and
+// twice it runs (a note at verbosity >= 1) and gives the density of the default memory_mb.
+TEST_CASE("cc: fitted CCSD density refused above twice memory_mb, runs between once and twice (RHF water, UHF water+)") {
+  for (const bool uhf : {false, true}) {
+    Molecule mol = water();
+    if (uhf) mol.charge = 1, mol.multiplicity = 2;
+    SCF scf(mol, load_basis(mol, "def2-svp"), tight(uhf));
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
+    const DFCorrelationOptions o{.aux_basis = &aux, .ccsd = true, .open_shell = uhf, .density = true};
+    const DFCorrelationResult ref = df_correlation(scf, hf, o);  // default memory_mb (8000)
+    const double mb0 = scf.options().memory_mb;
+    scf.options().memory_mb = 1;
+    double need_mb = 0;
+    try {
+      df_correlation(scf, hf, o);
+      FAIL("no exception at memory_mb 1");
+    } catch (const std::runtime_error& e) {
+      const std::string m = e.what();
+      CHECK_MESSAGE(m.find("more than 2 times memory_mb = 1;") != std::string::npos, m);
+      CHECK_MESSAGE(m.find("it runs with memory_mb >= ") != std::string::npos, m);
+      REQUIRE(std::sscanf(m.c_str(), "df_correlation: the DF-CCSD density needs about %lf MB", &need_mb) == 1);
+    }
+    std::printf("cc PRINT df density %s: estimate %.0f MB\n", uhf ? "UHF" : "RHF", need_mb);
+    REQUIRE(need_mb > 2);
+    scf.options().memory_mb = 0.75 * need_mb;  // between once and twice: runs
+    const DFCorrelationResult r = df_correlation(scf, hf, o);
+    scf.options().memory_mb = mb0;
+    CHECK(std::abs(r.e_ccsd - ref.e_ccsd) < 1e-12);
+    for (int s = 0; s < 2; ++s) CHECK(max_diff(r.D[s].a, ref.D[s].a) < 1e-12);
+  }
+}

@@ -990,6 +990,10 @@ is held while the solver runs: no memory saving over `cc`, which keeps v^4 and m
 same fitted integrals: RHF (spin-adapted) and, with `open_shell`, UHF (spin-orbital); no MP2, (T) or orbital-relaxed
 fitted density. Against pyscf's `dfccsd.RCCSD` / `dfuccsd.UCCSD` `make_rdm1` with the same auxiliary basis (water,
 NH3, UHF NH3+ def2-SVP; test_df_cc_density.cpp): natural occupations, dipole and Tr(D h) within 1e-8.
+The density has no disk route: it estimates its memory before any integral (all fitted integrals, the solver's blocks,
+amplitudes and multipliers; alanine def2-TZVP 42.7 GB, 45 GB measured) and, as cc()'s relaxed density, is refused
+above twice `Options::memory_mb` (the message names the memory_mb it needs) and runs with a note (verbosity >= 1)
+between once and twice. Larger cases: `cc` with exact integrals, which spills (ac|bd) to disk.
 `LocalCorrelationOptions::aux_basis` fits the full-molecule (ia|jb) and every cluster; with `domain_threshold` a
 cluster is fitted with the auxiliary functions on its domain atoms only. Zero thresholds give `df_correlation`'s
 numbers. `DFCorrelationOptions::open_shell = true` accepts a UHF reference: fitted UMP2 and spin-orbital DF-CCSD /
