@@ -51,6 +51,14 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   // of memory_mb after them and the SCF's own matrices
   plan_.total = opt.memory_mb * kMB;
   const double jk_share = 0.75 * plan_.total;
+  // a range-separated hybrid with RI: both tensors in core if they fit the J/K share together, else half of it each
+  // (the K(1/r) builder alone in core would leave the other too little for integral-direct RI: the exact K instead)
+  bool split = false;
+  if (bx_ != 0 && aux && !hooked && resolve_jk_method(basis, true, opt, 0.0) == JKMethod::RI) {
+    Timer tm("jk_setup");
+    split = (double)RIBuilder::in_core_bytes(basis, *aux, opt, 0.0) + (double)RIBuilder::in_core_bytes(basis, *aux, opt, -fun.omega) >
+            jk_share;
+  }
   {
     Timer tm("jk_setup");
     if (hooked) {  // SCF::set_jk_builder replaces every builder; what it cannot express is refused
@@ -60,14 +68,14 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
         throw std::invalid_argument("set_jk_builder: Options::jk = COSX is DUSK's own semi-numerical exchange and bypasses the external builder");
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
     } else {
-      jk_ = make_jk(basis, aux, opt, 0.0, &mol);
+      jk_ = make_jk(basis, aux, split ? with_jk_share(opt, jk_share / 2) : opt, 0.0, &mol);
     }
   }
   plan_.jk = (double)jk_->memory_bytes();
   if (bx_ != 0) {
     Timer tm("jk_setup");
     omega_ = -fun.omega;
-    jk_sr_ = make_jk(basis, aux, with_jk_share(opt, jk_share - plan_.jk), omega_, &mol);
+    jk_sr_ = make_jk(basis, aux, with_jk_share(opt, split ? jk_share / 2 : jk_share - plan_.jk), omega_, &mol);
     plan_.jk_sr = (double)jk_sr_->memory_bytes();
   }
   // build_response's B Co (second-order steps; RI-K in core): only within what the builders leave of the J/K share

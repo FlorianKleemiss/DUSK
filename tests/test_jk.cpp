@@ -1213,19 +1213,19 @@ TEST_CASE("jk: J/K builders and the XC cache share memory_mb (wB97X RI, small me
   const Plan big = plan(o);
   CHECK(big.jk_core);
   CHECK(big.sr_core);
-  // B of one builder (in core, the temporary block and the thread buffers off its estimate) sets a limit at which the
-  // K(1/r) builder still keeps B in core but the K(erfc) one cannot any more: before, each planned with 3/4 of it
+  // a limit at which one tensor fits 3/4 of it but the two do not: before, each builder planned with 3/4 of it (both in
+  // core, 1.5 x the limit); now each gets half of the 3/4 and runs integral-direct RI (B in batches, one pass)
   RIBuilder probe(basis, aux, o, 0.0);
   REQUIRE(probe.in_core());
   const double R = double(probe.thread_bytes());
   const double b = double(probe.estimated_bytes()) - R - std::min(o.memory_mb / 4, 256.0) * MB;
   Options small = o;
-  small.memory_mb = 3.5 * (b + R) / MB;
+  small.memory_mb = 2.4 * (b + R) / MB;
   const Plan lim = plan(small);
-  CHECK(lim.jk_core);
+  CHECK_FALSE(lim.jk_core);
   CHECK_FALSE(lim.sr_core);
   CHECK(lim.p.jk + lim.p.jk_sr <= 0.75 * lim.p.total);
-  // same energy: the integral-direct K(erfc) is the same fit (one pass over B)
+  // same energy: integral-direct RI is the same fit (one pass over B)
   auto energy = [&](const Options& op) {
     SCF s(mol, basis, op);
     s.set_aux_basis(aux);
