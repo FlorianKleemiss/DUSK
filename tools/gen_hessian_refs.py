@@ -46,6 +46,10 @@ CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number
     ("nh3_svp_hf_ri", "nh3", "def2-svp", "hf", 0, 3),
     ("co2_svp_hf_ri", "co2", "def2-svp", "hf", 0, 2),
     ("water_svp_pbe_ri", "water", "def2-svp", "pbe", 5, 2),
+    ("water_g3_svp_pbe", "water", "def2-svp", "pbe", 3, 2),
+    ("water_svp_lda", "water", "def2-svp", "lda", 3, 2),      # for dusk::hessian_analytic: LDA, hybrids, range separation
+    ("water_svp_b3lyp", "water", "def2-svp", "b3lyp", 3, 2),
+    ("water_svp_wb97x", "water", "def2-svp", "wb97x", 3, 2),
 ]
 AUX = "def2-universal-jkfit"
 Z = {"H": 1, "C": 6, "N": 7, "O": 8}

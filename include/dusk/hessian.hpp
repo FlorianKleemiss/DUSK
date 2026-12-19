@@ -12,7 +12,8 @@
 //   f.frequencies;   // cm^-1, ascending, imaginary ones negative
 //   t.zpe; t.h; t.g; // hartree
 //
-// The analytic Hessian (closed-shell RHF, exact integrals or density fitting; docs/hessian-analytic.md) gives the same HessianResult from
+// The analytic Hessian (closed-shell RHF and LDA / GGA / hybrid Kohn-Sham, exact integrals or density fitting;
+// docs/hessian-analytic.md) gives the same HessianResult from
 // one SCF:
 //   dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"), o);
 //   dusk::Result r = scf.run();
@@ -96,15 +97,20 @@ struct HessianAnalyticOptions {
 /// docs/hessian-analytic.md has the formulas, the BITE functions and what is covered. The result is used like that of
 /// hessian_fd (frequencies(), thermo()): `hessian` symmetrised, `asymmetry` the largest |H_ij - H_ji| / 2 before that (a
 /// measure of the SCF and CPHF convergence), `gradient` = SCF::gradient(r, false), evaluations = 1.
-/// Covered: RHF with exact four-index integrals (JKMethod::Direct, Stored, or Auto without an auxiliary basis) or with
+/// Covered: closed-shell RHF and Kohn-Sham (LDA, GGA, global hybrids; range-separated hybrids with exact integrals)
+/// with exact four-index integrals (JKMethod::Direct, Stored, or Auto without an auxiliary basis) or with
 /// density fitting (JKMethod::RI, or Auto with an auxiliary basis: J and K fitted, the exact second derivative of the
 /// fitted energy with the auxiliary functions moving, as SCF::gradient), with or without ECPs. Density fitting uses
 /// dense derivative tensors (6 nbf^2 naux doubles and 3N nocc^2 naux more) and nocc (nocc + 1) / 2 passes over the
-/// three-index second derivatives: small and medium molecules. The error follows the SCF's residual: water HF/def2-SVP against pyscf 3e-7 hartree/bohr^2 with the
+/// three-index second derivatives: small and medium molecules. Kohn-Sham: the grid is held fixed (weights and points
+/// do not move with the atoms, as pyscf's Hessian and SCF::gradient(r, false)), so the Hessian carries the grid's
+/// error of the second derivative and is not translationally invariant: water PBE0/def2-SVP against the finite
+/// differences of gradients with grid response 2.9e-4 hartree/bohr^2 and 0.09 cm^-1 at grid_level 3, 5e-7 and
+/// 0.003 cm^-1 at level 5 (frequencies() projects translations and rotations out). The error follows the SCF's residual: water HF/def2-SVP against pyscf 3e-7 hartree/bohr^2 with the
 /// default Convergence, 2e-9 with Convergence::tight() (finite differences need tight() and more for 4e-7).
 /// Throws std::invalid_argument for everything SCF::gradient refuses (same conditions, messages start with
-/// "hessian_analytic:"), an unrestricted reference, Kohn-Sham, a perturbation or Options::solvent with a non-zero
-/// strength, a linearly dependent auxiliary basis, options out of range, and derivative Fock matrices (3N nbf^2
+/// "hessian_analytic:"), an unrestricted reference, meta-GGA and VV10 functionals, fitted exchange of a range-separated
+/// hybrid, a perturbation or Options::solvent with a non-zero strength, a linearly dependent auxiliary basis, options out of range, and derivative Fock matrices (3N nbf^2
 /// doubles per thread, at least one thread) or the density-fitting tensors beyond 3/4 of Options::memory_mb; std::logic_error / std::runtime_error as SCF::gradient, and
 /// std::runtime_error when the coupled-perturbed equations do not converge or the orbital Hessian is not positive
 /// definite (an unstable reference).

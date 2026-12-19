@@ -402,7 +402,11 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   const bite::Basis& basis = ctx.basis;
   FockModel& model = ctx.model;
   if (mol.atoms.empty()) refuse("no atoms");
-  if (model.xc()) refuse("Kohn-Sham Hessians are not implemented yet (hessian_fd)");
+  if (dft::XC* xc = model.xc()) {
+    const dft::Functional& f = xc->functional();
+    if (f.family > 1 || f.laplacian) refuse("meta-GGA functionals are not implemented (LDA, GGA and their hybrids; else hessian_fd)");
+    if (f.vv10_b != 0) refuse("VV10 non-local correlation is not implemented (hessian_fd)");
+  }
   // J and K as the builders of the run computed them (as SCF::gradient): four-index integrals, or density fitting
   RIBuilder* ri = dynamic_cast<RIBuilder*>(model.jk());
   RIBuilder* ri_sr = model.exchange_short() != 0 ? dynamic_cast<RIBuilder*>(model.jk_short()) : nullptr;
@@ -510,6 +514,10 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
         for (std::size_t i = 0; i < nn; ++i) Fx[k].a[i] += dU[k * nn + i];
     }
     lap("one-electron first deriv.");
+    if (dft::XC* xc = model.xc()) {  // E_xc^xy and V_xc^x at fixed density, the grid held fixed
+      xc->hessian(mol, r.wfn.D[0], budget, H, Fx);
+      lap("XC second derivatives");
+    }
     const double cj = ri ? 0.0 : 1.0, ck = k_fitted ? 0.0 : -0.5 * ax;
     if (cj != 0 || ck != 0) add_jk_deriv_exact(basis, P, cj, ck, 0.0, ctx.opt.integral_threshold, ctx.opt.threads, budget, Fx);
     if (bx != 0) add_jk_deriv_exact(basis, P, 0.0, -0.5 * bx, -omega, ctx.opt.integral_threshold, ctx.opt.threads, budget, Fx);

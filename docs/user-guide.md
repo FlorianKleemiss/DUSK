@@ -1571,14 +1571,21 @@ qrrho_enthalpy=True)`; plain RRHO stays the default. Thermochemistry uses CODATA
 
 **Analytic Hessian (2026-12-19).** `dusk::hessian_analytic(scf, result)` (or `(mol, basis name, Options)`) computes
 the same `HessianResult` from one SCF: second-derivative integrals at fixed density, the derivative Fock matrices of
-the 3N coordinates and the coupled-perturbed equations (docs/hessian-analytic.md). Covered: closed-shell RHF with exact
+the 3N coordinates and the coupled-perturbed equations (docs/hessian-analytic.md). Covered: closed-shell RHF and
+Kohn-Sham (LDA, GGA, global hybrids; range-separated hybrids with exact integrals only) with exact
 four-index integrals (`jk` = Direct, Stored, or Auto without an auxiliary basis) or with density fitting (`SCF::set_aux_basis`:
 J and K fitted, the exact second derivative of the fitted energy as for the gradient; dense derivative tensors, so
-small and medium molecules), with or without ECPs; everything else (unrestricted, Kohn-Sham, solvent, perturbations,
-and what the gradient refuses) throws `std::invalid_argument` - use `hessian_fd` there. It needs no step and no extra-tight SCF: water HF/def2-SVP is 3e-7
+small and medium molecules), with or without ECPs; everything else (unrestricted, meta-GGA, VV10, solvent,
+perturbations, and what the gradient refuses) throws `std::invalid_argument` - use `hessian_fd` there. **Kohn-Sham:
+the grid is held fixed** (as pyscf's Hessian; the matching gradient is `SCF::gradient(r, false)`), so the result has
+the grid's error of the second derivative and is not translationally invariant: water PBE0/def2-SVP differs from the
+finite-difference Hessian with grid response by 2.9e-4 hartree/bohr^2 (0.09 cm^-1 after the projection) at
+`grid_level` 3 and by 5e-7 (0.003 cm^-1) at level 5. It needs no step and no extra-tight SCF: water HF/def2-SVP is 3e-7
 hartree/bohr^2 from pyscf with the default convergence and 2e-9 with `Convergence::tight()` (water, NH3, CO2: <= 1.4e-9
 with the convergence of the finite-difference tests, which themselves reach 4e-7; with RI-JK against pyscf
-`df.hessian` 1.1e-9, 5.8e-10, 1.3e-8). `HessianAnalyticOptions`:
+`df.hessian` 1.1e-9, 5.8e-10, 1.3e-8; Kohn-Sham against pyscf `hessian.rks` on the same grid: water LDA, PBE, B3LYP
+<= 9e-10 and wB97X 4e-9 at grid level 3, water and NH3 PBE 5e-7 and 2e-7 at level 5, where the two programs' energies
+already differ by 3e-10). `HessianAnalyticOptions`:
 `cphf_tolerance` (1e-9, largest residual element), `cphf_max_iterations` (60), `verbosity`. `asymmetry` is here the
 asymmetry of the unsymmetrised analytic matrix (1e-10 when converged).
 

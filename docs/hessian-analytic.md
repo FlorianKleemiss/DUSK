@@ -92,9 +92,20 @@ D^ij = C_i C_j^T and c^ij (nocc (nocc + 1) / 2 calls). The first-derivative thre
 ip1 tensors, half-transformed once. Both limit this path to small and medium molecules; the BITE requests below
 remove the limits.
 
-**XC (stage 3).** As pyscf `hessian.rks` without grid response (weights and points fixed): E_xc^xy at fixed P with
-second (LDA) / third (GGA) AO derivatives, V_xc^x at fixed P (AO-derivative part and f_xc rho^x part), the kernel in
-the CPKS through `response_products`. Meta-GGAs and VV10 are refused.
+**XC (stage 3).** As pyscf `hessian.rks` without grid response (weights and points fixed): `dft::XC::hessian` adds
+E_xc^xy at fixed P and V_xc^x at fixed P; the kernel in the CPKS comes through `response_products`. With phi^x =
+-d_x phi for a function on the displaced atom, rho^x = -2 sum_{mu on A} d_x phi_mu (P phi)_mu (grad rho^x with one AO
+derivative more, sigma^x = 2 grad rho . grad rho^x) and f the energy density of libxc (unpolarised):
+
+    E_xc^xy = sum_p w [ f_rr rho^x rho^y + f_rs (rho^x sigma^y + sigma^x rho^y) + f_ss sigma^x sigma^y
+                        + 2 f_s grad rho^x . grad rho^y + f_r rho^xy + 2 f_s grad rho . grad rho^xy ]
+    V_xc^x  = sum_p w [ (f_rr rho^x + f_rs sigma^x) phi phi + (2 (f_rs rho^x + f_ss sigma^x) grad rho + 2 f_s grad rho^x) . grad(phi phi)
+                        + f_r (phi phi)^x + 2 f_s grad rho . grad (phi phi)^x ]
+
+rho^xy has a part with both derivatives on one function (second AO derivatives, third for its gradient) and a pair
+part 2 sum_{mu on A, nu on B} P d_x phi_mu d_y phi_nu, which is contracted per grid block with nine nb x nb matrix
+products. Cost per block: 3 x (atoms in the block) Vxc-like products for V_xc^x. Per thread 3N + 3 matrices of nbf^2
+doubles. Meta-GGAs (tau and laplacian terms) and VV10 are refused; unrestricted is not written.
 
 ## Refused (std::invalid_argument, before any work)
 
@@ -130,4 +141,12 @@ status line below would need.
   1.1e-9, NH3 5.8e-10, CO2 1.3e-8; water against the finite-difference Hessian 4.0e-7. RI-J with exact K (the
   builder's fallback when the fitted tensor is too large) takes the J formulas and the four-index K; range-separated
   exchange with RI-K is refused.
-* Stage 3 (RKS), stage 4 (`dusk_cli freq_method=analytic`): not yet.
+* Stage 3 (done): RKS with LDA and GGA functionals and hybrids, `dft::XC::hessian` (src/dft/xc.cpp), grid fixed.
+  Against pyscf `hessian.rks` on DUSK's grid (def2-SVP): grid level 3 water LDA 6.2e-10, PBE 8.9e-10, B3LYP 7.9e-10,
+  wB97X (exact integrals) 3.8e-9; grid level 5 water PBE 5.3e-7, NH3 PBE 2.3e-7, water PBE with RI-J 5.3e-7 (at
+  level 5 the energies of the two programs already differ by 2-3e-10, at level 3 by < 1e-12; the cause was not
+  investigated - a guess is a small difference between DUSK's level-5 grid and its mirror in
+  tools/gen_pyscf_gradient_refs.py, which the finite-difference tests at 1e-5 could not resolve).
+  Against DUSK's finite-difference Hessian with grid response, water PBE0: 2.9e-4 / 0.09 cm^-1 at level 3, 5.4e-7 /
+  0.003 cm^-1 at level 5 (the fixed-grid error; most of it is in the translations and rotations).
+* Stage 4 (`dusk_cli freq_method=analytic`): not yet.

@@ -5,6 +5,19 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Analytic Hessian, stage 3 (S10): `dusk::hessian_analytic` for closed-shell Kohn-Sham with LDA and GGA functionals
+  and their hybrids (range-separated ones with exact integrals), exact or density-fitted J/K. New internal
+  `dft::XC::hessian` (second and third AO derivatives from bite's `ao_values`, libxc's fxc): E_xc second derivatives
+  and the derivative of Vxc at fixed density; the kernel of the coupled-perturbed equations comes from
+  `response_products`. **The grid is held fixed** (no grid response, as pyscf's Hessian): against the finite-difference
+  Hessian with grid response water PBE0 differs by 2.9e-4 hartree/bohr^2 / 0.09 cm^-1 at grid level 3 and 5e-7 / 0.003
+  cm^-1 at level 5. Against pyscf `hessian.rks` on DUSK's grid: water LDA 6e-10, PBE 9e-10, B3LYP 8e-10, wB97X 4e-9
+  (level 3); water PBE 5.3e-7, NH3 PBE 2.3e-7, water PBE with RI-J 5.3e-7 (level 5, energies differ by 3e-10 there).
+  Meta-GGAs, VV10 and RI-K of range-separated hybrids are refused. New reference rows (added, none changed):
+  `water_g3_svp_pbe`, `water_svp_lda`, `water_svp_b3lyp`, `water_svp_wb97x`. Tests "hessian: analytic RKS PBE Hessian
+  against pyscf", "slow-hessian: analytic RKS Hessians against pyscf (NH3 PBE, water PBE with RI-J, water wB97X)",
+  "slow-hessian: analytic (fixed grid) and finite-difference (grid response) PBE0 Hessians, grid levels 3 and 5".
+  [f7-analytic-hessian]
 - Analytic Hessian, stage 2 (S10): `dusk::hessian_analytic` with density fitting (J and K, `SCF::set_aux_basis`):
   the exact second derivative of the fitted energy (auxiliary functions move, M^-1 differentiated), from bite's
   `coulomb_3c_hessian` / `coulomb_2c_hessian` (one call per occupied pair for exchange) and the dense first-derivative
