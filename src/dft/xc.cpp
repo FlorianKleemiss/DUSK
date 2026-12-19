@@ -480,6 +480,41 @@ double densities(const Block& B, const std::vector<Matrix>& M, double fac, bool 
   return m;
 }
 
+// densities() of a change dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T (Co, Y: nbf x no_s) for a meta-GGA, from the orbital factors:
+// A_c = phi_c Co, B_c = phi_c Y (c = 0 the value, 1..3 the gradient) in one product of 4 np x nb x 2 no instead of
+// 4 np x nb x nb, then rho = 2 fac sum_i A0 B0, grad_c = 2 fac sum_i (A_c B0 + B_c A0), tau = fac sum_c sum_i A_c B_c
+// (the terms of densities() written out for this dD). Same values up to rounding.
+void densities_factored(const Block& B, const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, double fac,
+                        std::vector<double>& L, std::vector<double>& X, std::vector<double>& rho, std::vector<double>& grad,
+                        std::vector<double>& tau) {
+  const std::size_t np = B.np, nb = B.nb, ns = Co.size(), rows = 4 * np;
+  rho.assign(ns * np, 0.0), grad.assign(ns * 3 * np, 0.0), tau.assign(ns * np, 0.0);
+  for (std::size_t s = 0; s < ns; ++s) {
+    const std::size_t no = Co[s].cols, w = 2 * no;
+    if (no == 0) continue;
+    L.resize(nb * w), X.resize(rows * w);
+    for (std::size_t i = 0; i < nb; ++i) {
+      const double *c = Co[s].a.data() + B.bf[i] * no, *y = Y[s].a.data() + B.bf[i] * no;
+      for (std::size_t j = 0; j < no; ++j) L[i * w + j] = c[j], L[i * w + no + j] = y[j];
+    }
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)w, (int)nb, 1.0, B.ao, (int)nb, L.data(),
+                (int)w, 0.0, X.data(), (int)w);
+    for (std::size_t p = 0; p < np; ++p) {
+      const double* x0 = &X[p * w];
+      double r = 0, t = 0, g[3] = {0, 0, 0};
+      for (std::size_t i = 0; i < no; ++i) r += x0[i] * x0[no + i];
+      for (int c = 0; c < 3; ++c) {
+        const double* xc = &X[((c + 1) * np + p) * w];
+        double gc = 0, tc = 0;
+        for (std::size_t i = 0; i < no; ++i) gc += xc[i] * x0[no + i] + xc[no + i] * x0[i], tc += xc[i] * xc[no + i];
+        g[c] = gc, t += tc;
+      }
+      rho[s * np + p] = 2 * fac * r, tau[s * np + p] = fac * t;
+      for (int c = 0; c < 3; ++c) grad[(s * 3 + c) * np + p] = 2 * fac * g[c];
+    }
+  }
+}
+
 // Vb[s] (upper triangle, nb x nb) = phi0^T Z + Z^T phi0 (+ sum_c phi_c^T (w vt_s / 2) phi_c with tau),
 // Z = w (vr_s/2 phi0 + g_s . grad phi); vr[p][s], g[s][c][p], vt[p][s] (null without tau). One dsyr2k over the
 // stacked components: exactly symmetric, half the flops of the general product.
@@ -1507,7 +1542,8 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
     }
 }
 
-void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dV, double secant) {
+void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dV, double secant,
+                  const std::vector<Matrix>* Co, const std::vector<Matrix>* Y) {
   Impl& I = *impl_;
   const int ns = (int)D.size();
   if ((ns != 1 && ns != 2) || dD.size() != D.size()) throw std::invalid_argument("XC::response: one or two spin densities");
@@ -1545,6 +1581,9 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
   const double cut = I.rho_zero[pol];
   std::vector<std::array<double, 4>> cpu(I.threads > 0 ? I.threads : omp_get_max_threads(), std::array<double, 4>{});
   // the trust-region micro-iterations all ask at one reference density: its part of the kernel is kept until D changes
+  const bool factored = mg && Co && Y && Co->size() == D.size() && Y->size() == D.size();
+  std::size_t nomax = 0;
+  for (int s = 0; factored && s < ns; ++s) nomax = std::max(nomax, (*Co)[s].cols);
   bool same = I.kern_D.size() == D.size();
   for (int s = 0; same && s < ns; ++s) same = I.kern_D[s].a == D[s].a;
   if (!same) I.kern_D = D, I.kern.assign(G.nblocks(), {});
@@ -1604,7 +1643,9 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
       for (std::size_t q = 0, at = 0; q < 8; at += len[q++]) part[q]->assign(K.begin() + at, K.begin() + at + len[q]);
     }
     const auto c3 = clk::now();
-    densities(B, dD, fac, mg, Dl, X, drho, dgrad, dtau);
+    // the orbital factors where they are narrower than the block (meta-GGA: all four rows of the product)
+    if (factored && 2 * nomax < nb) densities_factored(B, *Co, *Y, fac, Dl, X, drho, dgrad, dtau);
+    else densities(B, dD, fac, mg, Dl, X, drho, dgrad, dtau);
     const auto c3d = clk::now();
     // first-order change of vrho_s, of g_s = 2 vsigma_ss grad rho_s + vsigma_ab grad rho_other and of vtau_s
     // (evaluate's terms)

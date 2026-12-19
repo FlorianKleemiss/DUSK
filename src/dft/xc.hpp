@@ -76,7 +76,11 @@ class XC {
   /// secant > 0 (meta-GGA only; LDA, GGA and VV10 ignore it): the central difference of evaluate at D +- secant dD,
   /// i.e. the mean curvature over that finite part of dD (issue #37: r2SCAN's local kernel along a whole Roothaan step
   /// can have the wrong sign), also when the analytic kernel exists.
-  void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dVxc, double secant = 0);
+  /// Co, Y (both or neither, analytic meta-GGA kernel only; ignored otherwise): dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T with
+  /// Co[s], Y[s] nbf x no_s; the density change on the grid then comes from these factors where 2 no_s is below the
+  /// functions of a grid block (fewer flops, same values up to rounding).
+  void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dVxc, double secant = 0,
+                const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr);
   /// response(..., secant = 0) uses libxc's second derivatives: every component has them (libxc built with fxc) and
   /// no component needs the laplacian.
   bool analytic_kernel() const;
