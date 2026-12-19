@@ -101,7 +101,8 @@ struct HessianAnalyticOptions {
 /// docs/hessian-analytic.md has the formulas, the BITE functions and what is covered. The result is used like that of
 /// hessian_fd (frequencies(), thermo()): `hessian` symmetrised, `asymmetry` the largest |H_ij - H_ji| / 2 before that (a
 /// measure of the SCF and CPHF convergence), `gradient` = SCF::gradient(r, false), evaluations = 1.
-/// Covered: RHF, UHF and restricted / unrestricted Kohn-Sham (LDA, GGA, global and range-separated hybrids)
+/// Covered: RHF, UHF and restricted / unrestricted Kohn-Sham (LDA, GGA, meta-GGA of tau without the laplacian such as
+/// TPSS, r2SCAN, M06-L; global and range-separated hybrids)
 /// with exact four-index integrals (JKMethod::Direct, Stored, or Auto without an auxiliary basis) or with
 /// density fitting (JKMethod::RI, or Auto with an auxiliary basis: J and K fitted, the exact second derivative of the
 /// fitted energy with the auxiliary functions moving, as SCF::gradient; the short-range exchange of a range-separated hybrid
@@ -114,7 +115,7 @@ struct HessianAnalyticOptions {
 /// 0.003 cm^-1 at level 5 (frequencies() projects translations and rotations out). The error follows the SCF's residual: water HF/def2-SVP against pyscf 3e-7 hartree/bohr^2 with the
 /// default Convergence, 2e-9 with Convergence::tight() (finite differences need tight() and more for 4e-7).
 /// Throws std::invalid_argument for everything SCF::gradient refuses (same conditions, messages start with
-/// "hessian_analytic:"; ROHF among them), meta-GGA and VV10 functionals, a perturbation or Options::solvent with a non-zero strength, a linearly dependent auxiliary basis (also in the short-range erfc metric), options out of range, and derivative Fock matrices (3N nbf^2
+/// "hessian_analytic:"; ROHF among them), meta-GGAs of the laplacian and VV10 functionals, a perturbation or Options::solvent with a non-zero strength, a linearly dependent auxiliary basis (also in the short-range erfc metric), options out of range, and derivative Fock matrices (3N nbf^2
 /// doubles per thread, at least one thread) beyond 3/4 of Options::memory_mb or the density-fitting tensors beyond 3/4 of what
 /// memory_mb leaves beside the SCF object's own memory; std::logic_error / std::runtime_error as SCF::gradient, and
 /// std::runtime_error when the coupled-perturbed equations do not converge or the orbital Hessian is not positive

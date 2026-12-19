@@ -1012,12 +1012,21 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
 //                    + f_r rho^xy + 2 f_s grad rho . grad rho^xy ]
 //   V^x_mn = sum_p w [ (f_rr rho^x + f_rs sigma^x) phi_m phi_n + (2 (f_rs rho^x + f_ss sigma^x) grad rho + 2 f_s grad rho^x) . grad(phi_m phi_n)
 //                      + f_r (phi_m phi_n)^x + 2 f_s grad rho . grad (phi_m phi_n)^x ]
+// Meta-GGA (tau = 1/2 sum_mn P_mn grad phi_m . grad phi_n, without the laplacian): tau joins rho and sigma in the kernel
+// (f_rt, f_st, f_tt), V gains f_t 1/2 grad phi_m . grad phi_n, and
+//   tau^x = -sum_c sum_{mu on A} d_cx phi_mu (d_c phi P)_mu,
+//   tau^xy = sum_c [ sum_{mu on A} d_cxy phi_mu (d_c phi P)_mu  (A = B)  +  sum_{mu on A, nu on B} P_mu,nu d_cx phi_mu d_cy phi_nu ],
+//   E^xy += sum_p w [ f_rt (rho^x tau^y + tau^x rho^y) + f_st (sigma^x tau^y + tau^x sigma^y) + f_tt tau^x tau^y + f_t tau^xy ],
+//   V^x_mn += sum_p w [ (f_rt rho^x + f_st sigma^x + f_tt tau^x) 1/2 grad phi_m . grad phi_n + f_t 1/2 (grad phi_m . grad phi_n)^x ]
+//             + (f_rt tau^x phi_m phi_n + 2 f_st tau^x grad rho . grad(phi_m phi_n)).
 void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std::vector<double>& H, std::vector<Matrix>& Vx) {
   Impl& I = *impl_;
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("XC::hessian: " + what); };
-  if (I.f.family > 1 || I.f.laplacian) refuse("meta-GGA functionals have no analytic second derivatives here");
+  if (I.f.laplacian) refuse("meta-GGA functionals of the laplacian have no analytic second derivatives here");
   if (I.f.vv10_b != 0) refuse("VV10 has no analytic second derivatives here");
-  const int fam = I.f.family, order = fam + 2, nc = bite::ao_ncomp(order);
+  // AO values to the third derivative: GGA (grad rho^xy on one function) and meta-GGA (tau^xy) need the same
+  const int fam = I.f.family, order = std::min(fam + 2, 3), nc = bite::ao_ncomp(order);
+  const bool mg = fam == 2;
   const Grid& G = I.grid;
   const std::size_t na = mol.atoms.size(), n3 = 3 * na, nblk = G.nblocks(), n = I.basis.nbf(), nn = n * n;
   if (H.size() != n3 * n3 || Vx.size() != n3) refuse("H is not 3N x 3N or Vx not 3N matrices");
@@ -1048,6 +1057,9 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
     const int tid = omp_get_thread_num();
     std::vector<double> ao, Pl, PF, PG, PN, rho, grad, sigma, vr1, vs1, f1, f2, f3, wv, ws, wrr, wrs, wss, gx, qv, rx, grx, sx, e0, e1,
         Xm, Vl, Cx, Ex, Bx, Nxy, col;
+    // meta-GGA: tau, libxc's tau derivatives (the laplacian ones are never read), w f_t, w f_rt, w f_st, w f_tt, tau^x,
+    // the stacked second derivatives S_x = [d_xx phi; d_xy phi; d_xz phi] (3 np x nb) and W_x = w f_t S_x
+    std::vector<double> tau, lap, vl1, vt1, f4, f5, f6, fl1, fl2, fl3, fl4, wt, wrt, wst, wtt, tx, e2, Sx, Wx, Xt;
     std::vector<std::vector<std::size_t>> members;
     std::vector<int> slots;
     ex.run([&] { accV[tid].assign(n3 * nn, 0.0), accY[tid].assign(3 * nn, 0.0), accH[tid].assign(n3 * n3, 0.0); });
@@ -1080,6 +1092,24 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
           }
         }
         if (rmax < cut) return;  // libxc returns zeros (exact)
+        if (fam) {
+          PG.resize(3 * np * nb);
+          for (int c = 0; c < 3; ++c)
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, inp, inb, inb, 1.0, phi(1 + c), inb, Pl.data(), inb, 0.0,
+                        PG.data() + c * np * nb, inb);
+        }
+        if (mg) {  // tau = 1/2 sum_c d_c phi P d_c phi
+          tau.assign(np, 0.0);
+          for (int c = 0; c < 3; ++c)
+            for (std::size_t p = 0; p < np; ++p) {
+              double t = 0;
+              for (std::size_t j = 0; j < nb; ++j) t += PG[(c * np + p) * nb + j] * phi(1 + c)[p * nb + j];
+              tau[p] += 0.5 * t;
+            }
+          lap.assign(np, 0.0), vl1.resize(np), vt1.resize(np), f4.resize(np), f5.resize(np), f6.resize(np), fl1.resize(np),
+              fl2.resize(np), fl3.resize(np), fl4.resize(np);
+          wt.assign(np, 0.0), wrt.assign(np, 0.0), wst.assign(np, 0.0), wtt.assign(np, 0.0);
+        }
         wv.assign(np, 0.0), ws.assign(np, 0.0), wrr.assign(np, 0.0), wrs.assign(np, 0.0), wss.assign(np, 0.0);
         vr1.resize(np), vs1.resize(np), f1.resize(np), f2.resize(np), f3.resize(np);
         for (std::size_t q = 0; q < funcs.size(); ++q) {
@@ -1091,20 +1121,23 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
             xc_lda_fxc(&fn, np, rho.data(), f1.data());
           }
           if (ff == 1) xc_gga_vxc_fxc(&fn, np, rho.data(), sigma.data(), vr1.data(), vs1.data(), f1.data(), f2.data(), f3.data());
+          if (ff == 2)
+            xc_mgga_vxc_fxc(&fn, np, rho.data(), sigma.data(), lap.data(), tau.data(), vr1.data(), vs1.data(), vl1.data(), vt1.data(),
+                            f1.data(), f2.data(), fl1.data(), f4.data(), f3.data(), fl2.data(), f5.data(), fl3.data(), fl4.data(),
+                            f6.data());
           for (std::size_t p = 0; p < np; ++p) {
             wv[p] += wq * vr1[p], wrr[p] += wq * f1[p];
-            if (ff == 1) ws[p] += wq * vs1[p], wrs[p] += wq * f2[p], wss[p] += wq * f3[p];
+            if (ff >= 1) ws[p] += wq * vs1[p], wrs[p] += wq * f2[p], wss[p] += wq * f3[p];
+            if (ff == 2) wt[p] += wq * vt1[p], wrt[p] += wq * f4[p], wst[p] += wq * f5[p], wtt[p] += wq * f6[p];
           }
         }
         for (std::size_t p = 0; p < np; ++p) {
           const double w = G.w[p0 + p];
           wv[p] *= w, ws[p] *= w, wrr[p] *= w, wrs[p] *= w, wss[p] *= w;
+          if (mg) wt[p] *= w, wrt[p] *= w, wst[p] *= w, wtt[p] *= w;
         }
         if (fam) {
-          PG.resize(3 * np * nb), PN.assign(np * nb, 0.0), gx.assign(3 * np * nb, 0.0), qv.assign(np * nb, 0.0);
-          for (int c = 0; c < 3; ++c)
-            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, inp, inb, inb, 1.0, phi(1 + c), inb, Pl.data(), inb, 0.0,
-                        PG.data() + c * np * nb, inb);
+          PN.assign(np * nb, 0.0), gx.assign(3 * np * nb, 0.0), qv.assign(np * nb, 0.0);
           // PN = grad rho . (d phi P), q = grad rho . d phi, g^x = grad rho . d d_x phi
           for (int c = 0; c < 3; ++c)
             for (std::size_t p = 0; p < np; ++p) {
@@ -1147,6 +1180,30 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
               }
             }
           }
+        // meta-GGA: S_x, W_x and tau^x = -sum_c sum_{mu on A} (S_x)_c,mu (PG_c)_mu
+        const std::size_t snb = 3 * np * nb;
+        if (mg) {
+          Sx.resize(3 * snb), Wx.resize(3 * snb), tx.assign(nu * 3 * np, 0.0);
+          for (int x = 0; x < 3; ++x)
+            for (int c = 0; c < 3; ++c) {
+              const double* d2 = phi(4 + sym2[c][x]);
+              double *S = &Sx[x * snb + c * np * nb], *W = &Wx[x * snb + c * np * nb];
+              for (std::size_t p = 0; p < np; ++p)
+                for (std::size_t j = 0; j < nb; ++j) S[p * nb + j] = d2[p * nb + j], W[p * nb + j] = wt[p] * d2[p * nb + j];
+            }
+          for (std::size_t u = 0; u < nu; ++u)
+            for (int x = 0; x < 3; ++x)
+              for (int c = 0; c < 3; ++c) {
+                const double *S = &Sx[x * snb + c * np * nb], *pg = PG.data() + c * np * nb;
+                double* t = &tx[(u * 3 + x) * np];
+                for (std::size_t p = 0; p < np; ++p) {
+                  double s = 0;
+                  for (std::size_t j : members[u]) s += S[p * nb + j] * pg[p * nb + j];
+                  t[p] -= s;
+                }
+              }
+          e2.resize(np), Xt.resize(snb);
+        }
         // (ii) the kernel terms of E^xy, and (iii) the kernel part of V^x
         e0.resize(np), e1.resize(np), Xm.resize(np * nb), Vl.resize(nb * nb);
         for (std::size_t u = 0; u < nu; ++u)
@@ -1154,11 +1211,22 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
             const std::size_t kx = 3 * static_cast<std::size_t>(slots[u]) + x;
             const double *r = &rx[(u * 3 + x) * np], *s = &sx[(u * 3 + x) * np];
             for (std::size_t p = 0; p < np; ++p) e0[p] = wrr[p] * r[p] + wrs[p] * s[p], e1[p] = wrs[p] * r[p] + wss[p] * s[p];
+            if (mg) {  // e2 = the change of w f_t
+              const double* t = &tx[(u * 3 + x) * np];
+              for (std::size_t p = 0; p < np; ++p) {
+                e2[p] = wrt[p] * r[p] + wst[p] * s[p] + wtt[p] * t[p];
+                e0[p] += wrt[p] * t[p], e1[p] += wst[p] * t[p];
+              }
+            }
             for (std::size_t v = 0; v < nu; ++v)
               for (int y = 0; y < 3; ++y) {
                 const double *r2 = &rx[(v * 3 + y) * np], *s2 = &sx[(v * 3 + y) * np];
                 double h = 0;
                 for (std::size_t p = 0; p < np; ++p) h += e0[p] * r2[p] + e1[p] * s2[p];
+                if (mg) {
+                  const double* t2 = &tx[(v * 3 + y) * np];
+                  for (std::size_t p = 0; p < np; ++p) h += e2[p] * t2[p];
+                }
                 for (int c = 0; fam && c < 3; ++c) {
                   const double *g1 = &grx[((u * 3 + x) * 3 + c) * np], *g2 = &grx[((v * 3 + y) * 3 + c) * np];
                   for (std::size_t p = 0; p < np; ++p) h += 2 * ws[p] * g1[p] * g2[p];
@@ -1176,12 +1244,19 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
               }
             }
             cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Xm.data(), inb, phi(0), inb, 0.0, Vl.data(), inb);
+            if (mg) {  // + X_t^T d phi with X_t = 1/4 e2 d phi (all three components in one product of 3 np rows)
+              for (int c = 0; c < 3; ++c)
+                for (std::size_t p = 0; p < np; ++p)
+                  for (std::size_t j = 0; j < nb; ++j) Xt[(c * np + p) * nb + j] = 0.25 * e2[p] * phi(1 + c)[p * nb + j];
+              cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, 3 * inp, 1.0, Xt.data(), inb, phi(1), inb, 1.0, Vl.data(), inb);
+            }
             double* V = accV[tid].data() + kx * nn;
             for (std::size_t i = 0; i < nb; ++i)
               for (std::size_t j = 0; j < nb; ++j) V[bf[i] * n + bf[j]] += Vl[i * nb + j] + Vl[j * nb + i];
           }
         // (iv) Y^x_mn = sum_p [ (wv d_x phi_m + 2 ws g^x_m) phi_n + 2 ws d_x phi_m q_n ]: the AO-derivative part of V^x,
-        // and (v) N^xy = (B^x)^T d_y phi, B^x = 1/2 wv d_x phi + 2 ws g^x, for the pair term of rho^xy and grad rho^xy
+        // and (v) N^xy = (B^x)^T d_y phi, B^x = 1/2 wv d_x phi + 2 ws g^x, for the pair term of rho^xy and grad rho^xy.
+        // Meta-GGA: Y^x += 1/2 W_x^T d phi, N^xy += 1/4 W_x^T S_y (the pair term of tau^xy; N^xy enters twice, as rho's)
         Cx.resize(np * nb), Ex.resize(np * nb), Bx.resize(3 * np * nb), Nxy.resize(nb * nb);
         for (int x = 0; x < 3; ++x) {
           for (std::size_t p = 0; p < np; ++p)
@@ -1194,6 +1269,9 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
           cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Cx.data(), inb, phi(0), inb, 0.0, Vl.data(), inb);
           if (fam)
             cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Ex.data(), inb, qv.data(), inb, 1.0, Vl.data(), inb);
+          if (mg)
+            cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, 3 * inp, 0.5, Wx.data() + x * snb, inb, phi(1), inb, 1.0,
+                        Vl.data(), inb);
           double* Y = accY[tid].data() + x * nn;
           for (std::size_t i = 0; i < nb; ++i)
             for (std::size_t j = 0; j < nb; ++j) Y[bf[i] * n + bf[j]] += Vl[i * nb + j];
@@ -1202,6 +1280,9 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
           for (int y = 0; y < 3; ++y) {
             cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Bx.data() + x * np * nb, inb, phi(1 + y), inb, 0.0,
                         Nxy.data(), inb);
+            if (mg)
+              cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, 3 * inp, 0.25, Wx.data() + x * snb, inb, Sx.data() + y * snb,
+                          inb, 1.0, Nxy.data(), inb);
             for (std::size_t u = 0; u < nu; ++u)
               for (std::size_t v = 0; v < nu; ++v) {
                 double s = 0;
@@ -1229,6 +1310,14 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
                   }
                 }
                 h += 2 * wv[p] * s1 + 4 * ws[p] * (s2 + s3);
+                if (mg) {  // f_t sum_c d_cxy phi (PG_c)
+                  double s4 = 0;
+                  for (int c = 0; c < 3; ++c) {
+                    const double *d3 = phi(10 + sym3[c][x][y]), *pg = PG.data() + c * np * nb;
+                    for (std::size_t j : members[u]) s4 += d3[p * nb + j] * pg[p * nb + j];
+                  }
+                  h += wt[p] * s4;
+                }
               }
               const std::size_t ka = 3 * static_cast<std::size_t>(slots[u]);
               Hl[(ka + x) * n3 + ka + y] += h;
@@ -1261,11 +1350,14 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
   //                    + 2 f_sbb gr_b^x . gr_b^y + sum_s (f_rs rho_s^xy + g_s . grad rho_s^xy) ],
   // g_s = 2 f_sss grad rho_s + f_sab grad rho_t (the gradient weight of V_s); V_s^x as hessian() per spin with the
   // spin's kernel A_u^x = sum_v f_uv v^x and the change of g_s.
+  // Meta-GGA: u also in {tau_a, tau_b}; tau_s^x, tau_s^xy, the tau terms of E^xy and V_s^x as hessian() with P_s
+  // (f_t -> the spin's vtau, the change of w f_t_s -> At_s = sum_v f_{t_s v} v^x).
   Impl& I = *impl_;
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("XC::hessian_unrestricted: " + what); };
-  if (I.f.family > 1 || I.f.laplacian) refuse("meta-GGA functionals have no analytic second derivatives here");
+  if (I.f.laplacian) refuse("meta-GGA functionals of the laplacian have no analytic second derivatives here");
   if (I.f.vv10_b != 0) refuse("VV10 has no analytic second derivatives here");
-  const int fam = I.f.family, order = fam + 2, nc = bite::ao_ncomp(order);
+  const int fam = I.f.family, order = std::min(fam + 2, 3), nc = bite::ao_ncomp(order);
+  const bool mg = fam == 2;
   const Grid& G = I.grid;
   const std::size_t na = mol.atoms.size(), n3 = 3 * na, nblk = G.nblocks(), n = I.basis.nbf(), nn = n * n;
   if (H.size() != n3 * n3 || Vxa.size() != n3 || Vxb.size() != n3) refuse("H is not 3N x 3N or Vx not 3N matrices per spin");
@@ -1299,6 +1391,9 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
     const int tid = omp_get_thread_num();
     std::vector<double> ao, Pl[2], PF[2], PG[2], PN[2], qv[2], gx[2], rho[2], grad[2], rin, sig, vr1, vs1, f1, f2, f3, vr[2], vs, frr, frs, fss,
         gw[2], rx[2], grx[2], sx, Ar[2], As, dg, Xm, Vl, Cx, Bx, Nxy;
+    // meta-GGA: tau_s, libxc's tau derivatives (w vtau_s, w v2rhotau [2 s + t], w v2sigmatau [2 k + t], w v2tau2 packed;
+    // the laplacian ones are never read), tau_s^x, At_s, S_x and W_x = w vtau_s S_x as in hessian()
+    std::vector<double> tau[2], tin, lap, vl1, vt1, f4, f5, f6, fl1, fl2, fl3, fl4, vt[2], frt, fst, ftt, tx[2], At[2], Sx, Wx, Xt;
     std::vector<std::vector<std::size_t>> members;
     std::vector<int> slots;
     ex.run([&] { accV[tid].assign(2 * n3 * nn, 0.0), accY[tid].assign(6 * nn, 0.0), accH[tid].assign(n3 * n3, 0.0); });
@@ -1333,6 +1428,21 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
         }
         for (std::size_t p = 0; p < np; ++p) rmax = std::max(rmax, rho[0][p] + rho[1][p]);
         if (rmax < cut) return;  // libxc returns zeros (exact)
+        // PG_s = d phi P_s; meta-GGA: tau_s = 1/2 sum_c d_c phi P_s d_c phi
+        for (int s = 0; s < 2 && fam; ++s) {
+          PG[s].resize(3 * np * nb);
+          for (int c = 0; c < 3; ++c)
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, inp, inb, inb, 1.0, phi(1 + c), inb, Pl[s].data(), inb, 0.0,
+                        PG[s].data() + c * np * nb, inb);
+          if (!mg) continue;
+          tau[s].assign(np, 0.0);
+          for (int c = 0; c < 3; ++c)
+            for (std::size_t p = 0; p < np; ++p) {
+              double t = 0;
+              for (std::size_t j = 0; j < nb; ++j) t += PG[s][(c * np + p) * nb + j] * phi(1 + c)[p * nb + j];
+              tau[s][p] += 0.5 * t;
+            }
+        }
         // libxc input (interleaved spins) and the weighted derivatives
         rin.resize(2 * np), sig.assign(3 * np, 0.0);
         for (std::size_t p = 0; p < np; ++p) {
@@ -1345,6 +1455,13 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
         vr[0].assign(np, 0.0), vr[1].assign(np, 0.0), vs.assign(3 * np, 0.0), frr.assign(3 * np, 0.0), frs.assign(6 * np, 0.0),
             fss.assign(6 * np, 0.0);
         vr1.resize(2 * np), vs1.resize(3 * np), f1.resize(3 * np), f2.resize(6 * np), f3.resize(6 * np);
+        if (mg) {
+          tin.resize(2 * np);
+          for (std::size_t p = 0; p < np; ++p) tin[2 * p] = tau[0][p], tin[2 * p + 1] = tau[1][p];
+          lap.assign(2 * np, 0.0), vl1.resize(2 * np), vt1.resize(2 * np), f4.resize(4 * np), f5.resize(6 * np), f6.resize(3 * np),
+              fl1.resize(4 * np), fl2.resize(6 * np), fl3.resize(3 * np), fl4.resize(4 * np);
+          vt[0].assign(np, 0.0), vt[1].assign(np, 0.0), frt.assign(4 * np, 0.0), fst.assign(6 * np, 0.0), ftt.assign(3 * np, 0.0);
+        }
         for (std::size_t q = 0; q < funcs.size(); ++q) {
           const auto& fn = funcs[q];
           const double wq = I.f.weights[q];
@@ -1354,12 +1471,22 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
             xc_lda_fxc(&fn, np, rin.data(), f1.data());
           }
           if (ff == 1) xc_gga_vxc_fxc(&fn, np, rin.data(), sig.data(), vr1.data(), vs1.data(), f1.data(), f2.data(), f3.data());
+          if (ff == 2)
+            xc_mgga_vxc_fxc(&fn, np, rin.data(), sig.data(), lap.data(), tin.data(), vr1.data(), vs1.data(), vl1.data(), vt1.data(),
+                            f1.data(), f2.data(), fl1.data(), f4.data(), f3.data(), fl2.data(), f5.data(), fl3.data(), fl4.data(),
+                            f6.data());
           for (std::size_t p = 0; p < np; ++p) {
             for (int s = 0; s < 2; ++s) vr[s][p] += wq * vr1[2 * p + s];
             for (int i = 0; i < 3; ++i) frr[i * np + p] += wq * f1[3 * p + i];
-            if (ff == 1) {
+            if (ff >= 1) {
               for (int i = 0; i < 3; ++i) vs[i * np + p] += wq * vs1[3 * p + i];
               for (int i = 0; i < 6; ++i) frs[i * np + p] += wq * f2[6 * p + i], fss[i * np + p] += wq * f3[6 * p + i];
+            }
+            if (ff == 2) {
+              for (int s = 0; s < 2; ++s) vt[s][p] += wq * vt1[2 * p + s];
+              for (int i = 0; i < 4; ++i) frt[i * np + p] += wq * f4[4 * p + i];
+              for (int i = 0; i < 6; ++i) fst[i * np + p] += wq * f5[6 * p + i];
+              for (int i = 0; i < 3; ++i) ftt[i * np + p] += wq * f6[3 * p + i];
             }
           }
         }
@@ -1368,18 +1495,21 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
           vr[0][p] *= w, vr[1][p] *= w;
           for (int i = 0; i < 3; ++i) vs[i * np + p] *= w, frr[i * np + p] *= w;
           for (int i = 0; i < 6; ++i) frs[i * np + p] *= w, fss[i * np + p] *= w;
+          if (mg) {
+            vt[0][p] *= w, vt[1][p] *= w;
+            for (int i = 0; i < 4; ++i) frt[i * np + p] *= w;
+            for (int i = 0; i < 6; ++i) fst[i * np + p] *= w;
+            for (int i = 0; i < 3; ++i) ftt[i * np + p] *= w;
+          }
         }
-        // g_s = 2 vs_ss grad rho_s + vs_ab grad rho_t; PG_s = d phi P_s, PN_s = g_s . PG_s, q_s = g_s . d phi, gx_s = g_s . d d_x phi
+        // g_s = 2 vs_ss grad rho_s + vs_ab grad rho_t; PN_s = g_s . PG_s, q_s = g_s . d phi, gx_s = g_s . d d_x phi
         for (int s = 0; s < 2 && fam; ++s) {
           const int t = 1 - s;
           gw[s].resize(3 * np);
           for (int c = 0; c < 3; ++c)
             for (std::size_t p = 0; p < np; ++p)
               gw[s][c * np + p] = 2 * vs[(2 * s) * np + p] * grad[s][c * np + p] + vs[np + p] * grad[t][c * np + p];
-          PG[s].resize(3 * np * nb), PN[s].assign(np * nb, 0.0), gx[s].assign(3 * np * nb, 0.0), qv[s].assign(np * nb, 0.0);
-          for (int c = 0; c < 3; ++c)
-            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, inp, inb, inb, 1.0, phi(1 + c), inb, Pl[s].data(), inb, 0.0,
-                        PG[s].data() + c * np * nb, inb);
+          PN[s].assign(np * nb, 0.0), gx[s].assign(3 * np * nb, 0.0), qv[s].assign(np * nb, 0.0);
           for (int c = 0; c < 3; ++c)
             for (std::size_t p = 0; p < np; ++p) {
               const double g = gw[s][c * np + p];
@@ -1432,6 +1562,30 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
               sx[(ux * 3 + 1) * np + p] += xa * gb + ga * xb;
               sx[(ux * 3 + 2) * np + p] += 2 * gb * xb;
             }
+        // meta-GGA: S_x and tau_s^x = -sum_c sum_{mu on A} (S_x)_c,mu (PG_s,c)_mu
+        const std::size_t snb = 3 * np * nb;
+        if (mg) {
+          Sx.resize(3 * snb), Wx.resize(3 * snb), Xt.resize(snb), At[0].resize(np), At[1].resize(np);
+          for (int x = 0; x < 3; ++x)
+            for (int c = 0; c < 3; ++c) {
+              const double* d2 = phi(4 + sym2[c][x]);
+              std::copy(d2, d2 + np * nb, &Sx[x * snb + c * np * nb]);
+            }
+          for (int s = 0; s < 2; ++s) {
+            tx[s].assign(nu * 3 * np, 0.0);
+            for (std::size_t u = 0; u < nu; ++u)
+              for (int x = 0; x < 3; ++x)
+                for (int c = 0; c < 3; ++c) {
+                  const double *S = &Sx[x * snb + c * np * nb], *pg = PG[s].data() + c * np * nb;
+                  double* t = &tx[s][(u * 3 + x) * np];
+                  for (std::size_t p = 0; p < np; ++p) {
+                    double v = 0;
+                    for (std::size_t j : members[u]) v += S[p * nb + j] * pg[p * nb + j];
+                    t[p] -= v;
+                  }
+                }
+          }
+        }
         // (ii) the kernel terms of E^xy, and (iii) the kernel part of V_s^x
         Ar[0].resize(np), Ar[1].resize(np), As.resize(3 * np), dg.resize(3 * np), Xm.resize(np * nb), Vl.resize(nb * nb);
         for (std::size_t u = 0; u < nu; ++u)
@@ -1439,15 +1593,23 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
             const std::size_t ux = u * 3 + x, kx = 3 * static_cast<std::size_t>(slots[u]) + x;
             for (std::size_t p = 0; p < np; ++p) {
               const double ra = rx[0][ux * np + p], rb = rx[1][ux * np + p];
+              const double ta = mg ? tx[0][ux * np + p] : 0.0, tb = mg ? tx[1][ux * np + p] : 0.0;
               for (int s = 0; s < 2; ++s) {
                 double v = frr[rr2[s][0] * np + p] * ra + frr[rr2[s][1] * np + p] * rb;
                 for (int kk2 = 0; fam && kk2 < 3; ++kk2) v += frs[(3 * s + kk2) * np + p] * sx[(ux * 3 + kk2) * np + p];
+                if (mg) v += frt[(2 * s) * np + p] * ta + frt[(2 * s + 1) * np + p] * tb;
                 Ar[s][p] = v;
               }
               for (int k1 = 0; fam && k1 < 3; ++k1) {
                 double v = frs[k1 * np + p] * ra + frs[(3 + k1) * np + p] * rb;
                 for (int k2 = 0; k2 < 3; ++k2) v += fss[ss2[k1][k2] * np + p] * sx[(ux * 3 + k2) * np + p];
+                if (mg) v += fst[(2 * k1) * np + p] * ta + fst[(2 * k1 + 1) * np + p] * tb;
                 As[k1 * np + p] = v;
+              }
+              for (int s = 0; mg && s < 2; ++s) {  // At_s = f_{t_s rho_a} rho_a^x + ... (v2rhotau [2 t + s], v2tau2 [s + t])
+                double v = frt[s * np + p] * ra + frt[(2 + s) * np + p] * rb + ftt[s * np + p] * ta + ftt[(s + 1) * np + p] * tb;
+                for (int k1 = 0; k1 < 3; ++k1) v += fst[(2 * k1 + s) * np + p] * sx[(ux * 3 + k1) * np + p];
+                At[s][p] = v;
               }
             }
             for (std::size_t v = 0; v < nu; ++v)
@@ -1457,6 +1619,7 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
                 for (std::size_t p = 0; p < np; ++p) {
                   h += Ar[0][p] * rx[0][vy * np + p] + Ar[1][p] * rx[1][vy * np + p];
                   for (int k1 = 0; fam && k1 < 3; ++k1) h += As[k1 * np + p] * sx[(vy * 3 + k1) * np + p];
+                  if (mg) h += At[0][p] * tx[0][vy * np + p] + At[1][p] * tx[1][vy * np + p];
                 }
                 for (int c = 0; fam && c < 3; ++c) {
                   const double *a1 = &grx[0][(ux * 3 + c) * np], *b1 = &grx[1][(ux * 3 + c) * np];
@@ -1481,6 +1644,13 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
                   Xm[p * nb + j] = v;
                 }
               cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Xm.data(), inb, phi(0), inb, 0.0, Vl.data(), inb);
+              if (mg) {  // + X_t^T d phi, X_t = 1/4 At_s d phi
+                for (int c = 0; c < 3; ++c)
+                  for (std::size_t p = 0; p < np; ++p)
+                    for (std::size_t j = 0; j < nb; ++j) Xt[(c * np + p) * nb + j] = 0.25 * At[s][p] * phi(1 + c)[p * nb + j];
+                cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, 3 * inp, 1.0, Xt.data(), inb, phi(1), inb, 1.0, Vl.data(),
+                            inb);
+              }
               double* V = accV[tid].data() + (s * n3 + kx) * nn;
               for (std::size_t i = 0; i < nb; ++i)
                 for (std::size_t j = 0; j < nb; ++j) V[bf[i] * n + bf[j]] += Vl[i * nb + j] + Vl[j * nb + i];
@@ -1488,8 +1658,16 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
           }
         // (iv) Y_s^x = sum_p [ (vr_s d_x phi_m + gx_s,m) phi_n + d_x phi_m q_s,n ] (the AO-derivative part of V_s^x), and
         // (v) N_s^xy = (B_s^x)^T d_y phi, B_s^x = 1/2 vr_s d_x phi + gx_s, the pair term of rho_s^xy and grad rho_s^xy
+        // Meta-GGA (as hessian()): Y_s^x += 1/2 W_x^T d phi, N_s^xy += 1/4 W_x^T S_y with W_x = w vtau_s S_x
         Cx.resize(np * nb), Bx.resize(3 * np * nb), Nxy.resize(nb * nb);
         for (int s = 0; s < 2; ++s) {
+          for (int x = 0; mg && x < 3; ++x)
+            for (int c = 0; c < 3; ++c) {
+              const double* S = &Sx[x * snb + c * np * nb];
+              double* W = &Wx[x * snb + c * np * nb];
+              for (std::size_t p = 0; p < np; ++p)
+                for (std::size_t j = 0; j < nb; ++j) W[p * nb + j] = vt[s][p] * S[p * nb + j];
+            }
           for (int x = 0; x < 3; ++x) {
             for (std::size_t p = 0; p < np; ++p)
               for (std::size_t j = 0; j < nb; ++j) {
@@ -1501,6 +1679,9 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
             if (fam)
               cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, phi(1 + x), inb, qv[s].data(), inb, 1.0, Vl.data(),
                           inb);
+            if (mg)
+              cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, 3 * inp, 0.5, Wx.data() + x * snb, inb, phi(1), inb, 1.0,
+                          Vl.data(), inb);
             double* Y = accY[tid].data() + (3 * s + x) * nn;
             for (std::size_t i = 0; i < nb; ++i)
               for (std::size_t j = 0; j < nb; ++j) Y[bf[i] * n + bf[j]] += Vl[i * nb + j];
@@ -1509,6 +1690,9 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
             for (int y = 0; y < 3; ++y) {
               cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, inp, 1.0, Bx.data() + x * np * nb, inb, phi(1 + y), inb, 0.0,
                           Nxy.data(), inb);
+              if (mg)
+                cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, inb, inb, 3 * inp, 0.25, Wx.data() + x * snb, inb,
+                            Sx.data() + y * snb, inb, 1.0, Nxy.data(), inb);
               for (std::size_t u = 0; u < nu; ++u)
                 for (std::size_t v = 0; v < nu; ++v) {
                   double sum = 0;
@@ -1536,6 +1720,14 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
                     }
                   }
                   h += 2 * vr[s][p] * s1 + 2 * (s2 + s3);
+                  if (mg) {  // vtau_s sum_c d_cxy phi (PG_s,c)
+                    double s4 = 0;
+                    for (int c = 0; c < 3; ++c) {
+                      const double *d3 = phi(10 + sym3[c][x][y]), *pg = PG[s].data() + c * np * nb;
+                      for (std::size_t j : members[u]) s4 += d3[p * nb + j] * pg[p * nb + j];
+                    }
+                    h += vt[s][p] * s4;
+                  }
                 }
                 const std::size_t ka = 3 * static_cast<std::size_t>(slots[u]);
                 Hl[(ka + x) * n3 + ka + y] += h;

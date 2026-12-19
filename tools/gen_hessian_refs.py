@@ -77,6 +77,23 @@ CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number
     ("water_g3_svp_camb3lyp_ri", "water", "def2-svp", "hyb_gga_xc_cam_b3lyp", 3, 2, 1, True),
     ("ch2_g3_svp_uwb97x_ri", "ch2", "def2-svp", "wb97x", 3, 2, 3, True),
     ("ch2_g3_svp_ucamb3lyp_ri", "ch2", "def2-svp", "hyb_gga_xc_cam_b3lyp", 3, 2, 3, True),
+    # tau meta-GGAs (V9): pyscf hessian.rks / uks with MGGA, grid level 5 without pyscf's points of weight < 1e-15
+    ("water_svp_tpss", "water", "def2-svp", "tpss", 5, 2, 1, True),
+    ("water_svp_r2scan", "water", "def2-svp", "r2scan", 5, 2, 1, True),
+    ("nh3_svp_tpss", "nh3", "def2-svp", "tpss", 5, 3, 1, True),
+    ("nh3_svp_r2scan", "nh3", "def2-svp", "r2scan", 5, 3, 1, True),
+    ("water_svp_m06l", "water", "def2-svp", "mgga_x_m06_l,mgga_c_m06_l", 5, 2, 1, True),
+    ("ch2_svp_utpss", "ch2", "def2-svp", "tpss", 5, 2, 3, True),
+    ("ch2_svp_ur2scan", "ch2", "def2-svp", "r2scan", 5, 2, 3, True),
+    ("ch2_svp_um06l", "ch2", "def2-svp", "mgga_x_m06_l,mgga_c_m06_l", 5, 2, 3, True),
+    # the same at grid level 3 (cheaper, for the fast tests)
+    ("water_g3_svp_tpss", "water", "def2-svp", "tpss", 3, 2, 1, True),
+    ("water_g3_svp_r2scan", "water", "def2-svp", "r2scan", 3, 2, 1, True),
+    ("ch2_g3_svp_utpss", "ch2", "def2-svp", "tpss", 3, 2, 3, True),
+    ("ch2_g3_svp_ur2scan", "ch2", "def2-svp", "r2scan", 3, 2, 3, True),
+    # a range-separated meta-GGA hybrid with RI-JK (V8's short-range fit, dusk_rsh): M11, grid level 5
+    ("water_svp_m11_ri", "water", "def2-svp", "hyb_mgga_x_m11,mgga_c_m11", 5, 2, 1, True),
+    ("ch2_svp_um11_ri", "ch2", "def2-svp", "hyb_mgga_x_m11,mgga_c_m11", 5, 2, 3, True),
 ]
 AUX = "def2-universal-jkfit"
 Z = {"H": 1, "C": 6, "N": 7, "O": 8}
