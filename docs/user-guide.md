@@ -263,7 +263,7 @@ C interface (`dusk.h`) and `dusk_cli` reach a subset:
 | RHF, UHF | Y C1 | Y L1 |
 | ROHF | `reference = 2` accepted, U | `reference=rohf`: U in ctest; `tools/check_dusk_cli.py` runs `post=mp2,df-mp2` on it (cluster script, not a ctest) |
 | RI-JK, `ri_mixed_precision` | Y C2, Y C3 | `jk=ri` energy: U in ctest; `tools/check_dusk_cli.py` runs it |
-| COSX | Y C3 (energy) | keys `jk=cosx`, `cosx_*`: U |
+| COSX | Y C3 (energy) | keys `jk=cosx`, `cosx_*`: U; `gradient`/`task=opt` with the overlap fit and any `task=freq` refused before the SCF: Y L6 |
 | X2C | Y C3 | Y L2 |
 | ECP | Y C4 | U |
 | PCM | Y C3 (energy, `e_solvent`) | keys `solvent_*`: U |
@@ -310,7 +310,7 @@ Tests (file: case name, shortened):
   S9 test_combo "solver: second order and the stability analysis reach the DIIS energy with X2C, ECP, VV10, laplacian meta-GGA and a double hybrid" (<= 4e-12 Eh).
 - C1 test_capi "water RHF energy and matrices equal the C++ API", "methyl UHF". C2 "a basis given as shells equals the bundled file, with and without density fitting". C3 "relativity, solvent, COSX and ri_mixed_precision reach Options; e_solvent". C4 "dusk_set_ecp, dusk_set_options and dusk_get_dims argument checks"; test_ecp "the C interface attaches an ECP by basis name".
   C5 test_capi (`method = "vv10"`, test_capi.cpp:862). C6 "double-hybrid result fields equal dusk::double_hybrid". C7 "gradients with a field and point charges". C8 "dusk_nuclear_gradient equals SCF::gradient (RHF, density-fitted PBE)". C9 "dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)", "... check their arguments and refuse what has no gradient".
-- L1 test_cli "HF and PBE energies equal the C++ API". L2 "X2C key changes the energy exactly as Options::relativity does". L3 "gradient equals SCF::gradient". L4 "task=opt gives the minimum of dusk::optimize". L5 "task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry".
+- L1 test_cli "HF and PBE energies equal the C++ API". L2 "X2C key changes the energy exactly as Options::relativity does". L3 "gradient equals SCF::gradient". L4 "task=opt gives the minimum of dusk::optimize". L5 "task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry". L6 "jk=cosx refuses gradient and task=opt with the overlap fit, and task=freq, before the SCF (no output files)".
 
 Refusals (`std::invalid_argument` unless noted; "test" names the case that checks the throw):
 

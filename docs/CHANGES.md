@@ -62,6 +62,10 @@ covers it. Commits and branches in brackets.
   moving grid ...", "slow-cosx: gradient against finite differences (HI with ECP ...)", "cosx: opt reaches the exact-K
   minimum ...", "cosx: refusals of the gradient ..." (tests/test_cosx_gradient.cpp). docs/cosx.md "Gradient".
   [u8-cosx-gradient]
+- `dusk_cli` refuses `jk=cosx` with `gradient=true` or `task=opt` while `cosx_overlap_fit` is on, and `jk=cosx` with
+  `task=freq`, before the SCF (exit code 2, no molden, density or trajectory file written; they used to fail after
+  the SCF with those files written). Test "cli: jk=cosx refuses gradient and task=opt with the overlap fit, and
+  task=freq, before the SCF (no output files)". [u8-cosx-gradient review]
 - Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
   8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
   with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their
