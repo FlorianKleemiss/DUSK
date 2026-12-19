@@ -161,20 +161,64 @@ gaining: [performance.md](performance.md), "Small-molecule fixed costs and threa
    verbosity 1 when B is computed more than twice per build). Before, each planned with 3/4 of its own (both in core up to 1.5 x `memory_mb`). Other builders:
    the second gets what the first leaves. An in-core RI builder keeps its temporary K block (up to 256 MB) within
    its share as long as that leaves the block 32 MB. `Options::hessian_df` builders get the rest of the 3/4.
+   Integral-direct J/K (`jk` Direct, stored integrals over `memory_mb` with `spill` Never, spilled integrals once
+   dropped): bite::build_jk's chunk buffers, at most 4 a thread of a two-density J and K build (128 nbf^2 threads
+   bytes, within the 3/4; alanine def2-TZVP, 16 threads: 102 MB). Before 2026-12-19 the plan counted them as 0 while
+   up to 3/4 of `memory_mb` of them could sit on top of the XC share.
 2. RI-K's B C_occ of the second-order products (section 5) only when it fits the 3/4 next to both builders.
 3. The SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals; an estimate, 8 nbf^2 (nd (2 diis_size + 5) + 10) bytes).
-4. The XC object everything that is left: Vxc accumulation buffers, the incremental state and the AO cache (section 4,
+4. The XC object everything that is left: first its work scratch (`work` in that line: the block scratch of the XC
+   passes, which every thread keeps, and the response kernel at every grid point; alanine def2-TZVP PBE, 16 threads:
+   78 MB), then the Vxc accumulation buffers, the incremental state and the AO cache (section 4,
    "Incremental XC potential"). This is the quarter it had before, less the SCF's matrices, whenever the J/K builders
    keep within their 3/4, and more when they need less (e.g. RI-J only, or a small B), so DFT iterations at the default `memory_mb` are
    as fast or faster.
 
-Not counted (the fixed overhead on top of `memory_mb`): the program, libraries and BLAS/OpenMP workspaces, the basis,
-the grids (32 bytes a point) and their block lists, temporary matrices of one iteration, the XC buffers beyond a small
-share (about 64 MB) and the incremental state beyond it, integral-direct accumulation buffers, a host J/K builder
-(`SCF::set_jk_builder`), COSX (its own quarter and eighth of `memory_mb`, section 5), and the SAD guess's atoms (1/16,
-freed before the first XC pass). Measured peak RSS of the whole SCF (8 threads; sucrose def2-SVP PBE, B3LYP, wB97X-V RI
-and def2-TZVP r2SCAN RI, alanine def2-TZVP r2SCAN, `memory_mb` 2000 to 8000) stayed below `memory_mb` + 0.5 GB (PBE
-2007 MB at 2000, wB97X-V 2461 MB at 2000 where it was 3999 MB, r2SCAN TZVP 8038 MB at 8000); plan for that much on top.
+Not counted (the fixed overhead on top of `memory_mb`): the program and libraries (about 0.1 GB resident), BLAS
+workspaces, BITE's per-thread integral workspaces (1.3-2 MB a thread), the basis, the grids (32 bytes a point) and
+their block lists, temporary matrices of one iteration, whatever of the XC object's work scratch, Vxc buffers (they
+keep about 64-96 MB) and incremental state exceeds its share (all in the `memory_mb` line at `verbosity` 2), a host J/K
+builder (`SCF::set_jk_builder`), COSX (its own quarter and eighth of `memory_mb`, section 5), and the SAD guess's atoms
+(1/16, freed before the first XC pass). The largest of these is MKL's fast memory manager (config A), which keeps
+freed BLAS buffers per thread: alanine def2-TZVP, 16 threads, `memory_mb` 300, peak RSS with `MKL_DISABLE_FAST_MM=1`
+357 against 424 MB (PBE RI), 270 against 414 (B3LYP integral-direct), 468 against 706 (PBE, stored integrals on
+disk), at the same wall time (one run each): set it where `memory_mb` is tight. `verbosity` 2 also prints the resident
+memory at the end of `run()`.
+
+Inventory (V5, 2026-12-19; gperftools heap profile at the peak, before the two counting changes above; alanine
+def2-TZVP, 16 threads, `memory_mb` 300; MB):
+
+| part | PBE RI | B3LYP direct | UKS B3LYP direct | PBE stored | HF RI | in the plan |
+|---|---|---|---|---|---|---|
+| J/K builder (RI B; chunk buffers; stream buffer; RI-K block) | 115 | 19 | 54 | 225 | 115 + 103 | yes (direct: now) |
+| XC AO cache | 0 | 178 | 170 | 0 | - | yes |
+| XC Vxc buffers | 48 | 47 | 94 | 48 | - | yes, floor |
+| XC thread scratch | 98 | 90 | 90 | 88 | - | now (`work`) |
+| XC response kernel | 12 | 12 | 25 | 12 | - | now (`work`) |
+| MKL fast memory manager | 180 | 270 | 316 | 309 | 193 | no |
+| BITE workspaces | 21 | 25 | 34 | 34 | 21 | no |
+| heap in use / peak RSS without the profiler | 525 / 433 | 698 / 619 | 851 / 848 | 779 / 735 | 462 / 388 | |
+
+Everything else was below 1 % of the peak. Second-order runs (`second_order` On) hold the same parts.
+Peak RSS of the whole run (`dusk_cli`, MB, before -> after V5; alanine def2-TZVP, cation doublet for UKS, 16
+threads, one run each; energies bit-identical in every cell):
+
+| case | `memory_mb` 300 | 1000 | 4000 | 8000 (default) |
+|---|---|---|---|---|
+| PBE RI | 433 -> 419 | 918 -> 802 | 1134 -> 1131 | 1132 -> 1128 |
+| PBE RI, `second_order` On | 417 -> 413 | 917 -> 787 | 1116 -> 1129 | 1119 -> 1123 |
+| B3LYP integral-direct | 619 -> 432 | 1156 -> 1100 | 1163 -> 1127 | 1126 -> 1127 |
+| UKS PBE RI | 528 -> 524 | 1003 -> 876 | 1226 -> 1225 | 1225 -> 1231 |
+| UKS B3LYP integral-direct | 848 -> 598 | 1318 -> 1251 | 1300 -> 1295 | 1292 -> 1298 |
+| PBE stored integrals (on disk at 300, 1000) | 735 -> 711 | 1031 -> 907 | 3531 -> 3517 | 3541 -> 3518 |
+
+Plan for: peak <= `memory_mb` + what the XC object's work and buffers exceed its share (verbosity 2 line) + 0.1 GB +
+20 MB a thread (MKL and BITE workspaces). Every run above and a thread scan (1, 4, 16 threads at 300) meets it; the
+largest remainder was PBE stored at 300 (711 = 300 + 146 + 265 MB at 16 threads). Earlier measurements (S5, 8 threads;
+sucrose def2-SVP PBE, B3LYP, wB97X-V RI and def2-TZVP r2SCAN RI, `memory_mb` 2000 to 8000) stayed below `memory_mb` +
+0.5 GB. A smaller AO cache at small `memory_mb` costs time only there (B3LYP integral-direct at 300: 10.7 -> 11.0 s,
+one paired run); at the default nothing changes (`ab.sh` n = 5: alanine-tzvp-pbe-ri 1.016 [0.947, 1.090],
+alanine-hf-direct 1.011 [0.987, 1.035], alanine-pbe-direct 0.991 [0.969, 1.014]).
 Gradients, TDDFT and post-HF methods add their own memory on top of the SCF's builders and XC cache.
 
 #### Near-linear dependence and saddle points (2026-12-04)
