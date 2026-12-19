@@ -111,6 +111,13 @@ struct Options {
   /// Result::lowest_hessian_eigenvalue (the saddle-point check after a second-order run, a few response builds)
   /// also for a run that started from orbitals; false: skipped there, such a run follows a converged neighbour.
   bool warm_start_eigenvalue_check = false;
+  /// Conjugate-gradient steps that refine the second-order solver's preconditioner on the Hessian without its J/K
+  /// part (the orbital part, the responses of the perturbation terms, the J/K correction learnt so far); each step
+  /// costs one Perturbation::response of every term, no J/K build. 0: the diagonal alone. Pays off where a term's
+  /// response is cheap next to a J/K build; where it is not, fewer steps are faster: NoSpherA2's XCW P1 tests (sto-3g,
+  /// the response costs 2-3 J/K builds) take the same 80 J/K builds with 2 steps as with 10 and 34-42 % less time
+  /// (docs/CHANGES.md). Changes the path, not the minimum.
+  int trah_refine_steps = 10;
 
   // Solver features of NoSpherA2's SCF_solver; docs/conventions.md lists the values that reproduce NoSpherA2. On by
   // default: second_order = Auto, warm_start_second_order and its dynamic damping (damping_eases); the SOSCF rung of
