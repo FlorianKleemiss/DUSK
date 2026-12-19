@@ -20,7 +20,7 @@ class CosxBuilder final : public JKBuilder {
   /// points: 3 per point (bohr); weights: one per point (any sign, zero allowed). j: the J builder, null if J is never
   /// requested (then a build asking for J throws std::logic_error). omega: the operator as in bite::ExecOptions.
   /// Throws std::invalid_argument for sizes that do not match, std::runtime_error if the grid overlap S_n is singular
-  /// (overlap fit only).
+  /// or ill-conditioned (smallest eigenvalue relative to S below 1e-2; overlap fit only).
   CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights, const Options& opt,
               double omega, std::unique_ptr<JKBuilder> j);
   ~CosxBuilder() override;
@@ -34,6 +34,10 @@ class CosxBuilder final : public JKBuilder {
   void set_response_mode(bool on) override { response_ = on; }
 
   std::size_t npoints() const { return w_.size(); }
+  /// Whether K uses the overlap fit, and the smallest and largest eigenvalue of the grid's overlap relative to S (0
+  /// without the fit).
+  bool fitted() const { return fit_; }
+  const double* fit_eigen() const { return fit_eig_; }
   /// The point-potential plan: bytes held, shell pairs, pairs with kept data (the rest is rebuilt per call).
   std::size_t plan_bytes() const { return plan_.memory_bytes(); }
   std::size_t plan_pairs() const { return plan_.num_pairs(); }
@@ -53,6 +57,7 @@ class CosxBuilder final : public JKBuilder {
   std::size_t batch_;
   bool fit_;
   bool response_ = false;
+  double fit_eig_[2] = {0, 0};
   Matrix P_;
   bite::PointPotentialPlan plan_;
   std::unique_ptr<JKBuilder> j_;

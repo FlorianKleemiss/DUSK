@@ -14,6 +14,7 @@
 #include "cosx/cosx.hpp"
 #include "dusk/mp2.hpp"
 #include "dusk/tddft.hpp"
+#include "dft/grid.hpp"
 #include "integrals/jk.hpp"
 
 using namespace dusk;
@@ -305,4 +306,20 @@ TEST_CASE("cosx: response products are self-adjoint; TDDFT Davidson and Z-vector
 
 TEST_CASE("slow-cosx: TDDFT Davidson and Z-vector with COSX products, water def2-SVP B3LYP") {
   tddft_against_exact("b3lyp", true);
+}
+
+TEST_CASE("cosx: overlap fit refuses an ill-conditioned grid overlap, water def2-SVP") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = tight();
+  const dft::Grid g = dft::make_grid(mol, 1);
+  // fewer points than functions: S_n has rank <= npts (an LU in floating point need not meet a zero pivot)
+  std::vector<double> xyz, w;
+  for (std::size_t p = 0; p < g.w.size() && w.size() < basis.nbf() - 4; p += g.w.size() / (basis.nbf() - 4)) {
+    xyz.insert(xyz.end(), {g.xyz[3 * p], g.xyz[3 * p + 1], g.xyz[3 * p + 2]});
+    w.push_back(g.w[p]);
+  }
+  CHECK_THROWS_AS(CosxBuilder(basis, xyz, w, o, 0.0, nullptr), std::runtime_error);
+  o.cosx_overlap_fit = false;
+  CHECK_NOTHROW(CosxBuilder(basis, xyz, w, o, 0.0, nullptr));
 }

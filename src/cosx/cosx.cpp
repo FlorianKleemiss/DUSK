@@ -130,8 +130,22 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
   bite::ExecOptions e = cosx_exec(opt, 0.0);
   P_ = Matrix(n, n);
   P_.a = bite::overlap(basis_, e);
+  const Matrix S = P_;
   if (blas::gesv((int)n, Sn.data(), P_.data()) != 0)
     throw std::runtime_error("COSX overlap fit: the overlap on the grid is singular (raise cosx_grid_level or set "
+                             "cosx_overlap_fit = false)");
+  // conditioning: P = S_n^-1 S amplifies a density component by up to 1 / lambda_min, lambda the eigenvalues of
+  // Y^T S_n Y with Y^T S Y = 1 (all 1 for an exact quadrature of the overlap). Measured lambda_min: 0.99 (water,
+  // alanine def2-SVP, level 1), 0.98 (water aug-cc-pVTZ, level 1), 0.89 (its coarse grid); a grid with fewer points
+  // than functions gives ~0 (and an LU that need not meet a zero pivot)
+  constexpr double kFitMinEigen = 1e-2;
+  std::vector<double> lam;
+  const Matrix Y = la::orthogonalizer(S, 1e-10);
+  la::eigh(la::gemm(la::gemm(Y, true, Sn, false), false, Y, false), lam);
+  fit_eig_[0] = lam.front(), fit_eig_[1] = lam.back();
+  if (!(fit_eig_[0] >= kFitMinEigen))
+    throw std::runtime_error("COSX overlap fit: the overlap on the grid is ill-conditioned (smallest eigenvalue " +
+                             std::to_string(fit_eig_[0]) + " relative to S; raise cosx_grid_level or set "
                              "cosx_overlap_fit = false)");
 }
 
