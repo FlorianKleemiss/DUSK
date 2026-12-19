@@ -64,6 +64,8 @@ HessianResult hessian_fd(const Molecule& m, const EnergyGradientFunction& f, con
 HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const HessianOptions& ho = {},
                              const EnergyGradientFunction& add = {});
 /// hessian_fd_scf with SCF(mol, load_basis(mol, basis), o) and load_ecp(mol, basis) (empty for an all-electron basis).
+/// o is used as given: with the default Convergence (normal) the water HF/def2-SVP Hessian is ~2e-4 hartree/bohr^2
+/// (0.8 cm^-1) off pyscf's analytic one, with tight() and commutator 1e-9 3e-7 (dusk_cli task=freq tightens itself).
 HessianResult hessian_fd(const Molecule& m, const std::string& basis, const Options& o, const HessianOptions& ho = {});
 /// hessian_fd_scf with make_scf(in) at every geometry (in.positions replaced); in.start, if set, starts the reference
 /// run. Model terms are refused (std::invalid_argument), as by optimize(Input).
