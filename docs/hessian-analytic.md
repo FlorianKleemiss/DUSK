@@ -143,9 +143,9 @@ status line below would need.
   5.7e-10, CO2 1.4e-9 hartree/bohr^2 (very tight SCF; 1.9e-9 with `Convergence::tight()`, 3.1e-7 with the default
   convergence); against the finite-difference Hessian water 4.0e-7, HI (def2-ECP) 1.7e-7; 12 CPHF iterations.
 * Stage 2 (done): RHF with RI-JK (def2-universal-jkfit) against pyscf `df.hessian` (auxbasis_response = 2): water
-  1.1e-9, NH3 5.8e-10, CO2 1.3e-8; water against the finite-difference Hessian 4.0e-7. RI-J with exact K (the
-  builder's fallback when the fitted tensor is too large) takes the J formulas and the four-index K; range-separated
-  exchange with RI-K is refused.
+  1.1e-9, NH3 5.8e-10, CO2 1.3e-8; water against the finite-difference Hessian 4.0e-7. Range-separated
+  exchange with RI-K is refused. (An earlier RI-J + exact-K fallback of the builder was removed in integration,
+  db026db: with RI the exchange is always fitted.)
 * Stage 3 (done): RKS with LDA and GGA functionals and hybrids, `dft::XC::hessian` (src/dft/xc.cpp), grid fixed.
   Against pyscf `hessian.rks` on DUSK's grid (def2-SVP): grid level 3 water LDA 6.2e-10, PBE 8.9e-10, B3LYP 7.9e-10,
   wB97X (exact integrals) 3.8e-9; grid level 5 water PBE 5.3e-7, NH3 PBE 2.3e-7, water PBE with RI-J 5.3e-7 (at

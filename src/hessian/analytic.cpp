@@ -410,10 +410,10 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   // J and K as the builders of the run computed them (as SCF::gradient): four-index integrals, or density fitting
   RIBuilder* ri = dynamic_cast<RIBuilder*>(model.jk());
   RIBuilder* ri_sr = model.exchange_short() != 0 ? dynamic_cast<RIBuilder*>(model.jk_short()) : nullptr;
-  if (ri_sr && !ri_sr->exchange_was_exact())
+  if (ri_sr)
     refuse("density-fitted short-range exchange (a range-separated hybrid with jk = RI) is not implemented; use exact "
            "integrals (jk = Direct or Stored) or hessian_fd");
-  const bool k_fitted = ri && model.exchange_full() != 0 && !ri->exchange_was_exact();
+  const bool k_fitted = ri && model.exchange_full() != 0;
   const auto t_start = std::chrono::steady_clock::now();
   auto t0 = t_start;
   const auto lap = [&](const char* what) {
