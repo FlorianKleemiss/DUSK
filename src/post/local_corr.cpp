@@ -882,7 +882,13 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     co.triples = opt.triples;
     Vec central(no);
     for (std::size_t k = 0; k < no; ++k) central[k] = V(I, k);
-    const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, m, foo, fvv, co, &central, opt.density);
+    // the tape pool's budget: memory_mb less what is held while the cluster's CCSD runs, an estimate: the cluster's
+    // (pq|rs), Kc and MP2 amplitudes, the molecule's LMP2 K and T, the AO densities, the singles and the metric (the
+    // cluster's orbitals and Fock blocks left out). Each call's pool is freed when it ends (no scope spans clusters).
+    const double held = 8.0 * double(g.size() + Kc.size() + tmp2.size() + full.K.size() + full.T.size() + Dmp2.a.size() +
+                                     Dccsd.a.size() + Dsingles.a.size() + singles.a.size() + Jm12.a.size());
+    const ccdetail::PoolBudget pb{scf.options().memory_mb * 1048576.0, held, scf.options().verbosity};
+    const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, m, foo, fvv, co, &central, opt.density, pb);
     if (opt.density) add_share(Dccsd, Cc, cs.gamma, cfuncs);
     if (singles_corr) {
       // model singles of the cluster (its MP2 amplitudes and integrals), first occupied index turned to the central

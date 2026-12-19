@@ -18,6 +18,7 @@
 #include "dusk/df_corr.hpp"
 #include "dusk/local.hpp"
 #include "dusk/mp2.hpp"
+#include "post/tape.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -763,4 +764,49 @@ TEST_CASE("slow-local: untruncated anchors and LNO truncation, water dimer and w
     REQUIRE(hf.converged);
     truncation_table(scf, hf, 1, "water");
   }
+}
+
+// The tape pool of ccsd_closed_shell_amplitudes (DF-CCSD and the per-cluster CCSD of local_correlation) is counted
+// against memory_mb like cc()'s (test_tape.cpp "cc: the tape pool stays within memory_mb"; backlog S1): water dimer
+// def2-SVP (water's tensors are mostly below tn::kPoolMin), CCSD(T), the local one at the default LNO threshold with its
+// density. First at
+// the default memory_mb (the cap does not bite), then at memory_mb = what the call holds plus that run's pool peak, so
+// the cap is half the uncapped peak. pool_stats() is of the last call (local: the last cluster). The peak stays within
+// the cap and the energies agree to 1e-10 (tolerance as in test_tape.cpp, fixed before the run).
+TEST_CASE("local: the tape pool of local and DF CCSD stays within memory_mb") {
+  const Molecule mol = from_file("water_dimer.xyz");
+  SCF scf(mol, load_basis(mol, "def2-svp"), scf_options());
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
+  for (const bool local : {false, true}) {
+    scf.options().memory_mb = Options{}.memory_mb;
+    auto energy = [&] {
+      if (!local) {
+        const DFCorrelationResult d = df_correlation(
+            scf, hf, {.aux_basis = &aux, .frozen_core = 0, .ccsd = true, .triples = true, .conv_energy = 1e-13, .conv_residual = 1e-11});
+        return d.e_ccsd + d.e_triples;
+      }
+      const LocalCorrelationResult r = local_correlation(
+          scf, hf, {.frozen_core = 0, .ccsd = true, .triples = true, .density = true, .conv_residual = 1e-11,
+                    .conv_energy = 1e-13});
+      return r.e_ccsd + r.e_triples;
+    };
+    const double e_free = energy();
+    const tn::PoolStats free = tn::pool_stats();
+    const double held = scf.options().memory_mb * 1048576.0 - 2 * free.cap_min;  // pool_budget's held_bytes
+    scf.options().memory_mb = (held + free.peak) / 1048576.0;
+    const double e_capped = energy();
+    const tn::PoolStats capped = tn::pool_stats();
+    std::printf("local PRINT tape pool, %s: default memory_mb peak %.2f MB (cap %.0f MB); memory_mb %.2f: peak %.2f MB, cap %.2f MB; "
+                "energy diff %.2e\n", local ? "local CCSD(T) + density" : "DF-CCSD(T)", free.peak / 1048576.0, free.cap_min / 1048576.0,
+                scf.options().memory_mb, capped.peak / 1048576.0, capped.cap_min / 1048576.0, e_capped - e_free);
+    CHECK(free.peak > 0);
+    CHECK(free.peak <= free.cap_min);
+    CHECK(capped.cap_min > 0);
+    CHECK(capped.cap_min < free.peak);
+    CHECK(capped.peak <= capped.cap_min);
+    CHECK(std::abs(e_capped - e_free) < 1e-10);
+  }
+  scf.options().memory_mb = Options{}.memory_mb;
 }
