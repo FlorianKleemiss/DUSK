@@ -239,6 +239,43 @@ TEST_CASE("cc: relaxed density that exceeds memory_mb is refused before the CC i
   CHECK(message().find("orbital-relaxed density needs about ") != std::string::npos);
 }
 
+// relaxed_density builds the symmetrised two-particle derivative and <tq||rs> a few q at a time (relaxed_chunk_cap, 256
+// MB); these molecules fit one chunk. One q per chunk must give the same density up to rounding (the sum over q is split
+// into other gemm calls): UHF with frozen core and the (T) part, and RHF.
+TEST_CASE("cc: relaxed density built one q at a time equals the one-chunk build") {
+  constexpr double kTol = 1e-13;  // rounding of the split sum, densities of order 1
+  struct Case {
+    const char* name;
+    Molecule mol;
+    const char* basis;
+    bool uhf;
+    int nfc;
+    bool triples;
+  };
+  for (const Case& cs : {Case{"oh", oh(), "def2-svp", true, 1, true}, Case{"water", water_mol(), "sto-3g", false, 0, false}}) {
+    const auto basis = load_basis(cs.mol, cs.basis);
+    SCF scf(cs.mol, basis, conv(cs.uhf));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const CCOptions o{.frozen_core = cs.nfc, .conv_energy = 1e-13, .conv_residual = 1e-11, .triples = cs.triples,
+                      .triples_density = cs.triples, .relaxed_density = true};
+    const CCResult one = cc(scf, r, o);
+    const double cap = ccrelax::relaxed_chunk_cap();
+    ccrelax::relaxed_chunk_cap() = 1;  // one q index per chunk
+    CCResult many;
+    try {
+      many = cc(scf, r, o);
+    } catch (...) {
+      ccrelax::relaxed_chunk_cap() = cap;
+      throw;
+    }
+    ccrelax::relaxed_chunk_cap() = cap;
+    const double d = std::max(max_diff(one.D_relaxed[0], many.D_relaxed[0]), max_diff(one.D_relaxed[1], many.D_relaxed[1]));
+    std::printf("cc PRINT relaxed %s %s: largest |D_relaxed(one q per chunk) - D_relaxed(one chunk)| %.2e\n", cs.name, cs.basis, d);
+    CHECK(d < kTol);
+  }
+}
+
 TEST_CASE("slow-cc: relaxed-density water RHF is the field derivative of the CCSD and CCSD(T) energies") {
   field_check("water", water_mol(), "def2-svp", false, 0, true, true, true);
 }

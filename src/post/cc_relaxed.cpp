@@ -42,10 +42,10 @@ constexpr double kTapeOOVV = 56;
 }  // namespace
 
 namespace {
-// q indices per chunk of relaxed_density: as many as fit 256 MB, at least one, at most all
+// q indices per chunk of relaxed_density: as many as fit relaxed_chunk_cap (256 MB), at least one, at most all
 std::size_t relaxed_chunk(std::size_t nso, std::size_t ng) {
-  const double per_q = 8.0 * double((nso + ng) * nso * nso);
-  return std::max<std::size_t>(1, std::min<std::size_t>(nso, static_cast<std::size_t>(256.0 * 1048576.0 / per_q)));
+  const double per_q = 8.0 * double((nso + ng) * nso * nso), fit = std::floor(relaxed_chunk_cap() / per_q);
+  return std::max<std::size_t>(1, fit >= double(nso) ? nso : static_cast<std::size_t>(fit));
 }
 }  // namespace
 

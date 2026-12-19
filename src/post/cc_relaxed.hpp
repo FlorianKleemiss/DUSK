@@ -40,6 +40,13 @@ struct Input {
 /// higher) could not run either.
 inline constexpr double kRelaxedOverMemory = 2.0;
 
+/// Largest chunk of relaxed_density and relaxed_slice_bytes in bytes (256 MB); a test lowers it to build small
+/// molecules one q at a time (not thread-safe: set it only while no cc() runs).
+inline double& relaxed_chunk_cap() {
+  static double cap = 256.0 * 1048576.0;
+  return cap;
+}
+
 /// Bytes relaxed_density holds at once for its chunks of the two-particle derivative and of <tq||rs> (nso active spin
 /// orbitals, ng = nso + 2 frozen core): as many q indices (8 (nso + ng) nso^2 bytes each) as fit 256 MB, at least one.
 double relaxed_slice_bytes(std::size_t nso, std::size_t ng);
