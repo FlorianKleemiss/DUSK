@@ -385,6 +385,26 @@ TEST_CASE("slow-hessian: analytic (fixed grid) and finite-difference (grid respo
   }
 }
 
+TEST_CASE("hessian: analytic CPHF converges with integral-direct J/K at a loose threshold") {
+  // the J/K builders screen with an absolute threshold on |D| x bound: the response products of the small late CG
+  // directions are computed on unit-scaled trials (src/hessian/analytic.cpp, mo_response). Before that, water
+  // def2-SVP HF with jk = Direct stalled at integral_threshold 1e-10 and 1e-8 (60 iterations, std::runtime_error),
+  // as did alanine def2-TZVP with recomputed integrals (memory_mb 1000) at the default 1e-12
+  const dusk::Molecule m = testing_dusk::water();
+  dusk::Options o = testing_dusk::tight();
+  o.jk = dusk::JKMethod::Direct;
+  const dusk::HessianResult ref = dusk::hessian_analytic(m, "def2-svp", o);
+  for (const double thr : {1e-10, 1e-8}) {
+    o.integral_threshold = thr;
+    dusk::HessianResult h;
+    REQUIRE_NOTHROW(h = dusk::hessian_analytic(m, "def2-svp", o));
+    MESSAGE("water HF def2-SVP, jk = Direct, integral_threshold " << thr << ": " << h.cphf_iterations
+            << " CPHF iterations (1e-14: " << ref.cphf_iterations << "), max |dH| = " << max_diff(h.hessian, ref.hessian));
+    CHECK(h.cphf_iterations <= ref.cphf_iterations + 3);
+    CHECK(max_diff(h.hessian, ref.hessian) < 1e-5);
+  }
+}
+
 TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
   const dusk::Molecule m = testing_dusk::water();
   dusk::Options o = testing_dusk::tight();

@@ -370,13 +370,26 @@ void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const Orbitals& orb, 
 
 // R[dP] = J[dP] - ax/2 K[dP] (+ fxc) of the SCF's own builders for the total density changes dP = 2 X, as nmo x nocc
 // MO blocks (response_products: restricted singlet, trial = the alpha change)
-std::vector<Matrix> mo_response(SCF& scf, const Result& r, const Orbitals& orb, const std::vector<Matrix>& X) {
+// Each trial is scaled to max|X| = 1 for the product and the result scaled back (the products are linear in X): the J/K
+// builders screen with an absolute threshold on |D| x integral bound (Options::integral_threshold), so the shrinking
+// CG directions of the late iterations would otherwise lose most of their integrals. Without the scaling alanine
+// def2-TZVP HF with recomputed integrals (memory_mb 1000) stalled at a residual of 1.3e-8 for 60 iterations.
+std::vector<Matrix> mo_response(SCF& scf, const Result& r, const Orbitals& orb, std::vector<Matrix> X) {
+  std::vector<double> scale(X.size(), 1.0);
+  for (std::size_t t = 0; t < X.size(); ++t) {
+    const double m = la::maxabs(X[t]);
+    if (m > 0) {
+      scale[t] = m;
+      for (double& v : X[t].a) v /= m;
+    }
+  }
   const ResponseProducts rp = response_products(scf, r, X, ResponseSpin::Singlet);
   std::vector<Matrix> out(X.size());
   for (std::size_t t = 0; t < X.size(); ++t) {
     Matrix R = rp.J[t];
     la::axpy(R, -1.0, rp.K[t]);
     la::axpy(R, 1.0, rp.fxc[t]);
+    for (double& v : R.a) v *= scale[t];
     out[t] = mo_block(orb, R);
   }
   return out;
@@ -540,7 +553,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
         for (std::size_t j = 0; j < no; ++j) Soo(i, j) = -Smo[k](i, j);
       X0[k] = la::gemm(la::gemm(orb.Co, false, Soo, false), false, orb.Co, true);
     }
-    R0 = mo_response(scf, r, orb, X0);
+    R0 = mo_response(scf, r, orb, std::move(X0));
   }
   std::vector<Matrix> U(n3, Matrix(nv, no)), RU(n3, Matrix(n, no)), res(n3, Matrix(nv, no)), dir(n3);
   std::vector<double> rz(n3, 0.0);
@@ -568,7 +581,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     ++iterations;
     std::vector<Matrix> X(active.size());
     for (std::size_t q = 0; q < active.size(); ++q) X[q] = vo_trial(orb, dir[active[q]]);
-    const std::vector<Matrix> Rp = mo_response(scf, r, orb, X);
+    const std::vector<Matrix> Rp = mo_response(scf, r, orb, std::move(X));
     std::vector<std::size_t> still;
     double worst = 0;
     for (std::size_t q = 0; q < active.size(); ++q) {
