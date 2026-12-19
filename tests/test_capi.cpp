@@ -418,7 +418,7 @@ TEST_CASE("capi: response callback is called with a zeroed F1; its energy equals
     CHECK(ctx[k].e_calls > 0);
     if (k > 0) CHECK(ctx[k].r_calls > 0);
     if (k == 0) CHECK(ctx[k].r_calls == 0);
-    CHECK(r.hessian_eigenvalue_converged == (std::isnan(r.lowest_hessian_eigenvalue) ? 0 : 1));  // the check ran and converged
+    CHECK(r.hessian_eigenvalue_converged == 1);  // converged, or no check ran
     CHECK(ctx[k].dirty == 0);
     if (k > 0) CHECK(ctx[k].nbf == 7);
   }
@@ -1127,6 +1127,15 @@ TEST_CASE("capi: a dusk_options of the previous size keeps the new defaults") {
   CHECK(std::memcmp(&r.e_solvent, tail, sizeof tail) == 0);
   REQUIRE(dusk_run(h.p, &r) == 0);
   CHECK(std::memcmp(&r.e_solvent, tail, sizeof tail) == 0);
+  // a result of the size before hessian_eigenvalue_converged: that int is neither written nor overrun
+  {
+    std::vector<unsigned char> buf(sizeof(dusk_result) + 16, 0x5A);
+    dusk_result* q = reinterpret_cast<dusk_result*>(buf.data());
+    q->struct_size = offsetof(dusk_result, hessian_eigenvalue_converged);
+    REQUIRE(dusk_run(h.p, q) == 0);
+    for (std::size_t i = offsetof(dusk_result, hessian_eigenvalue_converged); i < buf.size(); ++i) CHECK(buf[i] == 0x5A);
+    CHECK(std::abs(q->e_solvent) < 1);
+  }
   // the same for the option and result structs of dusk_optimize / dusk_frequencies: their struct_size is honoured
   dusk_opt_options oo;
   REQUIRE(dusk_opt_options_default(&oo) == 0);

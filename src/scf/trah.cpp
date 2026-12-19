@@ -498,7 +498,10 @@ std::vector<Matrix> Trah::preview(const std::vector<Matrix>& C, const std::vecto
 double Trah::lowest_eigenvalue(bool* converged, int max_products) {
   if (converged) *converged = false;
   const std::size_t nrot = g_.size();
-  if (nrot == 0) return std::numeric_limits<double>::quiet_NaN();
+  if (nrot == 0) {
+    if (converged) *converged = true;  // nothing to rotate: no value, nothing to flag
+    return std::numeric_limits<double>::quiet_NaN();
+  }
   const Vec diag = diagonal();
   std::vector<Vec> B, HB;
   std::mt19937 rng(7);

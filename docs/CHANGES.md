@@ -6,9 +6,10 @@ covers it. Commits and branches in brackets.
 ## 2026-12-19
 
 - Hessian eigenvalue check reports an unconverged stop (W1): `Result::hessian_eigenvalue_converged` (JSON key
-  `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false when the
+  `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false only when the
   Davidson behind `lowest_hessian_eigenvalue` stopped at its product cap (60 post-run, 40 stability) with a residual above
-  1e-5, and a verbosity-1 run prints a warning; the value is then only an upper bound. Values themselves are unchanged. Test:
+  1e-5, and a verbosity-1 run prints a warning; the value is then only an upper bound. It is true when no check ran (first-order solver, checks off; value NaN).
+  A result struct of the previous size is neither written past nor overrun (tested in "capi: a dusk_options of the previous size ..."). Values themselves are unchanged. Test:
   "convergence: the Hessian eigenvalue check reports an unconverged stop" (cap forced by the test-only environment variable `DUSK_HESSIAN_CHECK_PRODUCTS`;
   the python ctest `python` runs `check_layout()` first, also when it then skips for want of a shared library), "capi: ..." second-order case.
 

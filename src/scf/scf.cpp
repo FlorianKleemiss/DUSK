@@ -742,7 +742,7 @@ Result SCF::Impl::run() {
       trah.set_reference(C, Deval.empty() ? D : Deval, F);
       const Trah::Mode m = trah.lowest_mode(3, kStabilityResidual, kStabilityProducts, true);
       r.lowest_hessian_eigenvalue = m.value;
-      r.hessian_eigenvalue_converged = m.residual < kStabilityResidual || m.value < -1e-4;
+      r.hessian_eigenvalue_converged = !(m.residual >= kStabilityResidual) || m.value < -1e-4;
       const bool saddle = m.value < -1e-4;
       if (opt.verbosity >= 1)
         std::printf("     stability: lowest orbital Hessian eigenvalue %.3e (residual %.1e, %d response builds): %s\n", m.value,
@@ -779,7 +779,7 @@ Result SCF::Impl::run() {
           C = std::move(Cb), F = std::move(Fb), r.components = std::move(comp_b);
           r.energy = Eprev = best;
           r.lowest_hessian_eigenvalue = std::numeric_limits<double>::quiet_NaN();
-          r.hessian_eigenvalue_converged = false;
+          r.hessian_eigenvalue_converged = true;  // no value, nothing to flag
           if (it >= opt.max_iterations) {
             semicanonical();
             for (int s = 0; s < ns; ++s) D[s] = occupied_density(C[s], nocc[s]);
@@ -1090,7 +1090,8 @@ Result SCF::Impl::run() {
     r.hessian_eigenvalue_converged = ok;
     if (!ok && opt.verbosity >= 1)
       std::printf("     warning: the lowest-Hessian-eigenvalue check stopped at its %d-product cap without converging: %.3e is only an upper bound\n",
-                  cap, r.lowest_hessian_eigenvalue);  }
+                  cap, r.lowest_hessian_eigenvalue);
+  }
   trah_memory = trah.memory();
   model.release_response();  // RI-K's B C_occ (nbf nocc naux doubles): the next run has other orbitals
   r.fock_builds = model.builds - builds0;
