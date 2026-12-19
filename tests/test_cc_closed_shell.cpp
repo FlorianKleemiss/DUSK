@@ -229,3 +229,46 @@ TEST_CASE("cc: grouped integral passes equal the in-memory blocks (closed shell,
   }
   scf.options().memory_mb = o.memory_mb;
 }
+
+// The fallback of the grouped passes: one pass per block when a group's pass and cut exceed both memory_mb and the
+// iterations' own need. LiH def2-SVP with a frozen core (o = 1, v = 12, v >> o): the (v v) group's pass over (a a|v v)
+// with the packed (ac|bd) needs more than the blocks and working set; Spill::Never keeps (ac|bd) and (ia|bc) in memory
+// at memory_mb 0.3 (below the all-MO route). Passes: oovv, ovvv, vvvv one each, (o o) group one = 4 mo_eri. The same
+// CCSD, (T) and density as the all-MO route. Tolerances of this file, fixed before the run.
+TEST_CASE("cc: grouped integral passes fall back to one pass per block (closed shell, frozen core)") {
+  const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/lih.xyz", 0, 1);
+  Options o = tight(false);
+  o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+  SCF scf(mol, load_basis(mol, "def2-svp"), o);
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  const CCOptions co{.frozen_core = 1, .conv_energy = 1e-13, .conv_residual = 1e-12, .triples = true, .density = true};
+  const CCResult a = cc(scf, hf, co);
+  scf.options().memory_mb = 0.3;
+  scf.options().spill = Spill::Never;
+  TimerTable tab;
+  CCResult b;
+  {
+    TimerScope scope(tab);
+    b = cc(scf, hf, co);
+  }
+  long mo_eri = 0, disk = 0, ao = 0;
+  for (const TimerEntry& e : tab.entries()) {
+    if (!std::strcmp(e.name, "post_mo_eri")) mo_eri = e.calls;
+    if (!std::strcmp(e.name, "post_mo_block_disk")) disk = e.calls;
+    if (!std::strcmp(e.name, "post_ao_eri")) ao = e.calls;
+  }
+  double dd = 0;
+  for (int s = 0; s < 2; ++s)
+    for (std::size_t k = 0; k < a.D[s].a.size(); ++k) dd = std::max(dd, std::abs(a.D[s].a[k] - b.D[s].a[k]));
+  std::printf("cc PRINT grouped passes fallback (LiH, frozen core): bite passes mo_eri %ld, to disk %ld (AO tensor %ld); "
+              "all-MO - per-block route: CCSD %.2e, (T) %.2e, density %.2e\n",
+              mo_eri, disk, ao, a.e_ccsd_corr - b.e_ccsd_corr, a.e_triples - b.e_triples, dd);
+  CHECK(ao == 0);
+  CHECK(mo_eri == 4);
+  CHECK(disk == 0);
+  CHECK(std::abs(a.e_ccsd_corr - b.e_ccsd_corr) < kEnergyTol);
+  CHECK(std::abs(a.e_triples - b.e_triples) < kEnergyTol);
+  CHECK(dd < kDensityTol);
+  scf.options() = o;
+}
