@@ -5,6 +5,59 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Analytic Hessian (review): the coupled-perturbed equations work on unit-scaled trial densities, so the
+  absolute integral screening of the J/K builders no longer stalls them. Before, `dusk_cli task=freq
+  freq_method=analytic` on alanine def2-TZVP HF failed after 60 CPHF iterations (residual stuck at 1.3e-8) both with
+  the default `memory_mb` and with 1000 (recomputed integrals); now 17 iterations. Water with `jk=direct` stalled at
+  `integral_threshold` 1e-10 and 1e-8, now 12 iterations. The Hessian is also the same to the bit from run to run
+  (static block -> thread map in `XC::hessian` and the derivative Fock build; was up to 3e-14 apart). Test "hessian:
+  analytic CPHF converges with integral-direct J/K at a loose threshold; same bits every run". The grid-level-5
+  differences to pyscf (5.3e-7) are the reference grid's: pyscf's mirror of DUSK's grid keeps the points of Becke
+  weight < 1e-15 that DUSK drops (docs/hessian-analytic.md, stage 3). [f7-analytic-hessian]
+- `dusk_cli freq_method=analytic` (S10, stage 4): `task=freq` and `opt+freq` take the Hessian from
+  `dusk::hessian_analytic` instead of 6N displaced gradients (`freq_method=fd`, still the default). New key
+  `freq_cphf_tolerance`; JSON `frequencies` gains `method`, `cphf_iterations` and `seconds` (wall time of the Hessian,
+  also for `fd`). D3 is added by differences of its own gradient; without a `convergence` key the run uses
+  `convergence=tight` (the finite-difference route keeps its tighter thresholds). Alanine (13 atoms, def2-SVP, 119
+  functions, 16 threads, clang + MKL, Hessian only): HF 11.1 s against 64.0 s by differences (5.8x; frequencies agree
+  to 0.002 cm^-1), PBE 22.7 s against 132.3 s (5.8x; grid level 3, frequencies differ by up to 2.6 cm^-1 = the fixed
+  grid against grid response: use `grid=4` or 5), B3LYP 23.0 s, HF with RI-JK 18.8 s against 25.4 s (1.4x; 13.3 s of
+  it in the dense density-fitted second derivatives, docs/hessian-analytic.md "Requests to BITE"). Test "cli:
+  freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)". [f7-analytic-hessian]
+- Analytic Hessian, stage 3 (S10): `dusk::hessian_analytic` for closed-shell Kohn-Sham with LDA and GGA functionals
+  and their hybrids (range-separated ones with exact integrals), exact or density-fitted J/K. New internal
+  `dft::XC::hessian` (second and third AO derivatives from bite's `ao_values`, libxc's fxc): E_xc second derivatives
+  and the derivative of Vxc at fixed density; the kernel of the coupled-perturbed equations comes from
+  `response_products`. **The grid is held fixed** (no grid response, as pyscf's Hessian): against the finite-difference
+  Hessian with grid response water PBE0 differs by 2.9e-4 hartree/bohr^2 / 0.09 cm^-1 at grid level 3 and 5e-7 / 0.003
+  cm^-1 at level 5. Against pyscf `hessian.rks` on DUSK's grid: water LDA 6e-10, PBE 9e-10, B3LYP 8e-10, wB97X 4e-9
+  (level 3); water PBE 5.3e-7, NH3 PBE 2.3e-7, water PBE with RI-J 5.3e-7 (level 5, energies differ by 3e-10 there).
+  Meta-GGAs, VV10 and RI-K of range-separated hybrids are refused. New reference rows (added, none changed):
+  `water_g3_svp_pbe`, `water_svp_lda`, `water_svp_b3lyp`, `water_svp_wb97x`. Tests "hessian: analytic RKS PBE Hessian
+  against pyscf", "slow-hessian: analytic RKS Hessians against pyscf (NH3 PBE, water PBE with RI-J, water wB97X)",
+  "slow-hessian: analytic (fixed grid) and finite-difference (grid response) PBE0 Hessians, grid levels 3 and 5".
+  [f7-analytic-hessian]
+- Analytic Hessian, stage 2 (S10): `dusk::hessian_analytic` with density fitting (J and K, `SCF::set_aux_basis`):
+  the exact second derivative of the fitted energy (auxiliary functions move, M^-1 differentiated), from bite's
+  `coulomb_3c_hessian` / `coulomb_2c_hessian` (one call per occupied pair for exchange) and the dense first-derivative
+  tensors `coulomb_3c_deriv_orb` / `_aux`, `coulomb_2c_deriv`; small and medium molecules (memory checked against
+  `memory_mb`). Against pyscf `df.hessian` (auxbasis_response 2, def2-SVP / def2-universal-jkfit): water 1.1e-9, NH3
+  5.8e-10, CO2 1.3e-8 hartree/bohr^2; water against the finite-difference Hessian of RI gradients 4.0e-7. Range-
+  separated exchange with RI-K is refused. New reference rows `*_hf_ri`, `water_svp_pbe_ri` in
+  tests/ref/hessian_pyscf.inc (tools/gen_hessian_refs.py, added rows only). Tests "hessian: analytic RHF Hessian
+  against pyscf (water, NH3, CO2; exact and RI)", "hessian: analytic and finite-difference Hessians agree (with ECP:
+  HI)". [f7-analytic-hessian]
+- Analytic Hessian, stage 1 (S10): `dusk::hessian_analytic(scf, result)` / `(mol, basis, Options)` in
+  `dusk/hessian.hpp` for closed-shell RHF with exact four-index integrals, with or without ECPs; the result is the
+  `HessianResult` of `hessian_fd` (new field `cphf_iterations`), so `frequencies` and `thermo` work unchanged. Second
+  derivatives from bite's Hessian drivers, derivative Fock matrices from `DerivEngine::coulomb` quartets, CPHF by
+  preconditioned conjugate gradients over `response_products`. Against pyscf `hessian.rhf` (def2-SVP): water 1.1e-9,
+  NH3 5.7e-10, CO2 1.4e-9 hartree/bohr^2 (finite differences: 4e-7); HI with def2-ECP 1.7e-7 from the finite-difference
+  Hessian. Unrestricted, Kohn-Sham, density fitting, solvent and perturbations are refused. `SCF::gradient`'s checks
+  moved into one function shared with it (messages unchanged). Tests "hessian: analytic RHF Hessian against pyscf
+  (water, NH3, CO2; exact and RI)", "hessian: analytic and finite-difference Hessians agree (with ECP: HI)",
+  "hessian: analytic Hessian, what is refused and the options". docs/hessian-analytic.md (design, BITE requests),
+  user guide section 12. [f7-analytic-hessian]
 - RI-K recomputing B more than twice per build (B not in `memory_mb`, not on disk: `spill = Never`, no room, an I/O
   failure, or reads dropped as slower) prints one line at verbosity 1: the passes per build and the `memory_mb` for one
   pass and for B in memory. Since x3-spill-never K stays RI-K there however many passes, and that costs time: sucrose

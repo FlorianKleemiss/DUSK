@@ -1468,6 +1468,33 @@ bohr, as pyscf; until 2026-12-19 the default was 1); give it to override. `Therm
 `qrrho_freq0`, `qrrho_bav` = 1e-44 kg m^2 or 0 for the molecule's own), as pyscf's `thermo(qrrho=True,
 qrrho_enthalpy=True)`; plain RRHO stays the default. Thermochemistry uses CODATA 2018 constants.
 
+**Analytic Hessian (2026-12-19).** `dusk::hessian_analytic(scf, result)` (or `(mol, basis name, Options)`) computes
+the same `HessianResult` from one SCF: second-derivative integrals at fixed density, the derivative Fock matrices of
+the 3N coordinates and the coupled-perturbed equations (docs/hessian-analytic.md). Covered: closed-shell RHF and
+Kohn-Sham (LDA, GGA, global hybrids; range-separated hybrids with exact integrals only) with exact
+four-index integrals (`jk` = Direct, Stored, or Auto without an auxiliary basis) or with density fitting (`SCF::set_aux_basis`:
+J and K fitted, the exact second derivative of the fitted energy as for the gradient; dense derivative tensors, so
+small and medium molecules), with or without ECPs; everything else (unrestricted, meta-GGA, VV10, solvent,
+perturbations, and what the gradient refuses) throws `std::invalid_argument` - use `hessian_fd` there. **Kohn-Sham:
+the grid is held fixed** (as pyscf's Hessian; the matching gradient is `SCF::gradient(r, false)`), so the result has
+the grid's error of the second derivative and is not translationally invariant: water PBE0/def2-SVP differs from the
+finite-difference Hessian with grid response by 2.9e-4 hartree/bohr^2 (0.09 cm^-1 after the projection) at
+`grid_level` 3 and by 5e-7 (0.003 cm^-1) at level 5. It needs no step and no extra-tight SCF: water HF/def2-SVP is 3e-7
+hartree/bohr^2 from pyscf with the default convergence and 2e-9 with `Convergence::tight()` (water, NH3, CO2: <= 1.4e-9
+with the convergence of the finite-difference tests, which themselves reach 4e-7; with RI-JK against pyscf
+`df.hessian` 1.1e-9, 5.8e-10, 1.3e-8; Kohn-Sham against pyscf `hessian.rks` on the same grid: water LDA, PBE, B3LYP
+<= 9e-10 and wB97X 4e-9 at grid level 3, water and NH3 PBE 5e-7 and 2e-7 at level 5, where the two programs' energies
+already differ by 3e-10). Cost: alanine/def2-SVP on 16 threads, HF 11 s against 64 s for the 79 gradients of
+`hessian_fd` (PBE 23 s against 132 s; HF with RI-JK 19 s against 25 s). `HessianAnalyticOptions`:
+`cphf_tolerance` (1e-9, largest residual element), `cphf_max_iterations` (60), `verbosity`. `asymmetry` is here the
+asymmetry of the unsymmetrised analytic matrix (1e-10 when converged).
+
+```cpp
+dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"), o);
+dusk::Result r = scf.run();
+dusk::HessianResult h = dusk::hessian_analytic(scf, r);            // then frequencies() and thermo() as above
+```
+
 `OptOptions::hessian` (dusk/opt.hpp) takes such a Hessian (3N x 3N Cartesian) as the optimiser's initial Hessian instead
 of the Lindh model: `oo.hessian = dusk::hessian_fd(start, "def2-svp", o).hessian;` (useful for difficult starts; the
 internal-coordinate Hessian is its image through the generalised inverse of the Wilson B matrix).
@@ -1544,7 +1571,9 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 
 | key | values (default) | |
 |---|---|---|
-| `freq_step` | bohr (0.001) | `HessianOptions::step` |
+| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (closed-shell HF and LDA / GGA / hybrid Kohn-Sham; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=4` or 5 for frequencies). D3 is added by differences of its own gradient. What it does not cover (`reference=uhf`, meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
+| `freq_cphf_tolerance` | hartree (1e-9) | `HessianAnalyticOptions::cphf_tolerance`; needs `freq_method=analytic` |
+| `freq_step` | bohr (0.001) | `HessianOptions::step`; with `freq_method=analytic` only together with D3 |
 | `freq_temperature`, `freq_pressure` | K (298.15), Pa (101325) | of the thermochemistry |
 | `freq_symmetry` | `auto` or an integer >= 1 (auto) | rotational symmetry number; auto: from the geometry (2 for water, 3 for ammonia); before 2026-12-19 the default was 1 |
 | `freq_symmetry_tolerance` | bohr (0.01) | largest deviation of an atom from its symmetric image for auto |
@@ -1555,7 +1584,8 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 | `freq_hessian` | true/false (false) | write the Hessian (3N x 3N, hartree/bohr^2) into the JSON |
 
 `task=freq` sets `convergence=tight` with `conv_commutator=1e-9`, `conv_gradient=1e-8`, `conv_density_rms=1e-10`,
-`conv_density_max=1e-9` unless `convergence` or a `conv_` key is given (docs/hessian.md: the step study). D3 enters the Hessian and the
+`conv_density_max=1e-9` unless `convergence` or a `conv_` key is given (docs/hessian.md: the step study); with
+`freq_method=analytic` it sets `convergence=tight` only (no differences amplify the SCF's residual). D3 enters the Hessian and the
 thermochemistry's energy as with `task=opt`; `dispersion=d4`, double hybrids, `field` and point charges are refused.
 
 **Terms, properties, output**
@@ -1629,8 +1659,9 @@ A UHF reference sets `open_shell` of the DF and local methods.
 - `optimization` (`task=opt`): `converged`, `message`, `evaluations`, `rejected_steps`, `cartesian`, `energy` (the
   optimised energy, D3 included), `energies`, `grms`, `gmax` (one per evaluation) and `final_geometry` (angstrom);
   every other entry belongs to the final geometry;
-- `frequencies` (`task=freq`, `opt+freq`): `step`, `evaluations`, `asymmetry` (largest |H_ij - H_ji| / 2 of the
-  differences), `energy` (the reference energy, D3 included), `linear`, `imaginary` (count), `frequencies` (cm^-1,
+- `frequencies` (`task=freq`, `opt+freq`): `method` (`fd` or `analytic`), `step`, `evaluations` (6N + 1, or 1),
+  `cphf_iterations` (analytic; else 0), `seconds` (wall time of the Hessian), `asymmetry` (largest |H_ij - H_ji| / 2
+  before the symmetrisation), `energy` (the reference energy, D3 included), `linear`, `imaginary` (count), `frequencies` (cm^-1,
   imaginary ones negative; any imaginary one also prints a warning on stderr), `reduced_masses`, `masses` (amu), `thermo` (`temperature`, `pressure`, `symmetry_number`,
   `symmetry_detected`, `qrrho_entropy`, `qrrho_enthalpy`, `qrrho_freq0` (cm^-1), `qrrho_bav` (kg m^2), `rotational_constants` (GHz), `energy`, `zpe`, `e_trans`, `e_rot`, `e_vib`, `s_elec`, `s_trans`, `s_rot`, `s_vib`,
   `cv`, `u`, `h`, `s`, `g`; hartree and hartree/K), and with `freq_hessian=true` `hessian`;
