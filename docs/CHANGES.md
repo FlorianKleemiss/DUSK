@@ -5,6 +5,21 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
+  proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
+  number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:
+  callers that relied on the old default 1 now get sigma of the molecule (water: S lower by R ln 2, G higher by
+  0.41 kcal/mol at 298 K); give the number to keep the old result. Quasi-RRHO as options, plain RRHO stays the default:
+  Grimme 2012 entropy and Li/Head-Gordon 2015 energy (`dusk::ThermoOptions`, `thermo(m, f, E, ThermoOptions)`;
+  `dusk_cli` `freq_qrrho`, `freq_qrrho_enthalpy`, `freq_qrrho_freq0`, `freq_qrrho_bav`, `freq_symmetry_tolerance`; C
+  API appended `dusk_freq_options.qrrho_freq0`, `qrrho_bav`, `symmetry_tolerance`, `qrrho` (`reserved0` stays padding),
+  `dusk_freq_result.symmetry_number`, `symmetry_detected`; the python ctypes mirror follows). JSON `thermo` gains
+  `symmetry_detected`, `qrrho_entropy`, `qrrho_enthalpy`, `qrrho_freq0`, `qrrho_bav`. Against pyscf 2.15.1: sigma of 15
+  molecules displaced by 1e-5 bohr (and with 1e-3 bohr more noise), quasi-RRHO S, H, G of six option sets
+  (`tools/gen_thermo_refs.py`). Tests "hessian: rotational symmetry numbers against pyscf (15 molecules, perturbed)",
+  "hessian: quasi-RRHO thermochemistry against pyscf.hessian.thermo (Grimme entropy, Head-Gordon energy)", "cli:
+  task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry", "capi: dusk_optimize and
+  dusk_frequencies equal the C++ results (water HF/STO-3G)". docs/hessian.md. [s7-thermo-qrrho]
 - COSX faster: grid schedule `Options::cosx_grid_schedule` (default on; `dusk_cli` `cosx_schedule=`): from a cold start
   the guess, the first step length and the DIIS iterations until the commutator is below 1e-4 take K from a coarse grid
   (level 1 with 20 radial points per atom, or `cosx_grid_level - 1`), then the final grid to convergence, so the

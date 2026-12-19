@@ -115,6 +115,8 @@ class FreqOptions(C.Structure):
     _fields_ = [
         ("struct_size", C.c_size_t), ("step", C.c_double), ("temperature", C.c_double), ("pressure", C.c_double),
         ("symmetry_number", C.c_int), ("grid_response", C.c_int), ("verbosity", C.c_int), ("reserved0", C.c_int),
+        ("qrrho_freq0", C.c_double), ("qrrho_bav", C.c_double), ("symmetry_tolerance", C.c_double),
+        ("qrrho", C.c_int), ("reserved1", C.c_int),
     ]
 
 
@@ -126,7 +128,7 @@ class FreqResult(C.Structure):
         ("e_trans", C.c_double), ("e_rot", C.c_double), ("e_vib", C.c_double), ("s_elec", C.c_double),
         ("s_trans", C.c_double), ("s_rot", C.c_double), ("s_vib", C.c_double), ("cv", C.c_double),
         ("u", C.c_double), ("h", C.c_double), ("s", C.c_double), ("g", C.c_double),
-        ("rotational_constants", C.c_double * 3),
+        ("rotational_constants", C.c_double * 3), ("symmetry_number", C.c_int), ("symmetry_detected", C.c_int),
     ]
 
 

@@ -1,10 +1,12 @@
-// Finite-difference Hessian of analytic gradients, harmonic analysis and RRHO thermochemistry (dusk/hessian.hpp,
-// docs/hessian.md). Frequencies and thermochemistry follow pyscf.hessian.thermo (harmonic_analysis, thermo).
+// Finite-difference Hessian of analytic gradients, harmonic analysis, rotational symmetry number and (quasi-)RRHO
+// thermochemistry (dusk/hessian.hpp, docs/hessian.md). Frequencies and thermochemistry follow pyscf.hessian.thermo
+// (harmonic_analysis, rotational_symmetry_number, thermo).
 #include "dusk/hessian.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -85,6 +87,52 @@ Inertia inertia(const Molecule& m, const std::vector<double>& mass) {
   }
   in.axes = la::eigh(I, in.moments);
   return in;
+}
+
+
+using Vec3 = std::array<double, 3>;
+double dot3(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+double norm3(const Vec3& a) { return std::sqrt(dot3(a, a)); }
+Vec3 cross3(const Vec3& a, const Vec3& b) {
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+Vec3 rotate3(const double R[3][3], const Vec3& x) {
+  return {R[0][0] * x[0] + R[0][1] * x[1] + R[0][2] * x[2], R[1][0] * x[0] + R[1][1] * x[1] + R[1][2] * x[2],
+          R[2][0] * x[0] + R[2][1] * x[1] + R[2][2] * x[2]};
+}
+/// Orthonormal frame (columns u1, u2, u3) of a and the part of b orthogonal to a
+void frame(const Vec3& a, const Vec3& b, double F[3][3]) {
+  const double na = norm3(a);
+  Vec3 u1{a[0] / na, a[1] / na, a[2] / na};
+  const double p = dot3(b, u1);
+  Vec3 u2{b[0] - p * u1[0], b[1] - p * u1[1], b[2] - p * u1[2]};
+  const double n2 = norm3(u2);
+  for (double& x : u2) x /= n2;
+  const Vec3 u3 = cross3(u1, u2);
+  for (int i = 0; i < 3; ++i) F[i][0] = u1[i], F[i][1] = u2[i], F[i][2] = u3[i];
+}
+/// Proper rotation R minimising sum_i w_i |R x_i - y_i|^2 (Horn 1987, unit quaternions: the eigenvector of the largest
+/// eigenvalue of the 4 x 4 matrix of the correlation M = sum w x y^T)
+void best_rotation(const std::vector<Vec3>& x, const std::vector<Vec3>& y, const std::vector<double>& w, double R[3][3]) {
+  double M[3][3] = {};
+  for (std::size_t i = 0; i < x.size(); ++i)
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) M[a][b] += w[i] * x[i][a] * y[i][b];
+  Matrix N(4, 4);
+  const double Sxx = M[0][0], Sxy = M[0][1], Sxz = M[0][2], Syx = M[1][0], Syy = M[1][1], Syz = M[1][2], Szx = M[2][0],
+               Szy = M[2][1], Szz = M[2][2];
+  const double n[4][4] = {{Sxx + Syy + Szz, Syz - Szy, Szx - Sxz, Sxy - Syx},
+                          {Syz - Szy, Sxx - Syy - Szz, Sxy + Syx, Szx + Sxz},
+                          {Szx - Sxz, Sxy + Syx, -Sxx + Syy - Szz, Syz + Szy},
+                          {Sxy - Syx, Szx + Sxz, Syz + Szy, -Sxx - Syy + Szz}};
+  for (int a = 0; a < 4; ++a)
+    for (int b = 0; b < 4; ++b) N(a, b) = n[a][b];
+  std::vector<double> ev;
+  const Matrix V = la::eigh(N, ev);
+  const double q0 = V(0, 3), qx = V(1, 3), qy = V(2, 3), qz = V(3, 3);
+  R[0][0] = q0 * q0 + qx * qx - qy * qy - qz * qz, R[0][1] = 2 * (qx * qy - q0 * qz), R[0][2] = 2 * (qx * qz + q0 * qy);
+  R[1][0] = 2 * (qy * qx + q0 * qz), R[1][1] = q0 * q0 - qx * qx + qy * qy - qz * qz, R[1][2] = 2 * (qy * qz - q0 * qx);
+  R[2][0] = 2 * (qz * qx - q0 * qy), R[2][1] = 2 * (qz * qy + q0 * qx), R[2][2] = q0 * q0 - qx * qx - qy * qy + qz * qz;
 }
 
 std::vector<double> masses_of(const Molecule& m, const std::vector<double>& given) {
@@ -286,14 +334,130 @@ Frequencies frequencies(const Molecule& m, const Matrix& hessian, const std::vec
   return fr;
 }
 
-Thermo thermo(const Molecule& m, const Frequencies& f, double energy, double T, double p, int symmetry_number) {
+int rotational_symmetry_number(const Molecule& m, double tolerance, const std::vector<double>& masses) {
+  if (m.atoms.empty()) throw std::invalid_argument("rotational_symmetry_number: no atoms");
+  if (!(tolerance > 0) || !std::isfinite(tolerance))
+    throw std::invalid_argument("rotational_symmetry_number: the tolerance must be positive");
+  const std::vector<double> w = masses_of(m, masses);
+  const std::size_t n = m.atoms.size();
+  if (n == 1) return 1;
+  const Inertia in = inertia(m, w);
+  const std::vector<Vec3>& r = in.r;
+  // atoms that may be exchanged: the same element and mass
+  auto same = [&](std::size_t i, std::size_t j) {
+    return m.atoms[i].Z == m.atoms[j].Z && std::abs(w[i] - w[j]) <= 1e-9 * w[i];
+  };
+  // the image of atom i: the nearest atom of the same kind within `limit`, or n
+  auto image = [&](std::size_t i, const Vec3& x, double limit) {
+    std::size_t best = n;
+    double dbest = limit;
+    for (std::size_t j = 0; j < n; ++j) {
+      if (!same(i, j)) continue;
+      const double d = norm3({x[0] - r[j][0], x[1] - r[j][1], x[2] - r[j][2]});
+      if (d <= dbest) dbest = d, best = j;
+    }
+    return best;
+  };
+  double rmax = 0;
+  for (const auto& x : r) rmax = std::max(rmax, norm3(x));
+  // linear: every atom within the tolerance of the axis of the smallest moment
+  const Vec3 axis{in.axes(0, 0), in.axes(1, 0), in.axes(2, 0)};
+  bool linear = true;
+  for (const auto& x : r) linear = linear && norm3(cross3(x, axis)) <= tolerance;
+  auto linear_sigma = [&] {  // the proper rotations are C_inf (1), plus perpendicular C2 axes with an inversion centre
+    std::vector<int> hit(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::size_t j = image(i, {-r[i][0], -r[i][1], -r[i][2]}, 2 * tolerance);
+      if (j == n || hit[j]++) return 1;
+    }
+    return 2;
+  };
+  if (linear) return linear_sigma();
+  // every proper rotation is fixed by the images a', b' of two atoms a, b that are not collinear with the centre: a far
+  // from the centre and b far from the line of a, each from the smallest set of candidate images (same kind, same
+  // distance from the centre). A candidate rotation maps every atom to its nearest atom of the same kind (a one-to-one
+  // map within a bound that allows for the noise of a and b), is refitted to all atoms with that permutation and
+  // counts if every atom lies within the tolerance of its image. Distinct permutations are distinct rotations.
+  auto candidates = [&](std::size_t i) {
+    std::vector<std::size_t> c;
+    for (std::size_t j = 0; j < n; ++j)
+      if (same(i, j) && std::abs(norm3(r[j]) - norm3(r[i])) <= 2 * tolerance) c.push_back(j);
+    return c;
+  };
+  std::size_t a = n;
+  std::vector<std::size_t> ca;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (norm3(r[i]) < 0.5 * rmax) continue;
+    std::vector<std::size_t> c = candidates(i);
+    if (a == n || c.size() < ca.size() || (c.size() == ca.size() && norm3(r[i]) > norm3(r[a]))) a = i, ca = std::move(c);
+  }
+  const double ra = norm3(r[a]);
+  const Vec3 ua{r[a][0] / ra, r[a][1] / ra, r[a][2] / ra};
+  auto off_line = [&](const Vec3& x, const Vec3& u) { return norm3(cross3(x, u)); };
+  double dmax = 0;
+  for (const auto& x : r) dmax = std::max(dmax, off_line(x, ua));
+  std::size_t b = n;
+  std::vector<std::size_t> cb;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (off_line(r[i], ua) < 0.5 * dmax) continue;
+    std::vector<std::size_t> c = candidates(i);
+    if (b == n || c.size() < cb.size() || (c.size() == cb.size() && off_line(r[i], ua) > off_line(r[b], ua)))
+      b = i, cb = std::move(c);
+  }
+  if (b == n || off_line(r[b], ua) <= tolerance) return linear_sigma();  // all atoms on the line of a: linear after all
+  const double db = off_line(r[b], ua);
+  double F[3][3], G[3][3], R[3][3];
+  frame(r[a], r[b], F);
+  std::set<std::vector<std::size_t>> found;
+  std::vector<std::size_t> perm(n);
+  std::vector<Vec3> y(n);
+  for (std::size_t a2 : ca)
+    for (std::size_t b2 : cb) {
+      if (a2 == b2) continue;
+      const double ra2 = norm3(r[a2]);
+      const Vec3 ua2{r[a2][0] / ra2, r[a2][1] / ra2, r[a2][2] / ra2};
+      if (std::abs(off_line(r[b2], ua2) - db) > 4 * tolerance) continue;
+      if (std::abs(dot3(r[b2], ua2) - dot3(r[b], ua)) > 4 * tolerance) continue;
+      frame(r[a2], r[b2], G);
+      for (int i = 0; i < 3; ++i)  // R = G F^T
+        for (int j = 0; j < 3; ++j) R[i][j] = G[i][0] * F[j][0] + G[i][1] * F[j][1] + G[i][2] * F[j][2];
+      std::vector<int> hit(n, 0);
+      bool ok = true;
+      for (std::size_t i = 0; i < n && ok; ++i) {
+        const double ri = norm3(r[i]);
+        const double limit = 2 * tolerance + 4 * tolerance * ri * (1 / ra + 1 / db);
+        perm[i] = image(i, rotate3(R, r[i]), limit);
+        ok = perm[i] != n && !hit[perm[i]]++;
+      }
+      if (!ok) continue;
+      for (std::size_t i = 0; i < n; ++i) y[i] = r[perm[i]];
+      best_rotation(r, y, w, R);
+      for (std::size_t i = 0; i < n && ok; ++i) {
+        const Vec3 x = rotate3(R, r[i]);
+        ok = norm3({x[0] - y[i][0], x[1] - y[i][1], x[2] - y[i][2]}) <= tolerance;
+      }
+      if (ok) found.insert(perm);
+    }
+  return std::max<int>(1, static_cast<int>(found.size()));
+}
+
+Thermo thermo(const Molecule& m, const Frequencies& f, double energy, const ThermoOptions& o) {
+  const double T = o.temperature, p = o.pressure;
   if (!(T > 0) || !std::isfinite(T)) throw std::invalid_argument("thermo: the temperature must be positive");
   if (!(p > 0) || !std::isfinite(p)) throw std::invalid_argument("thermo: the pressure must be positive");
-  if (symmetry_number < 1) throw std::invalid_argument("thermo: the symmetry number must be at least 1");
+  if (o.symmetry_number < 0) throw std::invalid_argument("thermo: the symmetry number must be >= 1 (0: detected)");
+  if (!(o.qrrho_freq0 > 0) || !std::isfinite(o.qrrho_freq0))
+    throw std::invalid_argument("thermo: qrrho_freq0 must be positive");
+  if (!(o.qrrho_bav >= 0) || !std::isfinite(o.qrrho_bav))
+    throw std::invalid_argument("thermo: qrrho_bav must be >= 0 (0: the molecule's)");
   if (m.atoms.empty() || f.masses.size() != m.atoms.size())
     throw std::invalid_argument("thermo: the frequencies are of another molecule");
   Thermo t;
-  t.temperature = T, t.pressure = p, t.symmetry_number = symmetry_number, t.energy = energy;
+  t.temperature = T, t.pressure = p, t.energy = energy;
+  t.symmetry_detected = o.symmetry_number == 0;
+  const int symmetry_number =
+      t.symmetry_detected ? rotational_symmetry_number(m, o.symmetry_tolerance, f.masses) : o.symmetry_number;
+  t.symmetry_number = symmetry_number;
   const double R = kRHartree;
   // electronic: spin degeneracy only
   t.s_elec = R * std::log(static_cast<double>(m.multiplicity));
@@ -326,14 +490,31 @@ Thermo thermo(const Molecule& m, const Frequencies& f, double energy, double T, 
     t.e_rot = 1.5 * R * T;
     t.cv += 1.5 * R;
   }
+  // quasi-RRHO: Grimme's entropy, Li/Head-Gordon's energy, the same weight (pyscf.hessian.thermo.thermo)
+  t.qrrho_entropy = o.qrrho_entropy, t.qrrho_enthalpy = o.qrrho_enthalpy;
+  const bool qrrho = o.qrrho_entropy || o.qrrho_enthalpy;
+  double bav = o.qrrho_bav;
+  if (bav == 0)  // one third of the trace of the inertia tensor: (2/3) sum m r^2, kg m^2
+    bav = (in.moments[0] + in.moments[1] + in.moments[2]) / 3 * kAmu * kBohr * kBohr;
+  if (qrrho) t.qrrho_freq0 = o.qrrho_freq0;
+  if (o.qrrho_entropy) t.qrrho_bav = bav;
   // vibrations: the real frequencies
   for (double nu : f.frequencies) {
     if (!(nu > 0)) continue;
     const double theta = nu * 100 * kLight * kPlanck / kBoltzmann;  // vibrational temperature, K
     const double rt = theta / T, e = std::exp(-rt);
+    const double s_ho = R * (rt * e / (1 - e) - std::log(1 - e)), e_ho = R * theta * (0.5 + e / (1 - e));
+    const double wq = qrrho ? 1 / (1 + std::pow(o.qrrho_freq0 / nu, 4)) : 1.0;
     t.zpe += 0.5 * R * theta;
-    t.s_vib += R * (rt * e / (1 - e) - std::log(1 - e));
-    t.e_vib += R * theta * (0.5 + e / (1 - e));
+    if (o.qrrho_entropy) {  // the free rotor of the same frequency, its moment damped towards B_av
+      double mu = kPlanck / (8 * kPi * kPi * nu * 100 * kLight);
+      mu = mu * bav / (mu + bav);
+      const double s_fr = R * (0.5 + 0.5 * std::log(8 * kPi * kPi * kPi * mu * kBoltzmann * T / (kPlanck * kPlanck)));
+      t.s_vib += wq * s_ho + (1 - wq) * s_fr;
+    } else {
+      t.s_vib += s_ho;
+    }
+    t.e_vib += o.qrrho_enthalpy ? wq * e_ho + (1 - wq) * 0.5 * R * T : e_ho;
     t.cv += R * e * rt * rt / ((1 - e) * (1 - e));
   }
   t.u = energy + t.e_trans + t.e_rot + t.e_vib;
@@ -341,6 +522,12 @@ Thermo thermo(const Molecule& m, const Frequencies& f, double energy, double T, 
   t.s = t.s_elec + t.s_trans + t.s_rot + t.s_vib;
   t.g = t.h - T * t.s;
   return t;
+}
+
+Thermo thermo(const Molecule& m, const Frequencies& f, double energy, double T, double p, int symmetry_number) {
+  ThermoOptions o;
+  o.temperature = T, o.pressure = p, o.symmetry_number = symmetry_number;
+  return thermo(m, f, energy, o);
 }
 
 }  // namespace dusk
