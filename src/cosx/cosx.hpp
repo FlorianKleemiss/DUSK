@@ -43,6 +43,22 @@ class CosxBuilder final : public JKBuilder {
   /// Screening threshold of the K contraction (bite's |A| |F| bound per pair and point).
   void set_k_threshold(double t) { exec_.screening.threshold = t; }
   std::shared_ptr<const bite::PointPotentialPlan> plan() const { return plan_; }
+  /// The J builder (null for a short-range builder) and the operator of K (bite::ExecOptions::omega).
+  JKBuilder* j_builder() const { return j_.get(); }
+  double omega() const { return exec_.omega; }
+
+  /// The DFT grid the points came from (make_cosx): dft::make_grid(mol, level, threads, radial) gave `full` points,
+  /// `kept` are the indices of this builder's points in it (after pruning, ascending) and `atom` the atom of each point.
+  /// Needed for the grid response of gradient().
+  void set_grid_origin(int level, int radial, std::size_t full, std::vector<std::size_t> kept, std::vector<int> atom);
+
+  /// g (natom x 3) += f d/dR sum_s Tr(D_s K[D_s]) for symmetric D_s (the converged densities), K of THIS builder's points
+  /// (the final grid of a schedule; the coarse builder is never used), docs/cosx.md "Gradient". grid_response: the points
+  /// move with their atoms and the Becke weights change with the geometry (needs set_grid_origin, else
+  /// std::logic_error); off: points and weights fixed in space (the derivative of the energy on a frozen grid).
+  /// Without the overlap fit only (std::logic_error for a fitted builder): the fitted K is not self-adjoint, so the
+  /// SCF energy is not stationary in the orbitals and would need a Z-vector term.
+  void gradient(const Molecule& mol, const std::vector<Matrix>& D, double f, bool grid_response, Matrix& g) const;
 
   std::size_t npoints() const { return w_.size(); }
   /// Whether K uses the overlap fit, and the smallest and largest eigenvalue of the grid's overlap relative to S (0
@@ -74,6 +90,11 @@ class CosxBuilder final : public JKBuilder {
   std::shared_ptr<const bite::PointPotentialPlan> plan_;
   std::unique_ptr<JKBuilder> j_;
   std::unique_ptr<CosxBuilder> coarse_;
+  std::size_t plan_budget_;
+  int origin_level_ = 0, origin_radial_ = 0;  // set_grid_origin (level 0: none)
+  std::size_t origin_full_ = 0;
+  std::vector<std::size_t> kept_;
+  std::vector<int> atom_;
 };
 
 /// The COSX builder of Options::jk = COSX: the DFT grid of Options::cosx_grid_level (dft::make_grid) and, for omega == 0,
