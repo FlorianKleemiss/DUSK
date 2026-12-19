@@ -121,7 +121,27 @@ Davidson products). Now `Options::trah_refine_steps` (default 10: every result u
 (n = 5, ratio new/old, 95 % interval, same node, alternating): P1_test_XCW 0.61 [0.57, 0.66], P1_test_XCW_incremental
 0.66 [0.63, 0.71], P1_F2_test_XCW 0.64 [0.56, 0.72], MethodSwitches 0.88 [0.85, 0.92], HessianVectorProduct 0.79
 [0.76, 0.82]; all five pass. The energies move within the SCF threshold (F2 scan, lambda 0.01-0.05: |dE| <= 1.5e-6 Eh,
-target <= 1.3e-7 Eh; lambda 0 identical); so does 0 against 10. Whether to set 2 is NoSpherA2's choice (one line in
+target <= 1.3e-7 Eh; lambda 0 identical); so does 0 against 10.
+
+*Why 1.5e-6 Eh, and why it is the path, not the minimum* (review of the branch, `$D/logs/u3r/`, exp.sh e1). The scan
+converges with NoSpherA2's `normal` preset (energy 1e-6, gradient 7e-5, density rms 1e-6). The SCF minimises the
+target E + lambda chi^2, so at a density error dP the target moves in second order but each of its parts (the printed
+total energy, the criterion) in first order: the 1.5e-6 is the total energy of two densities that both meet the
+thresholds, the target moved <= 1.3e-7. The same scan with thresholds 1e-9..1e-11 (energy 1e-11, gradient 1e-9, density
+rms 1e-10) and the double-precision grid (`i_double`): 10 steps, 2 steps and the 0.1 / 0.3 stops below give the same
+energies to <= 1e-10 Eh at every lambda (-1961.8858080255 .. -1961.6853359093; J/K builds 133 / 144 / 136 / 141). With
+the fp32 grid such thresholds are not reachable (the target scatters by ~3e-8 Eh, 100 iterations, the scan retries
+smaller steps); there the energies after 100 iterations agree to 2.5e-9 Eh, and lie 2.2e-7 (10 steps) and 9.6e-7
+(2 steps) Eh from the `normal` results: the old default is no closer to the minimum than 2 steps.
+
+*An adaptive default instead* (tried, reverted, commit 66d439e). A relative stop of the refinement at 0.1 instead of
+0.01 wherever its products include a term's response (plain HF/DFT bit-identical by construction): of the 631 SCF runs
+of DUSK's convergence, perturbation, pcm, solver and hard suites incl. slow-*, every converged one within 1e-10 Eh of
+the old energy (one run that is meant not to converge, the 1e-3 jitter, differs by 5e-7), but XCW gained only half: P1_test_XCW 0.79 [0.74, 0.85], P1_test_XCW_incremental 0.82 [0.70, 0.96],
+P1_F2_test_XCW 0.81 [0.71, 0.93], Hessian 0.96 [0.85, 1.08], MethodSwitches 0.95 [0.87, 1.05] (n = 4-5, AKL051), and
+where a response is cheap the looser stop costs J/K builds (test_interface's warm-start scan 53 -> 57, a stop of 0.3:
+64). The number of steps that pays depends on the cost of a response next to a J/K build, which only the caller
+knows: the default stays 10 / 0.01 and NoSpherA2 sets 2. Whether to set 2 is NoSpherA2's choice (one line in
 `scf_options`, proposal `$D/logs/u3/nosphera2_patch_proposal.md`). Not changed: the XCW response itself (NoSpherA2 code;
 the proposal lists its hot functions and the serial share). DUSK's own SCF benchmarks (no perturbation, 11 alanine cases, ab.sh n = 5,
 shared node): RESULT 0 faster / 0 slower / 11 no difference, energies identical (0.0e+00).
