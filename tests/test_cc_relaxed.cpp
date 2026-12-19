@@ -18,6 +18,7 @@
 #include "core/linalg.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/perturbation.hpp"
+#include "post/cc_relaxed.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -198,9 +199,10 @@ TEST_CASE("cc: relaxed-density options that do not fit are refused") {
   CHECK(cc(scf, r, {}).D_relaxed[0].a.empty());
 }
 
-// The relaxed density runs the spin-orbital equations: integral blocks of (2 nmo)^4 size and their derivatives. One that
-// cannot fit memory_mb is refused with the memory it needs before the integrals and the CC iterations (with max_iter = 1
-// the iterations would end in "did not converge"); with that much memory_mb the check lets it through.
+// The relaxed density runs the spin-orbital equations: integral blocks of (2 nmo)^4 size and their derivatives. One whose
+// estimate exceeds kRelaxedOverMemory (2) times memory_mb is refused with the memory it needs before the integrals and
+// the CC iterations (with max_iter = 1 the iterations would end in "did not converge"); from half the estimate on it
+// runs (over memory_mb, with a note), as NoSpherA2 passes half of the available memory as memory_mb.
 TEST_CASE("cc: relaxed density that exceeds memory_mb is refused before the CC iterations") {
   const Molecule mol = water_mol();
   const auto basis = load_basis(mol, "sto-3g");
@@ -216,18 +218,25 @@ TEST_CASE("cc: relaxed density that exceeds memory_mb is refused before the CC i
     }
     return std::string("no exception");
   };
-  scf.options().memory_mb = 0.5;
+  scf.options().memory_mb = 0.25;
   const std::string refused = message();
   INFO(refused);
-  const std::string key = "set memory_mb to at least ";
-  const std::size_t at = refused.find(key);
+  const std::string over = "it runs with memory_mb >= ", within = "within memory_mb >= ";
+  const std::size_t at = refused.find(over), at2 = refused.find(within);
   REQUIRE(at != std::string::npos);
-  CHECK(refused.find("orbital-relaxed density") != std::string::npos);
-  const double need = std::stod(refused.substr(at + key.size()));
-  CHECK(need > 0.5);
+  REQUIRE(at2 != std::string::npos);
+  CHECK(refused.find("orbital-relaxed density needs about ") != std::string::npos);
+  const double half = std::stod(refused.substr(at + over.size())), need = std::stod(refused.substr(at2 + within.size()));
+  CHECK(need >= 2);
   CHECK(need < 100);  // water STO-3G: 14 spin orbitals, the 256 MB chunk cap is not reached
+  CHECK(half == std::ceil(need / ccrelax::kRelaxedOverMemory));
+  const std::string ran = "cc: the CCSD amplitude equations did not converge";
   scf.options().memory_mb = need;
-  CHECK(message() == "cc: the CCSD amplitude equations did not converge");
+  CHECK(message() == ran);
+  scf.options().memory_mb = half;  // over memory_mb: runs with a note
+  CHECK(message() == ran);
+  scf.options().memory_mb = 0.98 * (need - 1) / ccrelax::kRelaxedOverMemory;  // need is rounded up to whole MB
+  CHECK(message().find("orbital-relaxed density needs about ") != std::string::npos);
 }
 
 TEST_CASE("slow-cc: relaxed-density water RHF is the field derivative of the CCSD and CCSD(T) energies") {
