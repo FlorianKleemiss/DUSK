@@ -5,6 +5,16 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- `hessian_analytic` (and `dusk_cli freq_method=analytic`) now covers range-separated hybrids (wB97X, CAM-B3LYP, ...)
+  with density fitting (`jk = RI` / `aux_basis`), restricted and unrestricted; this was refused before. The short-
+  range exchange is differentiated as the SCF fits it (erfc(omega r)/r in the three-index integrals and in the
+  metric), the exact second derivative of the fitted energy. Against pyscf 2.15.1 `df.hessian` (made to fit the same
+  way, grid level 3): water, NH3 wB97X, water CAM-B3LYP, CH2 triplet UKS wB97X / CAM-B3LYP <= 2.9e-9 hartree/bohr^2;
+  H_RI - H_exact against DUSK's finite differences <= 1.6e-7. Alanine def2-SVP wB97X (16 threads): RKS 40.5 s against
+  109.7 s for `hessian_fd`, UKS cation 156 s against 274 s. A short-range fitting metric with dropped directions is
+  refused. Tests "hessian: analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP;
+  restricted, unrestricted)", "hessian: analytic Hessian of a range-separated hybrid with RI-K against finite
+  differences (restricted, unrestricted)". [v8-hessian-rsh-ri]
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
   the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in

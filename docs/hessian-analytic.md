@@ -108,6 +108,19 @@ D^ij = C_i C_j^T and c^ij (nocc (nocc + 1) / 2 calls). The first-derivative thre
 ip1 tensors, half-transformed once. Both limit this path to small and medium molecules; the BITE requests below
 remove the limits.
 
+**Range-separated hybrids with RI-K (V8).** The SCF fits ax K(1/r) with the Coulomb fitter of its RI builder and
+bx K(erfc(omega r)/r) with a second builder whose fitter uses erfc(omega r)/r in the three-index integrals AND in the
+metric (`bite::FitOptions::exec.omega = -omega`; FockModel's `jk_short`). The fitted short-range energy is the same
+quadratic form with b, M and their derivatives of the erfc operator, so the Hessian is the exchange half of the code
+above a second time (`add_ri_parts` with `with_j = false`, the short-range builder's fitter, factor bx): BITE's
+`coulomb_3c_hessian`, `coulomb_2c_hessian`, `coulomb_3c_deriv_orb / _aux` and `coulomb_2c_deriv` take the operator
+from `ExecOptions::omega` (taken from the fitter's options). The exact-integral short-range calls (`coulomb_4c_hessian`
+and the derivative K with omega) are skipped then; the CPHF products already use the short-range builder
+(`response_products`). A short-range metric with dropped directions (the fitter's eigen path) is refused as for the
+Coulomb metric, naming the erfc metric; with def2-universal-jkfit on the test molecules the erfc metric is factorised
+by Cholesky (nothing dropped). pyscf fits wB97X differently (hyb K + (alpha - hyb) K(erf), the long-range part in the
+erf metric): the references make pyscf fit DUSK's form (`dusk_rsh` in tools/gen_hessian_refs.py).
+
 **XC (stage 3).** As pyscf `hessian.rks` without grid response (weights and points fixed): `dft::XC::hessian` adds
 E_xc^xy at fixed P and V_xc^x at fixed P; the kernel in the CPKS comes through `response_products`. With phi^x =
 -d_x phi for a function on the displaced atom, rho^x = -2 sum_{mu on A} d_x phi_mu (P phi)_mu (grad rho^x with one AO
@@ -131,8 +144,8 @@ the gradient weight of V_s); per thread 2 x 3N + 6 matrices of nbf^2 doubles.
 
 Everything `SCF::gradient` refuses (ROHF, X2C, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
 and COSX without it, and in addition: perturbations with a non-zero strength and `Options::solvent`, fractional
-occupation, range-separated hybrids with RI-K, meta-GGA and VV10 functionals, and what a stage listed as missing in the
-status line below would need.
+occupation, meta-GGA and VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
+stage listed as missing in the status line below would need.
 
 ## Requests to BITE (not edited here)
 
@@ -165,6 +178,11 @@ status line below would need.
   DUSK's grid of level 3 with its points of weight < 1e-15 removed, as DUSK drops them).
 * "hessian: analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)", 2e-6 (U9).
 * "hessian: analytic CPHF in batches (memory_mb) gives the unbatched Hessian; refusals name the Hessian", 1e-12 (U11).
+* "hessian: analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP; restricted,
+  unrestricted)", 1e-7 (V8; pyscf `df.hessian` with DUSK's short-range fit, grid level 3 without pyscf's points of
+  weight < 1e-15).
+* "hessian: analytic Hessian of a range-separated hybrid with RI-K against finite differences (restricted,
+  unrestricted)", 2e-6 on H_RI - H_exact (V8; the grid-response error cancels in that difference).
 
 ## Status
 
@@ -173,7 +191,7 @@ status line below would need.
   convergence); against the finite-difference Hessian water 4.0e-7, HI (def2-ECP) 1.7e-7; 12 CPHF iterations.
 * Stage 2 (done): RHF with RI-JK (def2-universal-jkfit) against pyscf `df.hessian` (auxbasis_response = 2): water
   1.1e-9, NH3 5.8e-10, CO2 1.3e-8; water against the finite-difference Hessian 4.0e-7. Range-separated
-  exchange with RI-K is refused. (An earlier RI-J + exact-K fallback of the builder was removed in integration,
+  exchange with RI-K: stage 8. (An earlier RI-J + exact-K fallback of the builder was removed in integration,
   db026db: with RI the exchange is always fitted.)
 * Stage 3 (done): RKS with LDA and GGA functionals and hybrids, `dft::XC::hessian` (src/dft/xc.cpp), grid fixed.
   Against pyscf `hessian.rks` on DUSK's grid (def2-SVP): grid level 3 water LDA 6.2e-10, PBE 8.9e-10, B3LYP 7.9e-10,
@@ -263,7 +281,27 @@ status line below would need.
   minimum: translational sum rule 7e-11 (FD 7e-8), rotations 2.4e-6 in both (the residual gradient), frequencies
   within 0.002 cm^-1 and G within 1.3e-8 Eh of `hessian_fd`. With UHF, meta-GGA, VV10, C-PCM, COSX, RI short-range
   exchange, ROHF and a reference without beta electrons are refused (exit code 2 in `dusk_cli`).
+* Stage 8 (done, V8): range-separated hybrids with RI-JK, RKS and UKS (see "Range-separated hybrids with RI-K").
+  def2-SVP, def2-universal-jkfit, grid level 3, against pyscf 2.15.1 `df.hessian` (auxbasis_response = 2, made to
+  fit the short-range exchange as DUSK, `dusk_rsh`; pyscf's points of weight < 1e-15 removed): water wB97X 3.7e-10,
+  NH3 wB97X 5.5e-10, water CAM-B3LYP 2.3e-9, CH2 triplet UKS wB97X 2.1e-10, CAM-B3LYP 2.8e-9 hartree/bohr^2 (11-12
+  CPHF iterations; energies within 1e-8, test). Against DUSK's finite differences (grid response): the fixed-grid
+  error at level 3 is 5.2e-4 (water) / 9.1e-4 (CH2), so the test compares H_RI - H_exact (max 8.2e-5 / 2.2e-4), which
+  holds all of the fitted short-range exchange and in which that error cancels: 9.6e-8 / 1.5e-7. Closed-shell water
+  unrestricted = restricted to 1.5e-12. The erfc metric of def2-universal-jkfit took the Cholesky path on these
+  molecules (nothing dropped; the code refuses otherwise). Timing, alanine def2-SVP wB97X RI-JK, grid level 3, 16
+  threads, `dusk_cli task=freq` `frequencies.seconds`, one run each (two for the RKS analytic: 54.6 and 40.5 s):
+
+  | case | analytic | finite differences (79 gradients) | ratio | largest frequency difference |
+  |---|---|---|---|---|
+  | RKS | 40.5 s (17 CPHF iterations) | 109.7 s | 2.7 | 8.9 cm^-1 |
+  | UKS, cation doublet | 156.3 s (27) | 274.0 s | 1.75 | 9.7 cm^-1 |
+
+  The frequency differences are the fixed grid of level 3 against grid response, in the lowest modes (the input
+  geometry is not a wB97X minimum: 2 and 3 imaginary modes in both). Of the RKS 40.5 s (first run's split), the
+  Coulomb-metric J/K part took 13.9 s, the erfc K part 15.4 s (the per-occupied-pair `coulomb_3c_hessian` calls and
+  the dense derivative tensors a second time; BITE requests 2 and 3 above), the CPHF 23.9 s (UKS: 30.6, 38.0, 84.8 s).
 
 Not done (what remains): ROHF / ROKS; meta-GGA and VV10 functionals; grid response of the
-Kohn-Sham Hessian (weight derivatives); RI-K for range-separated hybrids; COSX; solvent and external-field terms;
+Kohn-Sham Hessian (weight derivatives); COSX; solvent and external-field terms;
 an RI path that scales to large molecules (now dense in the three-index derivatives); analytic D3 second derivatives.
