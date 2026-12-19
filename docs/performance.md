@@ -1,6 +1,73 @@
 # DUSK performance report
 
-The first section is the newest measurement (small-molecule fixed costs, 2026-12-05). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (OpenBLAS threads in config B, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## OpenBLAS threads next to OpenMP: config B (2026-12-19, backlog P7, branch `claude/p7-blas-threads`)
+
+Question: why config B (GCC 11.5, libgomp, pthreads OpenBLAS 0.3.34 from `BITE/env/openblas`) ran the fast suite 3x
+(normal nodes) to 8x (GPU nodes AKL002G/003G) slower than config A (clang, MKL, Intel OpenMP), while
+`OPENBLAS_NUM_THREADS=1` made it 2.3x faster.
+
+**Cause.** Two effects. (1) The pthreads build keeps its own pool of threads next to libgomp's. A *threaded* BLAS
+call from serial code between two OpenMP regions waits for cpus held by the idle libgomp threads, which spin after a
+region (GOMP_SPINCOUNT, about a millisecond), and OpenBLAS's threads spin (with `sched_yield`) after a call; MKL with
+Intel OpenMP uses one pool, so config A never saw this. This is the large one (S2 below). (2) OpenBLAS 0.3.34's pthreads
+build also threads calls made inside an OpenMP region (dgemm, dsyrk, dsymm, dtrsm, ddot, daxpy at n = 600 from a
+2-thread region; "Detect OpenMP Loop and this application may hang" on stderr); the pool serialises them.
+Microbenchmark (`$D/build/p7micro/micro.c`, 16 cpus, OMP_NUM_THREADS=16; S1 = 100 x a region of 64 96^3 dgemms
+(below OpenBLAS's threading size, so sequential either way), S2 = 300 x [small parallel loop + 300^3 dgemm], S4 = 3 x 2000^3 dgemm):
+
+| node, variant | S1 inside | S2 between | S4 big |
+|---|---|---|---|
+| AKL006, OpenBLAS pool (before) | 0.38 s | 21.7 s | 0.20 s |
+| AKL006, jobs on OpenMP threads (after; callback without the mutex) | 0.21 s | 0.12 s | 0.18 s |
+| AKL006, OPENBLAS_NUM_THREADS=1 | 0.36 s | 0.48 s | 0.87 s |
+| AKL002G, OpenBLAS pool | 0.23 s | 24.7 s | - |
+| AKL002G, OMP_WAIT_POLICY=passive | 0.14 s | 0.15 s | - |
+| AKL005, count 1 around S1 only | 0.17 s | 19.3 s | - |
+
+**Change.** `src/core/blas.hpp`: with a pthreads OpenBLAS 0.3.27+ (`openblas_get_parallel() == 1`) DUSK installs
+`openblas_set_threads_callback_function` once at start-up; the callback runs OpenBLAS's jobs on an OpenMP team of the
+same size, so BLAS and DUSK share libgomp's threads as MKL shares Intel OpenMP's. The jobs of one call wait on each
+other, so from inside a parallel region or when the team would be smaller (OMP_DYNAMIC, OMP_THREAD_LIMIT) they run on
+std::threads; one call at a time (a mutex), because concurrent calls share OpenBLAS's per-job buffers (without it alanine
+PBE RI on 2 threads ended unconverged at -293 Eh). `blas::ThreadScope` is the one RAII thread-count guard (MKL per
+thread, OpenBLAS global and only from serial code, no-op for Accelerate and any other cblas); one `ThreadScope(1)`
+stands in front of each of the 14 OpenMP regions of DUSK that call BLAS (XC, CC, gradient, SAD, COSX, RI-K), so inside
+them every OpenBLAS call is sequential and none reaches the callback (alanine PBE RI, acetaldehyde CCSD(T): 0 calls from
+inside a region, counted with an LD_PRELOAD shim). `DUSK_OPENBLAS_POOL=1` keeps OpenBLAS's own pool. CMake checks
+`openblas_get_num_threads` and `openblas_set_threads_callback_function` (NoSpherA2 adds DUSK with its own BLAS: without
+them both are no-ops; an OpenBLAS older than 0.3.27 now also links, `openblas_set_num_threads_local` is no longer used).
+The process-wide callback also serves a host program's own OpenBLAS calls (correct from inside its regions too, via the
+std::thread path; `DUSK_OPENBLAS_POOL=1` if it installs its own callback). OpenBLAS's OpenMP build
+(`openblas_get_parallel() == 2`) and MKL are untouched.
+
+**Results.** GPU nodes: the `jk` fast test (B build of this branch, 16 cpus spread over the 4 sockets of AKL003G, one
+job, run after run): callback 249 s, `DUSK_OPENBLAS_POOL=1` 224 s, `OPENBLAS_NUM_THREADS=1` 215 s,
+`OMP_WAIT_POLICY=passive` 9.7 s (config A on any node and B on a normal node: 7-9 s). So on the GPU nodes the
+10-57x is libgomp's active waiting, not OpenBLAS: neither this change nor single-threaded BLAS helps there, a passive
+wait policy does. It is read by libgomp at start-up only, so DUSK cannot set it; for config B jobs on those nodes set
+`OMP_WAIT_POLICY=passive` (or `GOMP_SPINCOUNT`) in the environment. Not found in the time box: what on those nodes
+keeps spinning threads from yielding (4 sockets, the job's cpus scattered over them, other jobs on the rest).
+Fast suite of config B on AKL002G with this branch: 3010 s, pass 34/34 (before: AKL003G 1977 s and 2127 s, 2026-12-18
+runs of other branches with fewer tests, e.g. no `pcm`, 296 s here; normal nodes 700-775 s): unchanged on GPU nodes, as
+the `jk` numbers say. Config A on AKL002G: 4 min.
+
+Normal node, the BLAS part:
+
+Same binary, config B, 16 threads on 16 cpus (shared node AKL020), old = `DUSK_OPENBLAS_POOL=1` (OpenBLAS's own pool,
+with the region guards), new = callback; `dusk_run.py ab` n = 5, order alternating, `ab.sh --summary`:
+
+| case | old | new | new/old, 95 % interval | energies |
+|---|---|---|---|---|
+| scf alanine-pbe-ri (def2-SVP, RI-JK) | 3.01 s | 0.93 s | 0.310 [0.306..0.314] | identical |
+| post acetaldehyde-ccsd-t (def2-SVP) | 37.8 s | 1.91 s | 0.052 [0.051..0.054] | identical |
+
+Config A unchanged: `ab.sh` _integration (41ebac4) vs this branch, scf alanine-pbe-ri, n = 5, AKL039 (shared): 1.002
+[0.981..1.023], RESULT 0 faster / 0 slower / 1 no difference.
+
+Not done: an older OpenBLAS (< 0.3.27, no callback) still has the contention; there `OMP_WAIT_POLICY=passive` or
+`OPENBLAS_NUM_THREADS=1` in the environment are the workarounds.
 
 ## Small-molecule fixed costs and thread scaling (2026-12-05, issue #30, BITE f3438fc)
 
