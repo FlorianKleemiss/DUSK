@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Faster RI SCF at high thread counts (P3): the RI tensor B is zeroed by the threads (rows split statically) instead
+  of one thread, so on two-socket nodes its pages are spread over both sockets' memory and the bandwidth-bound RI-J
+  and RI-K passes read them locally; CDIIS keeps the overlaps of its stored error vectors between iterations. Results are
+  bit-identical. Alanine, 23 threads, n = 5, new/old [95 %]: def2-TZVP HF 0.79 [0.76, 0.83], PBE 0.90 [0.89, 0.92];
+  def2-SVP HF 0.86 [0.84, 0.89], PBE 0.93 [0.90, 0.96]; 1 thread unchanged; RI-J 0.42-0.66, B tensor 0.54-0.64, DIIS
+  0.39-0.54 (docs/performance.md). Covered by the existing RI-JK and SCF tests ("jk: ..." in tests/test_jk.cpp,
+  "convergence: ..." in tests/test_convergence.cpp, the DIIS cases of tests/test_unit.cpp). [p3-fixed-costs]
 - Tests only (T1): the untested cells of the feature table (user-guide section 3) now have tests or refusal tests, in
   `tests/test_combo.cpp` (new cases under the prefixes pcm, opt, hessian, tddft, x2c, solver, mp2, cc, response, gradient, jk),
   `tests/test_tddft.cpp` (polarisability with ECP and VV10) and `tests/test_cli.cpp`. References: `tools/gen_combo_refs.py`
