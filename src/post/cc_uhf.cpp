@@ -304,6 +304,7 @@ double triples(const std::array<Tensor, 2>& t1, const TriplesBlocks& I, const st
   Vec et(tasks.size(), 0.0);  // per triple, summed in a fixed order afterwards
   OmpExceptions ex;
   const int nt = threads > 0 ? threads : omp_get_max_threads();
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);  // sequential BLAS inside our own parallel region

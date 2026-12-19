@@ -3,22 +3,31 @@
 #include "dusk/dusk.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
 #include "dusk/autoaux.hpp"
 #include "dusk/ecp.hpp"
+#include "dusk/hessian.hpp"
 #include "dusk/input.hpp"
 #include "dusk/io.hpp"
 #include "dusk/mp2.hpp"
+#include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
+#include "dusk/solvent.hpp"
 
 struct dusk_scf {
   std::unique_ptr<dusk::SCF> scf;
   dusk::Result res;
   bool has_res = false;
+  // how the handle was built, to build the same SCF at another geometry (dusk_optimize, dusk_frequencies)
+  std::string basis, aux;             // dusk_create: names or paths ("" = no aux)
+  std::optional<dusk::Input> shells;  // dusk_create_shells: the input with its shells per atom
+  std::string ecp, hessian_aux;       // dusk_set_ecp, dusk_set_hessian_aux_basis ("" = none)
 };
 
 namespace {
@@ -95,6 +104,48 @@ ptrdiff_t add_cb(dusk_scf* h, dusk_callback_fn fn, dusk_response_fn resp, void* 
   });
 }
 
+// The SCF of handle h at the positions of m (dusk_optimize, dusk_frequencies): built as h was, with its current options.
+dusk::SCF scf_at(const dusk_scf& h, const dusk::Molecule& m) {
+  std::optional<dusk::SCF> s;
+  if (h.shells) {
+    dusk::Input g = *h.shells;
+    for (size_t a = 0; a < m.atoms.size(); ++a) g.positions[a] = m.atoms[a].position;
+    s.emplace(dusk::make_scf(g));
+  } else {
+    s.emplace(m, dusk::load_basis(m, h.basis));
+    if (!h.aux.empty()) s->set_aux_basis(h.aux == "auto" ? dusk::auto_aux(m, s->basis()) : dusk::load_basis(m, h.aux));
+  }
+  s->options() = h.scf->options();
+  if (!h.ecp.empty()) {
+    auto c = dusk::load_ecp(m, h.ecp);
+    if (!c.empty()) s->set_ecp(std::move(c));
+  }
+  if (!h.hessian_aux.empty())
+    s->set_hessian_aux_basis(h.hessian_aux == "auto" ? dusk::auto_aux(m, s->basis()) : dusk::load_basis(m, h.hessian_aux));
+  return std::move(*s);
+}
+
+// The handle's molecule as the start of dusk_optimize / dusk_frequencies (set_ecp sets ncore again).
+dusk::Molecule start_of(const dusk_scf& h, const char* who) {
+  if (h.scf->perturbation_count() > 0)
+    bad(std::string(who) + ": the handle has perturbations (dusk_add_*); they hold data of one geometry");
+  dusk::Molecule m = h.scf->molecule();
+  m.ncore.clear();
+  return m;
+}
+
+bool finite_positive(double x) { return std::isfinite(x) && x > 0; }
+
+void write_out(double* out, size_t nout, const std::vector<double>& v) {
+  if (out) std::copy(v.begin(), v.begin() + std::min(nout, v.size()), out);
+}
+
+void need_room(const double* out, size_t nout, size_t n, bool optional, const char* what) {
+  if (optional && !out) return;
+  if (!out || nout < n)
+    throw Status{DUSK_ERR_BUFFER_TOO_SMALL, std::string(what) + ": buffer too small: need " + std::to_string(n) + " doubles"};
+}
+
 }  // namespace
 
 extern "C" {
@@ -119,6 +170,8 @@ dusk_scf* dusk_create(size_t natom, const int* Z, const double* xyz, int charge,
     } else {
       h->scf = std::make_unique<dusk::SCF>(mol, std::move(b));
     }
+    h->basis = basis;
+    if (aux) h->aux = aux;
     return 0;
   });
   return st ? nullptr : h.release();
@@ -157,6 +210,7 @@ dusk_scf* dusk_create_shells(size_t natom, const int* Z, const double* xyz, int 
     if (aux) in.aux_basis = shells(*aux);
     h = std::make_unique<dusk_scf>();
     h->scf = std::make_unique<dusk::SCF>(dusk::make_scf(in));
+    h->shells = std::move(in);
     return 0;
   });
   return st ? nullptr : h.release();
@@ -169,6 +223,7 @@ int dusk_set_ecp(dusk_scf* scf, const char* name_or_file) {
     auto c = dusk::load_ecp(s.molecule(), name_or_file);
     const int n = static_cast<int>(c.size());
     s.set_ecp(std::move(c));
+    need(scf).ecp = name_or_file;
     return n;
   });
 }
@@ -180,6 +235,7 @@ int dusk_set_hessian_aux_basis(dusk_scf* scf, const char* aux) {
     auto a = std::strcmp(aux, "auto") == 0 ? dusk::auto_aux(s.molecule(), s.basis())
                                            : dusk::load_basis(s.molecule(), aux);
     s.set_hessian_aux_basis(std::move(a));
+    need(scf).hessian_aux = aux;
     return 0;
   });
 }
@@ -203,7 +259,11 @@ int dusk_options_default(dusk_options* out) {
                                d.broken_symmetry, d.check_hessian, d.full_rebuild_drop, d.convergence.gradient_norm,
                                d.convergence.commutator_ao, d.damping_eases,
                                0, d.ri_single_precision, 0, nullptr, static_cast<int>(d.spill),
-                               0, d.nl_grid_level, d.grid_radial_points, d.hessian_df, 0};
+                               0, d.nl_grid_level, d.grid_radial_points, d.hessian_df, 0,
+                               static_cast<int>(d.relativity), static_cast<int>(d.solvent.model), d.light_speed,
+                               nullptr, d.solvent.eps, d.solvent.lebedev_points, d.cosx_grid_level,
+                               d.solvent.radii_scale, d.solvent.probe_radius, d.cosx_overlap_fit,
+                               d.ri_mixed_precision};
     return 0;
   });
 }
@@ -223,7 +283,7 @@ int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
     dusk::Options m;  // filled completely before it replaces the live options: a rejected enum leaves them untouched
     m.method = c.method ? c.method : "hf";
     m.reference = static_cast<dusk::Reference>(in(c.reference, 2, "reference"));
-    m.jk = static_cast<dusk::JKMethod>(in(c.jk, 3, "jk"));
+    m.jk = static_cast<dusk::JKMethod>(in(c.jk, 4, "jk"));
     m.guess = static_cast<dusk::Guess>(in(c.guess, 3, "guess"));
     m.guess_basis = c.guess_basis ? c.guess_basis : "sto-3g";
     m.convergence = {c.conv_energy, c.conv_commutator, c.conv_gradient, c.conv_density_rms, c.conv_density_max,
@@ -263,6 +323,33 @@ int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
     m.ri_single_precision = c.ri_single_precision != 0;
     m.scratch_dir = c.scratch_dir ? c.scratch_dir : "";
     m.spill = static_cast<dusk::Spill>(in(c.spill, 2, "spill"));
+    m.relativity = static_cast<dusk::Relativity>(in(c.relativity, 1, "relativity"));
+    if (!(std::isfinite(c.light_speed) && c.light_speed > 0)) bad("invalid light_speed (finite and > 0)");
+    m.light_speed = c.light_speed;
+    m.solvent.model = static_cast<dusk::SolventModel>(in(c.solvent_model, 2, "solvent_model"));
+    m.solvent.name = c.solvent_name ? c.solvent_name : "";
+    if (!(c.solvent_eps == 0 || c.solvent_eps > 1)) bad("invalid solvent_eps (0 or > 1)");
+    m.solvent.eps = c.solvent_eps;
+    switch (c.solvent_lebedev_points) {
+      case 50: case 110: case 194: case 302: case 434: case 1454: break;
+      default: bad("invalid solvent_lebedev_points (50, 110, 194, 302, 434 or 1454)");
+    }
+    m.solvent.lebedev_points = c.solvent_lebedev_points;
+    if (!(std::isfinite(c.solvent_radii_scale) && c.solvent_radii_scale > 0)) bad("invalid solvent_radii_scale (> 0)");
+    m.solvent.radii_scale = c.solvent_radii_scale;
+    if (!(std::isfinite(c.solvent_probe_radius) && c.solvent_probe_radius >= 0)) bad("invalid solvent_probe_radius (>= 0)");
+    m.solvent.probe_radius = c.solvent_probe_radius;
+    if (m.solvent.active()) {
+      try {
+        dusk::solvent_eps(m.solvent);  // an unknown name
+      } catch (const std::invalid_argument& e) {
+        bad(e.what());
+      }
+    }
+    m.cosx_grid_level = in(c.cosx_grid_level, 5, "cosx_grid_level");
+    if (m.cosx_grid_level < 1) bad("invalid cosx_grid_level (1..5)");
+    m.cosx_overlap_fit = c.cosx_overlap_fit != 0;
+    m.ri_mixed_precision = c.ri_mixed_precision != 0;
     target = std::move(m);
     return 0;
   });
@@ -276,7 +363,7 @@ int dusk_run(dusk_scf* scf, dusk_result* result) {
     h.has_res = true;
     if (result) {
       dusk_result r{};
-      r.struct_size = sizeof r;
+      r.struct_size = result->struct_size;  // the caller's size stays: the struct can be passed again
       r.energy = h.res.energy;
       r.iterations = h.res.iterations;
       r.converged = h.res.converged;
@@ -310,6 +397,7 @@ int dusk_run(dusk_scf* scf, dusk_result* result) {
         r.e_scf = d.e_scf, r.e_mp2_os = d.e_mp2_os, r.e_mp2_ss = d.e_mp2_ss;
         r.e_pt2 = d.e_pt2, r.e_dispersion = d.e_dispersion;
       }
+      r.e_solvent = comp("solvent");
       std::memcpy(result, &r, std::min(result->struct_size, sizeof r));  // caller sets struct_size
     }
     return h.res.converged ? 0 : 1;
@@ -380,6 +468,124 @@ int dusk_source_gradient(dusk_scf* scf, size_t index, double* out, size_t nout) 
     if (!out || nout < g.a.size())
       throw Status{DUSK_ERR_BUFFER_TOO_SMALL, "buffer too small: need " + std::to_string(g.a.size()) + " doubles"};
     std::copy(g.a.begin(), g.a.end(), out);
+    return 0;
+  });
+}
+
+int dusk_opt_options_default(dusk_opt_options* out) {
+  return guard([&] {
+    const dusk::OptOptions d;
+    const dusk::OptConvergence& c = d.convergence;
+    need(out) = dusk_opt_options{sizeof(dusk_opt_options), c.energy, c.grms, c.gmax, c.drms, c.dmax,
+                                 static_cast<int>(d.coordinates), d.max_steps, d.trust, d.trust_max, d.trust_min,
+                                 d.grid_response, d.verbosity};
+    return 0;
+  });
+}
+
+int dusk_optimize(dusk_scf* scf, const dusk_opt_options* opt, dusk_opt_result* result, double* xyz, size_t nxyz) {
+  return guard([&] {
+    auto& h = need(scf);
+    dusk_opt_options c;
+    dusk_opt_options_default(&c);
+    if (opt) {
+      if (opt->struct_size < sizeof(size_t)) bad("dusk_opt_options.struct_size not set (use dusk_opt_options_default)");
+      std::memcpy(&c, opt, std::min(opt->struct_size, sizeof c));
+    }
+    dusk::OptOptions oo;
+    if (!(c.conv_energy >= 0 && c.conv_grms >= 0 && c.conv_gmax >= 0 && c.conv_drms >= 0 && c.conv_dmax >= 0))
+      bad("invalid dusk_opt_options: a convergence criterion is negative or NaN");
+    oo.convergence = {c.conv_energy, c.conv_grms, c.conv_gmax, c.conv_drms, c.conv_dmax};
+    if (c.coordinates != DUSK_OPT_REDUNDANT && c.coordinates != DUSK_OPT_CARTESIAN) bad("invalid dusk_opt_options.coordinates");
+    oo.coordinates = static_cast<dusk::OptCoordinates>(c.coordinates);
+    if (c.max_steps < 1) bad("invalid dusk_opt_options.max_steps (>= 1)");
+    oo.max_steps = c.max_steps;
+    if (!finite_positive(c.trust) || !finite_positive(c.trust_min) || !finite_positive(c.trust_max) ||
+        c.trust_min > c.trust_max)
+      bad("invalid dusk_opt_options trust radii (trust > 0, 0 < trust_min <= trust_max, finite)");
+    oo.trust = c.trust, oo.trust_max = c.trust_max, oo.trust_min = c.trust_min;
+    oo.grid_response = c.grid_response != 0;
+    oo.verbosity = c.verbosity;
+    const dusk::Molecule m0 = start_of(h, "dusk_optimize");
+    const size_t n = 3 * m0.atoms.size();
+    need_room(xyz, nxyz, n, false, "dusk_optimize xyz");
+    const dusk::OptResult r = dusk::optimize_scf(m0, [&](const dusk::Molecule& m) { return scf_at(h, m); }, oo);
+    std::vector<double> x;
+    for (const auto& a : r.molecule.atoms) x.insert(x.end(), a.position.begin(), a.position.end());
+    write_out(xyz, nxyz, x);
+    if (result) {
+      dusk_opt_result o{};
+      o.struct_size = result->struct_size;
+      o.energy = r.energy;
+      o.converged = r.converged;
+      o.steps = r.evaluations;
+      o.cartesian = r.cartesian;
+      for (const auto& st : r.trajectory) o.scf_iterations += st.scf_iterations;
+      double sum = 0, mx = 0;
+      for (size_t a = 0; a < r.gradient.rows; ++a) {
+        const double g2 = r.gradient(a, 0) * r.gradient(a, 0) + r.gradient(a, 1) * r.gradient(a, 1) +
+                          r.gradient(a, 2) * r.gradient(a, 2);
+        sum += g2, mx = std::max(mx, std::sqrt(g2));
+      }
+      o.grms = r.gradient.rows ? std::sqrt(sum / r.gradient.rows) : 0.0;
+      o.gmax = mx;
+      std::memcpy(result, &o, std::min(result->struct_size, sizeof o));
+    }
+    return r.converged ? 0 : 1;
+  });
+}
+
+int dusk_freq_options_default(dusk_freq_options* out) {
+  return guard([&] {
+    const dusk::HessianOptions d;
+    need(out) = dusk_freq_options{sizeof(dusk_freq_options), d.step, 298.15, 101325.0, 1, d.grid_response,
+                                  d.verbosity, 0};
+    return 0;
+  });
+}
+
+int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_result* result, double* frequencies,
+                     size_t nfrequencies, double* hessian, size_t nhessian) {
+  return guard([&] {
+    auto& h = need(scf);
+    dusk_freq_options c;
+    dusk_freq_options_default(&c);
+    if (freq) {
+      if (freq->struct_size < sizeof(size_t)) bad("dusk_freq_options.struct_size not set (use dusk_freq_options_default)");
+      std::memcpy(&c, freq, std::min(freq->struct_size, sizeof c));
+    }
+    if (!finite_positive(c.step)) bad("invalid dusk_freq_options.step (finite and > 0)");
+    if (!finite_positive(c.temperature)) bad("invalid dusk_freq_options.temperature (finite and > 0)");
+    if (!finite_positive(c.pressure)) bad("invalid dusk_freq_options.pressure (finite and > 0)");
+    if (c.symmetry_number < 1) bad("invalid dusk_freq_options.symmetry_number (>= 1)");
+    dusk::HessianOptions ho;
+    ho.step = c.step;
+    ho.grid_response = c.grid_response != 0;
+    ho.verbosity = c.verbosity;
+    const dusk::Molecule m0 = start_of(h, "dusk_frequencies");
+    const size_t n3 = 3 * m0.atoms.size();
+    need_room(frequencies, nfrequencies, n3, true, "dusk_frequencies frequencies");
+    need_room(hessian, nhessian, n3 * n3, true, "dusk_frequencies hessian");
+    const dusk::HessianResult hr = dusk::hessian_fd_scf(m0, [&](const dusk::Molecule& m) { return scf_at(h, m); }, ho);
+    const dusk::Frequencies f = dusk::frequencies(hr.molecule, hr.hessian);
+    const dusk::Thermo t = dusk::thermo(hr.molecule, f, hr.energy, c.temperature, c.pressure, c.symmetry_number);
+    write_out(frequencies, nfrequencies, f.frequencies);
+    write_out(hessian, nhessian, hr.hessian.a);
+    if (result) {
+      dusk_freq_result o{};
+      o.struct_size = result->struct_size;
+      o.energy = hr.energy;
+      o.nvib = static_cast<int>(f.frequencies.size());
+      o.imaginary = f.imaginary;
+      o.linear = f.linear;
+      o.evaluations = hr.evaluations;
+      o.asymmetry = hr.asymmetry;
+      o.zpe = t.zpe, o.e_trans = t.e_trans, o.e_rot = t.e_rot, o.e_vib = t.e_vib;
+      o.s_elec = t.s_elec, o.s_trans = t.s_trans, o.s_rot = t.s_rot, o.s_vib = t.s_vib;
+      o.cv = t.cv, o.u = t.u, o.h = t.h, o.s = t.s, o.g = t.g;
+      for (int k = 0; k < 3; ++k) o.rotational_constants[k] = t.rotational_constants[k];
+      std::memcpy(result, &o, std::min(result->struct_size, sizeof o));
+    }
     return 0;
   });
 }

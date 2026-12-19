@@ -1,5 +1,6 @@
-# water def2-SVP (geometry of examples/python_ctypes/dusk_ctypes.py), tight() convergence, written by the C++ API
+# water def2-SVP (geometry of examples/python_ctypes/dusk_ctypes.py), tight() convergence, written by the C++ API; hf_pcm: C-PCM water
 # (test "pyref: ..." prints these lines with DUSK_PYREF_PRINT=1)
 hf -75.9609698335993
 pbe -76.2720341934055
+hf_pcm -75.9715145535053
 hf_gradient -9.6386119529e-17 -1.03042574473e-15 0.0190180718809 -6.82646153742e-17 0.0106405671841 -0.00950903594047 1.64650734903e-16 -0.0106405671841 -0.00950903594047

@@ -17,6 +17,47 @@ covers it. Commits and branches in brackets.
   fails it disables the schedule). Tests "cosx: grid schedule ends on the final grid (energy and TDA roots of level 1
   alone); coarse K only on request", "cosx: overlap fit refuses an ill-conditioned grid overlap, water def2-SVP";
   docs/cosx.md "Grid schedule". [f5b-cosx-speed]
+- DF-CCSD(T) (`df_correlation`) and the per-cluster CCSD of `local_correlation` count the tape's buffer pool against
+  `memory_mb` as `cc()` and `mpn()` do: half of what `memory_mb` leaves after the caller's integrals, amplitudes and
+  densities (an estimate), the tape constants and the denominators. Same energies bit for bit. Peak RSS (8 threads):
+  benzene def2-SVP DF-CCSD(T) at `memory_mb` 3382: 4576 -> 4229 MB (pool 772 MB, cap 794 MB); alanine def2-SVP local
+  CCSD(T) with density, default LNO threshold, at `memory_mb` 3360: 6136 -> 5276 MB (largest cluster's pool 1800 ->
+  896 MB, every cluster within its cap); at 16000 MB 4575 -> 4572 and 6326 -> 5382 MB. c6-local time 1.000
+  [0.979, 1.023] (n = 5). `verbosity` >= 2 prints the pool line per call (per cluster). Test "local: the tape pool of
+  local and DF CCSD stays within memory_mb" (tests/test_local.cpp). [s1-cc-pool-cap]
+- C API catches up with this run's features (`dusk.h`, appended fields, older `struct_size` callers unchanged):
+  `dusk_options` gains `relativity`, `light_speed`, `solvent_model`, `solvent_name`, `solvent_eps`,
+  `solvent_lebedev_points`, `solvent_radii_scale`, `solvent_probe_radius`, `cosx_grid_level`, `cosx_overlap_fit`,
+  `ri_mixed_precision` (each range-checked by `dusk_set_options`, an unknown solvent name too), `jk = DUSK_JK_COSX`
+  (4; refused before), enums `DUSK_RELATIVITY_*`, `DUSK_SOLVENT_*`; `dusk_result.e_solvent`. New
+  `dusk_optimize` (`dusk_opt_options`, `dusk_opt_result`: energy, steps, converged, final xyz) and `dusk_frequencies`
+  (`dusk_freq_options`, `dusk_freq_result`: frequencies, Hessian, ZPE, U, H, S, G, rotational constants), each with a
+  `*_options_default`; they build the handle's SCF at every geometry (names, shells, ECP, options) and refuse a
+  handle with perturbations. Fix: `dusk_run` no longer overwrites the caller's `dusk_result.struct_size` with the
+  library's (a reused older struct would have been overrun on the next call). The python ctypes example mirrors the
+  new fields and functions and runs HF in C-PCM water (`tests/ref/python_water.txt` line `hf_pcm`). Tests "capi:
+  relativity, solvent, COSX and ri_mixed_precision reach Options; e_solvent", "capi: a dusk_options of the previous
+  size keeps the new defaults", "capi: dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)",
+  "capi: dusk_optimize and dusk_frequencies check their arguments and refuse what has no gradient", "pyref: ..."
+  (C API and C++ to 1e-10). User guide section 10. [s4-capi-features]
+- Faster DFT gradients with the grid response (same results; gradients within 4.4e-16 Eh/bohr of before): the Becke
+  weight gradient skips the cells of atoms far from a grid point, nearest atoms first, as the grid build already did
+  (cells below 1e-30 leave the derivative; the point's own cell is always formed in full). PBE RI gradient, def2-SVP,
+  8 threads, wall of the whole run: sucrose 0.919 [0.914, 0.925], gly15 0.758 [0.752, 0.763], alanine no difference.
+  `dft::becke_weight_gradient` takes an optional `screen` (default 1e-30, 0 = full products). Test "gradient: screened
+  Becke weight gradient equals the full product (alanine PBE, grids 3 and 5) to 1e-12" and the `gradient` suite's
+  pyscf and finite-difference cases. Numbers: docs/performance-xc.md, "S2 Becke weight gradient". [s2-becke-grad-screen]
+- OpenBLAS (pthreads build, 0.3.27+): DUSK hands OpenBLAS's parallel jobs to OpenMP threads (a threads callback set once
+  at start-up), so threaded BLAS calls between DUSK's OpenMP regions no longer fight libgomp's spinning threads for the
+  cpus; config B on a normal node, 16 threads: alanine PBE RI 3.0 -> 0.93 s, acetaldehyde CCSD(T) 38 -> 1.9 s (the
+  slow config B suites on the GPU nodes are libgomp's active waiting instead: `OMP_WAIT_POLICY=passive`, see
+  docs/performance.md). The callback is process-wide and permanent, so only DUSK's own programs and tests install it
+  (at start-up); a program linking DUSK keeps its OpenBLAS as it is unless it calls `dusk::blas::openblas_on_openmp()`
+  or sets `DUSK_OPENBLAS_OPENMP=1`; `DUSK_OPENBLAS_POOL=1` vetoes it everywhere. DUSK's 14 BLAS-calling OpenMP regions run OpenBLAS sequentially. New RAII guard `blas::ThreadScope` (MKL, OpenBLAS, no-op for other
+  BLAS); a cblas without OpenBLAS's thread functions now builds (configure check). MKL builds unchanged. Tests "unit:
+  blas::ThreadScope restores the count; threaded gemm between OpenMP regions gives the same result", "unit: OpenBLAS
+  jobs on OpenMP threads run concurrently, also from inside a parallel region" and the whole fast suite in config B.
+  (`claude/p7-blas-threads`, docs/performance.md)
 - Hessian by central differences of the analytic gradients, harmonic frequencies and RRHO thermochemistry, new header
   `dusk/hessian.hpp`: `hessian_fd(molecule, basis, Options)`, `hessian_fd(Input)`, `hessian_fd_scf(molecule, SCFFactory,
   HessianOptions, add)`, `hessian_fd(molecule, energy-and-gradient function)`; `frequencies(molecule, H, masses)`
@@ -85,6 +126,16 @@ covers it. Commits and branches in brackets.
   the energies of those iterations are off by up to 3e-5 Eh (FeCl4-), which the iteration callback and the energy-rise
   checks of the DIIS ladder see; without the option nothing changes. Tests "jk: RI-K in single precision against double: ..." and
   "jk: Options::ri_mixed_precision ends at the double-precision energy: ..." (tests/test_jk.cpp). [p2-rik-dgemm]
+- `Options::ri_mixed_precision` (still opt-in): the single-precision Fock matrices leave the DIIS subspace once a
+  double-precision iteration lowers the commutator by less than a fifth (damped water and stretched water RHF: 18
+  iterations as without the option, before 20); the energy-rise test of the DIIS ladder allows 5e-5 Eh for each
+  single-precision energy it compares; new `IterationInfo::low_precision` flags those iterations (` sp` in the
+  printout; the C API callback is unchanged). Hard cases (tight, def2-SVP, RI, iterations
+  off/on): ferrocene HF 16/16, B3LYP 14/14, core guess 17/17; FeCl4- UHF HF 16/15, B3LYP 14/15; N2 1.9 A RHF 9/11,
+  UHF triplet 18/14; stretched water UHF triplet 15/15, RHF damped 18/18; water damped 18/18; allyl 13/13; sucrose HF
+  damped 15/15, B3LYP core guess 27/27 (scratch/p2b/final.out). Still off by
+  default: stretched N2 RHF and FeCl4- UHF B3LYP need more iterations than without the option. Test "jk:
+  Options::ri_mixed_precision ends at the double-precision energy: ..." (now also checks the flag). [p2b-rik-float-diis]
 
 - Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
   change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so

@@ -17,7 +17,12 @@
  *     (for D this is the beta density, equal to the alpha one).
  *
  * NOT WRAPPED: dusk::scan. A C caller loops itself: dusk_set_strength + dusk_run, the next run restarts
- * from the previous orbitals.
+ * from the previous orbitals. Post-HF methods (except the MP2 part of double hybrids), TDDFT and response
+ * properties are C++ only.
+ *
+ * VERSIONING: every struct starts with struct_size. New fields are only ever appended (never reordered or removed),
+ * so a caller compiled against an older dusk.h passes its smaller struct_size: options beyond it keep their
+ * defaults, results beyond it are not written, and struct_size itself is left as the caller set it.
  */
 #ifndef DUSK_DUSK_H
 #define DUSK_DUSK_H
@@ -47,7 +52,7 @@ extern "C" {
 
 typedef enum dusk_status {
   DUSK_OK = 0,
-  DUSK_NOT_CONVERGED = 1,          /* dusk_run only */
+  DUSK_NOT_CONVERGED = 1,          /* dusk_run and dusk_optimize only */
   DUSK_ERR_INVALID_ARGUMENT = -1,  /* NULL pointer, wrong length, bad index or enum */
   DUSK_ERR_BUFFER_TOO_SMALL = -2,
   DUSK_ERR_NO_RESULT = -3,         /* the accessor needs a finished dusk_run */
@@ -59,10 +64,13 @@ typedef struct dusk_scf dusk_scf;
 /* enums of dusk::Options, as plain ints in the structs */
 /* DUSK_RESTRICTED_OPEN: ROHF / ROKS, HIGHLY EXPERIMENTAL, DO NOT USE YET (see dusk::Reference in options.hpp) */
 enum { DUSK_RESTRICTED = 0, DUSK_UNRESTRICTED = 1, DUSK_RESTRICTED_OPEN = 2 };
-enum { DUSK_JK_DIRECT = 0, DUSK_JK_STORED = 1, DUSK_JK_RI = 2, DUSK_JK_AUTO = 3 };
+/* DUSK_JK_COSX: semi-numerical exchange (dusk::JKMethod::COSX, docs/cosx.md); energies only (no gradient, opt, freq) */
+enum { DUSK_JK_DIRECT = 0, DUSK_JK_STORED = 1, DUSK_JK_RI = 2, DUSK_JK_AUTO = 3, DUSK_JK_COSX = 4 };
 enum { DUSK_GUESS_CORE = 0, DUSK_GUESS_SAD = 1, DUSK_GUESS_SMALL_BASIS = 2, DUSK_GUESS_READ = 3 };
 enum { DUSK_SECOND_ORDER_OFF = 0, DUSK_SECOND_ORDER_AUTO = 1, DUSK_SECOND_ORDER_ON = 2 };
 enum { DUSK_SPILL_AUTO = 0, DUSK_SPILL_NEVER = 1, DUSK_SPILL_ALWAYS = 2 };
+enum { DUSK_RELATIVITY_NONE = 0, DUSK_RELATIVITY_X2C = 1 };                     /* dusk::Relativity */
+enum { DUSK_SOLVENT_CPCM = 0, DUSK_SOLVENT_IEFPCM = 1, DUSK_SOLVENT_COSMO = 2 }; /* dusk::SolventModel */
 
 /* Mirrors dusk::Options (see options.hpp for the meaning of every field). struct_size is sizeof(dusk_options)
  * of the CALLER's header: set by dusk_options_default; an older caller with a smaller struct passes its smaller
@@ -112,6 +120,21 @@ typedef struct dusk_options {
   int grid_radial_points;                     /* Options::grid_radial_points (0 = from grid_level) */
   int hessian_df;                             /* Options::hessian_df; needs dusk_set_hessian_aux_basis */
   int reserved4;                              /* tail padding */
+  /* appended (2026-12-19): X2C, implicit solvent, COSX, RI mixed precision. A caller whose struct_size ends before
+   * `relativity` keeps the defaults of all of them. Every value is checked by dusk_set_options (DUSK_ERR_INVALID_ARGUMENT,
+   * the live options unchanged). */
+  int relativity;                             /* Options::relativity, DUSK_RELATIVITY_*; X2C: all-electron only */
+  int solvent_model;                          /* Options::solvent.model, DUSK_SOLVENT_* */
+  double light_speed;                         /* Options::light_speed, finite and > 0 (atomic units) */
+  const char* solvent_name;                   /* Options::solvent.name ("water", "dmso", ...; dusk::solvent_names());
+                                                 NULL or "" = none unless solvent_eps; copied; an unknown name is refused */
+  double solvent_eps;                         /* Options::solvent.eps: 0 = from the name, else > 1 (may be infinite) */
+  int solvent_lebedev_points;                 /* Options::solvent.lebedev_points: 50, 110, 194, 302, 434 or 1454 */
+  int cosx_grid_level;                        /* Options::cosx_grid_level, 1..5 (DUSK_JK_COSX) */
+  double solvent_radii_scale;                 /* Options::solvent.radii_scale, finite and > 0 */
+  double solvent_probe_radius;                /* Options::solvent.probe_radius, angstrom, finite and >= 0 */
+  int cosx_overlap_fit;                       /* Options::cosx_overlap_fit */
+  int ri_mixed_precision;                     /* Options::ri_mixed_precision */
 } dusk_options;
 
 typedef struct dusk_result {
@@ -133,6 +156,9 @@ typedef struct dusk_result {
   int double_hybrid;
   int frozen_core;         /* frozen orbitals per spin of the MP2 part */
   double e_scf, e_mp2_os, e_mp2_ss, e_pt2, e_dispersion;
+  /* appended (2026-12-19): the reaction-field energy of the implicit solvent (Result::components["solvent"]), part
+   * of `energy`; 0 without a solvent */
+  double e_solvent;
 } dusk_result;
 
 /* Quantities for dusk_get_matrix; sizes in doubles (nbf, nmo from dusk_get_dims). */
@@ -215,6 +241,76 @@ DUSK_API int dusk_nuclear_gradient(dusk_scf* scf, int grid_response, double* out
  * [charge][x y z], hartree/bohr; the force on a charge is its negative (QM/MM). A perturbation without sources writes
  * nothing and returns 0. DUSK_ERR_BUFFER_TOO_SMALL names the size needed; failures as dusk_nuclear_gradient. */
 DUSK_API int dusk_source_gradient(dusk_scf* scf, size_t index, double* out, size_t nout);
+
+/* GEOMETRY OPTIMISATION AND FREQUENCIES (dusk/opt.hpp, dusk/hessian.hpp; user guide section 12). Both build one SCF
+ * per geometry the way the handle was built: dusk_create's basis and aux names (dusk_create_shells: the shells move
+ * with their atoms), the ECP of dusk_set_ecp, the basis of dusk_set_hessian_aux_basis and the options of the last
+ * dusk_set_options, at the handle's geometry, charge and multiplicity; each run starts from the previous geometry's
+ * orbitals. The handle itself is not changed (its geometry, result and orbitals stay). A handle with perturbations
+ * (dusk_add_*) is refused (DUSK_ERR_INVALID_ARGUMENT): their data belong to one geometry. The iteration callback is
+ * not called. Every case dusk_nuclear_gradient refuses (ROHF, X2C, COSX, an SCF that does not converge, ...) gives
+ * DUSK_ERR_FAILED. They take as long as their SCF runs and gradients (frequencies: 6 natom + 1 of them). */
+enum { DUSK_OPT_REDUNDANT = 0, DUSK_OPT_CARTESIAN = 1 }; /* dusk::OptCoordinates */
+typedef struct dusk_opt_options {       /* dusk::OptOptions; struct_size as dusk_options */
+  size_t struct_size;
+  double conv_energy, conv_grms, conv_gmax, conv_drms, conv_dmax; /* OptConvergence (geomeTRIC GAU), each >= 0 */
+  int coordinates;                      /* DUSK_OPT_* */
+  int max_steps;                        /* energy+gradient evaluations, >= 1 */
+  double trust, trust_max, trust_min;   /* trust radii, bohr/rad: trust > 0, 0 < trust_min <= trust_max, finite */
+  int grid_response;                    /* as dusk_nuclear_gradient; default 1 */
+  int verbosity;                        /* 1: one line per evaluation on stdout */
+} dusk_opt_options;
+typedef struct dusk_opt_result {        /* dusk::OptResult; struct_size set by the caller as for dusk_result */
+  size_t struct_size;
+  double energy;                        /* at the final geometry (the minimum when converged) */
+  int converged;
+  int steps;                            /* OptResult::evaluations: energy+gradient evaluations, rejected ones included */
+  int cartesian;                        /* some step was taken in Cartesian coordinates */
+  int scf_iterations;                   /* SCF iterations summed over all evaluations */
+  double grms, gmax;                    /* gradient at the final geometry as OptConvergence measures it, hartree/bohr */
+} dusk_opt_result;
+DUSK_API int dusk_opt_options_default(dusk_opt_options* out);
+/* Minimises the energy from the handle's geometry (dusk::optimize_scf). opt NULL = defaults. xyz: out[3*natom], bohr,
+ * the final geometry, nxyz >= 3*natom (checked before anything runs); result may be NULL. Returns 0 converged, 1 not
+ * converged in max_steps (result and xyz are still written), negative error (nothing written). */
+DUSK_API int dusk_optimize(dusk_scf* scf, const dusk_opt_options* opt, dusk_opt_result* result, double* xyz,
+                           size_t nxyz);
+
+typedef struct dusk_freq_options {      /* dusk::HessianOptions and the arguments of dusk::thermo */
+  size_t struct_size;
+  double step;                          /* central-difference step, bohr, finite and > 0 (default 1e-3) */
+  double temperature;                   /* K, finite and > 0 (298.15) */
+  double pressure;                      /* Pa, finite and > 0 (101325) */
+  int symmetry_number;                  /* rotational symmetry number, >= 1 (1; water 2, NH3 3, CH4 12) */
+  int grid_response;                    /* as dusk_nuclear_gradient; default 1 */
+  int verbosity;                        /* 1: one line per displacement on stdout */
+  int reserved0;                        /* padding */
+} dusk_freq_options;
+typedef struct dusk_freq_result {       /* dusk::HessianResult, Frequencies, Thermo; struct_size as dusk_result */
+  size_t struct_size;
+  double energy;                        /* electronic energy E0 at the handle's geometry */
+  int nvib;                             /* 3 natom - n_external: the frequencies written */
+  int imaginary;                        /* modes with a negative force constant (negative frequencies) */
+  int linear;                           /* linear molecule (n_external 5) */
+  int evaluations;                      /* 6 natom + 1 */
+  double asymmetry;                     /* HessianResult::asymmetry, hartree/bohr^2 */
+  double zpe;                           /* zero-point energy (included in e_vib), hartree */
+  double e_trans, e_rot, e_vib;         /* thermal energies, hartree */
+  double s_elec, s_trans, s_rot, s_vib; /* entropies, hartree/K */
+  double cv;                            /* heat capacity at constant volume, hartree/K */
+  double u, h, s, g;                    /* E0 + thermal energies; u + kT; total entropy (hartree/K); h - T s */
+  double rotational_constants[3];       /* GHz, A >= B >= C (0 for a vanishing moment) */
+} dusk_freq_result;
+DUSK_API int dusk_freq_options_default(dusk_freq_options* out);
+/* Hessian by central differences of analytic gradients at the handle's geometry (dusk::hessian_fd_scf), harmonic
+ * frequencies (dusk::frequencies, isotope-averaged masses) and RRHO thermochemistry (dusk::thermo). It is only as
+ * exact as the gradients: tighten the SCF convergence (dusk_cli task=freq uses tight and commutator 1e-9; the
+ * default convergence is ~2e-4 hartree/bohr^2 off). freq NULL = defaults; result may be NULL. frequencies: NULL or
+ * out[>= 3*natom], cm^-1, ascending, imaginary ones negative, the first result.nvib written. hessian: NULL or
+ * out[>= 9*natom*natom], hartree/bohr^2, row-major, index 3*atom + xyz, symmetrised. Capacities are checked before
+ * anything runs. Valid at a stationary point (dusk_optimize first). */
+DUSK_API int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_result* result,
+                              double* frequencies, size_t nfrequencies, double* hessian, size_t nhessian);
 
 /* Perturbations, E_total = E_scf + sum strength * E_p. Return the perturbation index (>= 0) or a negative status. */
 DUSK_API ptrdiff_t dusk_add_callback(dusk_scf* scf, dusk_callback_fn fn, void* user, double strength);

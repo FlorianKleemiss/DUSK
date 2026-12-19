@@ -161,7 +161,9 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
   for (std::size_t a = 0; a < nv; ++a) fvv(a, a) = eps[nocc + a];
   CCOptions co;
   co.conv_energy = opt.conv_energy, co.conv_residual = opt.conv_residual, co.max_iter = opt.max_iter, co.triples = opt.triples;
-  const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, nv, foo, fvv, co);
+  // the tape pool's budget: memory_mb less the fitted (pq|rs) and the metric held here
+  const ccdetail::PoolBudget pb{scf.options().memory_mb * 1048576.0, 8.0 * double(g.size() + Jm12.a.size()), scf.options().verbosity};
+  const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, nv, foo, fvv, co, nullptr, false, pb);
   res.e_ccsd = cs.e;
   res.e_triples = cs.e_triples;
   res.iterations = cs.iterations;

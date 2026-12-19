@@ -332,6 +332,7 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
       const std::size_t len = std::max<std::size_t>(1, (e - a) / (4 * (std::size_t)nt) + 1);
       for (std::size_t x = a; x < e; x += len) sl.push_back({x, std::min(e, x + len), &g});
     }
+    dusk::blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
     {
       const int old = dusk::blas::set_num_threads_local(1);

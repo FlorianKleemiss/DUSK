@@ -1494,8 +1494,9 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
     const Molecule mol = c.uhf ? methyl() : water();
     const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
     double e[2];
-    int its[2];
+    int its[2], flagged[2];
     long low[2];
+    bool last_flagged = false;
     for (int mixed = 0; mixed < 2; ++mixed) {
       Options o = with(JKMethod::RI, c.uhf);
       o.method = c.method;
@@ -1503,6 +1504,8 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
       o.ri_mixed_precision = mixed;
       SCF scf(mol, basis, o);
       scf.set_aux_basis(aux);
+      flagged[mixed] = 0;
+      scf.set_iteration_callback([&](const IterationInfo& i) { flagged[mixed] += i.low_precision, last_flagged = i.low_precision; });
       const Result r = scf.run();
       REQUIRE(r.converged);
       e[mixed] = r.energy, its[mixed] = r.iterations, low[mixed] = timer_calls("ri_k_single");
@@ -1512,5 +1515,9 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
     CHECK(low[0] == 0);
     CHECK(low[1] > 0);
     CHECK(std::abs(e[1] - e[0]) < 1e-10);
+    // IterationInfo::low_precision: the single-precision iterations are flagged, the converged one never is
+    CHECK(flagged[0] == 0);
+    CHECK(flagged[1] > 0);
+    CHECK_FALSE(last_flagged);
   }
 }

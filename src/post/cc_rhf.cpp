@@ -171,6 +171,7 @@ double triples_central(const Tensor& t1, const Tensor& t2, const Tensor& ovvv, c
   Vec ejk(jk.size(), 0.0);
   OmpExceptions ex;
   const int nt = threads > 0 ? threads : omp_get_max_threads();
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);
@@ -234,6 +235,7 @@ double triples(const Tensor& t1, const Tensor& t2, const OvvvRows& ovvv, const T
     Vec et(tr.size(), 0.0);  // per triple, summed in a fixed order afterwards
     OmpExceptions ex;
     const int nt = threads > 0 ? threads : omp_get_max_threads();
+    blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
     {
       const int saved = blas::set_num_threads_local(1);  // sequential BLAS inside our own parallel region
@@ -674,10 +676,14 @@ bool ccsd_ovvv_on_disk(std::size_t no, std::size_t nv, const Options& opt) {
 
 ClosedShellAmplitudes ccsd_closed_shell_amplitudes(const std::vector<double>& g, std::size_t no, std::size_t nv,
                                                    const Matrix& foo, const Matrix& fvv, const CCOptions& opt,
-                                                   const std::vector<double>* central, bool want_density) {
+                                                   const std::vector<double>* central, bool want_density,
+                                                   const PoolBudget& budget) {
   if (no == 0 || nv == 0) throw std::invalid_argument("cc: no correlated electrons or no virtual orbitals");
   if (central && central->size() != no) throw std::invalid_argument("cc: the central-orbital coefficients do not match the occupied count");
-  const tn::PoolScope pool;  // the tape's tensors reuse their buffers from one iteration to the next
+  // the tape's tensors reuse their buffers from one iteration to the next; with a budget none are kept until
+  // pool_budget (after the constants) knows what memory_mb leaves
+  const bool capped = budget.memory_bytes > 0;
+  const tn::PoolScope pool(budget.verbosity, capped ? 0.0 : tn::kNoCap);
   const std::size_t n = no + nv;
   if (g.size() != n * n * n * n || foo.rows != no || foo.cols != no || fvv.rows != nv || fvv.cols != nv)
     throw std::invalid_argument("cc: integral or Fock block sizes do not match the orbital counts");
@@ -699,6 +705,8 @@ ClosedShellAmplitudes ccsd_closed_shell_amplitudes(const std::vector<double>& g,
   const std::size_t base = T.v.size();
   Vec D1, D2;
   denominators(eo, ev, D1, D2);
+  // the tape's buffer pool: half of what memory_mb leaves after the caller's holdings, the constants and denominators
+  if (capped) tn::pool_budget(budget.memory_bytes, budget.held_bytes + T.bytes() + 8.0 * double(D1.size() + D2.size()));
   Amplitudes a = solve_amplitudes(T, c, base, D1, D2, no, nv, opt);
   ClosedShellAmplitudes r;
   if (want_t) tn::pool_trim();  // (T) does not use the tape

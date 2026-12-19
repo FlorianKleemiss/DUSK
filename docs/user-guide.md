@@ -63,6 +63,13 @@ use `total_density()` when you want the total.
 `run()` can be called again: it restarts from the previous orbitals and reuses integrals and grids unless an
 option they depend on changed.
 
+**Threads with a pthreads OpenBLAS** (not MKL). OpenBLAS's own thread pool and the OpenMP threads of DUSK compete for
+the cpus between DUSK's parallel regions (alanine PBE RI 3x, CCSD(T) 20x slower on 16 threads, docs/performance.md).
+DUSK's own programs and tests therefore run OpenBLAS's parallel jobs on OpenMP threads. This hook is process-wide and
+permanent, so a program that links DUSK gets it only when it asks: call `dusk::blas::openblas_on_openmp()` (header
+`core/blas.hpp`) once, or set `DUSK_OPENBLAS_OPENMP=1`. `DUSK_OPENBLAS_POOL=1` keeps OpenBLAS's own pool everywhere.
+Without the hook, `OMP_WAIT_POLICY=passive` in the environment removes most of the competition.
+
 ## 3. Options
 
 ```cpp
@@ -97,7 +104,7 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
-| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices stay in the DIIS subspace (damped or slowly converging runs: 1-2 more iterations) and the energies of those iterations (iteration callback) carry errors up to ~3e-5 Eh |
+| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
@@ -977,7 +984,45 @@ dusk_destroy(s);
 Matrices come out through `dusk_get_matrix` (row-major, explicit buffer lengths), the nuclear gradient of the last
 run through `dusk_nuclear_gradient` (section 12). `examples/c_api_demo.c` is a
 complete program. With `-DDUSK_SHARED=ON` the library is a shared object exporting the C interface, which
-`examples/python_ctypes/` loads with ctypes (water HF/PBE, gradient, matrices, callback term; see its README).
+`examples/python_ctypes/` loads with ctypes (water HF/PBE, gradient, matrices, callback term, implicit solvent;
+see its README).
+
+Every struct starts with `struct_size`; fields are only appended, so a program compiled against an older `dusk.h`
+keeps working (options it does not know keep their defaults, results it does not know are not written). The fields
+appended on 2026-12-19 reach the features of sections 4 and 12:
+
+| `dusk_options` field | C++ (`dusk::Options`) | Checked by `dusk_set_options` |
+|---|---|---|
+| `jk = DUSK_JK_COSX` | `JKMethod::COSX` | |
+| `relativity` (`DUSK_RELATIVITY_NONE`, `DUSK_RELATIVITY_X2C`), `light_speed` | `relativity`, `light_speed` | 0..1; finite, > 0 |
+| `solvent_name` (copied), `solvent_eps`, `solvent_model` (`DUSK_SOLVENT_CPCM`, `_IEFPCM`, `_COSMO`) | `solvent.name`, `eps`, `model` | known name; 0 or > 1; 0..2 |
+| `solvent_lebedev_points`, `solvent_radii_scale`, `solvent_probe_radius` | `solvent.lebedev_points`, `radii_scale`, `probe_radius` | 50, 110, 194, 302, 434, 1454; > 0; >= 0 |
+| `cosx_grid_level`, `cosx_overlap_fit` | `cosx_grid_level`, `cosx_overlap_fit` | 1..5 |
+| `ri_mixed_precision` | `ri_mixed_precision` | |
+
+A value out of range returns `DUSK_ERR_INVALID_ARGUMENT` and leaves the options as they were. `dusk_result.e_solvent`
+is the reaction-field energy (part of `energy`).
+
+Geometry optimisation and frequencies run over the handle: each geometry gets an SCF built as the handle was
+(basis and auxiliary basis names, or the shells moved with their atoms; ECP; options), the handle itself is not changed.
+A handle with perturbations is refused.
+
+```c
+dusk_opt_options oo; dusk_opt_options_default(&oo);          /* geomeTRIC GAU criteria, redundant internals */
+dusk_opt_result orr = {0}; orr.struct_size = sizeof orr;
+double xmin[9];
+int st = dusk_optimize(s, &oo, &orr, xmin, 9);                 /* 0 converged, 1 max_steps reached, < 0 error */
+dusk_scf* m = dusk_create(3, Z, xmin, 0, 1, "def2-svp", NULL); /* the minimum; tighter convergence for the Hessian */
+o.conv_energy = 1e-9; o.conv_commutator = 1e-9; dusk_set_options(m, &o);
+dusk_freq_options fo; dusk_freq_options_default(&fo); fo.symmetry_number = 2;
+dusk_freq_result fr = {0}; fr.struct_size = sizeof fr;
+double freq[9], hess[81];                                       /* 3 natom and (3 natom)^2 */
+dusk_frequencies(m, &fo, &fr, freq, 9, hess, 81);               /* freq[0 .. fr.nvib-1] cm^-1; fr.zpe, fr.h, fr.g */
+```
+
+`dusk_optimize` is `dusk::optimize_scf`, `dusk_frequencies` is `dusk::hessian_fd_scf` + `frequencies` + `thermo`
+(section 12); they give the C++ results to 1e-10 (tests "capi: dusk_optimize and dusk_frequencies equal the C++
+results (water HF/STO-3G)").
 
 ## 11. occ input files
 

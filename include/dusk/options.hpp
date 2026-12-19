@@ -45,7 +45,7 @@ enum class SolventModel {
 /// Implicit solvent (docs/pcm.md): a polarisable continuum around atom-centred spheres, discretised by Lebedev points
 /// with switching functions (SWIG, Lange and Herbert 2010) as in pyscf. Off unless `name` or `eps` is set: the default
 /// leaves every result unchanged. The reaction-field energy is Result::components["solvent"] and is part of the SCF
-/// energy (its Fock matrix too); SCF::gradient differentiates it. Not available through the C API struct.
+/// energy (its Fock matrix too); SCF::gradient differentiates it. C API: the solvent_* fields of dusk_options.
 struct Solvent {
   /// A solvent of dusk::solvent_names() (dusk/solvent.hpp; case, spaces, '-' and ',' ignored: "water", "acetonitrile",
   /// "dmso", ...): sets the dielectric constant. Empty: none, unless eps is given.
@@ -174,8 +174,8 @@ struct Options {
   double linear_dependence = 1e-7;     ///< overlap eigenvalues below this are projected out (canonical orthogonalisation)
 
   /// Relativity::X2C replaces T + V by the sfX2C-1e Hamiltonian (two-electron terms stay non-relativistic; point
-  /// nuclei; no picture-change correction of properties). Refused with ECPs and by SCF::gradient. Not available
-  /// through the C API struct.
+  /// nuclei; no picture-change correction of properties). Refused with ECPs and by SCF::gradient. C API:
+  /// dusk_options.relativity and light_speed.
   Relativity relativity = Relativity::None;
   /// Speed of light (atomic units) of Relativity::X2C, pyscf's value (CODATA 2014). Finite and > 0; rounding in the
   /// X2C decoupling grows as c^2 (docs/x2c.md), so very large values do not reproduce the non-relativistic limit.
@@ -184,7 +184,7 @@ struct Options {
   int grid_level = 3;              ///< DFT grid, 1 (coarse) .. 5 (reference)
   /// DFT grid: radial points per atom instead of the level's count (60 / 75 / 90 at level 3, 150 / 150 / 200 at level 5);
   /// the angular rules stay those of grid_level. 0 = from the level. SCAN needs more than level 5 gives: 300 to 400
-  /// (water: 2.5e-7 and 5e-8 Eh from the converged value, level 5 2.3e-5; docs/crosscheck.md). Not available through the C API struct.
+  /// (water: 2.5e-7 and 5e-8 Eh from the converged value, level 5 2.3e-5; docs/crosscheck.md).
   int grid_radial_points = 0;
   /// Grid of the VV10 double integral (functionals with VV10 non-local correlation only): 1..5, or 0 = two levels
   /// below grid_level, at least 1. Its cost grows with the square of the number of grid points.
