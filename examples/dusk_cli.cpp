@@ -510,6 +510,12 @@ int run(Keys& K) {
       fail(o.method + ": give d4_functional= (dftd4's dsdpbep86 set may belong to another DSD-PBEP86 parametrisation)");
   }
   if (optimise && dispersion == "d4") fail("task=opt: D4 has no gradient here (dispersion=d3bj or d3zero)");
+  // COSX (docs/cosx.md "Gradient"): a gradient without the overlap fit only, no Hessian. Refused here, before the SCF, so
+  // that no SCF runs and no output file (molden, density_file, opt_trajectory) is written for a run that cannot finish
+  if (jk == "cosx" && want_freq) fail("task=freq: COSX exchange (jk=cosx) has no Hessian (jk=ri or jk=direct)");
+  if (jk == "cosx" && o.cosx_overlap_fit && (want_gradient || optimise))
+    fail(std::string(optimise ? "task=opt" : "gradient=true") +
+         " with jk=cosx needs cosx_overlap_fit=false (the overlap-fitted COSX exchange has no gradient, docs/cosx.md)");
   for (const auto& t : post) {  // densities a method cannot give are refused, not skipped
     if (dens == "none") break;
     if (t.rfind("df-", 0) == 0) fail(t + ": energies only, no density (density=none)");

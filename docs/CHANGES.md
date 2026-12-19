@@ -17,6 +17,20 @@ covers it. Commits and branches in brackets.
   CCSD iterations: a run without density peaks within 5 MB of these. Tests "cc: backward keeps only the leaves'
   gradients, and they match finite differences" and "cc: release_unread_values keeps the gradients and stops
   recording" (tests/test_tape.cpp), plus the cc and local density tests. [u12-tape-backward-memory]
+- Second-order SCF (TRAH) with DFT: fewer response builds, and a correct `Result::lowest_hessian_eigenvalue` (U10).
+  (1) With an XC functional and no perturbation response the preconditioner is the diagonal: the CG refinement on the
+  memory of earlier J/K + XC products (stale, the kernel depends on the density) cost Davidson products. (2) The
+  saddle check after a converged second-order run started its Davidson from 1e-2 noise per rotation (norm 0.48 on
+  alanine) and stopped unconverged at 60 products, reporting e.g. 4.0 where stability_check finds 0.40 (PBE alanine);
+  now noise of norm 1e-2 as in the stability analysis, converged in ~11-15 products to the same value. (3) Meta-GGA
+  Hessian products form the density change on the grid from the trial vector's orbital factors (`XC::response(...,
+  Co, Y)`, 4 np x nb x 2 nocc instead of x nb). Alanine def2-SVP RI `second_order=on` from SAD, all response builds of
+  the run: r2SCAN 101 -> 35, PBE 110 -> 39; energies within 1e-10 of before (path changes only). HF, DIIS runs and runs
+  with a perturbation response (NoSpherA2 XCW) keep their path. Tests "solver: second-order DFT without perturbations
+  takes the diagonal preconditioner and reaches the DIIS energy", "slow-solver: second-order meta-GGA and GGA on alanine
+  reach the DIIS energy with fewer response products" (eigenvalue against stability_check), "dft: meta-GGA XC response
+  from orbital factors equals the response of their density change"; the finite-field SCFs of the relaxed-dipole tddft
+  checks are converged to 1e-11 (they sat at the 1e-7 tolerance through SCF noise). [u10-trah-dft-cost]
 - Analytic Hessian frees the SCF's XC AO cache while it runs when the cache crowds `memory_mb` (U9 review): when
   what the SCF object keeps, cache included, leaves less than 1/4 of `memory_mb`, `hessian_analytic` switches the cache
   off (`dft::XC::suspend_ao_cache`; the response products evaluate the AO values per call, the next SCF call fills it
@@ -60,6 +74,26 @@ covers it. Commits and branches in brackets.
   with VV10 ...", "dh: B2PLYP with COSX ...", "opt: ri_mixed_precision ...", "opt: VV10 ...", "hessian: ... with VV10 ...",
   "hessian: ... in a uniform electric field ...", "tddft: z_vector polarisability with laplacian meta-GGAs ..."); matrix
   cells in docs/user-guide.md section 3. [u7-combo-tests-2]
+- COSX gradient (U8): `SCF::gradient` with `jk = COSX` and `cosx_overlap_fit = false` (RHF/UHF, HF, hybrids,
+  range-separated hybrids, RI-J or four-index J, ECPs; grid response on or off), so `optimize` runs COSX; the gradient
+  is that of the final grid of the schedule. With the overlap fit (still the default) `SCF::gradient` throws with a
+  hint (the fitted K is not self-adjoint; its gradient needs a Z-vector term, not implemented). `hessian_fd` and
+  `hessian_analytic` refuse COSX (no tested Hessian). The gradient is the derivative of the COSX energy to 4e-9 Eh/bohr (five-point
+  differences, water, CH3, HI, alanine; exchange term alone 3e-11); its distance to the exact-K gradient is the COSX
+  error of the grid without the fit (alanine HF level 1 / 2 / 3: 1.6e-3 / 2.2e-4 / 8.2e-5 Eh/bohr, B3LYP 3.1e-4 /
+  4.5e-5 / 1.6e-5). Water HF opt: minimum 3.9e-6 Eh below the exact-K one, distances within 7e-4 bohr. Sucrose
+  def2-SVP HF, 16 threads: gradient 45 s (RI-J + COSX) against 22 s four-index and 4.8 s RI-JK; 79 % of it in bite's
+  unscreened `contract_point_potential_gradient` (BITE request 3 in docs/cosx.md). Tests "cosx: gradient against finite differences
+  (water HF and B3LYP, CH3 UHF)", "cosx: exchange gradient at a fixed density against finite differences, frozen and
+  moving grid ...", "slow-cosx: gradient against finite differences (HI with ECP ...)", "cosx: opt reaches the exact-K
+  minimum ...", "cosx: refusals of the gradient ..." (tests/test_cosx_gradient.cpp). docs/cosx.md "Gradient".
+  Use `cosx_grid_level = 2` or higher for gradients and optimisations: alanine HF opt at level 1 ends on a different
+  structure (distances up to 0.96 angstrom from the exact-K minimum), level 2 within 8e-3 angstrom (review, not a test).
+  [u8-cosx-gradient]
+- `dusk_cli` refuses `jk=cosx` with `gradient=true` or `task=opt` while `cosx_overlap_fit` is on, and `jk=cosx` with
+  `task=freq`, before the SCF (exit code 2, no molden, density or trajectory file written; they used to fail after
+  the SCF with those files written). Test "cli: jk=cosx refuses gradient and task=opt with the overlap fit, and
+  task=freq, before the SCF (no output files)". [u8-cosx-gradient review]
 - Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
   8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
   with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their

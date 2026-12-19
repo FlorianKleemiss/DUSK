@@ -71,7 +71,7 @@ typedef struct dusk_scf dusk_scf;
 /* enums of dusk::Options, as plain ints in the structs */
 /* DUSK_RESTRICTED_OPEN: ROHF / ROKS, HIGHLY EXPERIMENTAL, DO NOT USE YET (see dusk::Reference in options.hpp) */
 enum { DUSK_RESTRICTED = 0, DUSK_UNRESTRICTED = 1, DUSK_RESTRICTED_OPEN = 2 };
-/* DUSK_JK_COSX: semi-numerical exchange (dusk::JKMethod::COSX, docs/cosx.md); energies only (no gradient, opt, freq) */
+/* DUSK_JK_COSX: semi-numerical exchange (dusk::JKMethod::COSX, docs/cosx.md); gradient and opt with cosx_overlap_fit = 0 only, no freq */
 enum { DUSK_JK_DIRECT = 0, DUSK_JK_STORED = 1, DUSK_JK_RI = 2, DUSK_JK_AUTO = 3, DUSK_JK_COSX = 4 };
 enum { DUSK_GUESS_CORE = 0, DUSK_GUESS_SAD = 1, DUSK_GUESS_SMALL_BASIS = 2, DUSK_GUESS_READ = 3 };
 enum { DUSK_SECOND_ORDER_OFF = 0, DUSK_SECOND_ORDER_AUTO = 1, DUSK_SECOND_ORDER_ON = 2 };
@@ -260,7 +260,7 @@ DUSK_API int dusk_source_gradient(dusk_scf* scf, size_t index, double* out, size
  * dusk_set_options, at the handle's geometry, charge and multiplicity; each run starts from the previous geometry's
  * orbitals. The handle itself is not changed (its geometry, result and orbitals stay). A handle with perturbations
  * (dusk_add_*) is refused (DUSK_ERR_INVALID_ARGUMENT): their data belong to one geometry. The iteration callback is
- * not called. Every case dusk_nuclear_gradient refuses (ROHF, X2C, COSX, an SCF that does not converge, ...) gives
+ * not called. Every case dusk_nuclear_gradient refuses (ROHF, X2C, COSX with its overlap fit, an SCF that does not converge, ...) gives
  * DUSK_ERR_FAILED. They take as long as their SCF runs and gradients (frequencies: 6 natom + 1 of them). */
 enum { DUSK_OPT_REDUNDANT = 0, DUSK_OPT_CARTESIAN = 1 }; /* dusk::OptCoordinates */
 typedef struct dusk_opt_options {       /* dusk::OptOptions; struct_size as dusk_options */

@@ -200,6 +200,10 @@ HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const He
   std::optional<Result> ref;
   auto f = [&](const Molecule& g) {
     SCF scf = make(g);
+    // COSX gradients exist (no overlap fit), but a Hessian from their differences has no test: refused until it has one
+    if (scf.options().jk == JKMethod::COSX)
+      throw std::invalid_argument("hessian_fd: COSX exchange (jk = COSX) has no Hessian (finite differences of its "
+                                  "gradient are not validated)");
     if (ref) {  // the reference orbitals, orthonormal in this geometry's overlap
       Wavefunction w = ref->wfn;
       if (opt::reorthonormalise(w, scf.overlap())) scf.set_guess(w);

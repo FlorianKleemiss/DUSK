@@ -14,7 +14,8 @@ enum class JKMethod {
   RI,      ///< density fitting; needs an auxiliary basis (SCF::set_aux_basis)
   Auto,    ///< RI if an auxiliary basis was given, else Stored (in memory if it fits memory_mb, else as for Stored)
   /// Semi-numerical exchange (chain of spheres, sgX; docs/cosx.md): K on the grid of cosx_grid_level; J by RI-J with an
-  /// auxiliary basis, else four-index as Auto without one. Energies only: SCF::gradient throws.
+  /// auxiliary basis, else four-index as Auto without one. Gradient (and optimize) with cosx_overlap_fit = false only
+  /// (SCF::gradient throws with the fit); no Hessian.
   COSX
 };
 enum class Guess { Core, SAD, SmallBasis, Read };
@@ -226,7 +227,7 @@ struct Options {
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;
   /// JKMethod::COSX: overlap fit (Izsak and Neese 2011, ORCA's and pyscf's default): the density side of K uses
-  /// P = S_n^-1 S, S_n the overlap summed on the grid; false: P = 1. docs/cosx.md.
+  /// P = S_n^-1 S, S_n the overlap summed on the grid; false: P = 1, needed for SCF::gradient. docs/cosx.md.
   bool cosx_overlap_fit = true;
   /// JKMethod::COSX: grid schedule (ORCA's): from a cold start the SCF builds K on a coarse grid (cosx_grid_level - 1;
   /// below level 1: level 1 with 20 radial points per atom) until its commutator first falls below 1e-4, then on
