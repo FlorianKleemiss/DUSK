@@ -635,6 +635,18 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     bite::ecp_hessian(basis, ctx.ecp, P.a.data(), natom, t.data(), e);
     add_scaled(H, 1.0, t);
   }
+  // perturbations (point charges, held fixed): second derivative at fixed density; dF/dR goes into h^x below
+  std::vector<Matrix> hx_terms;
+  for (const Term& term : ctx.terms) {
+    std::vector<Matrix> hx(n3, Matrix(n, n));
+    std::fill(t.begin(), t.end(), 0.0);
+    if (!term.p->nuclear_hessian(P, t, hx))
+      refuse("a perturbation without a second derivative (electric_field, one-electron matrix, callback) has a non-zero "
+             "strength; point_charges are differentiated (else hessian_fd, or strength 0)");
+    add_scaled(H, term.strength, t);
+    if (hx_terms.empty()) hx_terms.assign(n3, Matrix(n, n));
+    for (std::size_t k = 0; k < n3; ++k) la::axpy(hx_terms[k], term.strength, hx[k]);
+  }
   lap("one-electron second deriv.");
   {
     const bool j4 = !ri, k4 = ax != 0 && !k_fitted;
@@ -709,6 +721,8 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
       for (std::size_t k = 0; k < n3; ++k)
         for (std::size_t i = 0; i < nn; ++i) Fx[0][k].a[i] += dU[k * nn + i];
     }
+    for (std::size_t k = 0; k < hx_terms.size(); ++k) la::axpy(Fx[0][k], 1.0, hx_terms[k]);
+    std::vector<Matrix>().swap(hx_terms);
     for (std::size_t s = 1; s < ns; ++s) Fx[s] = Fx[0];  // h^x is the same for both spins
     lap("one-electron first deriv.");
     if (dft::XC* xc = model.xc()) {  // E_xc^xy and V_xc^x at fixed density, the grid held fixed

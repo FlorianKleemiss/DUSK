@@ -4,6 +4,7 @@
 
 #include <bite/derivatives.hpp>
 #include <bite/drivers.hpp>
+#include <bite/hessians.hpp>
 
 #include "core/linalg.hpp"
 #include "dusk/scf.hpp"
@@ -127,6 +128,30 @@ class ChargeTerm final : public Perturbation {
     bite::nuclear_gradient(*basis_, q_, D.a.data(), nowhere, nat, t.data(), exec());
     for (std::size_t i = 0; i < t.size(); ++i) g.a[i] += t[i];
     nuclear_pairs([&](std::size_t a, std::size_t, int c, double f) { g(a, c) += f; });
+    return true;
+  }
+  // the charges fixed (atom -1): sum_mn D_mn d2V_mn/dR dR of the function centres, dV/dR of every atom, and the
+  // nucleus-charge pairs d2/dR_a dR_a Z_a q_k / r = Z_a q_k (3 d d^T / r^5 - 1 / r^3), d = R_a - C_k
+  bool nuclear_hessian(const Matrix& D, std::vector<double>& H, std::vector<Matrix>& hx) override {
+    const int nat = (int)mol_->atoms.size();
+    const std::size_t n3 = 3 * (std::size_t)nat, nn = basis_->nbf() * basis_->nbf();
+    const std::vector<int> nowhere(q_.size(), -1);
+    std::vector<double> t(n3 * n3);
+    bite::nuclear_hessian(*basis_, q_, D.a.data(), nowhere, nat, t.data(), exec());
+    for (std::size_t i = 0; i < t.size(); ++i) H[i] += t[i];
+    std::vector<int> atoms(nat);
+    for (int a = 0; a < nat; ++a) atoms[a] = a;
+    const std::vector<double> dV = bite::nuclear_deriv_atoms(*basis_, q_, nowhere, atoms, exec());  // [atom][3][mu][nu]
+    for (std::size_t k = 0; k < n3; ++k)
+      for (std::size_t i = 0; i < nn; ++i) hx[k].a[i] += dV[k * nn + i];
+    for (std::size_t a = 0; a < (std::size_t)nat; ++a)
+      for (const auto& q : q_) {
+        const auto& p = mol_->atoms[a].position;
+        const double d[3] = {p[0] - q.position[0], p[1] - q.position[1], p[2] - q.position[2]};
+        const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], r = std::sqrt(r2), zq = mol_->z_eff(a) * q.charge;
+        for (int x = 0; x < 3; ++x)
+          for (int y = 0; y < 3; ++y) H[(3 * a + x) * n3 + 3 * a + y] += zq * (3 * d[x] * d[y] / (r2 * r2 * r) - (x == y ? 1 / (r2 * r) : 0.0));
+      }
     return true;
   }
   Matrix source_gradient(const Matrix& D) override {
