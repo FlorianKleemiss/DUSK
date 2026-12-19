@@ -182,10 +182,8 @@ class RIBuilder final : public JKBuilder {
   };
   void coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J);
   /// Wo (in core only): K = Zo Z^T + Z Zo^T per segment, Zo = B Wo from zo_ (computed when Wo or the Q blocking changed)
-  /// keep (build_occ, W = the occupied orbitals): if zo_ is held (responses at earlier orbitals of this run), Z = B W goes
-  /// to zo_ for W, so the first build_response at these orbitals does not transform them again (the same blocks, bits)
   void exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
-                const Matrix* Wo = nullptr, bool keep = false);
+                const Matrix* Wo = nullptr);
   std::size_t direct_columns(std::size_t rank) const;  ///< columns of W per pass of direct K
 
   const bite::Basis& basis_;
