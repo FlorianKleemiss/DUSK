@@ -38,6 +38,8 @@ class ScratchFile {
   ScratchFile& operator=(const ScratchFile&) = delete;
   /// Appends n doubles, returns their offset in doubles.
   std::size_t append(const double* p, std::size_t n);
+  /// Writes n doubles at offset (in doubles), also past the end (the file grows; a gap reads as zeros).
+  void write(std::size_t offset, const double* p, std::size_t n);
   void read(std::size_t offset, double* p, std::size_t n);
   const std::filesystem::path& path() const { return name_.path(); }
 

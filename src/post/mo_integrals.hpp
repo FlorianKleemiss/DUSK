@@ -76,10 +76,13 @@ class MOSource {
 /// rows [mu][q][r][s] to a scratch file in one integral pass, then the first index is transformed in batches of p that
 /// fit the budget into a second scratch file (the first is removed). Options::spill = Never, or no room on disk: in
 /// memory over the budget, one line at verbosity >= 1. Same integrals to rounding on every route. Not thread-safe.
+/// Rows::Third: the rows run over r instead, each row [p][q][s] (MP2's (pq|jb) in rows of j); same integral pass, the
+/// second step writes the rows of r (in memory: bite::mo_eri of (rs|pq), each row reordered in place).
 class MOBlock {
  public:
+  enum class Rows { First, Third };
   MOBlock(const bite::Basis& basis, const Options& opt, double budget_bytes, const Matrix& C1, const Matrix& C2,
-          const Matrix& C3, const Matrix& C4);
+          const Matrix& C3, const Matrix& C4, Rows rows = Rows::First);
   /// A block already in memory: rows x row doubles.
   MOBlock(std::size_t rows, std::size_t row, std::vector<double> data);
   ~MOBlock();
