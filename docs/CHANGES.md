@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- DF-CCSD(T) (`df_correlation`) and the per-cluster CCSD of `local_correlation` count the tape's buffer pool against
+  `memory_mb` as `cc()` and `mpn()` do: half of what `memory_mb` leaves after the caller's integrals, amplitudes and
+  densities (an estimate), the tape constants and the denominators. Same energies bit for bit. Peak RSS (8 threads):
+  benzene def2-SVP DF-CCSD(T) at `memory_mb` 3382: 4576 -> 4229 MB (pool 772 MB, cap 794 MB); alanine def2-SVP local
+  CCSD(T) with density, default LNO threshold, at `memory_mb` 3360: 6136 -> 5276 MB (largest cluster's pool 1800 ->
+  896 MB, every cluster within its cap); at 16000 MB 4575 -> 4572 and 6326 -> 5382 MB. c6-local time 1.000
+  [0.979, 1.023] (n = 5). `verbosity` >= 2 prints the pool line per call (per cluster). Test "local: the tape pool of
+  local and DF CCSD stays within memory_mb" (tests/test_local.cpp). [s1-cc-pool-cap]
 - Faster DFT gradients with the grid response (same results; gradients within 4.4e-16 Eh/bohr of before): the Becke
   weight gradient skips the cells of atoms far from a grid point, nearest atoms first, as the grid build already did
   (cells below 1e-30 leave the derivative; the point's own cell is always formed in full). PBE RI gradient, def2-SVP,

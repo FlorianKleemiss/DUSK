@@ -45,6 +45,16 @@ struct ClosedShellAmplitudes {
   int iterations_lambda = 0;
 };
 
+/// The tape pool's budget of ccsd_closed_shell_amplitudes (tape.hpp: pool_budget), as cc() and mpn() set it from
+/// Options::memory_mb: memory_bytes = memory_mb in bytes, held_bytes = what the caller keeps while the solver runs (its
+/// integrals, amplitudes, densities; an estimate). The solver adds its own constants and denominators. memory_bytes 0:
+/// no cap. verbosity >= 2: the pool's peak and cap when the call ends.
+struct PoolBudget {
+  double memory_bytes = 0;
+  double held_bytes = 0;
+  int verbosity = 0;
+};
+
 /// Closed-shell CCSD amplitudes in any orthonormal orbital set (used by the local correlation code, issue #10):
 /// orbitals 0..no-1 active occupied, no..no+nv-1 virtual, g = all (pq|rs) over them (row-major (no+nv)^4), foo and fvv
 /// the Fock blocks (need not be diagonal; their diagonals give the Jacobi denominators), f_ov = 0 (HF orbitals rotated
@@ -56,9 +66,11 @@ struct ClosedShellAmplitudes {
 /// L = E + lam . Omega with the first occupied index of lam (and of t1 in the f_ov term of E) projected on the central
 /// orbital c = sum_i central[i] |i>: lam_i... -> c_i sum_k c_k lam_k.... L is linear in lam, so for the rows of an
 /// orthogonal matrix these shares add up to the whole density.
+/// `budget`: the tape pool's cap (see PoolBudget; the default: no cap).
 ClosedShellAmplitudes ccsd_closed_shell_amplitudes(const std::vector<double>& g, std::size_t no, std::size_t nv,
                                                    const Matrix& foo, const Matrix& fvv, const CCOptions& opt,
-                                                   const std::vector<double>* central = nullptr, bool want_density = false);
+                                                   const std::vector<double>* central = nullptr, bool want_density = false,
+                                                   const PoolBudget& budget = {});
 
 /// Bytes of memory_mb that closed-shell CCSD leaves for (ac|bd) (v^4 doubles) after an estimate of everything else it
 /// holds: the other integral blocks and about 30 o^2 v^2 of amplitudes, intermediates, DIIS history and the tape.
