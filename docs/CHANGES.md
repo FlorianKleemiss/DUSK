@@ -8,7 +8,7 @@ covers it. Commits and branches in brackets.
 - A background `save_eri` write whose builder is destroyed before `SCF::run` collects it (FockModel reset, exception path, direct
   `StoredJK` use) no longer loses its error (Z5): the destructor collects its own entry, never throws, removes the target and its
   `.tmp` (no truncated file stays behind) and prints "dusk: warning: integral file ... not written: ..." on stderr (verbosity >= 0);
-  no pending entry outlives its builder. Normal collection by `SCF::run` is unchanged. Test: "jk: a background integral save
+  no pending entry outlives its builder. Normal collection by `SCF::run` is unchanged. An older file at the target is removed too: bite's reader would reject a file of another basis, geometry, omega or threshold (header fingerprint + checksum), so the removal is not needed for safety, only conservative (the state after a failed write/rename is unknown, the next run recomputes and rewrites). Test: "jk: a background integral save
   whose builder goes first reports its error and leaves no pending entry".
 - Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
   "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,
