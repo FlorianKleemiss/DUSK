@@ -5,6 +5,20 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Post-HF methods and densities on an ECP reference are tested against independent references (tests only, no source
+  change; before, only the MP2 frozen-core energy was). HI and CH3I def2-SVP with the def2 ECP on I, frozen core =
+  `chemical_core` (4 and 5 orbitals; pyscf's `chemcore` gives the same). CCSD and CCSD(T) energies and the unrelaxed CCSD
+  (HI, CH3I) and CCSD(T) (HI) densities against pyscf 2.15.1: largest differences 5e-12 Eh (energies), 1.2e-10 (dipole
+  and natural occupations). MP3, MP4(SDQ) and MP4 energies, all electron and frozen core, against ORCA 6.1.1 AutoCI: 3e-10
+  (HI) and 1.6e-9 (CH3I) for E3 and E4; E2 of CH3I differs from ORCA by 1.9e-8 but equals pyscf's MP2 (ORCA's value is
+  reproducible with tighter cutoffs), so there pyscf is the judge. Relaxed MP2, CCSD and CCSD(T) dipoles of HI equal
+  the finite-field -dE/dF of DUSK's own energy to 3.3e-9, 4.6e-10 and 1.5e-9 au; untruncated local CCSD and MP2 densities
+  equal the canonical ones to 4e-13 (domain projection on) and the TDDFT relaxed difference dipole of HI equals dw/dF to
+  2e-9 (HF) and 3.7e-9 au (PBE). No deviation found. Tests "ecp: CCSD and CCSD(T) energies and CCSD density with an ECP
+  against pyscf (HI, CH3I)", "ecp: MPn energies with an ECP against ORCA" (CH3I: slow-ecp), "ecp: relaxed MP2, CCSD and
+  CCSD(T) dipoles are dE/dF with an ECP", "ecp: untruncated local CCSD density equals the canonical one with an ECP",
+  "ecp: TDDFT relaxed difference dipole is dw/dF (HI HF, PBE)"; references from `tools/gen_ecp_post_refs.py` and
+  `tools/gen_ecp_post_orca.py`. [u2-ecp-posthf-densities]
 - Analytic Hessian (review): the coupled-perturbed equations work on unit-scaled trial densities, so the
   absolute integral screening of the J/K builders no longer stalls them. Before, `dusk_cli task=freq
   freq_method=analytic` on alanine def2-TZVP HF failed after 60 CPHF iterations (residual stuck at 1.3e-8) both with
