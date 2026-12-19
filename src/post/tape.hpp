@@ -531,7 +531,10 @@ inline Tensor streamed_einsum(const std::string& spec, const Streamed& C, const 
   return out;
 }
 
-/// Values of every intermediate and the recorded operations; backward() fills g with d(out)/d(var).
+/// Values of every intermediate and the recorded operations; backward() fills g with d(out)/d(var) for the leaves
+/// (variables made by leaf() / stream_leaf()). The gradient of an operation's result is given back as soon as that
+/// operation's backward step has used it (it is complete then: only operations recorded later read the result), so
+/// after backward() g of every non-leaf variable is empty.
 struct Tape {
   struct Op {
     std::string spec;
@@ -683,9 +686,11 @@ struct Tape {
         to.push_back(xs[w]);
         r.push_back(streamed_out(sa.back(), keep[w]->dim, T.g[outs[w]]));
       }
-      if (Ca.empty()) return;
-      pass(Ca, sa, G, r);
-      for (std::size_t w = 0; w < r.size(); ++w) T.acc(to[w], std::move(r[w]));
+      if (!Ca.empty()) {
+        pass(Ca, sa, G, r);
+        for (std::size_t w = 0; w < r.size(); ++w) T.acc(to[w], std::move(r[w]));
+      }
+      for (int o : outs) T.release_grad(o);  // complete and used: nothing reads it again
     }});
     return out;
   }
@@ -725,7 +730,12 @@ struct Tape {
     else if (reference_kernels) for (std::size_t i = 0; i < t.d.size(); ++i) g[var].d[i] += t.d[i];
     else axpy(1.0, t.d, g[var].d), give(std::move(t.d));
   }
-  /// `out` must be a scalar.
+  /// gives back the gradient of `var` (in backward, once its last reader is done)
+  void release_grad(int var) {
+    give(std::move(g[var].d));
+    g[var] = Tensor{};
+  }
+  /// `out` must be a scalar. Afterwards g holds the gradients of the leaves only (see the struct).
   void backward(int out) {
     Timer tm("tn_backward");  // its exclusive time: the sums of gradients
     for (Tensor& x : g) give(std::move(x.d));
@@ -740,42 +750,52 @@ struct Tape {
       if (op.terms.empty()) any = live[op.a] || (op.b >= 0 && live[op.b]);
       live[op.out] = any;
     }
+    // ops in reverse order: when op n is reached every reader of its result (all recorded after it) has added to
+    // g[op.out], and op n is the last to read it; it is given back right after, which bounds the gradients held at once
+    // by those of the results not yet reached instead of all of them (the Lambda iterations' peak)
     for (std::size_t n = ops.size(); n-- > 0;) {
       const Op& op = ops[n];
       if (op.custom) {
-        op.custom(*this);
+        op.custom(*this);  // gives back its results' gradients itself
         continue;
       }
       if (g[op.out].d.empty()) continue;
-      const Tensor& go = g[op.out];
-      if (!op.terms.empty()) {
-        for (const auto& [var, coef] : op.terms) {
-          if (reference_kernels) {
-            Tensor t = go;
-            for (double& x : t.d) x *= coef;
-            acc(var, std::move(t));
-          } else if (!nograd[var] && live[var]) {  // no temporary: the scaled gradient goes straight into g[var]
-            if (g[var].d.empty()) g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
-            else axpy(coef, go.d, g[var].d);
-          }
-        }
-        continue;
-      }
-      if (op.adjoint) {
-        if (!nograd[op.a] && live[op.a]) acc(op.a, op.adjoint(go));
-        continue;
-      }
-      const auto arrow = op.spec.find("->");
-      const std::string sc = op.spec.substr(arrow + 2);
-      if (op.b < 0) {
-        if (live[op.a]) acc(op.a, tn::einsum(sc + "->" + op.spec.substr(0, arrow), go, nullptr, op.alpha));
-        continue;
-      }
-      const auto comma = op.spec.find(',');
-      const std::string sa = op.spec.substr(0, comma), sb = op.spec.substr(comma + 1, arrow - comma - 1);
-      if (!nograd[op.a] && live[op.a]) acc(op.a, tn::einsum(sc + "," + sb + "->" + sa, go, &v[op.b], op.alpha));
-      if (!nograd[op.b] && live[op.b]) acc(op.b, tn::einsum(sa + "," + sc + "->" + sb, v[op.a], &go, op.alpha));
+      backward_step(op);
+      release_grad(op.out);
     }
+  }
+
+ private:
+  /// the adjoint of one recorded operation (not a custom one): g[inputs] += ... g[op.out]
+  void backward_step(const Op& op) {
+    const Tensor& go = g[op.out];
+    if (!op.terms.empty()) {
+      for (const auto& [var, coef] : op.terms) {
+        if (reference_kernels) {
+          Tensor t = go;
+          for (double& x : t.d) x *= coef;
+          acc(var, std::move(t));
+        } else if (!nograd[var] && live[var]) {  // no temporary: the scaled gradient goes straight into g[var]
+          if (g[var].d.empty()) g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
+          else axpy(coef, go.d, g[var].d);
+        }
+      }
+      return;
+    }
+    if (op.adjoint) {
+      if (!nograd[op.a] && live[op.a]) acc(op.a, op.adjoint(go));
+      return;
+    }
+    const auto arrow = op.spec.find("->");
+    const std::string sc = op.spec.substr(arrow + 2);
+    if (op.b < 0) {
+      if (live[op.a]) acc(op.a, tn::einsum(sc + "->" + op.spec.substr(0, arrow), go, nullptr, op.alpha));
+      return;
+    }
+    const auto comma = op.spec.find(',');
+    const std::string sa = op.spec.substr(0, comma), sb = op.spec.substr(comma + 1, arrow - comma - 1);
+    if (!nograd[op.a] && live[op.a]) acc(op.a, tn::einsum(sc + "," + sb + "->" + sa, go, &v[op.b], op.alpha));
+    if (!nograd[op.b] && live[op.b]) acc(op.b, tn::einsum(sa + "," + sc + "->" + sb, v[op.a], &go, op.alpha));
   }
 };
 

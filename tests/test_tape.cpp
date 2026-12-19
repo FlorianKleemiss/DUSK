@@ -108,6 +108,40 @@ TEST_CASE("cc: einsum and the tape reproduce their first versions on random tens
               worst, sizeof specs / sizeof specs[0], f_fast, f_fast - f_ref);
 }
 
+TEST_CASE("cc: backward keeps only the leaves' gradients, and they match finite differences") {
+  // the function of the case above; backward() gives back each intermediate's gradient once used (Lambda's peak)
+  unsigned sd = 777u;
+  tn::Tape T;
+  const int x = T.leaf(random_tensor("ia", sd)), y = T.leaf(random_tensor("iiaa", sd)), w = T.leaf(random_tensor("aaaa", sd), false);
+  const std::size_t base = T.v.size();
+  const tn::Tensor x0 = T.v[x];
+  auto record = [&] {
+    T.reset(base);
+    const int tau = T.add({{y, 1}, {T.ein("ia,jb->ijab", x, x), 0.5}});
+    const int z = T.add({{T.ein("abcd,ijcd->ijab", w, tau), 0.5}, {T.perm("ijab->jiba", tau), -2}, {y, 0.25}});
+    return T.add({{T.ein("ijab,ijab->", z, tau), 1}, {T.ein("ia,ia->", T.ein("ijab,jb->ia", z, x), x), 3}});
+  };
+  const int f = record();
+  T.backward(f);
+  const tn::Tensor gx = T.g[x], gy = T.g[y];
+  for (std::size_t k = base; k < T.v.size(); ++k) CHECK(T.g[k].d.empty());  // no intermediate's gradient is held
+  T.backward(f);  // again on the same tape: the same gradients
+  CHECK(max_diff(T.g[x], gx) == 0.0);
+  CHECK(max_diff(T.g[y], gy) == 0.0);
+  // directional derivative along a fixed direction of x, central differences (f is a polynomial of degree 4 in x)
+  unsigned sd2 = 4242u;
+  const tn::Tensor dir = random_tensor("ia", sd2);
+  const double h = 1e-4;
+  auto value_at = [&](double s) {
+    for (std::size_t m = 0; m < x0.d.size(); ++m) T.v[x].d[m] = x0.d[m] + s * dir.d[m];
+    return T.v[record()].d[0];
+  };
+  const double fd = (value_at(h) - value_at(-h)) / (2 * h);
+  double an = 0;
+  for (std::size_t m = 0; m < dir.d.size(); ++m) an += gx.d[m] * dir.d[m];
+  CHECK(std::abs(fd - an) < 1e-6 * std::max(1.0, std::abs(an)));
+}
+
 TEST_CASE("cc: the tensor kernels reproduce their first versions, OH UHF with a frozen core") {
   const Molecule mol = make_mol({{8, {0, 0, 0}}, {1, {0, 0, 0.9697}}}, 0, 2);
   const auto basis = load_basis(mol, "def2-svp");
