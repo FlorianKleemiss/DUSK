@@ -702,7 +702,7 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     dusk::Options k = o;
     k.grid_level = 1;
     if (c % 2) k.reference = dusk::Reference::Unrestricted;
-    k.method = c < 2 ? "wb97x-v" : c < 4 ? "hyb_mgga_xc_m11" : "wb97x";
+    k.method = c < 2 ? "wb97x-v" : c < 4 ? "hyb_mgga_x_m11,mgga_c_m11" : "wb97x";
     if (c >= 4) k.jk = dusk::JKMethod::COSX;
     CAPTURE(c);
     dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), k);
