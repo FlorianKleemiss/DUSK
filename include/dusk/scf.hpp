@@ -84,6 +84,10 @@ struct Result {
   /// and either the second-order solver was used (SecondOrder::On, or Auto after it took over) or
   /// Options::stability_check is on.
   double lowest_hessian_eigenvalue = std::numeric_limits<double>::quiet_NaN();
+  /// Whether the Davidson that gave lowest_hessian_eigenvalue reached its residual tolerance (1e-5) within its cap of
+  /// Hessian products (60 for the post-run check, 40 for the stability check). false: the value is only a Ritz value
+  /// (an upper bound of the lowest eigenvalue) or NaN. A verbosity-1 run prints a warning then.
+  bool hessian_eigenvalue_converged = false;
   /// J/K builds of this run(): of densities (one per iteration, plus the guess's) and of trial density changes
   /// (second-order micro-iterations, the first-step line search, the Hessian eigenvalue above)
   int fock_builds = 0, response_builds = 0;

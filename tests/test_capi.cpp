@@ -418,6 +418,7 @@ TEST_CASE("capi: response callback is called with a zeroed F1; its energy equals
     CHECK(ctx[k].e_calls > 0);
     if (k > 0) CHECK(ctx[k].r_calls > 0);
     if (k == 0) CHECK(ctx[k].r_calls == 0);
+    CHECK(r.hessian_eigenvalue_converged == (std::isnan(r.lowest_hessian_eigenvalue) ? 0 : 1));  // the check ran and converged
     CHECK(ctx[k].dirty == 0);
     if (k > 0) CHECK(ctx[k].nbf == 7);
   }
@@ -1101,7 +1102,8 @@ TEST_CASE("capi: a dusk_options of the previous size keeps the new defaults") {
   static_assert(offsetof(dusk_options, relativity) == offsetof(dusk_options, reserved4) + sizeof(int));
   static_assert(offsetof(dusk_result, e_solvent) == offsetof(dusk_result, e_dispersion) + sizeof(double));
   static_assert(sizeof(dusk_options) == offsetof(dusk_options, ri_mixed_precision) + sizeof(int));  // no tail padding
-  static_assert(sizeof(dusk_result) == offsetof(dusk_result, e_solvent) + sizeof(double));
+  static_assert(offsetof(dusk_result, hessian_eigenvalue_converged) == offsetof(dusk_result, e_solvent) + sizeof(double));
+  static_assert(sizeof(dusk_result) - offsetof(dusk_result, hessian_eigenvalue_converged) <= sizeof(double));  // int + padding
   const std::size_t prev = offsetof(dusk_options, relativity);
   const auto mol = water();
   // previous-size options: the head set, the new tail garbage (relativity -1 would be refused if it were read)

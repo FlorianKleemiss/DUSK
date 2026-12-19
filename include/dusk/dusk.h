@@ -166,6 +166,9 @@ typedef struct dusk_result {
   /* appended (2026-12-19): the reaction-field energy of the implicit solvent (Result::components["solvent"]), part
    * of `energy`; 0 without a solvent */
   double e_solvent;
+  /* appended (2026-12-19): 1 if the Davidson behind lowest_hessian_eigenvalue reached its tolerance within its cap of
+   * Hessian products (Result::hessian_eigenvalue_converged); 0 if it stopped at the cap or the value is NaN */
+  int hessian_eigenvalue_converged;
 } dusk_result;
 
 /* Quantities for dusk_get_matrix; sizes in doubles (nbf, nmo from dusk_get_dims). */

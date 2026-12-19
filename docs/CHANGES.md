@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Hessian eigenvalue check reports an unconverged stop (W1): `Result::hessian_eigenvalue_converged` (JSON key
+  `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false when the
+  Davidson behind `lowest_hessian_eigenvalue` stopped at its product cap (60 post-run, 40 stability) with a residual above
+  1e-5, and a verbosity-1 run prints a warning; the value is then only an upper bound. Values themselves are unchanged. Test:
+  "convergence: the Hessian eigenvalue check reports an unconverged stop" (cap forced by `DUSK_HESSIAN_CHECK_PRODUCTS`, an
+  environment variable for tests), "capi: ..." second-order case.
+
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest
