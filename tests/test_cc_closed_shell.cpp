@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <vector>
 
+#include <omp.h>
+
 #include "doctest.h"
 
 #include "common.hpp"
@@ -117,6 +119,38 @@ TEST_CASE("cc: DIIS history on disk gives the same steps as in memory") {
     }
   }
   CHECK(files() == 0);
+  std::filesystem::remove_all(dir);
+}
+
+// DIIS with vectors long enough for the threaded overlaps and combination (U5): bitwise the same steps on one thread,
+// on several and with the history on disk (serial), whatever the thread count.
+TEST_CASE("cc: DIIS steps of long vectors are the same on one thread, on several and on disk") {
+  const auto dir = testing_dusk::temp_dir() / "dusk_diis_long_test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directory(dir);
+  const int nt = omp_get_max_threads();
+  auto run = [&](int threads, bool on_disk) {
+    omp_set_num_threads(threads);
+    ccdetail::Diis d;
+    if (on_disk) d.disk_dir = dir.string();
+    unsigned s = 4711;
+    auto rnd = [&] { return (s = s * 1103515245u + 12345u) / 4294967296.0 - 0.5; };
+    std::vector<double> x(300001, 0.0);
+    std::vector<std::vector<double>> steps;
+    for (int it = 1; it <= 11; ++it) {
+      std::vector<double> e(x.size());
+      for (double& v : e) v = rnd() / it;
+      std::vector<double> xn = x;
+      for (std::size_t k = 0; k < x.size(); ++k) xn[k] += e[k];
+      x = d.next(std::move(xn), std::move(e));
+      steps.push_back(x);
+    }
+    omp_set_num_threads(nt);
+    return steps;
+  };
+  const auto one = run(1, false), many = run(std::max(nt, 4), false), disk = run(std::max(nt, 4), true);
+  CHECK(one == many);
+  CHECK(one == disk);
   std::filesystem::remove_all(dir);
 }
 

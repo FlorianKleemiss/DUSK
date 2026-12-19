@@ -25,6 +25,14 @@ covers it. Commits and branches in brackets.
   CCSD iterations: a run without density peaks within 5 MB of these. Tests "cc: backward keeps only the leaves'
   gradients, and they match finite differences" and "cc: release_unread_values keeps the gradients and stops
   recording" (tests/test_tape.cpp), plus the cc and local density tests. [u12-tape-backward-memory]
+- Faster local CCSD density (NoSpherA2's `-occ`; U5 profile in docs/performance.md): the CC amplitude and Lambda
+  solvers' DIIS (overlaps, extrapolation) and their element loops run on the threads instead of one, the DIIS history
+  takes its vectors without a copy, and `transform_eri` no longer zero-fills its quarter-step intermediates. Results
+  bit-identical (every sum keeps its serial order; energies and densities %.17g equal for water dimer, alanine and
+  C6H14 def2-SVP). Alanine def2-SVP LNO-CCSD density, 8 threads: 181 -> 151 s (cc_amplitudes + cc_lambda 32 -> 9.5 s,
+  transform 16.6 -> 8.2 s), C6H14 232 -> 213 s; canonical CC and MP2 on the AO route get the same solver and transform
+  changes. Test "cc: DIIS steps of long vectors are the same on one thread, on several and on disk"
+  (tests/test_cc_closed_shell.cpp); slow-local and slow-cc pass. [u5-local-ccsd-profile]
 - Second-order SCF (TRAH) with DFT: fewer response builds, and a correct `Result::lowest_hessian_eigenvalue` (U10).
   (1) With an XC functional and no perturbation response the preconditioner is the diagonal: the CG refinement on the
   memory of earlier J/K + XC products (stale, the kernel depends on the density) cost Davidson products. (2) The
