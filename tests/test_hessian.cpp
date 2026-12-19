@@ -724,7 +724,7 @@ static std::string refusal(F&& f) {
   return {};
 }
 
-// The fitting basis with its first shell repeated: an exactly singular metric (Coulomb and erfc), inverted as a pseudo-inverse
+// The fitting basis with its first shell repeated: an exactly singular metric, inverted as a pseudo-inverse
 static bite::Basis dependent_aux(const dusk::Molecule& m) {
   const bite::Basis aux = dusk::load_basis(m, "def2-universal-jkfit");
   std::vector<bite::Shell> shells(aux.input_shells().begin(), aux.input_shells().end());

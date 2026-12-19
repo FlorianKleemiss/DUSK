@@ -675,9 +675,9 @@ static bite::Basis dependent_aux(const Molecule& mol) {
   return bite::Basis(shells, aux.angular(), aux.normalization());
 }
 
-TEST_CASE("gradient: RI gradient refuses a linearly dependent fitting metric (Coulomb and erfc)") {
+TEST_CASE("gradient: RI gradient refuses a linearly dependent fitting metric (Coulomb; the erfc branch is unreachable)") {
   const Molecule mol = water();
-  for (const char* method : {"hf", "wb97x"}) {  // Coulomb metric of RI-JK; wB97X adds the short-range erfc metric of its K
+  for (const char* method : {"hf", "wb97x"}) {  // both hit the Coulomb-metric message: the Coulomb metric drops directions before the erfc one is reached, so the erfc-only refusal is defensive and untestable
     CAPTURE(method);
     SCF scf(mol, load_basis(mol, "sto-3g"), gopt(method, false, 1));
     scf.set_aux_basis(dependent_aux(mol));

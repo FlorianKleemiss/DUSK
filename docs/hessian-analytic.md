@@ -117,7 +117,7 @@ above a second time (`add_ri_parts` with `with_j = false`, the short-range build
 from `ExecOptions::omega` (taken from the fitter's options). The exact-integral short-range calls (`coulomb_4c_hessian`
 and the derivative K with omega) are skipped then; the CPHF products already use the short-range builder
 (`response_products`). A short-range metric with dropped directions (the fitter's eigen path) is refused as for the
-Coulomb metric, naming the erfc metric; with def2-universal-jkfit on the test molecules the erfc metric is factorised
+Coulomb metric, naming the erfc metric. That branch is defensive and unreachable: any aux basis whose erfc metric drops directions already drops them in the Coulomb metric, which is checked first (test "hessian: analytic Hessian refusals", wB97X case, hits the Coulomb message); with def2-universal-jkfit on the test molecules the erfc metric is factorised
 by Cholesky (nothing dropped). pyscf fits wB97X differently (hyb K + (alpha - hyb) K(erf), the long-range part in the
 erf metric): the references make pyscf fit DUSK's form (`dusk_rsh` in tools/gen_hessian_refs.py).
 
