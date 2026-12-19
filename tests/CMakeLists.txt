@@ -17,7 +17,7 @@ if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")
 endif()
 
 add_test(NAME smoke COMMAND dusk_smoke)
-set_tests_properties(smoke PROPERTIES LABELS fast)
+set_tests_properties(smoke PROPERTIES LABELS fast PROCESSORS 2 ENVIRONMENT OMP_NUM_THREADS=2)
 
 file(GLOB DUSK_TEST_SOURCES CONFIGURE_DEPENDS test_*.cpp)
 add_executable(dusk_tests main.cpp ${DUSK_TEST_SOURCES})
@@ -33,13 +33,33 @@ if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${bite_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:dusk_tests>")
 endif()
 # one ctest entry per doctest name prefix ("cli" only where dusk_cli is built, see below): a test case named "jk: ..." runs in entry "jk"
+# Thread budget per ctest entry: PROCESSORS reserves that many slots of `ctest -j<cpus>` and OMP_NUM_THREADS gives the entry as many threads,
+# so the fast label runs several suites side by side on one node (verify.sh: -j16 on 16 cpus; the sum of running entries never exceeds -j).
+# The long suites get more threads; the cases that test threading set their own thread counts. Plain `ctest -L fast` (no -j) is unchanged
+# apart from the thread count per entry. Override with -DDUSK_TEST_THREADS=<n> (all entries) when profiling.
+set(DUSK_TEST_THREADS_8 tddft lindep)
+set(DUSK_TEST_THREADS_4 local hessian gradient dft cc ecp reference jk)
+function(dusk_test_threads suite)
+  set(n 2)
+  if(suite IN_LIST DUSK_TEST_THREADS_8)
+    set(n 8)
+  elseif(suite IN_LIST DUSK_TEST_THREADS_4)
+    set(n 4)
+  endif()
+  if(DUSK_TEST_THREADS)
+    set(n ${DUSK_TEST_THREADS})
+  endif()
+  set_tests_properties(${suite} PROPERTIES PROCESSORS ${n} ENVIRONMENT OMP_NUM_THREADS=${n})
+endfunction()
 foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx pcm opt hessian)
   add_test(NAME ${suite} COMMAND dusk_tests -tc=${suite}*)
   set_tests_properties(${suite} PROPERTIES LABELS fast)
+  dusk_test_threads(${suite})
 endforeach()
 if(TARGET dusk_cli)  # the cli cases run the dusk_cli executable; without programs they are not registered
   add_test(NAME cli COMMAND dusk_tests -tc=cli*)
   set_tests_properties(cli PROPERTIES LABELS fast)
+  dusk_test_threads(cli)
 endif()
 # install: install to a temporary prefix and build/run tests/install_check against it, static and DUSK_SHARED=ON
 # (slow: a second build of the library). The configure arguments of this build that the second one needs are forwarded.

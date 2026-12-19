@@ -13,6 +13,18 @@ covers it. Commits and branches in brackets.
   J/K now come from the orbitals instead of the factored density (equal to rounding). Profile of that XCW case and
   NoSpherA2 proposals (trah_refine_steps 2: 0.86-0.89 there; integral file; hessian_df_basis): docs/performance.md, V1.
   Test "jk: the confirmation iteration keeps the full J/K build of its density (one J/K call fewer)". [v1-xcw-realistic]
+- Lower peak memory of the CC Lambda equations and density (U12), so NoSpherA2's ccsd_density and LNO-CCSD density
+  (-occ) runs stay closer to `memory_mb`. `Tape::backward` used to keep the gradient of every intermediate until the
+  next backward pass. Now it gives each one back as soon as the operation that made it has been processed. Before the
+  Lambda iterations, the closed-shell (also local) and spin-blocked CC also give back the forward values that no
+  backward step reads (`Tape::release_unread_values`). Densities are bit-identical (all elements, %.17g). Peak RSS,
+  def2-SVP CCSD + density, 8 threads, before -> after: benzene 3821 -> 2843 MB at memory_mb 1600, 3798 -> 2968 at
+  3000, 3981 -> 3449 at the default; alanine 3548 -> 2202 at 1600, 4965 -> 3646 at 3000, 5172 -> 4885 at the default
+  (there the tape pool's free buffers, 2.5 GB under its cap, dominate); local CCSD density of alanine (frozen core 6,
+  LNO 1e-6, NoSpherA2 -occ) 5920 -> 5363 MB at the default, 3281 -> 2699 at memory_mb 1000. The peak is now in the
+  CCSD iterations: a run without density peaks within 5 MB of these. Tests "cc: backward keeps only the leaves'
+  gradients, and they match finite differences" and "cc: release_unread_values keeps the gradients and stops
+  recording" (tests/test_tape.cpp), plus the cc and local density tests. [u12-tape-backward-memory]
 - Second-order SCF (TRAH) with DFT: fewer response builds, and a correct `Result::lowest_hessian_eigenvalue` (U10).
   (1) With an XC functional and no perturbation response the preconditioner is the diagonal: the CG refinement on the
   memory of earlier J/K + XC products (stale, the kernel depends on the density) cost Davidson products. (2) The

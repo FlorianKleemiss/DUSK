@@ -651,6 +651,7 @@ Lambda solve_lambda(Tape& T, const Amplitudes& amp, const Vec& D1, const Vec& D2
   r.vl1 = T.leaf(l1, false), r.vl2 = T.leaf(l2, false);
   r.Llam = T.add({{T.ein("ia,ia->", r.vl1, amp.out.Om1), 1}, {T.ein("ijab,ijab->", r.vl2, amp.out.Om2), 1}});
   r.L = T.add({{amp.out.E, 1}, {r.Llam, 1}});
+  T.release_unread_values();  // the tape is only differentiated from here on
   Timer tm("cc_lambda");
   ccdetail::Diis diis;
   diis.disk_dir = diis_dir;

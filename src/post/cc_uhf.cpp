@@ -777,6 +777,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
   for (int s = 0; s < 2; ++s) lagrangian.push_back({T.ein("ia,ia->", vl1[s], vO1[s]), 1.0});
   for (int k = 0; k < 3; ++k) lagrangian.push_back({T.ein("ijab,ijab->", vl2[k], vO2[k]), k < 2 ? 0.25 : 1.0});
   const int L = T.sum(lagrangian);
+  T.release_unread_values();  // the tape is only differentiated from here on
   // dL/d(leaf); a leaf nothing depends on (an empty block) has no entry on the tape
   auto grad = [&](int leaf) {
     Vec g = T.g[leaf].d;

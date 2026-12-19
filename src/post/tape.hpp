@@ -531,7 +531,10 @@ inline Tensor streamed_einsum(const std::string& spec, const Streamed& C, const 
   return out;
 }
 
-/// Values of every intermediate and the recorded operations; backward() fills g with d(out)/d(var).
+/// Values of every intermediate and the recorded operations; backward() fills g with d(out)/d(var) for the leaves
+/// (variables made by leaf() / stream_leaf()). The gradient of an operation's result is given back as soon as that
+/// operation's backward step has used it (it is complete then: only operations recorded later read the result), so
+/// after backward() g of every non-leaf variable is empty.
 struct Tape {
   struct Op {
     std::string spec;
@@ -540,6 +543,7 @@ struct Tape {
     std::vector<std::pair<int, double>> terms;  // non-empty: out = sum coef * v[var]
     std::function<Tensor(const Tensor&)> adjoint;  // set: out = F(v[a]) for a linear F (lin), g[a] += F^T(g[out])
     std::function<void(Tape&)> custom;              // set: the whole backward step of this op (ein_streamed)
+    std::vector<int> outs;                          // custom: its results
   };
   std::vector<Tensor> v, g;
   std::vector<char> nograd;  // leaves whose derivative is not wanted (the integrals)
@@ -570,6 +574,7 @@ struct Tape {
     ops.clear();
     for (Tensor& x : g) give(std::move(x.d));
     g.clear();
+    frozen_nograd_.clear();
   }
   /// A constant read in slices of its first axis instead of held (integrals on disk): ein() with it as one operand
   /// streams it (streamed_einsum) and records a lin node whose adjoint streams it again. No perm() of it.
@@ -579,6 +584,7 @@ struct Tape {
     return id;
   }
   int ein(const std::string& spec, int a, int b, double alpha = 1.0) {
+    recording();
     if (streamed.count(a) || (b >= 0 && streamed.count(b))) {
       if (b < 0 || (streamed.count(a) && streamed.count(b))) throw std::logic_error("tn::Tape::ein: unsupported use of a streamed constant");
       const std::size_t comma = spec.find(','), arrow = spec.find("->");
@@ -597,15 +603,16 @@ struct Tape {
     }
     Tensor c = tn::einsum(spec, v[a], b >= 0 ? &v[b] : nullptr, alpha);
     const int o = leaf(std::move(c), true);
-    ops.push_back({spec, a, b, o, alpha, {}, {}, {}});
+    ops.push_back({spec, a, b, o, alpha, {}, {}, {}, {}});
     return o;
   }
   int perm(const std::string& spec, int a, double alpha = 1.0) { return ein(spec, a, -1, alpha); }
   /// out = F(v[a]) for a linear map F given as a function (for operands that are not tensors in memory, e.g. integrals
   /// read from disk); `adjoint` is F^T for the backward pass (F itself when F is symmetric).
   int lin(int a, const std::function<Tensor(const Tensor&)>& F, std::function<Tensor(const Tensor&)> adjoint) {
+    recording();
     const int o = leaf(F(v[a]), true);
-    ops.push_back({"", a, -1, o, 1.0, {}, std::move(adjoint), {}});
+    ops.push_back({"", a, -1, o, 1.0, {}, std::move(adjoint), {}, {}});
     return o;
   }
   struct StreamTerm {
@@ -616,6 +623,7 @@ struct Tape {
   /// ein(spec, c, x) for each term. The streamed constants among them must share one base stream (Streamed::base);
   /// their terms are done in one pass through it, forward and adjoint, so each batch is read once for all of them.
   std::vector<int> ein_streamed(const std::vector<StreamTerm>& terms) {
+    recording();
     std::vector<int> out(terms.size());
     std::vector<std::size_t> grp;
     std::shared_ptr<const Streamed> root;
@@ -683,15 +691,18 @@ struct Tape {
         to.push_back(xs[w]);
         r.push_back(streamed_out(sa.back(), keep[w]->dim, T.g[outs[w]]));
       }
-      if (Ca.empty()) return;
-      pass(Ca, sa, G, r);
-      for (std::size_t w = 0; w < r.size(); ++w) T.acc(to[w], std::move(r[w]));
-    }});
+      if (!Ca.empty()) {
+        pass(Ca, sa, G, r);
+        for (std::size_t w = 0; w < r.size(); ++w) T.acc(to[w], std::move(r[w]));
+      }
+      for (int o : outs) T.release_grad(o);  // complete and used: nothing reads it again
+    }, outs});
     return out;
   }
   int add(std::initializer_list<std::pair<int, double>> terms) { return sum(std::vector<std::pair<int, double>>(terms)); }
   /// add() for a list made at run time (at least one term)
   int sum(const std::vector<std::pair<int, double>>& terms) {
+    recording();
     Timer tm("tn_add");
     Tensor c;
     if (reference_kernels) {
@@ -714,7 +725,7 @@ struct Tape {
       }
     }
     const int o = leaf(std::move(c), true);
-    ops.push_back({"", -1, -1, o, 1.0, terms, {}, {}});
+    ops.push_back({"", -1, -1, o, 1.0, terms, {}, {}, {}});
     return o;
   }
 
@@ -725,57 +736,121 @@ struct Tape {
     else if (reference_kernels) for (std::size_t i = 0; i < t.d.size(); ++i) g[var].d[i] += t.d[i];
     else axpy(1.0, t.d, g[var].d), give(std::move(t.d));
   }
-  /// `out` must be a scalar.
+  /// Gives back the values of operation results that no backward step reads, for a tape whose recording is finished
+  /// and that is only differentiated from now on (the Lambda iterations and the density pass hold every intermediate
+  /// of the last residual). backward() reads values only in two-operand contractions, the one operand's value for the
+  /// other's gradient; a result used only in sums, permutations, linear maps and streamed contractions, or only with
+  /// operands that never get a gradient (the multipliers, the integrals), is not read again. Leaves keep their values.
+  /// Until reset(): no more recording, and no leaf's nograd may be switched off (both throw std::logic_error).
+  /// Returns the bytes given back.
+  double release_unread_values() {
+    mark_live();
+    std::vector<char> result(v.size(), 0), read(v.size(), 0);
+    for (const Op& op : ops) {
+      if (op.custom) {
+        for (int o : op.outs) result[o] = 1;
+        continue;
+      }
+      result[op.out] = 1;
+      if (!op.terms.empty() || op.adjoint || op.b < 0) continue;
+      if (!nograd[op.a] && live[op.a]) read[op.b] = 1;  // g[a] += go (x) v[b]
+      if (!nograd[op.b] && live[op.b]) read[op.a] = 1;  // g[b] += v[a] (x) go
+    }
+    double freed = 0;
+    for (std::size_t k = 0; k < v.size(); ++k)
+      if (result[k] && !read[k] && !v[k].d.empty()) {
+        freed += 8.0 * double(v[k].d.size());
+        give(std::move(v[k].d));
+        v[k].d = std::vector<double>();  // also when it was too small for the pool
+      }
+    frozen_nograd_ = nograd;
+    return freed;
+  }
+  /// gives back the gradient of `var` (in backward, once its last reader is done)
+  void release_grad(int var) {
+    give(std::move(g[var].d));
+    g[var] = Tensor{};
+  }
+  /// `out` must be a scalar. Afterwards g holds the gradients of the leaves only (see the struct).
   void backward(int out) {
     Timer tm("tn_backward");  // its exclusive time: the sums of gradients
     for (Tensor& x : g) give(std::move(x.d));
     g.assign(v.size(), Tensor{});
     g[out] = make({}, 1.0);
+    for (std::size_t k = 0; k < frozen_nograd_.size(); ++k)
+      if (frozen_nograd_[k] && !nograd[k])
+        throw std::logic_error("tn::Tape::backward: a leaf's derivative switched on after release_unread_values");
+    mark_live();
+    // ops in reverse order: when op n is reached every reader of its result (all recorded after it) has added to
+    // g[op.out], and op n is the last to read it; it is given back right after, which bounds the gradients held at once
+    // by those of the results not yet reached instead of all of them (the Lambda iterations' peak)
+    for (std::size_t n = ops.size(); n-- > 0;) {
+      const Op& op = ops[n];
+      if (op.custom) {
+        op.custom(*this);  // gives back its results' gradients itself
+        continue;
+      }
+      if (g[op.out].d.empty()) continue;
+      backward_step(op);
+      release_grad(op.out);
+    }
+  }
+
+ private:
+  std::vector<char> frozen_nograd_;  // nograd when release_unread_values ran (empty: it did not since reset)
+  void recording() const {
+    if (!frozen_nograd_.empty()) throw std::logic_error("tn::Tape: recording after release_unread_values");
+  }
+  /// live from nograd: a leaf is live when its derivative is wanted, a result when one of its inputs is live
+  void mark_live() {
     live.assign(v.size(), 0);
     for (std::size_t k = 0; k < v.size(); ++k) live[k] = !nograd[k];
-    for (const Op& op : ops) {  // in recording order: an output is live when one of its inputs is
+    for (const Op& op : ops) {  // in recording order
       if (op.custom || op.out < 0) continue;
       bool any = false;
       for (const auto& [var, coef] : op.terms) any = any || live[var];
       if (op.terms.empty()) any = live[op.a] || (op.b >= 0 && live[op.b]);
       live[op.out] = any;
     }
-    for (std::size_t n = ops.size(); n-- > 0;) {
-      const Op& op = ops[n];
-      if (op.custom) {
-        op.custom(*this);
-        continue;
-      }
-      if (g[op.out].d.empty()) continue;
-      const Tensor& go = g[op.out];
-      if (!op.terms.empty()) {
-        for (const auto& [var, coef] : op.terms) {
-          if (reference_kernels) {
-            Tensor t = go;
-            for (double& x : t.d) x *= coef;
-            acc(var, std::move(t));
-          } else if (!nograd[var] && live[var]) {  // no temporary: the scaled gradient goes straight into g[var]
-            if (g[var].d.empty()) g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
-            else axpy(coef, go.d, g[var].d);
-          }
+  }
+  /// the adjoint of one recorded operation (not a custom one): g[inputs] += ... g[op.out]
+  void backward_step(const Op& op) {
+    const Tensor& go = g[op.out];
+    if (!op.terms.empty()) {
+      for (const auto& [var, coef] : op.terms) {
+        if (reference_kernels) {
+          Tensor t = go;
+          for (double& x : t.d) x *= coef;
+          acc(var, std::move(t));
+        } else if (!nograd[var] && live[var]) {  // no temporary: the scaled gradient goes straight into g[var]
+          if (g[var].d.empty()) g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
+          else axpy(coef, go.d, g[var].d);
         }
-        continue;
       }
-      if (op.adjoint) {
-        if (!nograd[op.a] && live[op.a]) acc(op.a, op.adjoint(go));
-        continue;
-      }
-      const auto arrow = op.spec.find("->");
-      const std::string sc = op.spec.substr(arrow + 2);
-      if (op.b < 0) {
-        if (live[op.a]) acc(op.a, tn::einsum(sc + "->" + op.spec.substr(0, arrow), go, nullptr, op.alpha));
-        continue;
-      }
-      const auto comma = op.spec.find(',');
-      const std::string sa = op.spec.substr(0, comma), sb = op.spec.substr(comma + 1, arrow - comma - 1);
-      if (!nograd[op.a] && live[op.a]) acc(op.a, tn::einsum(sc + "," + sb + "->" + sa, go, &v[op.b], op.alpha));
-      if (!nograd[op.b] && live[op.b]) acc(op.b, tn::einsum(sa + "," + sc + "->" + sb, v[op.a], &go, op.alpha));
+      return;
     }
+    if (op.adjoint) {
+      if (!nograd[op.a] && live[op.a]) acc(op.a, op.adjoint(go));
+      return;
+    }
+    const auto arrow = op.spec.find("->");
+    const std::string sc = op.spec.substr(arrow + 2);
+    if (op.b < 0) {
+      if (live[op.a]) acc(op.a, tn::einsum(sc + "->" + op.spec.substr(0, arrow), go, nullptr, op.alpha));
+      return;
+    }
+    const auto comma = op.spec.find(',');
+    const std::string sa = op.spec.substr(0, comma), sb = op.spec.substr(comma + 1, arrow - comma - 1);
+    if (!nograd[op.a] && live[op.a]) acc(op.a, tn::einsum(sc + "," + sb + "->" + sa, go, &held(op.b), op.alpha));
+    if (!nograd[op.b] && live[op.b]) acc(op.b, tn::einsum(sa + "," + sc + "->" + sb, held(op.a), &go, op.alpha));
+  }
+  /// v[k] for a backward step; throws when it was given back (release_unread_values and this step disagree on what
+  /// backward reads: a missing value would otherwise be read as an empty buffer)
+  const Tensor& held(int k) const {
+    std::size_t n = 1;
+    for (std::size_t x : v[k].dim) n *= x;
+    if (v[k].d.size() != n) throw std::logic_error("tn::Tape::backward: reads a value given back by release_unread_values");
+    return v[k];
   }
 };
 

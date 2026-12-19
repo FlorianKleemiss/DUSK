@@ -1164,7 +1164,7 @@ TEST_CASE("jk: reuse_built keeps a build only for a bitwise-equal density of a f
       return F;
     };
     auto same = [](const Matrix& a, const Matrix& b) { return a.a == b.a; };
-    const std::vector<Matrix> D1 = r.wfn.D;
+    const std::vector<Matrix> D1 = {r.wfn.D[0]};
     std::vector<Matrix> D2 = D1, F;
     D2[0].a[3] = std::nextafter(D2[0].a[3], 1.0);  // one ulp
     const std::vector<Matrix> Fref1 = fresh(D1), Fref2 = fresh(D2);
