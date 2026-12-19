@@ -167,6 +167,83 @@ void coulomb_rows(const float* B, std::size_t nrow, std::size_t naux, const doub
   }
 }
 
+#if defined(DUSK_BITE_NO_BLAS)
+// X = L^-T (Cholesky path) with DUSK's LAPACK: BITE without BLAS forms it by scalar forward substitution (1 s of a
+// config-B sucrose run, serial). Another Cholesky of the same metric, so the same X to rounding; sequential, so the same
+// for every thread count. Kept in x (naux^2 doubles, as BITE would keep its own). Eigen path or a failure: BITE's X.
+const double* inverse_root(const bite::DensityFitter& fit, std::vector<double>& x) {
+  const std::size_t n = fit.naux();
+  if (fit.info().method != bite::FitInfo::Method::Cholesky) return fit.inverse_root().data();
+  if (x.size() == n * n) return x.data();
+  const auto M = fit.metric();
+  x.assign(M.begin(), M.end());
+  lapack_int nn = (lapack_int)n, info = 0;
+  {
+    dusk::blas::ThreadScope serial_blas(1);
+    // column-major lower L L^T = M, then L^-1 in place: read row-major, that is L^-T (upper)
+    DUSK_LAPACK(dpotrf)("L", &nn, x.data(), &nn, &info);
+    if (info == 0) DUSK_LAPACK(dtrtri)("L", "N", &nn, x.data(), &nn, &info);
+  }
+  if (info != 0) {
+    x = std::vector<double>();
+    return fit.inverse_root().data();
+  }
+  for (std::size_t r = 0; r < n; ++r) std::fill_n(x.data() + r * n, r, 0.0);  // M's other triangle
+  return x.data();
+}
+#endif
+
+// B rows of a list of shell pairs, as bite::DensityFitter::b_tensor_pairs. A BITE built without BLAS (BITE_BLAS=NONE,
+// config B: DUSK's cblas is OpenBLAS) multiplies by the inverse root X with its own scalar loops (one row at a time,
+// 60 % of a config-B sucrose def2-SVP RI-HF run, 12 s of the 20 s; B tensor 8x config A): there BITE computes only the
+// three-index integrals and X, and the product runs here with DUSK's cblas, the way BITE's apply_inverse_root does
+// it with a BLAS (fixed blocks of the nonzero rows, sequential dtrmm / dgemm per block, OpenMP over the blocks: the
+// same B for every thread count). Rows that are exact zeros (screened pairs) stay zeros.
+void b_tensor_pairs(const bite::DensityFitter& fit, const bite::Basis& basis, const std::vector<bite::ShellPair>& pairs,
+                    double* out, int nt, std::vector<double>& xroot) {
+#if !defined(DUSK_BITE_NO_BLAS)
+  (void)nt, (void)xroot;
+  fit.b_tensor_pairs(basis, pairs, out);
+#else
+  const std::size_t n = fit.naux(), len = bite::pair_blocks_size(basis, fit.aux(), pairs);
+  if (n == 0 || len == 0) return;
+  bite::coulomb_3c_pairs(basis, fit.aux(), pairs, out, fit.options().exec);
+  const std::size_t nrow = len / n, nd = fit.info().ndropped, bs = n > 2048 ? 128 : 64;  // BITE's block rule
+  const double* X = inverse_root(fit, xroot);
+  const bool tri = fit.info().method == bite::FitInfo::Method::Cholesky;  // X = L^-T, upper triangular
+  std::vector<std::size_t> rows;
+  rows.reserve(nrow);
+  for (std::size_t r = 0; r < nrow; ++r)
+    if (std::any_of(out + r * n, out + (r + 1) * n, [](double v) { return v != 0.0; })) rows.push_back(r);
+  const std::ptrdiff_t nb = (std::ptrdiff_t)((rows.size() + bs - 1) / bs);
+  OmpExceptions ex;  // bad_alloc of a block buffer ends the build with the exception, not the process
+  dusk::blas::ThreadScope serial_blas(1);  // sequential BLAS per block (OpenBLAS: one global count)
+#pragma omp parallel num_threads(nt)
+  {
+    std::vector<double> t, r;
+#pragma omp for schedule(dynamic, 1)
+    for (std::ptrdiff_t b = 0; b < nb; ++b) ex.run([&] {
+      const std::size_t k0 = (std::size_t)b * bs, m = std::min(bs, rows.size() - k0);
+      t.resize(m * n);
+      for (std::size_t k = 0; k < m; ++k) std::copy_n(out + rows[k0 + k] * n, n, t.data() + k * n);
+      const double* res = t.data();
+      if (tri) {
+        cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, (int)m, (int)n, 1.0, X, (int)n,
+                    t.data(), (int)n);
+      } else {  // eigen path: the first nd columns of X (dropped modes) are zero
+        r.assign(m * n, 0.0);
+        if (nd < n)
+          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)m, (int)(n - nd), (int)n, 1.0, t.data(), (int)n,
+                      X + nd, (int)n, 0.0, r.data() + nd, (int)n);
+        res = r.data();
+      }
+      for (std::size_t k = 0; k < m; ++k) std::copy_n(res + k * n, n, out + rows[k0 + k] * n);
+    });
+  }
+  ex.rethrow();
+#endif
+}
+
 }  // namespace
 
 RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
@@ -198,14 +275,14 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
     if (!single) {
       B_.resize(rows * na);
       first_touch(B_.data());
-      fitter_.b_tensor_pairs(basis, pairs, B_.data());
+      b_tensor_pairs(fitter_, basis, pairs, B_.data(), team(threads_), xroot_);
     } else {  // through a double buffer of at most temp_bytes_, one batch of pairs at a time
       B32_.resize(rows * na);
       first_touch(B32_.data());
       std::size_t at = 0;
       for (const auto& b : make_batches(basis, pairs, std::max<std::size_t>(1, temp_bytes_ / (8 * na)))) {
         buf_.resize(b.nrow * na);
-        fitter_.b_tensor_pairs(basis, b.pairs, buf_.data());
+        b_tensor_pairs(fitter_, basis, b.pairs, buf_.data(), team(threads_), xroot_);
         std::copy(buf_.begin(), buf_.end(), B32_.begin() + at);
         at += buf_.size();
       }
@@ -527,7 +604,7 @@ void RIBuilder::load_batch(std::size_t i, double& read_seconds, std::size_t& rea
   {
     Timer tm("ri_btensor_direct");
     const auto t0 = clock::now();
-    fitter_.b_tensor_pairs(basis_, b.pairs, buf_.data());
+    b_tensor_pairs(fitter_, basis_, b.pairs, buf_.data(), team(threads_), xroot_);
     if (first) meter_.add_compute(seconds_since(t0));
   }
   if (!first || !open_disk()) return;
