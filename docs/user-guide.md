@@ -187,6 +187,13 @@ memory at the end of `run()`. BITE request (BITE is not changed here): a way to 
 workspaces (`bite::ExecOptions` has none), the integral workspaces above and `coulomb_4c_hessian`'s quartet scratch
 (about 0.28 GB at 16 threads, docs/hessian-analytic.md), so that DUSK could count them.
 
+NoSpherA2 (config A, MKL): DUSK does not set `MKL_DISABLE_FAST_MM` itself (a library must not change the
+process's allocator, and MKL reads it only before its first call; `mkl_disable_fast_mm()` is the in-process
+equivalent). The saving is 70-240 MB at 16 threads, small against NoSpherA2's usual `memory_mb` of several GB, so
+nothing is needed there by default. A NoSpherA2 run on a memory-tight node (many parallel jobs, `memory_mb` under
+1 GB) may export `MKL_DISABLE_FAST_MM=1` or call `mkl_disable_fast_mm()` before its first BLAS call (one run each:
+same wall time).
+
 Inventory (V5, 2026-12-19; gperftools heap profile at the peak, before the two counting changes above; alanine
 def2-TZVP, 16 threads, `memory_mb` 300; MB):
 
