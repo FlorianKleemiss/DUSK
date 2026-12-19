@@ -11,6 +11,8 @@
 #include <random>
 #include <sstream>
 
+#include <bite/drivers.hpp>
+
 #include "doctest.h"
 
 #include "common.hpp"
@@ -933,6 +935,42 @@ TEST_CASE("jk: RI with screened shell pairs: b = 0 for the far pair, kept pairs 
           " (max|K| ", max_abs(d.K), ")");
   CHECK(max_diff(f.J, d.J) < 1e-6 * max_abs(d.J));
   CHECK(max_diff(f.K, d.K) < 1e-6 * max_abs(d.K));
+}
+
+// Config B (BITE without BLAS) forms B = (mu nu|P) X itself (ri_jk.cpp b_tensor_pairs, LAPACK inverse root); config A
+// calls bite's b_tensor_pairs. Either way B is bite's tensor to rounding, zero rows stay exact zeros, and the same for
+// every thread count.
+TEST_CASE("jk: RI B tensor equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical") {
+  const Molecule mol = make_mol({{8, {0, 0, 0.117790}}, {1, {0, 0.755453, -0.471161}}, {1, {0, -0.755453, -0.471161}},
+                                 {8, {25, 0, 0.117790}}, {1, {25, 0.755453, -0.471161}}, {1, {25, -0.755453, -0.471161}}});
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::size_t n = basis.nbf(), na = aux.nbf();
+  Options o1 = with(JKMethod::RI), o4 = o1;
+  o1.threads = 1, o4.threads = 4;
+  RIBuilder r1(basis, aux, o1, 0.0), r4(basis, aux, o4, 0.0);
+  REQUIRE(r1.in_core());
+  const std::vector<bite::ShellPair> pairs = r1.pairs();
+  std::vector<double> ref(bite::pair_blocks_size(basis, aux, pairs));
+  r1.fitter().b_tensor_pairs(basis, pairs, ref.data());
+  double diff = 0, big = 0;
+  std::size_t o = 0, same = 0, total = 0;
+  for (const auto& p : pairs) {
+    const auto si = basis.shell(p.i), sj = basis.shell(p.j);
+    for (int a = 0; a < si.nfunc; ++a)
+      for (int c = 0; c < sj.nfunc; ++c, o += na)
+        for (std::size_t q = 0; q < na; ++q) {
+          const double b1 = r1.b(si.offset + a, sj.offset + c, q);
+          diff = std::max(diff, std::abs(b1 - ref[o + q]));
+          big = std::max(big, std::abs(ref[o + q]));
+          same += b1 == r4.b(si.offset + a, sj.offset + c, q), ++total;
+          if (ref[o + q] == 0.0) CHECK(b1 == 0.0);
+        }
+  }
+  MESSAGE("max|B - bite B| = ", diff, " (max|B| ", big, "), ", total, " elements, ", n, " bf, ", na, " aux");
+  // A: the same call, 0. B: X from another Cholesky of the metric, ~eps cond(L): 1.4e-12 of max|B| here
+  CHECK(diff <= 1e-11 * big);
+  CHECK(same == total);
+  for (std::size_t q = 0; q < na; ++q) CHECK(r4.b(0, n - 1, q) == 0.0);  // a screened cross pair
 }
 
 TEST_CASE("jk: RI with an empty density: zero rank gives K = 0, a spin without orbitals gives K = 0") {
