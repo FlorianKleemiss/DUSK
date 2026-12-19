@@ -12,6 +12,15 @@ covers it. Commits and branches in brackets.
   2 x `memory_mb`, `MKL_DISABLE_FAST_MM`) and the grid advice for Hessians (level 5); the gradient table lists PCM, X2C and COSX
   without the fit; `conventions.md` and `HANDOVER.md` lose their statements that Hessians, X2C gradients, the shared library and
   `find_package(dusk)` do not exist. Checked by: `verify.sh quick` (build and unit tests unchanged).
+- RI with `Options::ri_single_precision` (float B tensor) is bit-reproducible run to run at any thread count (Y6): J
+  merged per-thread partial sums under `omp critical` in arrival order (alanine HF, 16 threads: 10 distinct energies in
+  10 runs); now fixed row blocks summed in a fixed order, so J is also the same for every thread count. Opt-in
+  `ri_mixed_precision` (single-precision K) was already reproducible for a fixed thread count; 20 runs at 16 threads of
+  RI-HF, RI-PBE0, UKS, TDA and the float-B cases give one result each in configs A and B (docs/performance-rijk.md).
+  Different thread counts still differ in the last bits of K (double and float, as before). Double path unchanged.
+  `dusk_cli` accepts `ri_mixed_precision`. Test "jk: RI with single-precision B / mixed-precision K is bit-identical
+  over repeated builds at several threads". [y6-ri-float-determinism]
+
 - Hessian eigenvalue check reports an unconverged stop (W1): `Result::hessian_eigenvalue_converged` (JSON key
   `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false only when the
   Davidson behind `lowest_hessian_eigenvalue` stopped at its product cap (60 post-run, 40 stability) with a residual above
