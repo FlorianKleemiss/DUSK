@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -420,11 +421,10 @@ Matrix model_singles(const Vec& ovvv, const Vec& ovoo, const Vec& ovov, const Ve
 // rotation, zero on the other spin):
 //   E_I = sum_JAB (sum_K c_K <KJ||AB>) (1/4 sum_K c_K t_KJAB + 1/2 (sum_K c_K t_KA) t_JB),
 // and (T) with triples_central of cc.cpp. Without truncation the E_I add up to canonical UMP2 / UCCSD / (T).
-// The (pq|rs) blocks over the alpha orbitals C0 and the beta orbitals C1 (nbf x n_s): from the full AO tensor `ao`,
-// or fitted with `aux` (stage 5c; Jm12 its J^-1/2) when aux is not null.
-SpinIntegrals spin_integrals(const bite::Basis& basis, const Vec& ao, const bite::Basis* aux, const Matrix& Jm12, const Matrix& C0,
-                             const Matrix& C1) {
-  const std::size_t nbf = basis.nbf();
+// The (pq|rs) blocks over the alpha orbitals C0 and the beta orbitals C1 (nbf x n_s): exact from `src` (the AO tensor
+// or bite::mo_eri), or fitted with `aux` (stage 5c; Jm12 its J^-1/2) when aux is not null.
+SpinIntegrals spin_integrals(const bite::Basis& basis, const MOSource& src, const bite::Basis* aux, const Matrix& Jm12,
+                             const Matrix& C0, const Matrix& C1) {
   if (aux) {
     Vec B0, B1;
     if (C0.cols) B0 = df_b_tensor(basis, *aux, C0, C0, Jm12);
@@ -433,9 +433,9 @@ SpinIntegrals spin_integrals(const bite::Basis& basis, const Vec& ao, const bite
   }
   SpinIntegrals si;
   si.n[0] = C0.cols, si.n[1] = C1.cols;
-  if (C0.cols) si.g[0] = transform_eri(ao, nbf, C0, C0, C0, C0);
-  if (C1.cols) si.g[1] = transform_eri(ao, nbf, C1, C1, C1, C1);
-  if (C0.cols && C1.cols) si.g[2] = transform_eri(ao, nbf, C0, C0, C1, C1);
+  if (C0.cols) si.g[0] = src(C0, C0, C0, C0);
+  if (C1.cols) si.g[1] = src(C1, C1, C1, C1);
+  if (C0.cols && C1.cols) si.g[2] = src(C0, C0, C1, C1);
   return si;
 }
 
@@ -482,8 +482,11 @@ LocalCorrelationResult local_correlation_open_shell(SCF& scf, const Result& hf, 
   if (aux && aux->angular() != scf.basis().angular())
     throw std::invalid_argument("local_correlation: orbital and auxiliary basis differ in angular type");
   const Matrix Jm12 = aux ? df_metric_inv_sqrt(*aux) : Matrix();
-  // shortcut: without aux_basis the full-molecule AO integrals (nbf^4) are held for the whole run and transformed per cluster; aux_basis avoids them
-  const Vec ao = aux ? Vec() : ao_eri(scf.basis());
+  // without aux_basis: the AO tensor computed once for the whole run while it fits memory_mb with the full-molecule
+  // spin blocks below (the clusters' blocks are smaller) and G, T; else every block from bite::mo_eri without it
+  const double nf[2] = {static_cast<double>(o[0] + v[0]), static_cast<double>(o[1] + v[1])};
+  const double blocks = std::pow(nf[0], 4) + std::pow(nf[1], 4) + nf[0] * nf[0] * nf[1] * nf[1] + 2.0 * O * NV * O * NV;
+  const MOSource src(scf.basis(), scf.options(), 8.0 * blocks, !aux);
   Vec G(O * NV * O * NV), T(O * O * NV * NV);  // [I][A][J][B], [I][J][A][B]
   {
     Timer tm("local_mp2_full");
@@ -499,7 +502,7 @@ LocalCorrelationResult local_correlation_open_shell(SCF& scf, const Result& hf, 
         for (std::size_t a = 0; a < v[s]; ++a) Cf[s](r, o[s] + a) = CV[s](r, a);
       }
     }
-    const SpinIntegrals si = spin_integrals(scf.basis(), ao, aux, Jm12, Cf[0], Cf[1]);
+    const SpinIntegrals si = spin_integrals(scf.basis(), src, aux, Jm12, Cf[0], Cf[1]);
     auto e_occ = [&](const SpinOrbital& p) { return w.eps[p.spin][fc + p.idx]; };
     auto e_vir = [&](const SpinOrbital& p) { return w.eps[p.spin][nocc[p.spin] + p.idx]; };
     for (std::size_t I = 0; I < O; ++I)
@@ -622,7 +625,7 @@ LocalCorrelationResult local_correlation_open_shell(SCF& scf, const Result& hf, 
       for (int s = 0; s < 2; ++s)
         for (std::size_t a = 0; a < nvs[s]; ++a, ++p) cl[p] = {s, nos[s] + a}, eps_c[p] = el[s][a];
     }
-    const Vec Gc = antisymmetrized(spin_integrals(scf.basis(), ao, aux, Jm12, Cc[0], Cc[1]), cl);  // <pq||rs>
+    const Vec Gc = antisymmetrized(spin_integrals(scf.basis(), src, aux, Jm12, Cc[0], Cc[1]), cl);  // <pq||rs>
     if (aux) res.n_aux[I] = static_cast<int>(aux->nbf());
     // E_I from t1 [k][a], t2 [k][j][a][b] (see above)
     const std::size_t vv = nv * nv;
@@ -716,7 +719,7 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     for (std::size_t j = 0; j < o; ++j)
       for (std::size_t k = 0; k < o; ++k) Focc(i, j) += U(k, i) * w.eps[0][nfc + k] * U(k, j);
 
-  // (ka|lb) over the canonical active occupied orbitals: fitted, or from the full-molecule AO integrals
+  // (ka|lb) over the canonical active occupied orbitals: fitted, or exact (src below)
   const Matrix CO = columns(w.C[0], nfc, o);
   const Vec eoc(w.eps[0].begin() + nfc, w.eps[0].begin() + nocc);
   const bite::Basis* aux = opt.aux_basis;
@@ -726,6 +729,9 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
   // localised orbitals (o x v; see "singles correction" at the top of the file)
   const bool singles_corr = opt.density && opt.ccsd && opt.density_singles_correction;
   Matrix singles;
+  // without aux_basis: the source of exact (pq|rs) blocks, the AO tensor computed once while it fits memory_mb, else
+  // every block from bite::mo_eri without it (MOSource); kept for the clusters below when they use the whole basis
+  std::optional<MOSource> src;
   if (aux) {
     const Vec B = df_b_tensor(scf.basis(), *aux, CO, CV, Jm12);  // [k][a][P]
     const std::size_t naux = aux->nbf();
@@ -733,17 +739,18 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     M.rows = o * v, M.cols = naux, M.a = B;
     Kcan = std::move(la::gemm(M, false, M, true).a);
   } else {
-    // shortcut: the full-molecule AO integrals (nbf^4) are held once for (ia|jb) (with the density also for the
-    // (ia|bc), (ia|jk), (ij|ab) of the singles correction); aux_basis avoids them
-    Vec ao = ao_eri(scf.basis());
+    // (ia|jb) (with the density also the (ia|bc), (ia|jk), (ij|ab) of the singles correction)
+    const double ov = static_cast<double>(o) * v;
+    const double blocks = ov * ov + (singles_corr ? ov * v * v + ov * o * o + ov * o * v : 0.0);
+    src.emplace(scf.basis(), scf.options(), 8.0 * blocks);
     if (singles_corr) {
       Timer ts("local_singles_full");
-      const Vec ovvv = transform_eri(ao, nbf, CO, CV, CV, CV), ovoo = transform_eri(ao, nbf, CO, CV, CO, CO);
-      const Vec oovv = transform_eri(ao, nbf, CO, CO, CV, CV);
-      Kcan = transform_eri(std::move(ao), nbf, CO, CV, CO, CV);
+      const Vec ovvv = (*src)(CO, CV, CV, CV), ovoo = (*src)(CO, CV, CO, CO);
+      const Vec oovv = (*src)(CO, CO, CV, CV);
+      Kcan = (*src)(CO, CV, CO, CV);
       singles = la::gemm(U, true, model_singles(ovvv, ovoo, Kcan, oovv, mp2_amplitudes(Kcan, eoc, ev), eoc, ev), false);
     } else {
-      Kcan = transform_eri(std::move(ao), nbf, CO, CV, CO, CV);
+      Kcan = (*src)(CO, CV, CO, CV);
     }
   }
   const Lmp2 full = full_lmp2(std::move(Kcan), eoc, ev, U);
@@ -767,19 +774,53 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     if (opt.ccsd) Dccsd = Matrix(nbf, nbf);
     if (singles_corr) Dsingles = Matrix(nbf, nbf);
   }
-  for (std::size_t i = 0; i < o; ++i) {
-    Timer tm("local_cluster");
-    Idx S;  // the cluster's localised occupied orbitals, ascending
+  // cluster i: its localised occupied orbitals (strong pairs, ascending) and its LNOs (N, occupations ascending, the
+  // kept columns `keep`)
+  auto strong_pairs = [&](std::size_t i) {
+    Idx S;
     for (std::size_t j = 0; j < o; ++j)
       if (j == i || opt.pair_threshold <= 0 || std::abs(full.e(i, j) + full.e(j, i)) >= opt.pair_threshold) S.push_back(j);
+    return S;
+  };
+  auto lnos = [&](std::size_t i, const Idx& S, Vec& occ, Idx& keep) {
+    const Matrix N = la::eigh(virtual_density(full.T, o, v, i, S), occ);  // ascending
+    keep.clear();
+    for (std::size_t a = v; a-- > 0;)
+      if (opt.lno_threshold <= 0 || std::abs(occ[a]) >= opt.lno_threshold) keep.push_back(a);
+    return N;
+  };
+  // the clusters' (pq|rs) without aux_basis: with domains per cluster basis (mo_eri: its AO tensor when it fits
+  // memory_mb, else bite::mo_eri); without, over the whole basis from `src`: the AO tensor above is kept when it fits
+  // memory_mb together with the largest cluster block and what the loop holds (a first pass over the clusters sizes
+  // them), else a source by that rule (bite::mo_eri per cluster when the AO tensor does not fit), never the AO tensor
+  // once per cluster
+  if (src && cluster_integrals && !domains) {
+    std::size_t nc_max = 0;
+    for (std::size_t i = 0; i < o; ++i) {
+      const Idx S = strong_pairs(i);
+      Vec occ;
+      Idx keep;
+      lnos(i, S, occ, keep);
+      if (!keep.empty()) nc_max = std::max(nc_max, S.size() + keep.size());
+    }
+    const double nc4 = std::pow(static_cast<double>(nc_max), 4);
+    const double loop = 8.0 * (nc4 + double(full.K.size() + full.T.size() + singles.a.size()) + 3.0 * nbf * nbf);
+    if (!(src->ao_route() && ao_route(nbf, 3, loop, scf.options()))) {
+      src.reset();
+      src.emplace(scf.basis(), scf.options(), loop);
+    }
+  } else {
+    src.reset();
+  }
+  for (std::size_t i = 0; i < o; ++i) {
+    Timer tm("local_cluster");
+    const Idx S = strong_pairs(i);  // the cluster's localised occupied orbitals, ascending
     const std::size_t no = S.size(), I = static_cast<std::size_t>(std::find(S.begin(), S.end(), i) - S.begin());
     res.n_occ[i] = static_cast<int>(no);
 
     Vec occ;
-    const Matrix N = la::eigh(virtual_density(full.T, o, v, i, S), occ);  // ascending
     Idx keep;
-    for (std::size_t a = v; a-- > 0;)
-      if (opt.lno_threshold <= 0 || std::abs(occ[a]) >= opt.lno_threshold) keep.push_back(a);
+    const Matrix N = lnos(i, S, occ, keep);
     std::size_t m = keep.size();
     res.n_lno[i] = static_cast<int>(m);
     if (m == 0) continue;  // E_i = 0: no virtual orbital left
@@ -860,7 +901,7 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
         res.n_aux[i] = static_cast<int>(sub_aux.nbf());
         g = df_four_index(df_b_tensor(cb.basis, sub_aux, Cc, Cc, Jd), nc, sub_aux.nbf());
       } else {
-        g = transform_eri(ao_eri(cb.basis), nb, Cc, Cc, Cc, Cc);
+        g = domains ? mo_eri(cb.basis, scf.options(), Cc, Cc, Cc, Cc) : (*src)(Cc, Cc, Cc, Cc);
       }
       Kc.assign(no * m * no * m, 0.0);
       for (std::size_t k = 0; k < no; ++k)
@@ -885,6 +926,9 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     // the tape pool's budget: memory_mb less what is held while the cluster's CCSD runs, an estimate: the cluster's
     // (pq|rs), Kc and MP2 amplitudes, the molecule's LMP2 K and T, the AO densities, the singles and the metric (the
     // cluster's orbitals and Fock blocks left out). Each call's pool is freed when it ends (no scope spans clusters).
+    // An AO tensor kept in `src` is not counted, so the budget does not depend on the route: it is kept only where
+    // three of it fit next to these blocks, so the half of the rest that pool_budget leaves to the tape's live
+    // intermediates (at least 1.5 AO tensors) holds it.
     const double held = 8.0 * double(g.size() + Kc.size() + tmp2.size() + full.K.size() + full.T.size() + Dmp2.a.size() +
                                      Dccsd.a.size() + Dsingles.a.size() + singles.a.size() + Jm12.a.size());
     const ccdetail::PoolBudget pb{scf.options().memory_mb * 1048576.0, held, scf.options().verbosity};

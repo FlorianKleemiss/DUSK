@@ -18,6 +18,7 @@
 #include "dusk/df_corr.hpp"
 #include "dusk/local.hpp"
 #include "dusk/mp2.hpp"
+#include "post/mo_integrals.hpp"
 #include "post/tape.hpp"
 
 using namespace dusk;
@@ -816,4 +817,69 @@ TEST_CASE("local: the tape pool of local and DF CCSD stays within memory_mb") {
     CHECK(std::abs(e_tiny - e_free) < 1e-10);
   }
   scf.options().memory_mb = Options{}.memory_mb;
+}
+
+// U1: without aux_basis the integrals come from the AO tensor computed once (kept across the clusters without domains)
+// while it fits memory_mb, else from bite::mo_eri per block (closed shell: also the canonical step in memory and the
+// clusters from bite::mo_eri when only the cluster blocks do not fit). Every route gives the energies and densities of
+// the default (AO tensor) route. Water / OH def2-SVP, untruncated (all cluster orbitals), with and without domains
+// (closed shell), CCSD + densities + singles correction / CCSD(T) open shell. Tolerance fixed before the run: 1e-10
+// (as "mp2: memory_mb below the AO route takes bite's mo_eri ...").
+TEST_CASE("local: cluster integrals without the AO tensor equal the in-memory route (small memory_mb), closed and open shell") {
+  constexpr double kRouteTol = 1e-10;
+  constexpr double kMB = 1048576.0;
+  {
+    const Molecule mol = from_file("water.xyz");
+    SCF scf(mol, load_basis(mol, "def2-svp"), scf_options());
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    const double n4 = std::pow(static_cast<double>(scf.basis().nbf()), 4) * 8;  // 24 functions: 2.65 MB
+    for (const double dom : {0.0, 1e-30}) {
+      auto run = [&](double memory_mb) {
+        scf.options().memory_mb = memory_mb;
+        return local_correlation(scf, hf, {.frozen_core = 1, .lno_threshold = 0, .domain_threshold = dom, .ccsd = true, .density = true,
+                                           .density_singles_correction = true, .conv_residual = 1e-11, .conv_energy = 1e-13});
+      };
+      const LocalCorrelationResult r0 = run(Options{}.memory_mb);
+      // 3 AO tensors and the canonical blocks fit, not with the largest cluster block (23^4 doubles, 2.2 MB); then
+      // nothing of the AO route fits (the MO blocks alone are over this memory_mb: they still run)
+      const double mid = (3 * n4 + 0.5 * kMB) / kMB, small = 1.0;
+      const auto with_mem = [&](double m) {
+        Options o = scf.options();
+        o.memory_mb = m;
+        return o;
+      };
+      REQUIRE(ao_route(scf.basis().nbf(), 3, 0.4 * kMB, with_mem(mid)));         // canonical blocks: 0.32 MB
+      REQUIRE_FALSE(ao_route(scf.basis().nbf(), 3, 2.2 * kMB, with_mem(mid)));   // + the largest cluster block
+      REQUIRE_FALSE(ao_route(scf.basis().nbf(), 3, 0.0, with_mem(small)));
+      for (const double mem : {mid, small}) {
+        const LocalCorrelationResult r = run(mem);
+        const double de = std::max({std::abs(r.e_mp2_full - r0.e_mp2_full), std::abs(r.e_mp2 - r0.e_mp2), std::abs(r.e_ccsd - r0.e_ccsd)});
+        const double dd = std::max({max_dev(r.D_mp2, r0.D_mp2), max_dev(r.D_ccsd, r0.D_ccsd), max_dev(r.D_ccsd_corrected, r0.D_ccsd_corrected)});
+        MESSAGE("closed shell, domain ", dom, ", memory_mb ", mem, ": energies ", de, ", densities ", dd, " (AO route - this)");
+        CHECK(de < kRouteTol);
+        CHECK(dd < kRouteTol);
+      }
+    }
+    scf.options().memory_mb = Options{}.memory_mb;
+  }
+  {
+    const Molecule mol = hydroxyl();
+    SCF scf(mol, load_basis(mol, "def2-svp"), [] {
+      Options o = scf_options();
+      o.reference = Reference::Unrestricted;
+      return o;
+    }());
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    const LocalCorrelationResult r0 = local_correlation(scf, hf, uhf_options(1, 0));
+    scf.options().memory_mb = 1.0;  // 19 functions: one AO tensor 1.0 MB, the AO route needs three
+    REQUIRE_FALSE(ao_route(scf.basis().nbf(), 3, 0.0, scf.options()));
+    const LocalCorrelationResult r = local_correlation(scf, hf, uhf_options(1, 0));
+    scf.options().memory_mb = Options{}.memory_mb;
+    const double de = std::max({std::abs(r.e_mp2_full - r0.e_mp2_full), std::abs(r.e_mp2 - r0.e_mp2), std::abs(r.e_ccsd - r0.e_ccsd),
+                                std::abs(r.e_triples - r0.e_triples)});
+    MESSAGE("open shell, memory_mb 1: energies ", de, " (AO route - this)");
+    CHECK(de < kRouteTol);
+  }
 }
