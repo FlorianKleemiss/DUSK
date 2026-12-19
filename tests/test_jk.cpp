@@ -1916,18 +1916,19 @@ TEST_CASE("jk: RI with single-precision B / mixed-precision K is bit-identical o
   Options o = with(JKMethod::RI);
   o.threads = 8;
   {  // float B: J and K of repeated builds, and J at 3 threads
-    Options os = o, o3 = o;
-    os.ri_single_precision = o3.ri_single_precision = true;
+    Options o3 = o;
     o3.threads = 3;
-    RIBuilder ri(basis, aux, os, 0.0), ri3(basis, aux, o3, 0.0);
+    RIBuilder ri(basis, aux, o, 0.0, true), ri3(basis, aux, o3, 0.0, true);
     REQUIRE(ri.in_core());
     const Built first = build(ri, D), three = build(ri3, D);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
       const Built again = build(ri, D);
       CHECK(identical(first.J, again.J));
       CHECK(identical(first.K, again.K));
     }
     CHECK(identical(first.J, three.J));
+    RIBuilder dbl(basis, aux, o, 0.0);
+    CHECK_FALSE(identical(first.J, build(dbl, D).J));  // the float B is in use
     MESSAGE("float B: K 3 - 8 threads ", max_diff(first.K, three.K));
   }
   {  // double B, single-precision K
