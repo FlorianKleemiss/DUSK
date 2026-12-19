@@ -243,12 +243,44 @@ void CosxBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<M
 
 namespace {
 
-// the coarse grid of the schedule: its K screening in units of Options::integral_threshold (the final grid
-// reconverges; sucrose def2-SVP HF: coarse builds 0.6 instead of 0.9 of the time at 1e-12, final energy unchanged
-// to 1e-8), and below level 2 level 1's angular rules and pruning with kCoarseRadial radial points per atom (level 1:
-// 30 for H-He, 40 for Li-Ne)
-constexpr double kCoarseScreen = 1000;
+// Speed settings of make_cosx in units of Options::integral_threshold, measured on sucrose def2-SVP HF, level 1, RI-J
+// (docs/cosx.md "Cost"). kPrune: points with |w| max_u chi_u^2 below it are dropped (8 % of the points, energy
+// 6e-10 Eh). kKScreen: the |A| |F| screening of bite's contraction for K (energy 9e-9 Eh, 11 % less time; the COSX
+// error against exact K is 1.2e-4 Eh). kCoarseScreen: the same on the coarse grid of the schedule (the final grid
+// reconverges; coarse builds 0.6 instead of 0.9 of the time at 1e-12, final energy unchanged to 1e-8). kCoarseRadial:
+// the coarse grid below level 2 has level 1's angular rules and pruning with that many radial points per atom
+// (level 1: 30 for H-He, 40 for Li-Ne)
+constexpr double kPrune = 100, kKScreen = 10, kCoarseScreen = 1000;
 constexpr int kCoarseRadial = 20;
+
+// Drops the points whose terms in K~ are all small: |w_g| max_u chi_u(r_g)^2 < eps (a term of K~_uv is
+// X_gu sum_t A_g[v][t] w_g (X P D)_gt). Returns the number dropped.
+std::size_t prune_points(const bite::Basis& basis, std::vector<double>& xyz, std::vector<double>& w, double eps,
+                         const Options& opt) {
+  const std::size_t n = basis.nbf(), np = w.size(), batch = batch_points(opt, n);
+  if (eps <= 0 || n == 0) return 0;
+  const int threads = opt.threads > 0 ? opt.threads : omp_get_max_threads();
+  std::vector<double> X(batch * n);
+  std::vector<char> keep(np);
+  for (std::size_t p0 = 0; p0 < np; p0 += batch) {
+    const std::size_t nb = std::min(batch, np - p0);
+    ao_rows(basis, &xyz[3 * p0], nb, X.data(), threads);
+#pragma omp parallel for num_threads(threads) schedule(static)
+    for (std::ptrdiff_t g = 0; g < (std::ptrdiff_t)nb; ++g) {
+      double m = 0;
+      for (std::size_t u = 0; u < n; ++u) m = std::max(m, std::abs(X[g * n + u]));
+      keep[p0 + g] = std::abs(w[p0 + g]) * m * m >= eps;
+    }
+  }
+  std::size_t k = 0;
+  for (std::size_t g = 0; g < np; ++g)
+    if (keep[g]) {
+      for (int x = 0; x < 3; ++x) xyz[3 * k + x] = xyz[3 * g + x];
+      w[k++] = w[g];
+    }
+  xyz.resize(3 * k), w.resize(k);
+  return np - k;
+}
 
 }  // namespace
 
@@ -256,9 +288,13 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
                                      const Options& opt, double omega) {
   const int level = opt.cosx_grid_level;
   if (level < 1 || level > 5) throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(level));
+  const double prune = kPrune * opt.integral_threshold;
+  std::size_t dropped = 0;
   auto grid = [&](int lev, int radial) {
     Timer tm("cosx_grid");
-    return dft::make_grid(mol, lev, opt.threads, radial);
+    dft::Grid g = dft::make_grid(mol, lev, opt.threads, radial);
+    dropped += prune_points(basis, g.xyz, g.w, prune, opt);
+    return g;
   };
   dft::Grid g = grid(level, 0);
   std::unique_ptr<JKBuilder> j;
@@ -269,6 +305,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
   }
   const std::size_t npts = g.size();
   auto cx = std::make_unique<CosxBuilder>(basis, std::move(g.xyz), std::move(g.w), opt, omega, std::move(j));
+  cx->set_k_threshold(kKScreen * opt.integral_threshold);
   std::size_t ncoarse = 0;
   // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
   if (opt.cosx_grid_schedule && omega == 0) {
@@ -284,9 +321,9 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     }
   }
   if (opt.verbosity >= 2)
-    std::printf("     COSX exchange%s: %zu grid points (level %d), coarse grid %zu points, overlap fit %s (grid overlap "
-                "eigenvalues %.3f .. %.3f, coarse %.3f .. %.3f), J %s; plan %zu MB, %zu of %zu pairs kept\n",
-                omega != 0 ? " (range-separated)" : "", npts, level, ncoarse, cx->fitted() ? "on" : "off",
+    std::printf("     COSX exchange%s: %zu grid points (level %d), coarse grid %zu points, %zu dropped, overlap fit %s (grid "
+                "overlap eigenvalues %.3f .. %.3f, coarse %.3f .. %.3f), J %s; plan %zu MB, %zu of %zu pairs kept\n",
+                omega != 0 ? " (range-separated)" : "", npts, level, ncoarse, dropped, cx->fitted() ? "on" : "off",
                 cx->fit_eigen()[0], cx->fit_eigen()[1], cx->coarse() ? cx->coarse()->fit_eigen()[0] : 0.0,
                 cx->coarse() ? cx->coarse()->fit_eigen()[1] : 0.0,
                 omega != 0 ? "not built" : aux ? "RI" : "four-index", cx->plan_bytes() >> 20, cx->plan_cached_pairs(),
