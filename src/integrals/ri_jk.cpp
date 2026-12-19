@@ -186,13 +186,22 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
     kept_ += p.i == p.j ? a * (a + 1) / 2 : a * c;
   }
   const std::size_t na = fitter_.naux(), elem = single ? sizeof(float) : sizeof(double);
+  // B's pages are touched first by the threads, rows split as the row loops of J (schedule static) split them: a
+  // serial zero put the whole tensor on the memory of the calling thread's socket, so on two sockets RI-J (bound by
+  // memory bandwidth) read half of it remotely, and the zeroing itself was serial
+  auto first_touch = [&](auto* p) {
+#pragma omp parallel for schedule(static) num_threads(team(threads_))
+    for (std::ptrdiff_t r = 0; r < (std::ptrdiff_t)rows; ++r) std::fill_n(p + (std::size_t)r * na, na, 0);
+  };
   if (static_cast<double>(rows) * na * elem <= budget_) {
     batches_ = make_batches(basis, pairs, rows);
     if (!single) {
       B_.resize(rows * na);
+      first_touch(B_.data());
       fitter_.b_tensor_pairs(basis, pairs, B_.data());
     } else {  // through a double buffer of at most temp_bytes_, one batch of pairs at a time
       B32_.resize(rows * na);
+      first_touch(B32_.data());
       std::size_t at = 0;
       for (const auto& b : make_batches(basis, pairs, std::max<std::size_t>(1, temp_bytes_ / (8 * na)))) {
         buf_.resize(b.nrow * na);

@@ -2,6 +2,8 @@
 #include <cmath>
 #include <limits>
 #include <thread>
+#include <deque>
+#include <cstdint>
 #include <vector>
 #include <atomic>
 #include <stdexcept>
@@ -148,6 +150,52 @@ TEST_CASE("unit: DIIS on a quadratic model") {
   }
   CHECK(n <= 8);
   CHECK(n < plain);
+}
+
+TEST_CASE("unit: DIIS overlaps kept across pushes, the size limit and drop_rough equal a fresh history") {
+  // the CDIIS matrix is cached between iterations: whatever pushes, pops (size limit) and drops led to a history,
+  // cdiis() must give exactly what a Diis fed only the surviving vectors gives
+  std::uint32_t seed = 12345;
+  auto rnd = [&] {
+    seed = seed * 1664525u + 1013904223u;
+    return static_cast<double>(seed >> 8) / 16777216.0 - 0.5;
+  };
+  struct Entry {
+    std::vector<double> f, e;
+    bool rough;
+  };
+  std::deque<Entry> kept;
+  Diis diis(4);
+  auto same = [&] {
+    Diis fresh(4);
+    for (const Entry& x : kept) fresh.push(x.f, {}, x.e, x.rough);
+    Diis a = diis;  // cdiis() may drop the oldest vector: on copies
+    return a.cdiis() == fresh.cdiis();
+  };
+  for (int k = 0; k < 9; ++k) {
+    Entry x{std::vector<double>(6), std::vector<double>(6), k % 3 == 1};
+    for (double& v : x.f) v = rnd();
+    for (double& v : x.e) v = rnd() * std::pow(0.5, k);
+    diis.push(x.f, {}, x.e, x.rough);
+    kept.push_back(x);
+    if (kept.size() > 4) kept.pop_front();
+    CHECK(same());
+    if (k == 5) {
+      CHECK(diis.has_rough());
+      diis.drop_rough();
+      for (std::size_t i = kept.size(); i-- > 0;)
+        if (kept[i].rough) kept.erase(kept.begin() + (std::ptrdiff_t)i);
+      CHECK(diis.size() == kept.size());
+      CHECK(same());
+    }
+  }
+  diis.clear();
+  kept.clear();
+  Entry x{{1, 2}, {0.5, -0.25}, false};
+  diis.push(x.f, {}, x.e), kept.push_back(x);
+  x = {{3, 1}, {0.1, 0.2}, false};
+  diis.push(x.f, {}, x.e), kept.push_back(x);
+  CHECK(same());
 }
 
 TEST_CASE("unit: read_xyz errors") {

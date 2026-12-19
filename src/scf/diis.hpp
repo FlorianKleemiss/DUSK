@@ -22,16 +22,25 @@ class Diis {
     e_.push_back(std::move(err));
     rough_.push_back(rough);
     if (f_.size() > max_) pop_front();
+    // the new row of the error overlaps (the stored vectors do not change: each overlap is computed once)
+    const std::size_t i = e_.size() - 1;
+    std::vector<double> row(i + 1);
+    for (std::size_t j = 0; j <= i; ++j) row[j] = dot(e_[i], e_[j]);
+    ee_.push_back(std::move(row));
   }
   void push(std::vector<double> f, std::vector<double> err) { push(std::move(f), {}, std::move(err)); }
-  void clear() { f_.clear(), d_.clear(), e_.clear(), rough_.clear(); }
+  void clear() { f_.clear(), d_.clear(), e_.clear(), rough_.clear(), ee_.clear(); }
   std::size_t size() const { return f_.size(); }
   bool has_rough() const { return std::find(rough_.begin(), rough_.end(), true) != rough_.end(); }
   /// drops the reduced-precision entries: their Fock errors (~1e-6 relative) would otherwise stay in every later
   /// extrapolation, amplified by the large coefficients near convergence, and hold the commutator near 1e-6
   void drop_rough() {
     for (std::size_t i = f_.size(); i-- > 0;)
-      if (rough_[i]) f_.erase(f_.begin() + i), d_.erase(d_.begin() + i), e_.erase(e_.begin() + i), rough_.erase(rough_.begin() + i);
+      if (rough_[i]) {
+        f_.erase(f_.begin() + i), d_.erase(d_.begin() + i), e_.erase(e_.begin() + i), rough_.erase(rough_.begin() + i);
+        ee_.erase(ee_.begin() + i);
+        for (std::size_t k = i; k < ee_.size(); ++k) ee_[k].erase(ee_[k].begin() + i);
+      }
   }
   std::vector<double> extrapolate() { return cdiis(); }
 
@@ -46,7 +55,7 @@ class Diis {
       double scale = 0;
       for (std::size_t i = 0; i < m; ++i)
         for (std::size_t j = 0; j <= i; ++j) {
-          B(i, j) = B(j, i) = dot(e_[i], e_[j]);
+          B(i, j) = B(j, i) = ee_[i][j];
           if (i == j) scale = std::max(scale, B(i, i));
         }
       if (!(scale > 0)) break;
@@ -127,7 +136,12 @@ class Diis {
   }
 
  private:
-  void pop_front() { f_.pop_front(), d_.pop_front(), e_.pop_front(), rough_.pop_front(); }
+  void pop_front() {
+    f_.pop_front(), d_.pop_front(), e_.pop_front(), rough_.pop_front();
+    if (ee_.empty()) return;  // push pops before it adds the new row: ee_ can be one row short here
+    ee_.pop_front();
+    for (auto& r : ee_) r.erase(r.begin());
+  }
   static double dot(const std::vector<double>& a, const std::vector<double>& b) {
     double s = 0;
     for (std::size_t k = 0; k < a.size(); ++k) s += a[k] * b[k];
@@ -143,6 +157,7 @@ class Diis {
   std::size_t max_;
   std::deque<std::vector<double>> f_, d_, e_;
   std::deque<bool> rough_;
+  std::deque<std::vector<double>> ee_;  ///< ee_[i][j] = <e_i|e_j>, j <= i (CDIIS matrix, kept across iterations)
 };
 
 }  // namespace dusk
