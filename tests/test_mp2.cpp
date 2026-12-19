@@ -131,9 +131,10 @@ TEST_CASE("mp2: relaxed density dipole is dE/dF, OH UHF") { check_dipole(dipole_
 TEST_CASE("mp2: relaxed density dipole is dE/dF, OH UHF frozen core") { check_dipole(dipole_check(oh(), "def2-svp", true, 1)); }
 
 // RI-MP2 (Z3): the relaxed density of the fitted energy; the finite differences use the same fitted energy
-TEST_CASE("mp2: RI-MP2 relaxed density is the field derivative of the RI-MP2 energy (RHF, UHF, frozen core)") {
+TEST_CASE("mp2: RI-MP2 relaxed density is the field derivative of the RI-MP2 energy (RHF, UHF, both with frozen core)") {
   check_dipole(dipole_check(from_file("water.xyz"), "def2-svp", false, 1, "def2-svp-rifit"));
   check_dipole(dipole_check(oh(), "def2-svp", true, 0, "def2-svp-rifit"));
+  check_dipole(dipole_check(oh(), "def2-svp", true, 1, "def2-svp-rifit"));  // UHF frozen core: core-active rotations
 }
 
 TEST_CASE("mp2: unrelaxed density is symmetric, conserves electrons, occupations in [0,1]") {
@@ -744,6 +745,21 @@ TEST_CASE("slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) eq
   for (const RiRef& c : ri_refs())
     if (c.label == "alanine") ri_compare(c), ++n;
   CHECK(n == 1);
+}
+
+TEST_CASE("mp2: RI-MP2 refuses an RI or COSX reference (its Z-vector needs the exact-integral SCF)") {
+  const Molecule mol = from_file("water.xyz");
+  const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
+  for (const JKMethod jk : {JKMethod::RI, JKMethod::COSX}) {
+    Options o = tight(false);
+    o.jk = jk;
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    if (jk == JKMethod::RI) scf.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    CHECK_THROWS_AS(mp2(scf, hf, {.aux_basis = &aux}), std::invalid_argument);
+    CHECK_THROWS_AS(mp2(scf, hf, {.relaxed = false, .density = false, .aux_basis = &aux}), std::invalid_argument);
+  }
 }
 
 TEST_CASE("mp2: RI-MP2 refuses an ROHF reference and a memory_mb far below its estimate") {
