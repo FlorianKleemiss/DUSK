@@ -79,7 +79,8 @@ reference one, then H = (H + H^T) / 2; `asymmetry` is the largest |H_ij - H_ji| 
 numerical error. With the SCF overloads every geometry is a new `SCF` object (from the factory, so the basis, the ECP,
 the auxiliary basis and the DFT grid move with the atoms), its `run()` started from the reference orbitals made
 orthonormal in the displaced overlap, C (C^T S C)^-1/2 (`opt::reorthonormalise`, shared with the optimiser). The reference
-is always run first, so a method without a gradient (ROHF, X2C, COSX, a J/K callback) throws before any displacement.
+is always run first, so a method without a gradient (ROHF, X2C, COSX with the overlap fit, a J/K callback) throws before any displacement;
+COSX without the fit has a gradient but no tested Hessian and is refused there too.
 The displacements run one after the other; each SCF uses `Options::threads`. Running displacements in parallel was not
 done: one SCF already uses all threads for molecules where the Hessian costs anything, and the SCF objects' thread
 safety against each other (MKL/OpenMP nesting, the integral caches) is not established.

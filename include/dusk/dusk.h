@@ -260,7 +260,7 @@ DUSK_API int dusk_source_gradient(dusk_scf* scf, size_t index, double* out, size
  * dusk_set_options, at the handle's geometry, charge and multiplicity; each run starts from the previous geometry's
  * orbitals. The handle itself is not changed (its geometry, result and orbitals stay). A handle with perturbations
  * (dusk_add_*) is refused (DUSK_ERR_INVALID_ARGUMENT): their data belong to one geometry. The iteration callback is
- * not called. Every case dusk_nuclear_gradient refuses (ROHF, X2C, COSX, an SCF that does not converge, ...) gives
+ * not called. Every case dusk_nuclear_gradient refuses (ROHF, X2C, COSX with its overlap fit, an SCF that does not converge, ...) gives
  * DUSK_ERR_FAILED. They take as long as their SCF runs and gradients (frequencies: 6 natom + 1 of them). */
 enum { DUSK_OPT_REDUNDANT = 0, DUSK_OPT_CARTESIAN = 1 }; /* dusk::OptCoordinates */
 typedef struct dusk_opt_options {       /* dusk::OptOptions; struct_size as dusk_options */

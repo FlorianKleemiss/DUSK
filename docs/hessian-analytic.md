@@ -109,7 +109,7 @@ doubles. Meta-GGAs (tau and laplacian terms) and VV10 are refused; unrestricted 
 
 ## Refused (std::invalid_argument, before any work)
 
-Everything `SCF::gradient` refuses (ROHF, X2C, COSX, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids),
+Everything `SCF::gradient` refuses (ROHF, X2C, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids),
 and in addition: unrestricted references, perturbations with a non-zero strength and `Options::solvent`, fractional
 occupation, range-separated hybrids with RI-K, meta-GGA and VV10 functionals, and what a stage listed as missing in the
 status line below would need.
