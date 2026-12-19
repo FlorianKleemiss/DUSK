@@ -1081,7 +1081,8 @@ Result SCF::Impl::run() {
   if (r.converged && used_second && !opt.stability_check && (!started || opt.warm_start_eigenvalue_check)) {
     Timer tso("second_order");
     trah.set_reference(C, Deval.empty() ? D : Deval, F);
-    // DUSK_HESSIAN_CHECK_PRODUCTS: a smaller cap than the 60 products (a test of the unconverged report)
+    // DUSK_HESSIAN_CHECK_PRODUCTS: TEST-ONLY hook (undocumented for users, no Options field on purpose): a smaller cap than
+    // the 60 products, so that a test can force the unconverged report
     int cap = 60;
     if (const char* e = std::getenv("DUSK_HESSIAN_CHECK_PRODUCTS")) cap = std::max(1, std::atoi(e));
     bool ok = false;

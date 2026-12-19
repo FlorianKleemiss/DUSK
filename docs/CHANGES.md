@@ -9,8 +9,8 @@ covers it. Commits and branches in brackets.
   `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false when the
   Davidson behind `lowest_hessian_eigenvalue` stopped at its product cap (60 post-run, 40 stability) with a residual above
   1e-5, and a verbosity-1 run prints a warning; the value is then only an upper bound. Values themselves are unchanged. Test:
-  "convergence: the Hessian eigenvalue check reports an unconverged stop" (cap forced by `DUSK_HESSIAN_CHECK_PRODUCTS`, an
-  environment variable for tests), "capi: ..." second-order case.
+  "convergence: the Hessian eigenvalue check reports an unconverged stop" (cap forced by the test-only environment variable `DUSK_HESSIAN_CHECK_PRODUCTS`;
+  the python ctest `python` runs `check_layout()` first, also when it then skips for want of a shared library), "capi: ..." second-order case.
 
 - Lower peak memory of the CCSD amplitude iterations (V2), so NoSpherA2's -occ CCSD / CCSD(T) / LNO-CCSD density
   runs stay closer to `memory_mb`. Every iteration recorded the whole residual on the tape and kept all its
