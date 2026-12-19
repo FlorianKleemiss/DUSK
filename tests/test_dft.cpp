@@ -752,6 +752,47 @@ TEST_CASE("dft: XC response with a secant length (meta-GGA) and without effect f
   }
 }
 
+// U10: the second-order solver passes dD = Co Y^T + Y Co^T with its factors; a meta-GGA then forms the density change on
+// the grid from them (blocks wider than 2 no). Same response as from dD, restricted and for two spins of different width.
+TEST_CASE("dft: meta-GGA XC response from orbital factors equals the response of their density change") {
+  const Molecule mol = water();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, tight());
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix& C = r.wfn.C[0];
+  const std::size_t n = C.rows;
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<double> u(-1e-2, 1e-2);
+  auto factors = [&](std::size_t no, Matrix& Co, Matrix& Y) {
+    Co = Matrix(n, no), Y = Matrix(n, no);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < no; ++j) Co(i, j) = C(i, j), Y(i, j) = u(rng);
+    Matrix dD = la::gemm(Co, false, Y, true);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j <= i; ++j) dD(i, j) = dD(j, i) = dD(i, j) + dD(j, i);
+    return dD;
+  };
+  for (const char* method : {"r2scan", "tpss"}) {
+    CAPTURE(method);
+    dft::XC xc(mol, basis, method, 2, 1, 0);
+    REQUIRE(xc.analytic_kernel());
+    for (int ns : {1, 2}) {
+      CAPTURE(ns);
+      std::vector<Matrix> D(ns, r.wfn.D[0]), Co(ns), Y(ns), dD(ns), full, fact;
+      for (int s = 0; s < ns; ++s) dD[s] = factors(s == 0 ? 5 : 4, Co[s], Y[s]);
+      xc.response(D, dD, full);
+      xc.response(D, dD, fact, 0, &Co, &Y);
+      for (int s = 0; s < ns; ++s) {
+        const double scale = la::maxabs(full[s]);
+        CHECK(scale > 1e-4);
+        la::axpy(fact[s], -1.0, full[s]);
+        CHECK(la::maxabs(fact[s]) < 1e-12 * scale);
+      }
+    }
+  }
+}
+
 // ---- VV10 non-local correlation and laplacian-dependent meta-GGAs ----
 
 namespace {

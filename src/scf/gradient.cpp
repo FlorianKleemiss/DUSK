@@ -15,6 +15,7 @@
 #include "core/linalg.hpp"
 #include "core/omp_exceptions.hpp"
 #include "core/timer.hpp"
+#include "cosx/cosx.hpp"
 #include "integrals/jk_builders.hpp"
 
 namespace dusk {
@@ -206,10 +207,13 @@ Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options
   {
     // E_J = 1/2 Tr(Dt J[Dt]); E_K = -ax/4 Tr(Dt K[Dt]) restricted, -ax/2 sum_s Tr(D_s K[D_s]) unrestricted; the same with
     // bx and erfc(omega r)/r for the short-range exchange of a range-separated hybrid. Each of the three parts is
-    // differentiated as the builder of the run computed it: four-index integrals, or density fitting.
+    // differentiated as the builder of the run computed it: four-index integrals, density fitting, or COSX (K on its
+    // grid; J from the COSX builder's J builder, RI-J or four-index).
     Timer tm("gradient_two_electron");
     const double ax = model.exchange_full(), bx = model.exchange_short();
-    RIBuilder* ri = dynamic_cast<RIBuilder*>(model.jk());
+    const CosxBuilder* cx = dynamic_cast<const CosxBuilder*>(model.jk());
+    const CosxBuilder* cx_sr = bx != 0 ? dynamic_cast<const CosxBuilder*>(model.jk_short()) : nullptr;
+    RIBuilder* ri = dynamic_cast<RIBuilder*>(cx ? cx->j_builder() : model.jk());
     RIBuilder* ri_sr = bx != 0 ? dynamic_cast<RIBuilder*>(model.jk_short()) : nullptr;
     const std::vector<Matrix> Ds(wf.D.begin(), wf.D.begin() + ns);
     std::vector<double> d(Dt.a), cj{0.5}, ck{-0.25 * ax}, cs{-0.25 * bx};
@@ -229,20 +233,23 @@ Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options
       add(1.0);
       bite::coulomb_2c_gradient(fit.aux(), c.data(), c.data(), nat, t.data(), ef);
       add(-0.5);
-      if (ax != 0) {
+      if (ax != 0 && !cx) {
         Timer tk("gradient_ri_k");
         ri_exchange_gradient(basis, *ri, Ds, -0.5 * ax * occ, opt.threads, g);
       }
     }
     if (!ri) {
-      bite::coulomb_4c_gradient(basis, cj.size(), d.data(), d.data(), cj.data(), ax != 0 ? ck.data() : nullptr, nat, t.data(), e);
+      bite::coulomb_4c_gradient(basis, cj.size(), d.data(), d.data(), cj.data(), ax != 0 && !cx ? ck.data() : nullptr, nat,
+                                t.data(), e);
       add(1.0);
     }
+    if (cx && ax != 0) cx->gradient(mol, Ds, -0.5 * ax * occ, grid_response, g);
+    if (cx_sr) cx_sr->gradient(mol, Ds, -0.5 * bx * occ, grid_response, g);
     if (ri_sr) {
       Timer tk("gradient_ri_k");
       ri_exchange_gradient(basis, *ri_sr, Ds, -0.5 * bx * occ, opt.threads, g);
     }
-    if (bx != 0 && !ri_sr) {  // short-range exchange of a range-separated hybrid: erfc(omega r)/r
+    if (bx != 0 && !ri_sr && !cx_sr) {  // short-range exchange of a range-separated hybrid: erfc(omega r)/r
       bite::ExecOptions es = e;
       es.omega = -model.exchange_omega();
       const double* ds = d.data() + (wf.unrestricted ? nn : 0);

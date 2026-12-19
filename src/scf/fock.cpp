@@ -218,7 +218,7 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   if (df) ++responses_df;
   if (xc_) {
     Timer tm("xc_response");
-    xc_->response(D, dD, dV, xc_secant);
+    xc_->response(D, dD, dV, xc_secant, Co, Y);
   }
   Matrix Jt = J[0];
   la::axpy(Jt, 1.0, J[uhf_ ? 1 : 0]);

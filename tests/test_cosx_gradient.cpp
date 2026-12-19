@@ -1,0 +1,227 @@
+// COSX gradient (CosxBuilder::gradient; SCF::gradient with jk = COSX, cosx_overlap_fit = false): the exchange term at a
+// fixed density against finite differences on a frozen and on a moving grid, the SCF gradient against five-point
+// differences of DUSK's own COSX energy, the difference to the exact-K gradient, the optimiser; docs/cosx.md "Gradient".
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <string>
+
+#include "doctest.h"
+
+#include "common.hpp"
+#include "cosx/cosx.hpp"
+#include "dft/grid.hpp"
+#include "dusk/ecp.hpp"
+#include "dusk/hessian.hpp"
+#include "dusk/opt.hpp"
+#include "integrals/jk.hpp"
+
+using namespace dusk;
+using namespace testing_dusk;
+
+namespace {
+
+// a fixed unit vector in the 3 natom coordinates (as test_gradient.cpp)
+std::vector<double> direction(std::size_t n, unsigned seed) {
+  std::vector<double> v(n);
+  unsigned x = 12345u + 7919u * seed;
+  double s = 0;
+  for (double& e : v) {
+    x = 1664525u * x + 1013904223u;
+    e = (double)(x >> 8) / (double)(1u << 24) - 0.5;
+    s += e * e;
+  }
+  for (double& e : v) e /= std::sqrt(s);
+  return v;
+}
+
+Molecule moved(const Molecule& m, const std::vector<double>& v, double h) {
+  Molecule d = m;
+  for (std::size_t a = 0; a < d.atoms.size(); ++a)
+    for (int c = 0; c < 3; ++c) d.atoms[a].position[c] += h * v[3 * a + c];
+  return d;
+}
+
+double along(const Matrix& g, const std::vector<double>& v) {
+  double s = 0;
+  for (std::size_t i = 0; i < v.size(); ++i) s += g.a[i] * v[i];
+  return s;
+}
+
+// five-point central difference of e(mol) along v (error h^4 E^(5) / 30)
+template <class F>
+double five_point(const Molecule& m, const std::vector<double>& v, double h, F&& e) {
+  return (8 * (e(moved(m, v, h)) - e(moved(m, v, -h))) - (e(moved(m, v, 2 * h)) - e(moved(m, v, -2 * h)))) / (12 * h);
+}
+
+double max_abs_diff(const Matrix& a, const Matrix& b) {
+  double m = 0;
+  for (std::size_t i = 0; i < a.a.size(); ++i) m = std::max(m, std::abs(a.a[i] - b.a[i]));
+  return m;
+}
+
+Options cosx_options(bool uhf, const std::string& method) {
+  Options o = tight(uhf);
+  o.method = method;
+  o.jk = JKMethod::COSX;
+  o.cosx_overlap_fit = false;
+  o.convergence.energy = 1e-11;
+  o.convergence.commutator = 1e-8;
+  return o;
+}
+
+struct System {
+  const char* name;
+  Molecule mol;
+  bool uhf, ecp;
+};
+
+System hydrogen_iodide() {
+  return {"HI", make_mol({{53, {0, 0, 0}}, {1, {0, 0, 1.609}}}), false, true};
+}
+
+std::unique_ptr<SCF> make_scf(const System& s, const Molecule& m, const Options& o, bool ri = false) {
+  auto scf = std::make_unique<SCF>(m, load_basis(m, "def2-svp"), o);
+  if (s.ecp) scf->set_ecp(load_ecp(m, "def2-svp"));
+  if (ri) scf->set_aux_basis(load_basis(m, "def2-universal-jkfit"));
+  return scf;
+}
+
+// SCF::gradient with COSX (grid response) against the five-point difference of the COSX energy along one direction;
+// the exact-K gradient and the gradient without grid response for the record. Returns |analytic - FD|.
+double check_scf(const System& s, const std::string& method, bool ri = false) {
+  const Options o = cosx_options(s.uhf, method);
+  auto scf = make_scf(s, s.mol, o, ri);
+  const Result r = scf->run();
+  REQUIRE(r.converged);
+  const Matrix g = scf->gradient(r);
+  const Matrix g0 = scf->gradient(r, false);
+  const std::vector<double> v = direction(g.a.size(), 1);
+  const double fd = five_point(s.mol, v, 5e-3, [&](const Molecule& m) {
+    const Result rd = make_scf(s, m, o, ri)->run();
+    REQUIRE(rd.converged);
+    return rd.energy;
+  });
+  Options ox = o;
+  ox.jk = ri ? JKMethod::RI : JKMethod::Direct;
+  auto sx = make_scf(s, s.mol, ox, ri);
+  const Result rx = sx->run();
+  const Matrix gx = sx->gradient(rx);
+  double sum[3] = {0, 0, 0};
+  for (std::size_t a = 0; a < g.rows; ++a)
+    for (int c = 0; c < 3; ++c) sum[c] += g(a, c);
+  const double dev = std::abs(along(g, v) - fd);
+  MESSAGE(std::string(s.name), " ", method, std::string(ri ? " RI-J" : ""), ": analytic - FD ", along(g, v) - fd, "; max |g(COSX) - g(exact K)| ",
+          max_abs_diff(g, gx), " (E ", r.energy - rx.energy, "); without grid response max change ", max_abs_diff(g, g0),
+          "; sum over atoms ", std::max({std::abs(sum[0]), std::abs(sum[1]), std::abs(sum[2])}));
+  CHECK(dev <= 1e-6);
+  // the gradient follows the exact-K one within the COSX error (energy error 1e-6 .. 1e-5 Eh at level 1)
+  CHECK(max_abs_diff(g, gx) <= 5e-4);
+  return dev;
+}
+
+}  // namespace
+
+TEST_CASE("cosx: exchange gradient at a fixed density against finite differences, frozen and moving grid, water and CH3 def2-SVP") {
+  for (bool open : {false, true}) {
+    const Molecule mol = open ? methyl() : water();
+    CAPTURE(open);
+    // the densities of an exact-K SCF (any symmetric matrices would do: the density is held fixed)
+    Options ox = tight(open);
+    const Result rx = SCF(mol, load_basis(mol, "def2-svp"), ox).run();
+    std::vector<Matrix> D(rx.wfn.D.begin(), rx.wfn.D.begin() + (open ? 2 : 1));
+    Options o = ox;
+    o.cosx_overlap_fit = false;
+    const dft::Grid g0 = dft::make_grid(mol, 1);
+    // T(R) = sum_s Tr(D_s K[D_s]) with the basis at R and the grid of R (moving) or of the reference geometry (frozen)
+    auto T = [&](const Molecule& m, bool moving) {
+      const bite::Basis b = load_basis(m, "def2-svp");
+      const dft::Grid gm = moving ? dft::make_grid(m, 1) : g0;
+      CosxBuilder cx(b, gm.xyz, gm.w, o, 0.0, nullptr);
+      std::vector<Matrix> K;
+      cx.build(D, nullptr, &K);
+      double t = 0;
+      for (std::size_t s = 0; s < D.size(); ++s)
+        for (std::size_t i = 0; i < D[s].a.size(); ++i) t += D[s].a[i] * K[s].a[i];
+      return t;
+    };
+    const bite::Basis basis = load_basis(mol, "def2-svp");
+    CosxBuilder cx(basis, g0.xyz, g0.w, o, 0.0, nullptr);
+    std::vector<std::size_t> all(g0.size());
+    std::iota(all.begin(), all.end(), std::size_t{0});
+    cx.set_grid_origin(1, 0, g0.size(), all, g0.atom);
+    for (bool moving : {false, true}) {
+      CAPTURE(moving);
+      Matrix g(mol.atoms.size(), 3);
+      cx.gradient(mol, D, 1.0, moving, g);
+      const std::vector<double> v = direction(g.a.size(), 2);
+      const double fd = five_point(mol, v, 1e-3, [&](const Molecule& m) { return T(m, moving); });
+      MESSAGE(std::string(open ? "CH3 UHF" : "water"), std::string(moving ? " moving" : " frozen"), " grid: analytic ", along(g, v), " - FD ",
+              along(g, v) - fd);
+      CHECK(std::abs(along(g, v) - fd) <= 1e-8);
+    }
+    // a builder of given points has no grid response; a fitted builder no gradient
+    CosxBuilder plain(basis, g0.xyz, g0.w, o, 0.0, nullptr);
+    Matrix g(mol.atoms.size(), 3);
+    CHECK_THROWS_AS(plain.gradient(mol, D, 1.0, true, g), std::logic_error);
+    Options of = o;
+    of.cosx_overlap_fit = true;
+    CosxBuilder fitted(basis, g0.xyz, g0.w, of, 0.0, nullptr);
+    CHECK_THROWS_AS(fitted.gradient(mol, D, 1.0, false, g), std::logic_error);
+  }
+}
+
+TEST_CASE("cosx: gradient against finite differences (water HF and B3LYP, CH3 UHF)") {
+  check_scf({"water", water(), false, false}, "hf");
+  check_scf({"water", water(), false, false}, "b3lyp");
+  check_scf({"CH3", methyl(), true, false}, "hf");
+}
+
+TEST_CASE("slow-cosx: gradient against finite differences (HI with ECP HF and B3LYP, CH3 UKS-B3LYP, wB97X, RI-J)") {
+  check_scf(hydrogen_iodide(), "hf");
+  check_scf(hydrogen_iodide(), "b3lyp");
+  check_scf({"CH3", methyl(), true, false}, "b3lyp");
+  check_scf({"water", water(), false, false}, "wb97x");
+  check_scf({"water", water(), false, false}, "hf", true);
+}
+
+TEST_CASE("cosx: refusals of the gradient: overlap fit (default), Hessians") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = tight();
+  o.jk = JKMethod::COSX;
+  SCF fit(mol, basis, o);
+  const Result rf = fit.run();
+  try {
+    fit.gradient(rf);
+    FAIL("no throw");
+  } catch (const std::invalid_argument& e) {
+    CHECK(std::string(e.what()).find("cosx_overlap_fit = false") != std::string::npos);
+  }
+  o.cosx_overlap_fit = false;
+  SCF nofit(mol, basis, o);
+  const Result r = nofit.run();
+  CHECK_NOTHROW(nofit.gradient(r));
+  CHECK_THROWS_AS(hessian_analytic(nofit, r), std::invalid_argument);
+  CHECK_THROWS_AS(hessian_fd(mol, "def2-svp", o), std::invalid_argument);
+}
+
+TEST_CASE("cosx: opt reaches the exact-K minimum within the COSX error, water HF def2-SVP") {
+  const Molecule start = water();
+  Options ox = tight();
+  Options o = cosx_options(false, "hf");
+  o.convergence = Convergence::tight();
+  const OptResult ex = optimize(start, "def2-svp", ox), cx = optimize(start, "def2-svp", o);
+  REQUIRE(ex.converged);
+  REQUIRE(cx.converged);
+  auto dist = [](const Molecule& m, int a, int b) {
+    const auto &p = m.atoms[a].position, &q = m.atoms[b].position;
+    return std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  };
+  const double dr = std::max(std::abs(dist(cx.molecule, 0, 1) - dist(ex.molecule, 0, 1)),
+                             std::abs(dist(cx.molecule, 1, 2) - dist(ex.molecule, 1, 2)));
+  MESSAGE("COSX - exact K at the minima: E ", cx.energy - ex.energy, ", distances up to ", dr, " bohr; evaluations ",
+          cx.evaluations, " (exact K ", ex.evaluations, ")");
+  CHECK(std::abs(cx.energy - ex.energy) <= 1e-5);
+  CHECK(dr <= 2e-3);
+}
