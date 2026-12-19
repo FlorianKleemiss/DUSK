@@ -55,12 +55,16 @@ bool ao_route(std::size_t nbf, double ao_copies, double mo_bytes, const Options&
 std::vector<double> mo_eri(const bite::Basis& basis, const Options& opt, const Matrix& C1, const Matrix& C2,
                            const Matrix& C3, const Matrix& C4);
 
-/// Several MO blocks of one basis: while the AO route fits memory_mb (three nbf^4 tensors: the AO tensor kept, its copy
-/// and the first quarter transform, plus `blocks_bytes` of MO blocks held at the same time), the AO tensor is computed
-/// once and every block is transformed from it; otherwise each block comes from bite::mo_eri without the AO tensor.
+/// Several MO blocks of one basis: while the AO route fits memory_mb (three nbf^4 tensors, plus `blocks_bytes` of MO
+/// blocks held at the same time), the AO tensor is computed once and every block is transformed from it in place (at
+/// the peak the AO tensor and the first quarter transform, at most nbf^4); otherwise each block comes from bite::mo_eri
+/// without the AO tensor.
+// shortcut: the rule still counts three tensors (it did when every block copied the AO tensor), one more than the
+// transform holds; kept so that the routes of CCSD, CI and UHF CCSD stay where they were measured
 class MOSource {
  public:
-  /// enabled = false: no AO tensor is computed (the caller has its integrals elsewhere); operator() is not to be used.
+  /// enabled = false: no AO tensor is computed; every block comes from bite::mo_eri (or the caller has its integrals
+  /// elsewhere and does not call operator()).
   MOSource(const bite::Basis& basis, const Options& opt, double blocks_bytes, bool enabled = true);
   std::vector<double> operator()(const Matrix& C1, const Matrix& C2, const Matrix& C3, const Matrix& C4) const;
   bool ao_route() const { return !ao_.empty(); }
