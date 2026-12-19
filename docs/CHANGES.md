@@ -19,6 +19,39 @@ covers it. Commits and branches in brackets.
   Tests "mp2: batched amplitudes equal stored ones at a small memory_mb" (tests/test_mp2.cpp), "mp2: integral blocks
   on disk equal the ones in memory ...", "cc: UHF CCSD(T) and density with <ab||cd> streamed from disk equal the
   in-memory run". [p4-post-ooc]
+- COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
+  the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
+  they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the
+  default) unchanged. Test "slow-cosx: error against exact K shrinks with the grid, water levels 1-5 HF and B3LYP,
+  alanine levels 1-2 HF, def2-SVP". docs/cosx.md. [fix-cosx-slow]
+- `Options::memory_mb` is one budget for the SCF stage (`FockModel::MemoryPlan`, one line at `verbosity` >= 2): the
+  J/K builders within 3/4 of it, the SCF's matrices (estimate), and the XC object (Vxc buffers, incremental state, AO
+  cache) everything that is left instead of a fixed quarter. A range-separated hybrid no longer plans both J/K builders
+  with 3/4 each: both RI tensors stay in core when they fit the 3/4 together, else each builder gets half (integral-
+  direct RI). RI-K's B C_occ of the second-order products only when it fits next to both; `hessian_df` builders get
+  the rest of the 3/4. Peak RSS before -> after (8 threads, sucrose def2-SVP RI unless named): wB97X-V 3999 -> 2461 MB at
+  `memory_mb` 2000, 4497 -> 4464 at 4000; PBE 2039 -> 2007, B3LYP 2333 -> 2294 at 2000; at the default 8000 the bigger
+  AO cache uses more (PBE 3534 -> 4653, B3LYP 3827 -> 4936, wB97X-V 5508 -> 6637, def2-TZVP r2SCAN 7035 -> 8038 MB)
+  and is as fast or faster (`ab.sh` n = 5, new/old: sucrose PBE 0.956 [0.915, 0.998], PBE tight 0.920 [0.903, 0.938];
+  sucrose HF, def2-TZVP r2SCAN and alanine B3LYP no difference). Peak stays below `memory_mb` + 0.5 GB in all
+  cases measured (user guide section 3, "Memory of the SCF"). Energies bit-identical except where a builder changes mode
+  (wB97X-V at 2000: both tensors integral-direct, 2e-11 Eh, 99 s instead of 87 s). Test "jk: J/K builders and the XC
+  cache share memory_mb (wB97X RI, small memory_mb): reported bytes within it" (tests/test_jk.cpp). [s5-memory-budget]
+- Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
+  proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
+  number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:
+  callers that relied on the old default 1 now get sigma of the molecule (water: S lower by R ln 2, G higher by
+  0.41 kcal/mol at 298 K); give the number to keep the old result. Quasi-RRHO as options, plain RRHO stays the default:
+  Grimme 2012 entropy and Li/Head-Gordon 2015 energy (`dusk::ThermoOptions`, `thermo(m, f, E, ThermoOptions)`;
+  `dusk_cli` `freq_qrrho`, `freq_qrrho_enthalpy`, `freq_qrrho_freq0`, `freq_qrrho_bav`, `freq_symmetry_tolerance`; C
+  API appended `dusk_freq_options.qrrho_freq0`, `qrrho_bav`, `symmetry_tolerance`, `qrrho` (`reserved0` stays padding),
+  `dusk_freq_result.symmetry_number`, `symmetry_detected`; the python ctypes mirror follows). JSON `thermo` gains
+  `symmetry_detected`, `qrrho_entropy`, `qrrho_enthalpy`, `qrrho_freq0`, `qrrho_bav`. Against pyscf 2.15.1: sigma of 15
+  molecules displaced by 1e-5 bohr (and with 1e-3 bohr more noise), quasi-RRHO S, H, G of six option sets
+  (`tools/gen_thermo_refs.py`). Tests "hessian: rotational symmetry numbers against pyscf (15 molecules, perturbed)",
+  "hessian: quasi-RRHO thermochemistry against pyscf.hessian.thermo (Grimme entropy, Head-Gordon energy)", "cli:
+  task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry", "capi: dusk_optimize and
+  dusk_frequencies equal the C++ results (water HF/STO-3G)". docs/hessian.md. [s7-thermo-qrrho]
 - COSX faster: grid schedule `Options::cosx_grid_schedule` (default on; `dusk_cli` `cosx_schedule=`): from a cold start
   the guess, the first step length and the DIIS iterations until the commutator is below 1e-4 take K from a coarse grid
   (level 1 with 20 radial points per atom, or `cosx_grid_level - 1`), then the final grid to convergence, so the

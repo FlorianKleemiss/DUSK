@@ -17,6 +17,7 @@
 #include "core/linalg.hpp"
 #include "core/scratch.hpp"
 #include "integrals/jk_builders.hpp"
+#include "scf/fock.hpp"
 #include "scf/timers.hpp"
 #include "dusk/autoaux.hpp"
 #include "dusk/ecp.hpp"
@@ -1168,6 +1169,73 @@ TEST_CASE("jk: RI memory_mb counts the per-thread buffers, same energy, estimate
     MESSAGE("E(unlimited) - E(limited) = ", e0 - e1);
     CHECK(std::abs(e0 - e1) < 1e-10);
   }
+}
+
+TEST_CASE("jk: J/K builders and the XC cache share memory_mb (wB97X RI, small memory_mb): reported bytes within it") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  constexpr double MB = 1048576.0;
+  Options o = with(JKMethod::RI);
+  o.method = "wb97x";
+  o.threads = 2;
+  SCF scf(mol, basis, o);
+  std::vector<Term> none;
+  struct Plan {
+    FockModel::MemoryPlan p;
+    bool jk_core, sr_core;
+    double xc_bytes;
+  };
+  auto plan = [&](const Options& op) {
+    FockModel m(mol, basis, &aux, op, scf.core_hamiltonian(), none, false);
+    const auto* jk = dynamic_cast<const RIBuilder*>(m.jk());
+    const auto* sr = dynamic_cast<const RIBuilder*>(m.jk_short());
+    REQUIRE(jk);
+    REQUIRE(sr);
+    REQUIRE(m.xc());
+    const FockModel::MemoryPlan& p = m.memory_plan();
+    CHECK(p.total == op.memory_mb * MB);
+    CHECK(p.jk == double(jk->memory_bytes()));
+    CHECK(p.jk_sr == double(sr->memory_bytes()));
+    // the K(erfc) builder within what the K(1/r) builder left of the 3/4, B Co only next to both
+    CHECK(p.jk_sr <= std::max(0.0, 0.75 * p.total - p.jk));
+    CHECK(p.jk + p.jk_sr + p.response <= std::max(0.75 * p.total, p.jk));
+    // the Vxc buffers of one chunk are kept even below about 64 MB (then the AO cache is off)
+    const double ao = double(m.xc()->ao_cache_bytes()), buf = double(m.xc()->buffer_bytes());
+    const double xc = ao + std::min(buf, p.xc);
+    CHECK(ao <= std::max(0.0, p.xc - buf));
+    MESSAGE("memory_mb ", op.memory_mb, ": jk ", p.jk, " (in core ", jk->in_core(), "), jk_sr ", p.jk_sr, " (in core ",
+            sr->in_core(), "), response ", p.response, ", scf ", p.scf, ", xc ", p.xc, " (held ", xc, ")");
+    // everything the SCF stage counts fits memory_mb
+    CHECK(p.jk + p.jk_sr + p.response + p.reserved + p.scf + xc <= p.total);
+    return Plan{p, jk->in_core(), sr->in_core(), xc};
+  };
+  // generous: both tensors in core, the XC object caches the whole (small) grid
+  const Plan big = plan(o);
+  CHECK(big.jk_core);
+  CHECK(big.sr_core);
+  // a limit at which one tensor fits 3/4 of it but the two do not: before, each builder planned with 3/4 of it (both in
+  // core, 1.5 x the limit); now each gets half of the 3/4 and runs integral-direct RI (B in batches, one pass)
+  RIBuilder probe(basis, aux, o, 0.0);
+  REQUIRE(probe.in_core());
+  const double R = double(probe.thread_bytes());
+  const double b = double(probe.estimated_bytes()) - R - std::min(o.memory_mb / 4, 256.0) * MB;
+  Options small = o;
+  small.memory_mb = 2.4 * (b + R) / MB;
+  const Plan lim = plan(small);
+  CHECK_FALSE(lim.jk_core);
+  CHECK_FALSE(lim.sr_core);
+  CHECK(lim.p.jk + lim.p.jk_sr <= 0.75 * lim.p.total);
+  // same energy: integral-direct RI is the same fit (one pass over B)
+  auto energy = [&](const Options& op) {
+    SCF s(mol, basis, op);
+    s.set_aux_basis(aux);
+    const Result r = s.run();
+    REQUIRE(r.converged);
+    return r.energy;
+  };
+  const double e0 = energy(o), e1 = energy(small);
+  MESSAGE("E(memory_mb ", o.memory_mb, ") - E(memory_mb ", small.memory_mb, ") = ", e0 - e1);
+  CHECK(std::abs(e0 - e1) < 1e-10);
 }
 
 // ---- B on disk (Options::spill, scratch_dir): tolerances fixed before the first run, 1e-10 in K and in the energy ----

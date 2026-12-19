@@ -12,7 +12,7 @@ SCF: conv_tol 1e-12, conv_tol_grad 1e-9, direct_scf_tol 1e-14.
 Output: one C++ initialiser row per case, in the order of the struct HessRef in tests/test_hessian.cpp:
   {"id", "method", grid_level, sigma, {Z...}, {xyz (bohr)...}, E0, {H (3N x 3N, row-major, index 3 * atom + xyz)...},
    {frequencies (cm^-1, all of harmonic_analysis, imaginary ones negative)...},
-   {T, p, ZPE, E_tot, H_tot, S_tot, G_tot} at 298.15 K / 101325 Pa, {the same} at 500 K / 2e5 Pa},
+   {T, p, ZPE, E_tot, H_tot, S_tot, G_tot} at 298.15 K / 101325 Pa, {the same} at 500 K / 2e5 Pa, multiplicity, <S^2>},
 """
 import argparse
 import sys
@@ -26,13 +26,19 @@ GEOM = {  # starting geometries, angstrom
     "water": [("O", (0, 0, 0.12)), ("H", (0.02, 0.80, -0.50)), ("H", (0, -0.78, -0.47))],
     "nh3": [("N", (0.0, 0.0, 0.12)), ("H", (0.0, 0.95, -0.25)), ("H", (0.82, -0.47, -0.26)), ("H", (-0.80, -0.48, -0.27))],
     "co2": [("C", (0.0, 0.0, 0.0)), ("O", (0.0, 0.0, 1.17)), ("O", (0.0, 0.0, -1.15))],
+    "nh2": [("N", (0.0, 0.0, 0.12)), ("H", (0.0, 0.82, -0.52)), ("H", (0.0, -0.80, -0.50))],
+    "ch2": [("C", (0.0, 0.0, 0.03)), ("H", (0.0, 0.99, -0.42)), ("H", (0.0, -0.97, -0.44))],  # triplet
 }
-CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number
+CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number (open-shell cases: S6, UHF/UKS, last two)
     ("water_svp_hf", "water", "def2-svp", "hf", 0, 2),
     ("nh3_svp_hf", "nh3", "def2-svp", "hf", 0, 3),
     ("co2_svp_hf", "co2", "def2-svp", "hf", 0, 2),
     ("water_svp_pbe", "water", "def2-svp", "pbe", 5, 2),
     ("nh3_svp_pbe", "nh3", "def2-svp", "pbe", 5, 3),
+    ("nh2_svp_uhf", "nh2", "def2-svp", "hf", 0, 2, 2),
+    ("nh2_svp_upbe", "nh2", "def2-svp", "pbe", 5, 2, 2),
+    ("ch2_svp_uhf", "ch2", "def2-svp", "hf", 0, 2, 3),
+    ("ch2_svp_upbe", "ch2", "def2-svp", "pbe", 5, 2, 3),
 ]
 Z = {"H": 1, "C": 6, "N": 7, "O": 8}
 TIGHT = {"convergence_energy": 1e-9, "convergence_grms": 1e-6, "convergence_gmax": 1.5e-6,
@@ -40,20 +46,24 @@ TIGHT = {"convergence_energy": 1e-9, "convergence_grms": 1e-6, "convergence_gmax
 STATES = [(298.15, 101325.0), (500.0, 2.0e5)]
 
 
+def mult(case):
+    return case[6] if len(case) > 6 else 1
+
+
 def start_mol(case):
     from pyscf import gto
-    cid, geom, basis, method, level, sigma = case
+    cid, geom, basis, method, level, sigma = case[:6]
     atoms = [(s, tuple(x * BOHR_PER_ANGSTROM for x in p)) for s, p in GEOM[geom]]
     syms = sorted({s for s, _ in atoms})
-    return gto.M(atom=atoms, unit="Bohr", basis={s: gbs(basis, s) for s in syms}, cart=False, verbose=0)
+    return gto.M(atom=atoms, unit="Bohr", basis={s: gbs(basis, s) for s in syms}, spin=mult(case) - 1, cart=False, verbose=0)
 
 
 def make_mf(mol, case):
     from pyscf import dft, scf
     if case[3] == "hf":
-        mf = scf.RHF(mol)
+        mf = (scf.UHF if mult(case) > 1 else scf.RHF)(mol)
     else:
-        mf = dft.RKS(mol)
+        mf = (dft.UKS if mult(case) > 1 else dft.RKS)(mol)
         mf.xc = XC.get(case[3], case[3]).upper()
         mf.small_rho_cutoff = 0
         dusk_grid(mf.grids, mol, case[4])
@@ -109,8 +119,9 @@ if __name__ == "__main__":
             t = thermo.thermo(mf, ha["freq_au"], T, p)
             th.append(fmt([T, p, t["ZPE"][0], t["E_tot"][0], t["H_tot"][0], t["S_tot"][0], t["G_tot"][0]]))
         zs = [Z[m.atom_symbol(i)] for i in range(n)]
-        out.write('    {"%s", "%s", %d, %d, {%s}, %s, %.12f, %s, %s, %s, %s},\n' % (
+        out.write('    {"%s", "%s", %d, %d, {%s}, %s, %.12f, %s, %s, %s, %s, %d, %.10f},\n' % (
             case[0], case[3], case[4], case[5], ", ".join(map(str, zs)), fmt(m.atom_coords().ravel()), e0,
-            fmt(H.ravel()), fmt(np.asarray(ha["freq_wavenumber"]).real), th[0], th[1]))
+            fmt(H.ravel()), fmt(np.asarray(ha["freq_wavenumber"]).real), th[0], th[1], mult(case),
+            mf.spin_square()[0] if mult(case) > 1 else 0.0))
         out.flush()
         print(case[0], "done", "freq", ha["freq_wavenumber"], file=sys.stderr)
