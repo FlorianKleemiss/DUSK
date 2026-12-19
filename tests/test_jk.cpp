@@ -159,6 +159,7 @@ TEST_CASE("jk: stored is bit-identical for 1 and 4 threads, save/load round trip
   std::filesystem::resize_file(file, std::filesystem::file_size(file) - 8);
   CHECK_THROWS_AS(StoredJK(basis, o1, file), std::runtime_error);
   std::filesystem::remove(file);
+}
 
 // A background save whose builder goes before anyone collects it (direct use, exception path): the destructor must not
 // throw or terminate; it removes the file and warns on stderr, and no entry stays behind.
@@ -212,7 +213,6 @@ TEST_CASE("jk: a background integral save whose builder goes first reports its e
     CHECK(finish_eri_save(good) >= 0);  // collected by the owner: unchanged behaviour
   }
   std::filesystem::remove(good);
-}
 }
 
 // Stored over memory_mb never fails through make_jk: on disk (spill Auto / Always) or integral-direct (Never). The
