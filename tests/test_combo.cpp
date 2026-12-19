@@ -232,7 +232,13 @@ std::vector<double> flat(const Molecule& m) {
 // SCF for a case id of the generator: the pieces are named in the id (ri, pcm, ecp, x2c, pbe)
 SCF make_case(const Molecule& mol, const std::string& id, Options o) {
   const bool x2c = id.find("x2c") != std::string::npos;
-  if (id.find("pbe") != std::string::npos) o.method = "pbe", o.grid_level = 3;
+  // DFT grid of the generator: water on DUSK's level 3 (reproduced in pyscf), HI and HBr on the converged pair (pyscf
+  // (400, 1454) unpruned = DUSK level 5 with 400 radial points). Set here, not by the caller: a caller's grid was overwritten
+  if (id.find("pbe") != std::string::npos) {
+    o.method = "pbe";
+    const bool heavy = std::any_of(mol.atoms.begin(), mol.atoms.end(), [](const auto& a) { return a.Z > 10; });
+    o.grid_level = heavy ? 5 : 3, o.grid_radial_points = heavy ? 400 : 0;
+  }
   if (id.find("_pcm") != std::string::npos) o.solvent = water_solvent();
   if (id.find("_ri") != std::string::npos) o.jk = JKMethod::RI;
   if (x2c) o.relativity = Relativity::X2C;
@@ -298,7 +304,6 @@ TEST_CASE("pcm: C-PCM with RI-JK (HF, PBE), ECP, ECP with RI, X2C; MP2 and CCSD 
     const Molecule mol = pcm_molecule(id);
     Options o = tight();
     o.convergence = {1e-11, 1e-9, 1e-9, 1e-10, 1e-9};
-    if (id.find("hi_") == 0 && id.find("pbe") != std::string::npos) o.grid_level = 5, o.grid_radial_points = 400;
     SCF scf = make_case(mol, id, o);
     const Result r = scf.run();
     REQUIRE(r.converged);
@@ -382,7 +387,6 @@ TEST_CASE("tddft: ECP (HI) TDA and RPA, HF and PBE, against pyscf") {
     const Molecule mol = hi_mol();
     Options o = tight();
     o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
-    if (id.find("pbe") != std::string::npos) o.grid_level = 5, o.grid_radial_points = 400;
     SCF scf = make_case(mol, id, o);
     const Result r = scf.run();
     REQUIRE(r.converged);
