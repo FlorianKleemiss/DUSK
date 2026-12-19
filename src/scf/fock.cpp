@@ -69,7 +69,8 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
         throw std::invalid_argument("set_jk_builder: Options::jk = COSX is DUSK's own semi-numerical exchange and bypasses the external builder");
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
     } else {
-      jk_ = make_jk(basis, aux, split ? with_jk_share(opt, jk_share / 2) : opt, 0.0, &mol);
+      // an eri_file computed here is written in the background; SCF::run waits for it (finish_eri_save)
+      jk_ = make_jk(basis, aux, split ? with_jk_share(opt, jk_share / 2) : opt, 0.0, &mol, true);
     }
   }
   plan_.jk = (double)jk_->memory_bytes();
