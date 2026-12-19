@@ -297,14 +297,27 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     return g;
   };
   dft::Grid g = grid(level, 0);
-  std::unique_ptr<JKBuilder> j;
-  if (omega == 0) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
-    Options o = opt;
-    o.jk = aux ? JKMethod::RI : JKMethod::Auto;
-    j = make_jk(basis, aux, o, 0.0);
-  }
   const std::size_t npts = g.size();
-  auto cx = std::make_unique<CosxBuilder>(basis, std::move(g.xyz), std::move(g.w), opt, omega, std::move(j));
+  Options fo = opt;  // options of the builders: the overlap fit is dropped when the final grid cannot carry it
+  auto build = [&]() {
+    std::unique_ptr<JKBuilder> j;
+    if (omega == 0) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
+      Options o = opt;
+      o.jk = aux ? JKMethod::RI : JKMethod::Auto;
+      j = make_jk(basis, aux, o, 0.0);
+    }
+    return std::make_unique<CosxBuilder>(basis, g.xyz, g.w, fo, omega, std::move(j));
+  };
+  std::unique_ptr<CosxBuilder> cx;
+  try {
+    cx = build();
+  } catch (const std::runtime_error& e) {
+    if (!fo.cosx_overlap_fit) throw;
+    // an ill-conditioned or singular grid overlap (very diffuse functions on a coarse grid): K without the fit
+    std::printf("     COSX warning: %s; continuing without the overlap fit (cosx_overlap_fit = false)\n", e.what());
+    fo.cosx_overlap_fit = false;
+    cx = build();
+  }
   cx->set_k_threshold(kKScreen * opt.integral_threshold);
   std::size_t ncoarse = 0;
   // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
@@ -312,7 +325,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     dft::Grid c = grid(std::max(1, level - 1), level == 1 ? kCoarseRadial : 0);
     ncoarse = c.w.size();
     try {
-      auto cc = std::make_unique<CosxBuilder>(basis, std::move(c.xyz), std::move(c.w), opt, omega, nullptr, cx->plan());
+      auto cc = std::make_unique<CosxBuilder>(basis, std::move(c.xyz), std::move(c.w), fo, omega, nullptr, cx->plan());
       cc->set_k_threshold(kCoarseScreen * opt.integral_threshold);
       cx->set_coarse(std::move(cc));
     } catch (const std::runtime_error& e) {  // the fit of the coarse grid failed: no schedule
