@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- `Options::eri_file` (NoSpherA2 `save_eri`): stored integrals computed by an SCF are written to the file on a
+  background thread while the SCF iterates, instead of before its first iteration (Y2). The file is byte for byte the
+  one written before (bite's `<path>.tmp` + rename), complete when `SCF::run` returns, and a write error still leaves
+  `run()` as the same `std::runtime_error`; the tensor is streamed from memory, no copy. NoSpherA2 XCW P1 with
+  `save_eri` (2.8 GB file): first run 25.3 -> 23.0 s, 0.911 [0.876, 0.948] (docs/performance.md). Test "jk: stored
+  integrals saved in the background equal the synchronous file and are read back". [y2-xcw-eri-save]
+
 - Lower peak memory of the CCSD amplitude iterations (V2), so NoSpherA2's -occ CCSD / CCSD(T) / LNO-CCSD density
   runs stay closer to `memory_mb`. Every iteration recorded the whole residual on the tape and kept all its
   intermediates until the next one. Now the residual's structure is planned once (`Tape::begin_plan`) and each
@@ -60,6 +67,18 @@ covers it. Commits and branches in brackets.
   memory_mb is refused before the CC iterations" (both sides of the threshold) and "cc: relaxed density built one q at a
   time equals the one-chunk build" (tests/test_cc_relaxed.cpp); the relaxed field-derivative tests (also slow-cc) cover
   the density; NoSpherA2's CcsdDensity.LocalAndRelaxedCcsdDensities runs the relaxed path. [y1-relaxed-cc-density]
+- Config B (GCC + OpenBLAS, BITE built with `BITE_BLAS=NONE`): RI-JK setup no longer runs BITE's scalar fallback for the
+  metric product of the B tensor. `RIBuilder` takes the three-index integrals and the Cholesky/eigen choice from BITE
+  and forms X = L^-T (LAPACK dpotrf + dtrtri, sequential) and B = (mu nu|P) X (sequential dtrmm, or dgemm on the eigen
+  path, per fixed block of nonzero rows, OpenMP over the blocks) with DUSK's BLAS. The B tensor of sucrose def2-SVP
+  takes 1.7 s instead of 16 s at 8 threads. Ratio B/A, same node, n = 5: sucrose RI-HF 2.78 -> 1.07, sucrose RI-PBE
+  2.47 -> 1.32, alanine RI-HF 1.72 -> 1.30. Config A (MKL) runs the same calls as before, with bit-identical energies.
+  Config B energies change by the rounding of B only (sucrose RI-HF, tight convergence: 1.4e-10 Eh of 1290 Eh; before
+  the change B and A already differed by 1.2e-10). Profile and tables: docs/performance.md, V10. Test "jk: RI B tensor
+  equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical" and, for the eigen-pseudo-inverse path
+  (aux basis of two H atoms 5e-5 A apart, condition ~1e12), "jk: RI B tensor of an ill-conditioned auxiliary basis equals
+  bite's b_tensor_pairs". The switch DUSK_BITE_NO_BLAS is set by CMake only when BITE's BLAS is NONE (a consumer with
+  MKL, e.g. NoSpherA2, takes the unchanged path). The 1e-10 Eh shift is a config-B-only difference. [v10-cfgb-rik]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest

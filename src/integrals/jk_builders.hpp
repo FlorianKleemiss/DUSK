@@ -31,7 +31,12 @@ class StoredJK final : public JKBuilder {
            bool create, double omega);
   ~StoredJK() override;
 
+  /// Writes the tensor (bite's "<file>.tmp" + rename). Waits first for a background save of this object or of `file`.
   void save(const std::filesystem::path& file) const;
+  /// As save(), on a std::thread of its own while the builder is used (the in-memory tensor is streamed to the file, no
+  /// copy: nothing beyond memory_bytes()). finish_eri_save(file) waits for it and rethrows its error; the destructor and
+  /// every later save() join it first. Falls back to save() if no thread can be started.
+  void save_background(const std::filesystem::path& file);
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   std::size_t bytes() const;
@@ -42,6 +47,13 @@ class StoredJK final : public JKBuilder {
   struct Impl;
   std::unique_ptr<Impl> p_;
 };
+
+/// Background saves of Options::eri_file (StoredJK::save_background), process-wide by path. wait_eri_save blocks until
+/// one to `file` is finished (the file is then complete or absent; its error stays for finish_eri_save); every reader or
+/// writer of an eri_file calls it first. finish_eri_save waits, forgets the save and rethrows its error (bite's
+/// std::runtime_error); it returns the seconds the save took, or -1 if none to `file` was pending.
+void wait_eri_save(const std::filesystem::path& file);
+double finish_eri_save(const std::filesystem::path& file);
 
 /// Exact bytes a StoredJK of this basis, threshold and omega holds (bite::StoredJK::bytes_needed).
 std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega = 0.0);
@@ -198,6 +210,7 @@ class RIBuilder final : public JKBuilder {
   std::vector<double, NoInit<double>> B_;
   std::vector<float, NoInit<float>> B32_;
   std::vector<double> z_, buf_, kpriv_;  ///< kept between builds
+  std::vector<double> xroot_;            ///< DUSK_BITE_NO_BLAS: the inverse root of the metric (ri_jk.cpp)
   std::vector<double> zo_;               ///< build_response: B Co, Q blocks of zo_nq_ as z_, for the factors zo_w_
   Matrix zo_w_;
   std::size_t zo_nq_ = 0;

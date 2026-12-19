@@ -137,6 +137,8 @@ elseif(bite_BLAS STREQUAL "ACCELERATE")  # macOS; never built so far (docs/TODO.
   target_link_libraries(dusk PUBLIC "-framework Accelerate")
 elseif(bite_BLAS STREQUAL "NONE")
   find_package(OpenBLAS CONFIG REQUIRED)  # conda-forge's package sets variables only, no imported target
+  # BITE's linear algebra is its built-in scalar code: DUSK does BITE's hot products itself (src/integrals/ri_jk.cpp)
+  target_compile_definitions(dusk PRIVATE DUSK_BITE_NO_BLAS)
   target_include_directories(dusk PUBLIC ${OpenBLAS_INCLUDE_DIRS})
   target_link_libraries(dusk PUBLIC ${OpenBLAS_LIBRARIES})
   # thread control (src/core/blas.hpp): any OpenBLAS has openblas_get/set_num_threads, 0.3.27+ the threads callback
