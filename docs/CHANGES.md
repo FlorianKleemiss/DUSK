@@ -23,6 +23,10 @@ covers it. Commits and branches in brackets.
   cases measured (user guide section 3, "Memory of the SCF"). Energies bit-identical except where a builder changes mode
   (wB97X-V at 2000: both tensors integral-direct, 2e-11 Eh, 99 s instead of 87 s). Test "jk: J/K builders and the XC
   cache share memory_mb (wB97X RI, small memory_mb): reported bytes within it" (tests/test_jk.cpp). [s5-memory-budget]
+- Closed-shell (T) (`cc()` RHF, local (T) with central orbitals) about 1.3x (MKL) to 1.5x (OpenBLAS) faster: the W
+  intermediates are built by dgemm in four index orders without strided add-backs, the energy loops are tiled; one v^3
+  scratch per thread less. Same energies to 14 digits (benzene def2-SVP, acetaldehyde def2-TZVP). Tests "cc" (CCSD(T)
+  references) and "local" (local (T)). docs/performance.md. [s9-cc-triples]
 - Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
   proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
   number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:
