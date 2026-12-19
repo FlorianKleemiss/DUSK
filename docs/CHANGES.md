@@ -9,10 +9,11 @@ covers it. Commits and branches in brackets.
   Lagrangian; Z-vector with the exact J/K of the exact-integral SCF), RHF and UHF, frozen core; ROHF refused; refused
   above 2 x `memory_mb` of its estimate. Equals pyscf's dfmp2_native / dfump2_native relaxed density within 5e-9 per AO
   element (water, NH3, NH2, alanine def2-SVP / def2-svp-rifit). User guide section 8, "RI-MP2 with the relaxed density".
-  For NoSpherA2 `ri-mp2` / `df-mp2` (it still refuses them; patch proposal in the run's logs). Tests: test_mp2 "mp2: RI-MP2
-  relaxed density is the field derivative of the RI-MP2 energy (RHF, UHF, frozen core)", "mp2: RI-MP2 relaxed density and
+  For NoSpherA2 `ri-mp2` / `df-mp2` (it still refuses them; patch proposal in the run's delivery, `df-basis` required). Tests: test_mp2 "mp2: RI-MP2
+  relaxed density is the field derivative of the RI-MP2 energy (RHF, UHF, both with frozen core)", "mp2: RI-MP2 relaxed density and
   energy equal pyscf's DF-MP2 (water and NH3 RHF, NH2 UHF, frozen core)", "mp2: RI-MP2 refuses an ROHF reference and a
-  memory_mb far below its estimate", "slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) equals pyscf's
+  memory_mb far below its estimate", "mp2: RI-MP2 refuses an RI or COSX reference (its Z-vector needs the exact-integral
+  SCF)", "slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) equals pyscf's
   DF-MP2". [claude/z3-ri-mp2-relaxed]
 - Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
   "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,
