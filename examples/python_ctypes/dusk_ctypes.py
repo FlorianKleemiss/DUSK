@@ -84,6 +84,7 @@ class Result(C.Structure):
         ("double_hybrid", C.c_int), ("frozen_core", C.c_int),
         ("e_scf", C.c_double), ("e_mp2_os", C.c_double), ("e_mp2_ss", C.c_double), ("e_pt2", C.c_double),
         ("e_dispersion", C.c_double), ("e_solvent", C.c_double),
+        ("hessian_eigenvalue_converged", C.c_int),
     ]
 
 

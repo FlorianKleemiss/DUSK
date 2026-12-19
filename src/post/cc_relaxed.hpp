@@ -33,6 +33,33 @@ struct Input {
   bool canonical = false;
 };
 
+/// Refusal rule of cc() for the relaxed density: it throws std::runtime_error before any integral when relaxed_bytes
+/// exceeds this many times Options::memory_mb, and runs with a note (verbosity >= 1) between once and that. memory_mb
+/// is a budget, not the machine: NoSpherA2 passes half of the available memory, so 2 refuses only jobs whose estimate
+/// (within the process overhead of their peak, docs/CHANGES.md Y1) exceeds what the machine has, which the old route (peak 1.2-1.7 times
+/// higher) could not run either.
+inline constexpr double kRelaxedOverMemory = 2.0;
+
+/// Largest chunk of relaxed_density and relaxed_slice_bytes in bytes (256 MB); a test lowers it to build small
+/// molecules one q at a time (not thread-safe: set it only while no cc() runs).
+inline double& relaxed_chunk_cap() {
+  static double cap = 256.0 * 1048576.0;
+  return cap;
+}
+
+/// Bytes relaxed_density holds at once for its chunks of the two-particle derivative and of <tq||rs> (nso active spin
+/// orbitals, ng = nso + 2 frozen core): as many q indices (8 (nso + ng) nso^2 bytes each) as fit 256 MB, at least one.
+double relaxed_slice_bytes(std::size_t nso, std::size_t ng);
+
+/// Bytes cc() holds at the peak of an orbital-relaxed density, which runs the spin-orbital equations (o active
+/// occupied and v virtual spin orbitals, nfc frozen core orbitals per spin, nmo orbitals per spin): the MO integrals
+/// (nmo^4, three spin pairs when unrestricted), the antisymmetrised integral blocks and, from the reverse pass with the
+/// integrals on, their derivatives (2 (v^4 + 3 o v^3 + 3 o^2 v^2 + 3 o^3 v + o^4)), the amplitudes, multipliers,
+/// denominators and intermediates (kTapeOOVV o^2 v^2), with triples_density the (T) derivatives and the first thread's
+/// buffers (4 o v^3 + 2 o^3 v + 4 o^2 v^2 + o^3), and relaxed_slice_bytes. Not counted: what the SCF object holds (stored AO integrals) and the AO tensor of the MO
+/// transformation (mo_integrals takes that route only when it fits memory_mb).
+double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::size_t v, std::size_t nfc, bool triples_density);
+
 /// AO spin densities D with Tr(D V) = dL/dx for H + x V in the SCF (HF part included, symmetric).
 /// Throws std::runtime_error (degenerate orbitals with `canonical` that are not harmless, Z-vector not converged).
 std::array<Matrix, 2> relaxed_density(const Input& in);
