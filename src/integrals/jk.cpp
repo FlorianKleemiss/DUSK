@@ -4,6 +4,7 @@
 #include "cosx/cosx.hpp"
 #include "x2c/x2c.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -13,6 +14,8 @@
 
 #include <bite/drivers.hpp>
 #include <bite/fock.hpp>
+
+#include <omp.h>
 
 namespace dusk {
 namespace {
@@ -33,9 +36,15 @@ Matrix wrap(const bite::Basis& b, std::vector<double> v) {
   return m;
 }
 
+// bite::build_jk's chunk buffers (one J and K plane set each) in flight at most, per thread: a chunk starts only once
+// the chunk this many places before it is folded. Alanine def2-TZVP B3LYP, 16 threads, the cap at 3/4 of memory_mb:
+// 23 (RKS) and 32 (UKS) buffers were alive at the peak, i.e. 1.5-2 per thread
+constexpr std::size_t kDirectBuffersPerThread = 4;
+
 class DirectJK final : public JKBuilder {
  public:
-  DirectJK(const bite::Basis& basis, const Options& opt, double omega) : basis_(basis), exec_(exec(opt)) {
+  DirectJK(const bite::Basis& basis, const Options& opt, double omega)
+      : basis_(basis), exec_(exec(opt)), threads_(opt.threads > 0 ? opt.threads : omp_get_max_threads()) {
     exec_.omega = omega;
   }
 
@@ -45,10 +54,19 @@ class DirectJK final : public JKBuilder {
     e.nonsymmetric_k = true;
     run(D, J, K, e);
   }
+  /// The chunk buffers of a build of J and K for two densities (both spins), the most an SCF build holds
+  std::size_t memory_bytes(std::size_t = 0) const override { return window_bytes(2, true, true); }
 
  private:
-  void run(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K, const bite::ExecOptions& e) {
+  // kDirectBuffersPerThread buffers a thread for nd densities, within the J/K share (exec_.buffer_bytes); results do
+  // not depend on it (bite::ExecOptions::buffer_bytes)
+  std::size_t window_bytes(std::size_t nd, bool J, bool K) const {
+    const std::size_t n = basis_.nbf(), buf = ((J ? nd : 0) + (K ? nd : 0)) * n * n * sizeof(double);
+    return std::min(exec_.buffer_bytes, kDirectBuffersPerThread * (std::size_t)std::max(threads_, 1) * buf);
+  }
+  void run(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K, bite::ExecOptions e) {
     const std::size_t n = basis_.nbf(), nd = D.size(), nn = n * n;
+    e.buffer_bytes = window_bytes(nd, J != nullptr, K != nullptr);
     std::vector<double> d(nd * nn), j(J ? nd * nn : 0), k(K ? nd * nn : 0);
     for (std::size_t s = 0; s < nd; ++s) std::copy(D[s].a.begin(), D[s].a.end(), d.begin() + s * nn);
     bite::build_jk(basis_, nd, d.data(), J ? j.data() : nullptr, K ? k.data() : nullptr, e);
@@ -62,6 +80,7 @@ class DirectJK final : public JKBuilder {
 
   const bite::Basis& basis_;
   bite::ExecOptions exec_;
+  int threads_;
 };
 
 class CallbackJK final : public JKBuilder {

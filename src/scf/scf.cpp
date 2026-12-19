@@ -16,6 +16,7 @@
 #include <string>
 
 #include "core/linalg.hpp"
+#include "core/rss.hpp"
 #include "cosx/cosx.hpp"
 #include "guess/sad.hpp"
 #include "guess/small_basis.hpp"
@@ -1106,6 +1107,10 @@ Result SCF::Impl::run() {
   r.run_stamp = run_stamp = next_run_stamp();
   run_strengths.clear();
   for (const Term& t : terms) run_strengths.push_back(t.strength);
+  if (opt.verbosity >= 2) {
+    const std::string m = rss_note();
+    if (!m.empty()) std::printf("     memory at the end of run(): %s (memory_mb %.0f)\n", m.c_str(), opt.memory_mb);
+  }
   return r;
 }
 
