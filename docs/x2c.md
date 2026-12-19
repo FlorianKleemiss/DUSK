@@ -136,13 +136,14 @@ Review (2026-12-19):
   Bent CH3I (every atom displaced, no symmetry), HF/DZP-DKH: all 15 components within 1.1e-7 of four-point differences
   of the X2C energy (test "slow-x2c: gradient of bent CH3I ...").
 - Combinations: RI-J/K (`set_aux_basis`) and C-PCM (`solvent`) add their own gradient terms to the X2C one unchanged;
-  HBr HF/def2-SVP, X2C + RI and X2C + C-PCM water against four-point differences of the energy: <= 4.3e-8 (test "x2c:
+  HBr HF/def2-SVP, X2C + RI and X2C + C-PCM water against four-point differences of the energy: <= 5.1e-8 (test "x2c:
   gradient with RI and with C-PCM ..."). ECPs stay refused with X2C (above).
 - Threads: the term is the same bits for any thread count and on repetition (one build per thread, sequential BLAS);
   with one worker (one thread, or `memory_mb` too small for two builds) BLAS follows `Options::threads`. Before that fix a
   threads = 1 run used threaded LAPACK above kSerialDim and differed by 8.8e-10 on iodobenzene (tests "x2c: the
   gradient's X2C term is reproducible ..." and "slow-x2c: the gradient's X2C term of iodobenzene ..."). A
-  memory-limited run with several threads inside one build differs from the per-thread result by rounding only (8.8e-10).
+  memory-limited run with several threads inside one build differs from the per-thread result by rounding only
+  (iodobenzene MKL 8.8e-10; bent CH3I MKL 0, OpenBLAS 1.9e-8, bound 1e-7 in the test).
 - Memory: iodobenzene DZP-DKH, 16 builds at once raise the peak resident size by 0.53 GB (one threaded build 24 MB);
   memory_mb = 200 runs 3 at a time (2.2 s instead of 1.3 s), as the estimate of 26 np^2 doubles per build and half of
   memory_mb intends.
