@@ -8,9 +8,13 @@
 // metric (src/post/df_ints.hpp); the orbitals and the reference energy are those of `hf` (exact integrals). MP2 is the
 // RI-MP2 of Feyereisen, Fitzgerald, Komornicki, Chem. Phys. Lett. 208, 359 (1993). CCSD and (T) are the closed-shell
 // equations of dusk::cc (src/post/cc_rhf.cpp) fed with the fitted (pq|rs): the same numbers as pyscf's
-// dfccsd.RCCSD / ccsd_t with the same auxiliary basis. Energies only (no densities). It is the anchor of the density-
-// fitted local correlation (LocalCorrelationOptions::aux_basis): fitted canonical first, then local.
+// dfccsd.RCCSD / ccsd_t with the same auxiliary basis. With `density` also the unrelaxed DF-CCSD one-particle density
+// (Lambda equations on the same fitted integrals: pyscf's dfccsd make_rdm1); no MP2, (T) or orbital-relaxed density. It
+// is the anchor of the density-fitted local correlation (LocalCorrelationOptions::aux_basis): fitted canonical first,
+// then local.
 #pragma once
+
+#include <array>
 
 #include "dusk/scf.hpp"
 
@@ -30,6 +34,11 @@ struct DFCorrelationOptions {
   /// Also accepts a RestrictedOpen (experimental ROHF) reference: fitted semicanonical ROHF-MP2 only (pyscf's DFROMP2,
   /// ORCA's RI-MP2 on ROHF; docs/user-guide.md "MP2 on an ROHF reference"), ccsd must be false.
   bool open_shell = false;
+  /// Also the unrelaxed CCSD one-particle density (DFCorrelationResult::D; needs ccsd, not with triples): Lambda
+  /// equations and dL/df on the fitted integrals, the orbitals frozen (no orbital response), as cc()'s CCOptions::density
+  /// with exact integrals. Closed-shell RHF (spin-adapted equations) and, with open_shell, UHF (spin-orbital equations);
+  /// not on an ROHF reference (which has no fitted CCSD).
+  bool density = false;
 };
 
 struct DFCorrelationResult {
@@ -41,11 +50,15 @@ struct DFCorrelationResult {
   double e_triples = 0;          ///< (T) (0 unless triples)
   int naux = 0;
   int iterations = 0;
+  int iterations_lambda = 0;     ///< Lambda iterations (0 unless density)
+  /// Empty unless density: the AO alpha and beta densities of the CCSD wavefunction (HF occupations of all orbitals,
+  /// frozen core included, plus the correlation part over the active ones), as CCResult::D. RHF: D[1] = D[0].
+  std::array<Matrix, 2> D;
 };
 
 /// `hf`: converged restricted closed-shell (or, with open_shell, unrestricted, or ROHF for MP2) Hartree-Fock with exact integrals;
-/// std::invalid_argument otherwise, or without aux_basis, or triples without ccsd, or an aux basis of another angular
-/// type. std::runtime_error if the CCSD equations do not converge or the fitting metric is singular.
+/// std::invalid_argument otherwise, or without aux_basis, or triples without ccsd, or density without ccsd or with
+/// triples, or an aux basis of another angular type. std::runtime_error if the CCSD equations do not converge or the fitting metric is singular.
 DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelationOptions& options);
 
 }  // namespace dusk

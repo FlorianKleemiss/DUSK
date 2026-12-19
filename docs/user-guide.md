@@ -973,11 +973,19 @@ Density fitting of the correlation integrals (the reference stays an exact-integ
 bite::Basis aux = dusk::load_basis(mol, "def2-svp-rifit");
 dusk::DFCorrelationResult d = dusk::df_correlation(scf, hf, {.aux_basis = &aux, .frozen_core = 1, .ccsd = true, .triples = true});
 d.e_mp2;  d.e_ccsd;  d.e_triples;                                  // canonical RI-MP2, DF-CCSD, DF-(T)
+dusk::DFCorrelationResult dd = dusk::df_correlation(scf, hf, {.aux_basis = &aux, .frozen_core = 1, .ccsd = true, .density = true});
+dd.D[0];  dd.D[1];                                                  // unrelaxed DF-CCSD AO densities (alpha, beta)
 dusk::LocalCorrelationResult r = dusk::local_correlation(scf, hf, {.frozen_core = 1, .ccsd = true, .aux_basis = &aux});
 ```
 
 `df_correlation` fits every (pq|rs) with the Coulomb metric; with the same auxiliary basis it gives pyscf's DF-MP2 /
-DF-CCSD / DF-(T) (tests: within 3e-11 Eh). Energies only; DF-CCSD still builds all n^4 fitted integrals.
+DF-CCSD / DF-(T) (tests: within 3e-11 Eh). DF-CCSD still builds all n^4 fitted integrals (the n^4 / (2n)^4 array
+is held while the solver runs: no memory saving over `cc`, which keeps v^4 and may spill it; see CHANGES.md 2026-12-19).
+`DFCorrelationOptions::density = true` (with `ccsd`, without `triples`) adds the unrelaxed DF-CCSD one-particle density
+`DFCorrelationResult::D` (AO, alpha/beta, HF occupations and frozen core as `CCResult::D`) from the Lambda equations on the
+same fitted integrals: RHF (spin-adapted) and, with `open_shell`, UHF (spin-orbital); no MP2, (T) or orbital-relaxed
+fitted density. Against pyscf's `dfccsd.RCCSD` / `dfuccsd.UCCSD` `make_rdm1` with the same auxiliary basis (water,
+NH3, UHF NH3+ def2-SVP; test_df_cc_density.cpp): natural occupations, dipole and Tr(D h) within 1e-8.
 `LocalCorrelationOptions::aux_basis` fits the full-molecule (ia|jb) and every cluster; with `domain_threshold` a
 cluster is fitted with the auxiliary functions on its domain atoms only. Zero thresholds give `df_correlation`'s
 numbers. `DFCorrelationOptions::open_shell = true` accepts a UHF reference: fitted UMP2 and spin-orbital DF-CCSD /

@@ -1,4 +1,5 @@
-// Density-fitted MP2 / CCSD / (T) energies, closed shell (issue #10, stage 4 anchor) and UHF (stage 5c). See include/dusk/df_corr.hpp.
+// Density-fitted MP2 / CCSD / (T) energies and the unrelaxed DF-CCSD density, closed shell (issue #10, stage 4 anchor) and
+// UHF (stage 5c). See include/dusk/df_corr.hpp.
 #include "dusk/df_corr.hpp"
 
 #include <algorithm>
@@ -76,10 +77,21 @@ DFCorrelationResult df_correlation_open_shell(SCF& scf, const Result& hf, const 
   CCOptions co;
   co.conv_energy = opt.conv_energy, co.conv_residual = opt.conv_residual, co.max_iter = opt.max_iter, co.triples = opt.triples;
   co.density = false;
-  const ccdetail::SpinOrbitalAmplitudes cs = ccdetail::ccsd_spin_orbital_amplitudes(G, O, NV, foo, fvv, co, nullptr);
+  const ccdetail::SpinOrbitalAmplitudes cs = ccdetail::ccsd_spin_orbital_amplitudes(G, O, NV, foo, fvv, co, nullptr, opt.density);
   res.e_ccsd = cs.e;
   res.e_triples = cs.e_triples;
   res.iterations = cs.iterations;
+  if (!opt.density) return res;
+  // unrelaxed density: HF occupations (frozen core included) plus gamma over the active spin orbitals, per spin
+  res.iterations_lambda = cs.iterations_lambda;
+  for (int s = 0; s < 2; ++s) {
+    Matrix M(nmo, nmo);
+    for (std::size_t p = 0; p < nocc[s]; ++p) M(p, p) = 1.0;
+    for (std::size_t p = 0; p < O + NV; ++p)
+      for (std::size_t q = 0; q < O + NV; ++q)
+        if (so[p].spin == s && so[q].spin == s) M(fc + so[p].idx, fc + so[q].idx) += cs.gamma(p, q);
+    res.D[s] = la::gemm(la::gemm(w.C[s], false, M, false), false, w.C[s], true);
+  }
   return res;
 }
 
@@ -103,6 +115,9 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
   if (opt.aux_basis->angular() != scf.basis().angular())
     throw std::invalid_argument("df_correlation: orbital and auxiliary basis differ in angular type");
   if (opt.triples && !opt.ccsd) throw std::invalid_argument("df_correlation: triples needs ccsd");
+  if (opt.density && !opt.ccsd) throw std::invalid_argument("df_correlation: density is the CCSD density and needs ccsd");
+  if (opt.density && opt.triples)
+    throw std::invalid_argument("df_correlation: no CCSD(T) density with fitted integrals (density with triples = false)");
   if (uhf) return df_correlation_open_shell(scf, hf, opt);
   if (rohf) {  // semicanonical ROHF-MP2 (post/rohf_semicanonical.hpp): fitted UMP2 doubles + singles
     if (opt.ccsd) throw std::invalid_argument("df_correlation: an ROHF reference gives MP2 only (ccsd = false)");
@@ -163,10 +178,19 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
   co.conv_energy = opt.conv_energy, co.conv_residual = opt.conv_residual, co.max_iter = opt.max_iter, co.triples = opt.triples;
   // the tape pool's budget: memory_mb less the fitted (pq|rs) and the metric held here
   const ccdetail::PoolBudget pb{scf.options().memory_mb * 1048576.0, 8.0 * double(g.size() + Jm12.a.size()), scf.options().verbosity};
-  const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, nv, foo, fvv, co, nullptr, false, pb);
+  const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, nv, foo, fvv, co, nullptr, opt.density, pb);
   res.e_ccsd = cs.e;
   res.e_triples = cs.e_triples;
   res.iterations = cs.iterations;
+  if (!opt.density) return res;
+  // unrelaxed density (as cc_closed_shell): alpha = HF occupations (frozen core included) + gamma / 2 over the active orbitals
+  res.iterations_lambda = cs.iterations_lambda;
+  Matrix M(nmo, nmo);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t q = 0; q < n; ++q) M(nfc + p, nfc + q) = 0.5 * cs.gamma(p, q);
+  for (std::size_t p = 0; p < nocc; ++p) M(p, p) += 1.0;
+  res.D[0] = la::gemm(la::gemm(w.C[0], false, M, false), false, w.C[0], true);
+  res.D[1] = res.D[0];
   return res;
 }
 

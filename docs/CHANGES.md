@@ -5,6 +5,18 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Unrelaxed DF-CCSD density (Z4): `DFCorrelationOptions::density` (with `ccsd`, not with `triples`) gives
+  `DFCorrelationResult::D` (AO alpha/beta, HF occupations and frozen core as `CCResult::D`) and `iterations_lambda`: the
+  Lambda equations and dL/df on the fitted integrals, RHF (spin-adapted solver) and, with `open_shell`, UHF (spin-orbital
+  solver, whose Lambda/density pass is now shared with `cc()`'s instead of copied). Energies are unchanged (bit-identical
+  with and without the density). Against pyscf 2.15.1 `dfccsd.RCCSD` / `dfuccsd.UCCSD` `make_rdm1` with
+  data/basis/def2-svp-rifit.gbs (water nfc 0/1, NH3, UHF NH3+ def2-SVP): natural occupations <= 1.3e-12, dipole
+  <= 2.2e-11, Tr(D h) <= 8.3e-10, |gamma_MO| (water) <= 3.9e-11, energies <= 4.7e-12. No (T), MP2 or orbital-relaxed
+  fitted density (refused with a message). Memory: the n^4 fitted (pq|rs) is still built, so no saving over `cc` (see
+  user guide s.8). `dusk_post` variant `df`. Tests: "cc: fitted CCSD unrelaxed density equals pyscf's dfccsd make_rdm1
+  (RHF water, frozen core 0 and 1; NH3)", "cc: fitted CCSD unrelaxed density of a UHF reference equals pyscf's dfuccsd
+  make_rdm1 (NH3+)", "cc: fitted CCSD density refusals" (tests/test_df_cc_density.cpp, refs tools/gen_df_ccsd_density_refs.py).
+  NoSpherA2 needs a patch to use it (`ccsd_backend = "df"` / `df-ccsd`; series in the run's logs/z4). [z4-df-ccsd-density]
 - Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
   "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,
   the NoSpherA2 solver options (`second_order_start`, `trah_refine_steps`, `warm_start_*`, `check_hessian`, `full_rebuild_drop`,
