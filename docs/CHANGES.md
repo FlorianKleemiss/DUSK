@@ -5,6 +5,23 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Local CCSD density (NoSpherA2's `-occ` LNO-CCSD) closer to `memory_mb` (V3; heap profiles in
+  `$D/logs/v3`). Each cluster's dense (pq|rs) (nc^4) was held through its whole CCSD, the transform from the kept AO
+  tensor held nbf^3 nc + nbf^2 nc^2 at once, and bite's integral caches stayed allocated through the cluster loop. Now
+  the cluster's (pq|rs) is freed once CCSD has cut its blocks; `MOSource` transforms such blocks in batches of the first
+  index (at least 32 columns each); `bite::release_memory()` runs before the cluster loop; and without the kept AO
+  tensor a cluster whose dense CCSD does not fit `memory_mb` runs on cc()'s per-block route instead (its blocks one by
+  one, (ac|bd) and (ia|bc) on disk when needed; `LocalCorrelationResult::n_block_clusters`). Where the dense route
+  still runs the numbers are unchanged (alanine: every printed energy and density sum equal to %.17g); the per-block
+  route agrees to rounding (alanine memory_mb 1000: 4e-16). Peak RSS, alanine def2-SVP, frozen core 6, LNO 1e-6,
+  8 threads: default 5079 -> 4259 MB, memory_mb 3000 2815 -> 2058, 1000 2396 -> 1861 (per-block route, slower:
+  1.060 [1.048, 1.071], n = 5); def2-TZVP at the default 8000: 11897 -> 8597 MB, wall 746 -> 787 s (n = 1, one
+  node: its largest clusters now on the per-block route, more integral passes). Wall at the default 1.001 [0.988,
+  1.015] (n = 5). Left above 1000: the SCF's stored integrals (195 MB, the caller's), MKL's thread buffers (~300 MB)
+  and CCSD's own estimates. Tests "local: cluster
+  CCSD on the per-block route equals the dense route (small memory_mb)", "mp2: MOSource's batched transform from its
+  AO tensor equals the one-pass transform". [v3-local-cluster-memory]
+
 - `Options::eri_file` (NoSpherA2 `save_eri`): stored integrals computed by an SCF are written to the file on a
   background thread while the SCF iterates, instead of before its first iteration (Y2). The file is byte for byte the
   one written before (bite's `<path>.tmp` + rename), complete when `SCF::run` returns, and a write error still leaves
