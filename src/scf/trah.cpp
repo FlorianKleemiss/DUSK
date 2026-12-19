@@ -9,6 +9,7 @@
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/timer.hpp"
 #include "scf/rohf.hpp"
 
 namespace dusk {
@@ -295,16 +296,16 @@ Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron) {
   return rohf::project(Hv, nocc_[0], nocc_[1], n);
 }
 
-// NoSpherA2's trah_precondition: the diagonal, refined by up to kPcg conjugate-gradient steps on the Hessian without
-// its two-electron part, whose products cost a perturbation response instead of a J/K build. That part is what the
+// NoSpherA2's trah_precondition: the diagonal, refined by up to refine_steps_ (Options::trah_refine_steps, 10)
+// conjugate-gradient steps on the Hessian without its two-electron part, whose products cost a perturbation response instead of a J/K build. That part is what the
 // diagonal misses: a term like XCW's chi^2 is stiff along few directions. Davidson takes the exact product of
 // whatever comes back, so this only decides how many J/K builds a step costs.
 Vec Trah::precondition(const Vec& r, double shift, bool refine) {
-  constexpr int kPcg = 10;
   constexpr double kPcgTol = 1e-2;
   Vec d(r.size()), x(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), x[i] = r[i] / d[i];
-  if (!refine || (!model_terms_ && Q_.empty())) return x;
+  if (!refine || refine_steps_ == 0 || (!model_terms_ && Q_.empty())) return x;
+  Timer tm("trah_precondition");
   const std::size_t m = Q_.size();
   Matrix QW(m, m);
   for (std::size_t k = 0; k < m; ++k)
@@ -317,7 +318,7 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine) {
   Vec p = z;
   double rz = dot(res, z);
   const double stop = kPcgTol * norm(r);
-  for (int k = 0; k < kPcg && norm(res) > stop; ++k) {
+  for (int k = 0; k < refine_steps_ && norm(res) > stop; ++k) {
     Vec Ap = model_product(p, QW);
     for (std::size_t i = 0; i < p.size(); ++i) Ap[i] -= shift * p[i];
     const double pAp = dot(p, Ap);

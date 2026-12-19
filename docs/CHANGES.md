@@ -17,6 +17,18 @@ covers it. Commits and branches in brackets.
   shared node) at 1600; peak RSS unchanged (within 70 MB). Test "cc: grouped integral passes equal the in-memory
   blocks (closed shell, small memory_mb)" (tests/test_cc_closed_shell.cpp, also checks the pass counts).
   [u4-cc-grouped-passes]
+- New `Options::trah_refine_steps` (default 10 = the previous fixed number, results unchanged): conjugate-gradient
+  steps refining the second-order (TRAH) preconditioner, each one `Perturbation::response` of every term and no J/K
+  build; 0 = the diagonal alone. A profile of NoSpherA2's XCW tests (U3, docs/performance.md) found 85 % of their
+  perturbation responses and 54 % of P1_test_XCW's wall time in this refinement, while 2 steps instead of 10 left the
+  J/K builds unchanged (80) and took 34-39 % off the TOML XCW tests (n = 5); NoSpherA2 chooses (patch proposal in the U3
+  report). Other settings change the path, not the minimum: the XCW F2 scan's total energies move by up to 1.5e-6 Eh at
+  NoSpherA2's `normal` thresholds (the minimised target by <= 1.3e-7), and agree to <= 1e-10 Eh with thresholds
+  1e-9..1e-11 and the double grid (docs/performance.md, U3). A cost-blind adaptive stop as the default was measured and
+  not taken (half the XCW gain, more J/K builds where a response is cheap). Not in the C API: NoSpherA2 uses the C++
+  API, and no C caller has a response costly enough to need it (dusk.h unchanged). New timer
+  sections `perturbation_response`, `trah_precondition` (verbosity 2). Test "convergence: trah_refine_steps changes the
+  second-order path, not the minimum". [u3-xcw-profile]
 - Local correlation without a fitting basis (NoSpherA2's `-occ` LNO-CCSD density) no longer recomputes the whole AO
   tensor (nbf^4) for every localised orbital, and no longer holds it whatever `memory_mb` says: the closed-shell canonical
   (ia|jb) step and the clusters without domains share one AO tensor (read in place, no copy per block) while it fits
