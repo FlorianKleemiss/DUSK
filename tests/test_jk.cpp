@@ -10,6 +10,10 @@
 #include <map>
 #include <random>
 #include <sstream>
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <bite/drivers.hpp>
 
@@ -155,6 +159,60 @@ TEST_CASE("jk: stored is bit-identical for 1 and 4 threads, save/load round trip
   std::filesystem::resize_file(file, std::filesystem::file_size(file) - 8);
   CHECK_THROWS_AS(StoredJK(basis, o1, file), std::runtime_error);
   std::filesystem::remove(file);
+
+// A background save whose builder goes before anyone collects it (direct use, exception path): the destructor must not
+// throw or terminate; it removes the file and warns on stderr, and no entry stays behind.
+TEST_CASE("jk: a background integral save whose builder goes first reports its error and leaves no pending entry") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const Options o = with(JKMethod::Stored);
+  const auto dir = testing_dusk::temp_dir() / "dusk_z5_no_such_dir";
+  std::filesystem::remove_all(dir);
+  const auto bad = dir / "eri.bin";
+  const auto good = testing_dusk::temp_dir() / "dusk_z5_eri.bin";
+  std::filesystem::remove(good);
+  const auto err_file = testing_dusk::temp_dir() / "dusk_z5_stderr.txt";
+  std::string warning;
+#if defined(__unix__) || defined(__APPLE__)
+  std::fflush(stderr);
+  const int saved = dup(2);
+  const int fd = open(err_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  REQUIRE(fd >= 0);
+  dup2(fd, 2);
+  close(fd);
+#endif
+  CHECK_NOTHROW([&] {
+    StoredJK s(basis, o);
+    s.save_background(bad);
+  }());  // destroyed uncollected
+#if defined(__unix__) || defined(__APPLE__)
+  std::fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  std::ifstream in(err_file);
+  warning.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  std::filesystem::remove(err_file);
+  CHECK(warning.find("not written") != std::string::npos);
+  CHECK(warning.find(bad.string()) != std::string::npos);
+#endif
+  CHECK(!std::filesystem::exists(bad));
+  CHECK(!std::filesystem::exists(bad.string() + ".tmp"));
+  CHECK(finish_eri_save(bad) == -1);  // no entry outlives its builder
+
+  {  // a good save collected by nobody: complete file, the entry is gone, a later save of the path works
+    StoredJK s(basis, o);
+    s.save_background(good);
+  }
+  CHECK(std::filesystem::exists(good));
+  CHECK(finish_eri_save(good) == -1);
+  {
+    StoredJK loaded(basis, o, good);
+    StoredJK s(basis, o);
+    s.save_background(good);
+    CHECK(finish_eri_save(good) >= 0);  // collected by the owner: unchanged behaviour
+  }
+  std::filesystem::remove(good);
+}
 }
 
 // Stored over memory_mb never fails through make_jk: on disk (spill Auto / Always) or integral-direct (Never). The

@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- A background `save_eri` write whose builder is destroyed before `SCF::run` collects it (FockModel reset, exception path, direct
+  `StoredJK` use) no longer loses its error (Z5): the destructor collects its own entry, never throws, removes the target and its
+  `.tmp` (no truncated file stays behind) and prints "dusk: warning: integral file ... not written: ..." on stderr (verbosity >= 0);
+  no pending entry outlives its builder. Normal collection by `SCF::run` is unchanged. Test: "jk: a background integral save
+  whose builder goes first reports its error and leaves no pending entry".
 - Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
   "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,
   the NoSpherA2 solver options (`second_order_start`, `trah_refine_steps`, `warm_start_*`, `check_hessian`, `full_rebuild_drop`,
