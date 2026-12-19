@@ -376,7 +376,7 @@ stage listed as missing in the status line below would need.
   (frequencies within 0.17 cm^-1, G within 1.2e-6 Eh; the geometry is not a TPSS minimum, 3 imaginary modes), of
   which XC second derivatives 22 s and the CPHF 424 s (14 iterations x 39 trials, one meta-GGA kernel pass over the
   grid per trial; keeping the AO cache, `memory_mb` 24000, does not shorten it: the per-trial density and potential
-  products dominate, not the AO values). UKS cation 1147 s (21 iterations). Faster CPHF would need the trials'
+  products dominate, not the AO values). UKS cation 1147 s (21 iterations) against 2916 s, frequencies within 0.36 cm^-1. Faster CPHF would need the trials'
   orbital factors in the kernel pass (`XC::response` Co / Y, so far used by the SCF's second-order steps only).
 
   **Why grid 4 is no better than grid 3 (stage 8's open question).** `make_grid` prunes the angular grid at levels
