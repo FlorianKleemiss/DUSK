@@ -95,15 +95,16 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     plan_.xc = std::max(0.0, plan_.total - plan_.jk - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf);
     Timer tm("xc_setup");  // grid_build is timed inside
     xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, plan_.xc / kMB,
-                                       opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock);
+                                       opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted);
   }
   if (opt.verbosity >= 2)
     std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, XC %.0f (AO cache %.0f, "
-                "buffers %.0f)\n",
+                "buffers %.0f, work %.0f)\n",
                 opt.memory_mb, plan_.jk / kMB,
                 jk_sr_ ? (" + K(erfc) " + std::to_string((long long)(plan_.jk_sr / kMB)) + " MB").c_str() : "",
                 plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.xc / kMB,
-                xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0);
+                xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0,
+                xc_ ? (double)xc_->work_bytes() / kMB : 0.0);
 }
 
 double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,

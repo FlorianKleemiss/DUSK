@@ -228,6 +228,9 @@ struct XC::Impl {
   // beyond it, as before chunks had a minimum size); free them after the SCF if a caller keeps the object for long
   std::vector<std::vector<double>> blockbuf;
   double buf_bytes = 0;
+  // what evaluate()/response() hold beside the cache (counted in cache_mb before the buffers and the AO cache): the
+  // thread_local block scratch of every thread (kept for the life of the thread) and the response kernel `kern`
+  double work_bytes = 0;
   std::vector<Matrix> kern_D;               // reference density of the kept response kernel
   std::vector<std::vector<double>> kern;    // per block, see response()
   // incremental evaluate: Vref = the semi-local Vxc of the last evaluate; per block, vref = the potential quantities at
@@ -288,7 +291,7 @@ struct XC::Impl {
   }
 
   Impl(const Molecule& mol, const bite::Basis& b, const std::string& method, int level, int nt, double cache_mb,
-       int radial_points, int nl_level, bool inc)
+       int radial_points, int nl_level, bool inc, bool polarized)
       : basis(b), f(parse_functional(method)), grid(timed_grid(mol, level, nt, radial_points)), threads(nt),
         incremental(inc) {
     if (nl_level < 0 || nl_level > 5) throw std::invalid_argument("nl_grid_level must be 0 (automatic) or 1..5");
@@ -327,9 +330,27 @@ struct XC::Impl {
       vref.resize(grid.nblocks()), drop.resize(grid.nblocks()), bprof.resize(grid.nblocks()), sub_bf.resize(grid.nblocks());
     }
     drop_kind.assign(grid.nblocks(), 0);
+    // per thread, the largest block's scratch of evaluate() and response() (both thread_local sets stay allocated):
+    // two AO value arrays and the incremental pass's kept columns (ncomp np nb each), the density matrix block and
+    // its copy (nb^2 each), the X and Z products (rows nb, twice each) and the per-point arrays (64 np, both spins);
+    // the VV10 blocks' four AO components and Z. Alanine def2-TZVP PBE, 16 threads: 6.3 MB a thread by this count,
+    // 6.2 MB in a heap profile (docs/user-guide.md, "Memory of the SCF")
+    double per_thread = 0;
+    for (std::size_t k = 0; k < grid.nblocks(); ++k) {
+      const double np = double(grid.block[k + 1] - grid.block[k]), nb = (double)bfs[k].size(), rows = (f.family == 2 ? 4 : 1) * np;
+      per_thread = std::max(per_thread, 8.0 * (3.0 * ncomp * np * nb + 2.0 * nb * nb + 4.0 * rows * nb + 64.0 * np));
+    }
+    for (std::size_t k = 0; k + 1 < nl_grid.block.size(); ++k) {
+      const double np = double(nl_grid.block[k + 1] - nl_grid.block[k]), nb = (double)nl_bfs[k].size();
+      per_thread = std::max(per_thread, 8.0 * (5.0 * np * nb + 16.0 * np));
+    }
+    work_bytes = per_thread * (threads > 0 ? threads : omp_get_max_threads());
+    // response()'s kernel per point (grad, vsigma, v2rr, v2rs, v2ss, meta-GGA v2rt, v2st, v2tt): 7 / 24 doubles
+    // unpolarised / polarised, 10 / 37 for a meta-GGA; never built with the laplacian (finite differences instead)
+    if (!lapl) work_bytes += 8.0 * (double)grid.size() * (polarized ? (f.family == 2 ? 37 : 24) : (f.family == 2 ? 10 : 7));
     // a block's AO values cost the same to recompute per byte everywhere: cache every block that still fits, so a
     // budget below the whole grid saves its share of the ao_values time instead of nothing
-    double budget = cache_mb * 1048576.0 - inc_bytes;
+    double budget = cache_mb * 1048576.0 - inc_bytes - work_bytes;
     // the Vxc accumulation buffers (shared by both grids) come first, up to half of what is left: kChunkBlocksPerThread
     // blocks per thread in a chunk saves more than the AO values those bytes would cache (def2-TZVP sucrose, 23 threads)
     std::vector<double> slot;
@@ -386,9 +407,9 @@ struct XC::Impl {
 };
 
 XC::XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
-       double cache_mb, int radial_points, int nl_grid_level, bool incremental)
+       double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized)
     : impl_(std::make_unique<Impl>(mol, basis, method, grid_level, threads, cache_mb, radial_points, nl_grid_level,
-                                   incremental)) {}
+                                   incremental, polarized)) {}
 XC::~XC() = default;
 const Functional& XC::functional() const { return impl_->f; }
 const Grid& XC::grid() const { return impl_->grid; }
@@ -402,6 +423,7 @@ void XC::suspend_ao_cache(bool off) {
     for (auto& v : impl_->ao) std::vector<double>().swap(v);
 }
 std::size_t XC::buffer_bytes() const { return (std::size_t)impl_->buf_bytes; }
+std::size_t XC::work_bytes() const { return (std::size_t)impl_->work_bytes; }
 double XC::incremental_bound() const { return impl_->bound; }
 bool XC::analytic_kernel() const {
   if (impl_->lapl) return false;

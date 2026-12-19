@@ -70,7 +70,8 @@ class FockModel {
   /// of the SCF"): the J/K builders within 3/4 of it (jk first, jk_sr from what jk leaves, response = B Co of the
   /// factored RI-K products if it still fits, reserved = the rest of the 3/4 for the Options::hessian_df builders),
   /// scf = an estimate of the SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals), xc = what is left for the
-  /// XC object (Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below about 64 MB).
+  /// XC object (its work scratch, Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below
+  /// about 64 MB, and its work scratch is kept whatever the budget).
   struct MemoryPlan {
     double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, xc = 0;
   };
