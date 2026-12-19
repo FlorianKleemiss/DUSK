@@ -6,7 +6,7 @@
 //            so = cc with the equations on full spin-orbital tensors (CCOptions::spin_adapted = false), not the
 //                 closed-shell (restricted) or spin-blocked (unrestricted) ones
 //            old = so, and the tensor kernels of cc as first written (tn::reference_kernels)
-//            df = cc through df_correlation (every correlation integral fitted, aux <basis>-rifit, or BENCH_AUX); flags t, d
+//            df = cc through df_correlation (every correlation integral fitted, aux <basis>-rifit, or BENCH_AUX_BASIS); flags t, d
 //                 as for cc (the DF-CCSD density; no T or r)
 //   wall     seconds of the mp2() / cc() call, SCF excluded;  t_<name>  exclusive seconds of the sections inside;
 //            s_cc_<stage>  inclusive seconds of the stages of cc(): integrals (AO integrals, MO transformation, blocks),
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
         for (double x : r.D[s].a) dsum += x * x;
       std::printf(" e_hf=%.13f e2=%.14f e3=%.14f e4sdq=%.14f e4t=%.14f dsum=%.12f", r.e_hf, r.e2, r.e3, r.e4_sdq, r.e4_t, dsum);
     } else if (variant == "df") {
-      const char* auxname = std::getenv("BENCH_AUX");
+      const char* auxname = std::getenv("BENCH_AUX_BASIS");
       const bite::Basis aux = load_basis(mol, auxname ? std::string(auxname) : bas + "-rifit");
       DFCorrelationOptions fo{.aux_basis = &aux, .frozen_core = nfc, .ccsd = true, .triples = has('t'), .open_shell = ref == "uhf", .density = has('d')};
       const auto t0 = std::chrono::steady_clock::now();
