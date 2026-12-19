@@ -2,6 +2,7 @@
 
 #include <array>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #if defined(_WIN32)
@@ -25,9 +26,14 @@ inline const std::filesystem::path& temp_dir() {
 #else
       const long pid = static_cast<long>(::getpid());
 #endif
-      p = std::filesystem::temp_directory_path() / ("dusk_test_" + std::to_string(pid));
-      std::filesystem::remove_all(p);
-      std::filesystem::create_directories(p);
+      // create_directory fails (returns false) if the name exists: another job on the node in a different pid
+      // namespace (or a left-over of a killed run) is never emptied or shared; take the next suffix instead
+      const auto base = std::filesystem::temp_directory_path() / ("dusk_test_" + std::to_string(pid));
+      for (int k = 0;; ++k) {
+        p = k == 0 ? base : std::filesystem::path(base.string() + "_" + std::to_string(k));
+        if (std::filesystem::create_directory(p)) break;
+        if (k > 1000) throw std::runtime_error("cannot create a private test directory under " + base.string());
+      }
     }
     ~Dir() {
       std::error_code ec;
