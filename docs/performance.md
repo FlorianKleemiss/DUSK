@@ -62,6 +62,8 @@ Energies:
 - Config A, the same binaries as before in the code they run: new/old on AKL027, n = 3-4 (`v10_run.py`): sucrose RI-HF
   0.999 [0.981, 1.018], sucrose RI-PBE 0.963 [0.883, 1.051], alanine RI-HF 0.950 [0.812, 1.113], alanine RI-PBE
   0.988 [0.952, 1.026]. The energies are identical.
+  `ab.sh` (old aece045, new 9476a1b), shared node AKL032, n = 5, the 4 cases: geometric mean 0.999, largest energy
+  difference 0. `RESULT: 0 faster / 0 slower / 4 no difference`.
 
 ## NoSpherA2 XCW at a realistic size: where the time goes (2026-12-19, backlog V1, branch `claude/v1-xcw-realistic`)
 
