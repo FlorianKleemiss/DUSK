@@ -503,7 +503,11 @@ double Trah::lowest_eigenvalue() {
   std::mt19937 rng(7);
   std::normal_distribution<double> gauss;
   Vec b(nrot);
-  for (double& x : b) x = 1e-2 * gauss(rng);  // off the symmetry of the lowest diagonal element
+  // off the symmetry of the lowest diagonal element by noise of norm ~1e-2 (as lowest_mode). Not 1e-2 per element: on
+  // alanine def2-SVP (2280 rotations) that was norm 0.48 over all pairs, the first Ritz value 4.5 against a smallest
+  // diagonal element of 0.36 (PBE), the Jacobi corrections amplified the pairs near it, and the Davidson ended at its
+  // 60 products with residual 1.8 and a reported eigenvalue of 4.0 (U10)
+  for (double& x : b) x = 1e-2 * gauss(rng) / std::sqrt(double(nrot));
   b[std::min_element(diag.begin(), diag.end()) - diag.begin()] += 1.0;
   double theta = 0;
   for (int it = 0; it < 60; ++it) {

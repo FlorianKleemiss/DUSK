@@ -1140,8 +1140,9 @@ TEST_CASE("solver: second-order DFT without perturbations takes the diagonal pre
 
 TEST_CASE("slow-solver: second-order meta-GGA and GGA on alanine reach the DIIS energy with fewer response products") {
   // the solver's response builds before U10 (memory refinement with an XC kernel): 41 (r2SCAN) and 50 (PBE) on the
-  // benchmark's alanine, 24 and 27 after; Result::response_builds also counts the lowest-eigenvalue check after the run
-  // (60 products here in both versions), so the bound is on the sum. Counts, no timings.
+  // benchmark's alanine, 24 and 27 after; Result::response_builds also counts the lowest-eigenvalue check after the run,
+  // which took its 60 products unconverged before U10 (reported eigenvalue ~4 where stability_check's Davidson finds
+  // ~0.3). Counts, no timings.
   const Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom" / "alanine.xyz");
   const auto basis = load_basis(mol, "def2-svp");
   const auto aux = load_basis(mol, "def2-universal-jkfit");
@@ -1151,18 +1152,24 @@ TEST_CASE("slow-solver: second-order meta-GGA and GGA on alanine reach the DIIS 
     o.method = m;
     o.jk = JKMethod::RI;
     o.verbosity = 0;
-    Result r[2];
-    for (int k = 0; k < 2; ++k) {
+    Result r[3];
+    for (int k = 0; k < 3; ++k) {
       o.second_order = k ? SecondOrder::On : SecondOrder::Off;
+      o.stability_check = k == 2;
       SCF scf(mol, basis, o);
       scf.set_aux_basis(aux);
       r[k] = scf.run();
     }
     MESSAGE(std::string(m), " alanine def2-SVP RI: DIIS ", r[0].iterations, " iterations; second order ", r[1].iterations,
-            " iterations, ", r[1].response_builds, " response builds, E - E_DIIS = ", fmt(r[1].energy - r[0].energy));
+            " iterations, ", r[1].response_builds, " response builds, E - E_DIIS = ", fmt(r[1].energy - r[0].energy),
+            ", lowest Hessian eigenvalue ", fmt(r[1].lowest_hessian_eigenvalue), " (stability_check: ",
+            fmt(r[2].lowest_hessian_eigenvalue), ")");
     REQUIRE(r[0].converged);
     REQUIRE(r[1].converged);
+    REQUIRE(r[2].converged);
     CHECK(std::abs(r[1].energy - r[0].energy) < 1e-6);  // default criteria (energy 1e-7)
-    CHECK(r[1].response_builds <= 95);
+    CHECK(r[1].response_builds <= 50);
+    // the eigenvalue check after the run and the stability analysis's Davidson find the same lowest eigenvalue
+    CHECK(std::abs(r[1].lowest_hessian_eigenvalue - r[2].lowest_hessian_eigenvalue) < 1e-4);
   }
 }
