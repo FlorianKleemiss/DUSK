@@ -1257,8 +1257,6 @@ AnalyticHessianContext analytic_hessian_context(SCF& scf, const Result& r) {
   SCF::Impl& I = *scf.impl_;
   const std::string who = "hessian_analytic";
   I.check_derivative(r, who);
-  if (r.wfn.unrestricted)
-    throw std::invalid_argument(who + ": closed-shell RHF / RKS only (unrestricted references: hessian_fd)");
   for (const Term& t : I.model_terms)
     if (t.strength != 0)
       throw std::invalid_argument(who + ": perturbations and Options::solvent are not differentiated twice (hessian_fd, or strength 0)");

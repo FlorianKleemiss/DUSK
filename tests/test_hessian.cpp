@@ -319,6 +319,32 @@ TEST_CASE("slow-hessian: analytic RKS Hessians against pyscf (NH3 PBE, water PBE
   }
 }
 
+TEST_CASE("hessian: analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)") {
+  // pyscf hessian.uhf (exact integrals) and df.hessian.uhf with auxbasis_response = 2 (J and K fitted with
+  // def2-universal-jkfit), each at its own minimum
+  for (const char* id : {"nh2_svp_uhf", "ch2_svp_uhf", "ch3_svp_uhf", "allyl_svp_uhf", "nh2_svp_uhf_ri", "ch2_svp_uhf_ri",
+                         "allyl_svp_uhf_ri"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
+  }
+}
+
+TEST_CASE("hessian: analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)") {
+  for (const char* id : {"ch2_svp_uhf", "ch2_svp_uhf_ri"}) {
+    const HessRef& r = ref(id);
+    const dusk::Options o = scf_options(r);
+    dusk::SCF scf = make_scf_of(r, molecule(r), o);
+    const dusk::Result res = scf.run();
+    const dusk::HessianResult a = dusk::hessian_analytic(scf, res);
+    const dusk::HessianResult f = dusk::hessian_fd_scf(molecule(r), [&](const dusk::Molecule& g) { return make_scf_of(r, g, o); });
+    const double d = max_diff(a.hessian, f.hessian), dg = max_diff(a.gradient, f.gradient);
+    MESSAGE(std::string(id) << ": max |H_analytic - H_fd| = " << d << ", gradients differ by " << dg << ", " << a.cphf_iterations
+                            << " CPHF iterations");
+    CHECK(d < 2e-6);
+    CHECK(dg < 1e-10);
+  }
+}
+
 TEST_CASE("hessian: analytic and finite-difference Hessians agree (with ECP: HI)") {
   // F6's central differences of analytic gradients: 4e-7 hartree/bohr^2 at step 1e-3 with this convergence (step study)
   {
@@ -486,9 +512,11 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     CHECK_THROWS_AS(dusk::hessian_analytic(other, r), std::invalid_argument);
     CHECK_NOTHROW(dusk::hessian_analytic(other, r2));
   }
-  dusk::Options u = o;
+  dusk::Options u = o;  // unrestricted Kohn-Sham (UHF is covered)
   u.reference = dusk::Reference::Unrestricted;
-  CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", u), std::invalid_argument);
+  u.method = "pbe";
+  u.grid_level = 1;
+  CHECK_THROWS_AS(dusk::hessian_analytic(m, "sto-3g", u), std::invalid_argument);
   dusk::Options x2c = o;
   x2c.relativity = dusk::Relativity::X2C;
   CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", x2c), std::invalid_argument);

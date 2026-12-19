@@ -31,6 +31,9 @@ GEOM = {  # starting geometries, angstrom
     "co2": [("C", (0.0, 0.0, 0.0)), ("O", (0.0, 0.0, 1.17)), ("O", (0.0, 0.0, -1.15))],
     "nh2": [("N", (0.0, 0.0, 0.12)), ("H", (0.0, 0.82, -0.52)), ("H", (0.0, -0.80, -0.50))],
     "ch2": [("C", (0.0, 0.0, 0.03)), ("H", (0.0, 0.99, -0.42)), ("H", (0.0, -0.97, -0.44))],  # triplet
+    "ch3": [("C", (0.0, 0.0, 0.02)), ("H", (0.0, 1.08, 0.0)), ("H", (0.94, -0.54, -0.01)), ("H", (-0.93, -0.55, 0.0))],  # doublet
+    "allyl": [("C", (0.0, 0.0, 0.42)), ("H", (0.0, 0.01, 1.51)), ("C", (1.23, 0.0, -0.21)), ("C", (-1.22, 0.0, -0.20)),
+              ("H", (2.16, 0.0, 0.35)), ("H", (1.27, 0.0, -1.30)), ("H", (-2.15, 0.0, 0.36)), ("H", (-1.28, 0.0, -1.29))],  # doublet
 }
 CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number (open-shell cases: S6, UHF/UKS, last two)
     ("water_svp_hf", "water", "def2-svp", "hf", 0, 2),
@@ -50,6 +53,17 @@ CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number
     ("water_svp_lda", "water", "def2-svp", "lda", 3, 2),      # for dusk::hessian_analytic: LDA, hybrids, range separation
     ("water_svp_b3lyp", "water", "def2-svp", "b3lyp", 3, 2),
     ("water_svp_wb97x", "water", "def2-svp", "wb97x", 3, 2),
+    # unrestricted, for dusk::hessian_analytic (U9): exact and density-fitted UHF (NO was tried: pyscf's UHF did not
+    # converge along geomeTRIC's path); UKS on the grid of level 3 with
+    # DUSK's points only (last field True: pyscf's points of weight < 1e-15 removed, as DUSK drops them)
+    ("ch2_svp_uhf_ri", "ch2", "def2-svp", "hf", 0, 2, 3),
+    ("nh2_svp_uhf_ri", "nh2", "def2-svp", "hf", 0, 2, 2),
+    ("ch3_svp_uhf", "ch3", "def2-svp", "hf", 0, 6, 2),
+    ("allyl_svp_uhf", "allyl", "def2-svp", "hf", 0, 2, 2),
+    ("allyl_svp_uhf_ri", "allyl", "def2-svp", "hf", 0, 2, 2),
+    ("ch2_g3_svp_upbe", "ch2", "def2-svp", "pbe", 3, 2, 3, True),
+    ("ch2_g3_svp_ub3lyp", "ch2", "def2-svp", "b3lyp", 3, 2, 3, True),
+    ("nh2_g3_svp_upbe", "nh2", "def2-svp", "pbe", 3, 2, 2, True),
 ]
 AUX = "def2-universal-jkfit"
 Z = {"H": 1, "C": 6, "N": 7, "O": 8}
@@ -60,6 +74,10 @@ STATES = [(298.15, 101325.0), (500.0, 2.0e5)]
 
 def mult(case):
     return case[6] if len(case) > 6 else 1
+
+
+def drop_small(case):
+    return len(case) > 7 and case[7]
 
 
 def start_mol(case):
@@ -121,6 +139,14 @@ if __name__ == "__main__":
             continue
         m = minimum(case)
         mf = make_mf(m, case)
+        if drop_small(case):  # DUSK's grid: no points of weight < 1e-15 (H-Ne)
+            mf.grids.alignment = 0
+            mf.grids.build(with_non0tab=True)
+            keep = mf.grids.weights >= 1e-15
+            print(case[0], "drops", int(np.sum(~keep)), "of", keep.size, "grid points", file=sys.stderr)
+            mf.grids.coords, mf.grids.weights = mf.grids.coords[keep], mf.grids.weights[keep]
+            mf.grids.non0tab = mf.grids.make_mask(m, mf.grids.coords)
+            mf.grids.screen_index = mf.grids.non0tab
         e0 = mf.kernel()
         hobj = mf.Hessian()
         if case[0].endswith("_ri"):
