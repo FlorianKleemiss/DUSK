@@ -63,7 +63,12 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   const double w = uhf_ ? 1.0 : 2.0;  // restricted: the stored spin density stands for both spins
   const bool occ = Cocc && jk_->prefers_orbitals() && (!jk_sr_ || jk_sr_->prefers_orbitals());
   const bool xc_incremental = !full;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
-  full = full || occ;
+  const bool low = low_precision_k && ax_ != 0 && jk_->set_low_precision(true);
+  struct LowOff {  // the builder back in double after this build, also when it throws
+    JKBuilder* jk;
+    ~LowOff() { if (jk) jk->set_low_precision(false); }
+  } low_off{low ? jk_.get() : nullptr};
+  full = full || occ || (kacc_low_ && !low);  // a double K after single-precision ones: not on top of them
   std::vector<Matrix> dd = D, J, K, KS;
   if (!full)
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
@@ -77,6 +82,8 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
       if (jk_sr_) jk_sr_->build(dd, nullptr, &KS);
     }
   }
+  last_low = low;
+  kacc_low_ = low || (kacc_low_ && !full);
   auto accumulate = [&](std::vector<Matrix>& acc, std::vector<Matrix>& part) {
     if (full) acc = std::move(part);
     else for (std::size_t s = 0; s < part.size(); ++s) la::axpy(acc[s], 1.0, part[s]);

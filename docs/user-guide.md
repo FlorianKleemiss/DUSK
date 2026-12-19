@@ -97,6 +97,7 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
+| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices stay in the DIIS subspace (damped or slowly converging runs: 1-2 more iterations) and the energies of those iterations (iteration callback) carry errors up to ~3e-5 Eh |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
@@ -263,7 +264,11 @@ bound exceeds 1e-9 (100 times below the commutator threshold of `Convergence::ti
 moved by less than 1e-9 Eh on the systems checked: up to 5e-10 Eh on gly15 at the default convergence, below 1e-10 Eh
 at `Convergence::tight()` ([performance-xc.md](performance-xc.md), section (C)); the difference comes from the
 convergence path, not from a systematic error. The incremental state (the potential at every grid point and the last
-Vxc, e.g. about 50 MB for gly15 def2-SVP PBE) is taken out of the AO cache's quarter of `memory_mb`.
+Vxc, e.g. about 50 MB for gly15 def2-SVP PBE) is taken out of the AO cache's quarter of `memory_mb`, and so are the
+Vxc accumulation buffers (up to half of what is left; 8 grid blocks per thread). The AO cache
+(values and gradients of the basis functions on the grid, kept across SCF iterations) caches as many grid blocks as
+fit that quarter; the others are recomputed in every XC pass, so a larger `memory_mb` makes DFT iterations faster
+when the grid does not fit (sucrose def2-SVP needs about 3 GB, def2-TZVP more).
 `incremental_fock = false` switches it off together with the incremental J/K builds and keeps no such state.
 
 ### Double hybrids (2026-12-04)

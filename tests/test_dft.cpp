@@ -283,6 +283,7 @@ TEST_CASE("dft: grid integrates the HF density of water to N") {
 }
 
 TEST_CASE("dft: AO cache and thread count do not change E_xc, Vxc or the response") {
+  // k = 3: a budget of half the grid's AO values caches only some blocks (the others are recomputed in every call)
   const Molecule mol = water();
   const auto basis = load_basis(mol, "def2-svp");
   SCF scf(mol, basis, tight());
@@ -293,18 +294,24 @@ TEST_CASE("dft: AO cache and thread count do not change E_xc, Vxc or the respons
       std::vector<Matrix> D(ns, r.wfn.D[0]), dD(ns, r.wfn.D[0]);
       if (ns == 2) la::axpy(D[1], -0.1, r.wfn.D[0]);
       la::axpy(dD[0], -0.5, la::gemm(r.wfn.D[0], false, r.wfn.D[0], false));  // any symmetric change
-      double E[3], dmax = 0, rmax = 0;
-      std::vector<Matrix> V[3], R[3];
-      const int threads[3] = {8, 1, 8};
-      const double cache[3] = {0, 0, 1000};
-      for (int k = 0; k < 3; ++k) {
+      double E[4], dmax = 0, rmax = 0;
+      std::vector<Matrix> V[4], R[4];
+      const std::size_t full = dft::XC(mol, basis, method, 3, 1, 1000).ao_cache_bytes();
+      const int threads[4] = {8, 1, 8, 8};
+      const double cache[4] = {0, 0, 1000, 0.5 * (double)full / 1048576.0};
+      for (int k = 0; k < 4; ++k) {
         dft::XC xc(mol, basis, method, 3, threads[k], cache[k]);
         CHECK((xc.ao_cache_bytes() > 0) == (cache[k] > 0));
+        if (k == 3) CHECK(xc.ao_cache_bytes() <= full / 2);
+        if (k == 3) CHECK(xc.ao_cache_bytes() > full / 4);
+        // the Vxc accumulation buffers are counted in the budget (water: one chunk, far below its 64 MB floor)
+        if (k >= 2) CHECK(xc.buffer_bytes() > 0);
+        if (k >= 2) CHECK((double)(xc.ao_cache_bytes() + xc.buffer_bytes()) <= cache[k] * 1048576.0);
         xc.evaluate(D, V[k]);  // a first call fills the cache, the second reads it
         E[k] = xc.evaluate(D, V[k]);
         xc.response(D, dD, R[k]);
       }
-      for (int k = 1; k < 3; ++k)
+      for (int k = 1; k < 4; ++k)
         for (int s = 0; s < ns; ++s)
           for (std::size_t i = 0; i < V[0][s].a.size(); ++i)
             dmax = std::max(dmax, std::abs(V[k][s].a[i] - V[0][s].a[i])), rmax = std::max(rmax, std::abs(R[k][s].a[i] - R[0][s].a[i]));
@@ -312,6 +319,7 @@ TEST_CASE("dft: AO cache and thread count do not change E_xc, Vxc or the respons
               dmax, ", max |d response| ", rmax);
       CHECK(std::abs(E[1] - E[0]) < 1e-10);
       CHECK(std::abs(E[2] - E[0]) < 1e-10);
+      CHECK(std::abs(E[3] - E[0]) < 1e-10);
       CHECK(dmax < 1e-10);
       CHECK(rmax < 1e-8);  // r2scan: central difference of two evaluations, rounding divided by 2h
     }
