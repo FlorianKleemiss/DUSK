@@ -1,6 +1,64 @@
 # DUSK performance report
 
-The first section is the newest measurement (small-molecule fixed costs at high thread counts, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (TRAH second order for DFT, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## TRAH second order for DFT: where the products go (2026-12-19, backlog U10, branch `claude/u10-trah-dft-cost`)
+
+BENCH_W51 s.3 found `second_order = on` 5.5x (r2SCAN) and 5.2x (TPSS) the DIIS time on alanine. Base 7d80b7d, alanine
+def2-SVP RI (def2-universal-jkfit), grid 3, `dusk_bench` with `BENCH_OPTS="second_order=on"`, 8 threads, AKL006.
+
+### Profile (r2SCAN, base)
+
+wall_run 7.8 s, 7 iterations (6 TRAH steps from SAD). XC response 6.0 s (77 %), XC evaluations 0.6 s (8), TRAH algebra
+0.85 s exclusive (the CG refinement's dot products, `orthonormalise`), RI-J 0.11 s. **101 response builds**: 41 in the
+Davidson micro-iterations (per step 6, 6, 6, 5, 9, 9; HF from the same start: 2, 2, 3, 4) and **60 in the
+lowest-eigenvalue check after the run**, which ended at its cap unconverged. Per response build about half the grid
+work is the density change (phi dD on 4 np rows for a meta-GGA), half the Vxc assembly; libxc's fxc is computed once
+per reference and kept (already so before U10). gperftools: MKL dgemm 61 % (densities, potential), `dot` 8 %.
+
+### What was changed
+
+1. Preconditioner (a599eab). The CG refinement on the J/K memory (U3) rests, without a perturbation response, on the
+   memory alone; with an XC kernel that memory is stale across references and the refined corrections slowed the
+   Davidson (PBE step 4: 17 products, the residual growing for 12 of them). Experiments on the base: memory size 80 or
+   200 and 30/50 CG steps did not change the counts; not carrying the memory across references gave 34/32/32
+   (r2SCAN/PBE/B3LYP); the diagonal alone 24/27/24 (was 41/50/27). Taken: the diagonal when an XC functional and no
+   perturbation response; HF keeps the refinement (11 products against 13 with the diagonal), XCW-type terms too.
+   Solver products, base -> new: alanine def2-SVP r2SCAN 41 -> 24, PBE 50 -> 27, B3LYP 27 -> 24; def2-TZVP r2SCAN
+   40 -> 26, PBE 47 -> 26; gly3 r2SCAN 19 -> 12, PBE 31 -> 17, B3LYP 20 -> 12; small molecules lose a little (water
+   7 -> 9-10, acetaldehyde PBE 13 -> 15, B3LYP 10 -> 13, benzene 9-10 -> 10-12) where 40 memory vectors span much of
+   the rotation space. Macro iterations unchanged in all 17 cases (5-7) but one (acetaldehyde PBE 6 -> 5).
+2. Meta-GGA density change from the orbital factors (7af5cab): dD = Co Y^T + Y Co^T, so phi_c [Co | Y] (2 nocc
+   columns) replaces phi_c dD (nb columns) in blocks wider than 2 nocc; same values to rounding (test 1e-12).
+3. The lowest-eigenvalue check (65e8e45): its start vector had 1e-2 noise per element (norm 0.48 over 2280
+   rotations), first Ritz value 4.5 against a smallest diagonal element of 0.36 (PBE); 60 products, residual 1.8,
+   reported 4.0 (r2SCAN 3.9). With noise of norm 1e-2 (as `lowest_mode`): r2SCAN 0.512, PBE 0.397, equal to
+   stability_check's Davidson, in ~11-15 products. Run totals (Result::response_builds): r2SCAN 101 -> 35, PBE 110 -> 39.
+
+Energies: within 1e-10 of the base in every case (largest gly3 r2SCAN 8.0e-11; alanine 2-11e-12), default criteria.
+
+### Timing
+
+`ab.sh` base 7d80b7d -> 65e8e45, `BENCH_OPTS="second_order=on"`, n = 5, 8 threads, shared AKL002G (load ~20),
+`bench/20261219-140953-u10-so`: median wall_run old -> new, ratio new/old [95 %]:
+
+| case (alanine def2-SVP RI) | old s | new s | new/old |
+|---|---|---|---|
+| r2SCAN | 10.61 | 3.72 | 0.344 [0.329, 0.359] |
+| TPSS | 11.55 | 4.00 | 0.347 [0.330, 0.366] |
+| PBE | 5.44 | 1.97 | 0.346 [0.317, 0.378] |
+| B3LYP | 4.54 | 2.40 | 0.532 [0.477, 0.593] |
+
+RESULT: 4 faster / 0 slower; largest energy difference 5.1e-12. Most of the gain is the eigenvalue check (60 -> ~11
+products), then the preconditioner; the factored meta-GGA densities alone changed r2SCAN's per-product time little
+next to the Vxc assembly (not separately timed). The DIIS path is untouched (no product is made there). NoSpherA2 gate
+(fast, AKL002G, same node type as the U12 gate run of 14:04): 390/390, its 149 Xcw/P1 tests 339.6 s (U12 tree) and
+328.6 s (this branch) summed ctest times, no slowdown; XCW is HF with a perturbation response, so its products are
+unchanged apart from the eigenvalue check after a cold second-order run.
+
+Not changed: the per-product Vxc assembly (phi^T Z, nb^2 per point row), GGA densities (the factored form needs the
+gradient rows too and is not cheaper there), the micro-iteration tolerance. Still open: second order stays slower than
+DIIS on these easy cases (a response build costs about one XC evaluation, DIIS needs 15 evaluations, TRAH 7 + ~24).
 
 ## Small-molecule fixed costs at high thread counts (2026-12-19, backlog P3, branch `claude/p3-fixed-costs`)
 
