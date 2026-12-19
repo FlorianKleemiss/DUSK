@@ -142,8 +142,8 @@ the gradient weight of V_s); per thread 2 x 3N + 6 matrices of nbf^2 doubles.
 
 ## Refused (std::invalid_argument, before any work)
 
-Everything `SCF::gradient` refuses (ROHF, X2C, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
-and COSX without it, and in addition: perturbations with a non-zero strength and `Options::solvent`, fractional
+Everything `SCF::gradient` refuses (ROHF, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
+and COSX without it, and in addition: X2C (its gradient term is a finite difference, docs/x2c.md); perturbations with a non-zero strength and `Options::solvent`, fractional
 occupation, meta-GGA and VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
 stage listed as missing in the status line below would need.
 

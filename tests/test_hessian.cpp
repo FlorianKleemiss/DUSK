@@ -647,9 +647,7 @@ TEST_CASE("hessian: methods without gradients throw at the reference geometry") 
   int calls = 0;
   dusk::HessianOptions ho;
   ho.on_evaluation = [&](int, int) { ++calls; };
-  dusk::Options x2c = testing_dusk::tight();
-  x2c.relativity = dusk::Relativity::X2C;
-  CHECK_THROWS_AS(dusk::hessian_fd(m, "def2-svp", x2c, ho), std::invalid_argument);
+  // (X2C has a gradient and an FD Hessian since V6, 2026-12-19: test_x2c "slow-x2c: finite-difference Hessian ...")
   dusk::Options cosx = testing_dusk::tight();
   cosx.jk = dusk::JKMethod::COSX;
   CHECK_THROWS_AS(dusk::hessian_fd(m, "def2-svp", cosx, ho), std::invalid_argument);

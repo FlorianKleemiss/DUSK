@@ -17,6 +17,7 @@
 #include "core/timer.hpp"
 #include "cosx/cosx.hpp"
 #include "integrals/jk_builders.hpp"
+#include "x2c/x2c.hpp"
 
 namespace dusk {
 namespace {
@@ -202,6 +203,12 @@ Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options
     if (!ecp.empty()) {
       bite::ecp_gradient(basis, ecp, Dt.a.data(), nat, t.data(), e);
       add(1.0);
+    }
+    if (opt.relativity == Relativity::X2C) {
+      // h_X2C = T + V + (h_X2C - T - V): T and V above analytically, the X2C correction by central differences (BITE has
+      // no derivative of pnucp; docs/x2c.md, "Gradient"); S is the non-relativistic overlap, so W dS above is complete
+      Timer tx("gradient_x2c");
+      la::axpy(g, 1.0, x2c_core_gradient(basis, nuclei, Dt, opt, kX2CGradientStep));
     }
   }
   {

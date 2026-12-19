@@ -109,7 +109,7 @@ using SCFFactory = std::function<SCF(const Molecule&)>;
 OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const OptOptions& oo = {});
 /// The SCF energy: one SCF object per geometry from `make`, its run() started from the previous geometry's orbitals
 /// (Loewdin-orthonormalised in the new overlap metric, SCF::set_guess), then SCF::gradient(r, oo.grid_response).
-/// Every case SCF::gradient refuses (ROHF, X2C, COSX with the overlap fit, a J/K callback, an unconverged SCF, ...) throws from here.
+/// Every case SCF::gradient refuses (ROHF, COSX with the overlap fit, a J/K callback, an unconverged SCF, ...) throws from here.
 /// `add`, if given, is added to the SCF energy and gradient (a dispersion correction such as d3_dispersion); then
 /// OptResult::energy includes it and OptResult::scf->energy does not.
 OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptOptions& oo = {},
