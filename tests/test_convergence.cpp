@@ -333,45 +333,33 @@ TEST_CASE("convergence: density-dependent perturbation under second order") {
   CHECK(pa->saves >= pa->restores);
 }
 
-// Options::trah_refine_steps and trah_refine_tolerance only decide how the second-order solver's preconditioner is
-// refined (each step one response of the term, no J/K build): every setting reaches the same minimum, 0 steps ask no
-// response of the preconditioner, the default stop (0.1) fewer than the stop before 2026-12-19 (0.01)
+// Options::trah_refine_steps only decides how the second-order solver's preconditioner is refined (each step one
+// response of the term, no J/K build): every setting reaches the same minimum, 0 asks no response of the preconditioner
 TEST_CASE("convergence: trah_refine_steps changes the second-order path, not the minimum") {
   const auto mol = water();
   const auto basis = load_basis(mol, "def2-svp");
   const Matrix M = dipole_z(basis);
   SCF ref(mol, basis, tight());
   const double t = la::dot(ref.run().wfn.total_density(), M) - 1.0, strength = 10.0;
-  const int steps[4] = {10, 2, 0, 10};
-  const double tols[4] = {0.1, 0.1, 0.1, 0.01};
-  Result res[4];
-  int responses[4];
-  for (int k = 0; k < 4; ++k) {
+  const int steps[3] = {10, 2, 0};
+  Result res[3];
+  int responses[3];
+  for (int k = 0; k < 3; ++k) {
     Options o = tight();
     o.second_order = SecondOrder::On;
     o.trah_refine_steps = steps[k];
-    o.trah_refine_tolerance = tols[k];
     SCF s(mol, basis, o);
     auto p = std::make_shared<SquareDeviation>(M, t);
     s.add_perturbation(p, strength);
     res[k] = s.run();
     responses[k] = p->responses;
-    MESSAGE("trah_refine_steps ", steps[k], ", tolerance ", tols[k], ": converged ", res[k].converged, ", E ", res[k].energy,
-            ", ", res[k].fock_builds, " Fock builds, ", res[k].response_builds, " response builds, ", p->responses,
-            " term responses");
+    MESSAGE("trah_refine_steps ", steps[k], ": converged ", res[k].converged, ", E ", res[k].energy, ", ", res[k].fock_builds,
+            " Fock builds, ", res[k].response_builds, " response builds, ", p->responses, " term responses");
     CHECK(res[k].converged);
   }
   CHECK(std::abs(res[1].energy - res[0].energy) < 1e-8);
   CHECK(std::abs(res[2].energy - res[0].energy) < 1e-8);
-  CHECK(std::abs(res[3].energy - res[0].energy) < 1e-8);
   CHECK(responses[2] < responses[0]);
-  CHECK(responses[0] <= responses[3]);
-  for (double bad_tol : {0.0, 1.0, -0.1}) {
-    Options bad = tight();
-    bad.trah_refine_tolerance = bad_tol;
-    SCF b(mol, basis, bad);
-    CHECK_THROWS_AS(b.run(), std::invalid_argument);
-  }
   Options bad = tight();
   bad.trah_refine_steps = -1;
   SCF b(mol, basis, bad);

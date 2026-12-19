@@ -172,7 +172,6 @@ void validate(const Options& o) {
   if (!(o.second_order_start >= 0)) bad("second_order_start must be >= 0");
   if (o.rescues < 0) bad("rescues must be >= 0");
   if (o.trah_refine_steps < 0) bad("trah_refine_steps must be >= 0");
-  if (!(o.trah_refine_tolerance > 0 && o.trah_refine_tolerance < 1)) bad("trah_refine_tolerance must be in (0, 1)");
   if (!(o.level_shift_off >= 0)) bad("level_shift_off must be >= 0");
   if (!(o.damping_off >= 0)) bad("damping_off must be >= 0");
   if (!(o.full_rebuild_drop == 0 || o.full_rebuild_drop > 1)) bad("full_rebuild_drop must be 0 (off) or > 1");
@@ -476,7 +475,7 @@ Result SCF::Impl::run() {
   // the micro-iterations stop at a residual below the gradient AND commutator thresholds: a coarser Newton step
   // leaves the commutator creeping to its threshold one diagonal step per Fock build
   Trah trah(model, std::vector<int>(nocc, nocc + ns), std::min(opt.convergence.gradient, opt.convergence.commutator), &S, rohf);
-  trah.set_refine(opt.trah_refine_steps, opt.trah_refine_tolerance);
+  trah.set_refine_steps(opt.trah_refine_steps);
   trah.recall(std::move(trah_memory));
   Soscf qn(trah);
   Diis diis(opt.diis_size);
