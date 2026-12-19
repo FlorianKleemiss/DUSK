@@ -93,7 +93,7 @@ an `Options` (`Input::options`); a second one would have to override it, so the 
 
 ### What throws
 
-- Whatever the energy function throws, unchanged: `SCF::gradient` for a method without gradients (ROHF, X2C, COSX with
+- Whatever the energy function throws, unchanged: `SCF::gradient` for a method without gradients (ROHF, COSX with
   the overlap fit, laplacian functionals, a `set_jk_builder` run, an unconverged SCF, ...). The step it happened at is lost; `on_step`
   has seen every step before it.
 - `std::invalid_argument`: no atoms; a gradient that is not natom x 3 or not finite; an energy that is not finite;
@@ -187,5 +187,5 @@ out-of-plane coordinate, distorted ammonia; 1e-8) and its rank 3N-6; a Lennard-J
 start to the regular tetrahedron in internal and Cartesian coordinates (energy -6 epsilon to 1e-9 relative, distances
 to 1e-4), the same with a tether on one atom (net force: switches to Cartesian), a start at the minimum (one
 evaluation), a diatomic, `max_steps`; refused options and functions; Cartesian water/HF; `optimize(Input)` from an occ
-input and `optimize_scf` give the same steps; X2C and ROHF throw from the optimiser. Fast part of the suite: ~3 s on 8
+input and `optimize_scf` give the same steps; ROHF throws from the optimiser (X2C optimises since 2026-12-19: test_x2c "x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)"). Fast part of the suite: ~3 s on 8
 threads; "slow-opt: ethanol PBE and n-butane HF/def2-SVP reach pyscf's minimum" ~15 s.

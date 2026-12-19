@@ -317,9 +317,9 @@ TEST_CASE("cli: error paths give exit code 2 and an error message") {
     CHECK(c.exit == 2);
     CHECK(c.json.find("unknown key 'convergance'") != std::string::npos);
   }
-  {  // refused combination: X2C has no analytic gradient
+  {  // refused combination: ROHF has no gradient (X2C, the case here before 2026-12-19, has one now)
     auto args = base("hf", "sto-3g");
-    args.push_back("relativity=x2c");
+    args.push_back("reference=rohf");
     args.push_back("gradient=true");
     const Run c = cli(args, "ref");
     CHECK(c.exit == 2);

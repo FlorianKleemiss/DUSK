@@ -1,6 +1,6 @@
 // Spin-free X2C-1e (Options::relativity, src/x2c/x2c.cpp, docs/x2c.md): energies against pyscf's sfx2c1e()
 // (tools/gen_x2c_refs.py, tests/ref/x2c_pyscf.inc; basis tests/ref/dzp-dkh.gbs read by both programs), the limit of a
-// large speed of light, contractions, and the refusals.
+// large speed of light, contractions, the refusals, and gradients, optimisation and FD Hessian (end of the file).
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,7 +10,10 @@
 #include "doctest.h"
 
 #include "common.hpp"
+#include "core/linalg.hpp"
 #include "dusk/ecp.hpp"
+#include "dusk/hessian.hpp"
+#include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 #include "x2c/x2c.hpp"
 
@@ -150,7 +153,7 @@ TEST_CASE("x2c: general and segmented contractions give the same Hamiltonian (HI
   CHECK_THROWS_AS(x2c_core_hamiltonian(seg, nuclei, o), std::invalid_argument);
 }
 
-TEST_CASE("x2c: refusals (ECP atoms, gradient, light_speed)") {
+TEST_CASE("x2c: refusals (ECP atoms, analytic Hessian, light_speed)") {
   const Molecule hi = read_xyz(ref_path("geom/hi.xyz"));
   const bite::Basis def2 = load_basis(hi, "def2-svp");
   Options o = tight();
@@ -165,12 +168,13 @@ TEST_CASE("x2c: refusals (ECP atoms, gradient, light_speed)") {
     scf.options().relativity = Relativity::X2C;
     CHECK_THROWS_AS(scf.run(), std::invalid_argument);
   }
-  {  // no analytic gradient
+  {  // the gradient exists (finite-difference X2C term, tests below), the analytic Hessian does not
     const Molecule w = water();
     SCF scf(w, load_basis(w, "sto-3g"), o);
     const Result r = scf.run();
     REQUIRE(r.converged);
-    CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);
+    CHECK_NOTHROW(scf.gradient(r));
+    CHECK_THROWS_AS(hessian_analytic(scf, r), std::invalid_argument);
   }
   {  // light_speed
     const Molecule w = water();
@@ -182,4 +186,323 @@ TEST_CASE("x2c: refusals (ECP atoms, gradient, light_speed)") {
     bad.light_speed = std::nan("");
     CHECK_THROWS_AS(SCF(w, load_basis(w, "sto-3g"), bad), std::invalid_argument);
   }
+}
+
+// ---- gradient (V6, 2026-12-19): SCF::gradient with X2C, whose X2C correction h_X2C - T - V is differentiated by
+// central differences (x2c_core_gradient, step kX2CGradientStep) and everything else analytically. References
+// tools/gen_x2c_refs.py grads (pyscf sfx2c1e gradients: pyscf.x2c.sfx2c1e_grad, the exact derivative of the decoupling).
+namespace {
+
+// tolerances fixed before the comparison: 1e-6 Eh/bohr against pyscf (HF exact integrals; PBE on the converged grid
+// pair of the energies, both with the grid response) and against the finite difference of DUSK's own X2C energy
+constexpr double kGradTol = 1e-6;
+
+struct X2CGradRef {
+  const char *id, *xyz, *basis;
+  int charge, mult;
+  const char* method;
+  double e;
+  std::vector<double> g, g_nr;  // natom x 3, Eh/bohr: sfX2C-1e and non-relativistic
+};
+const X2CGradRef kGradRefs[] = {
+#include "ref/x2c_grad_pyscf.inc"
+};
+#include "ref/x2c_opt_pyscf.inc"
+
+const X2CGradRef& grad_ref(const std::string& id, const std::string& method) {
+  for (const auto& r : kGradRefs)
+    if (id == r.id && method == r.method) return r;
+  FAIL("no reference " << id << " " << method);
+  return kGradRefs[0];
+}
+
+Options grad_options(const X2CGradRef& c, bool x2c = true) {
+  Options o = tight(c.mult > 1);
+  if (x2c) o.relativity = Relativity::X2C;
+  o.method = c.method;
+  if (o.method == "pbe") o.grid_level = 5, o.grid_radial_points = 400;
+  return o;
+}
+
+Molecule grad_mol(const X2CGradRef& c) { return read_xyz(ref_path(std::string("geom/") + c.xyz), c.charge, c.mult); }
+bite::Basis grad_basis(const Molecule& m, const X2CGradRef& c) {
+  return load_basis(m, std::string(DUSK_TEST_DIR) + "/../" + c.basis);
+}
+
+double max_dev(const Matrix& g, const std::vector<double>& ref) {
+  REQUIRE(g.a.size() == ref.size());
+  double d = 0;
+  for (std::size_t k = 0; k < ref.size(); ++k) d = std::max(d, std::abs(g.a[k] - ref[k]));
+  return d;
+}
+
+// DUSK's X2C gradient against pyscf (and, x2c = false, the non-relativistic one: the grid's share of a PBE deviation);
+// returns the gradient
+Matrix check_against_pyscf(const X2CGradRef& c) {
+  const Molecule mol = grad_mol(c);
+  Matrix g;
+  for (const bool x2c : {true, false}) {
+    SCF scf(mol, grad_basis(mol, c), grad_options(c, x2c));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const Matrix gx = scf.gradient(r);
+    const double d = max_dev(gx, x2c ? c.g : c.g_nr);
+    double tr[3] = {0, 0, 0};
+    for (std::size_t a = 0; a < gx.rows; ++a)
+      for (int k = 0; k < 3; ++k) tr[k] += gx(a, k);
+    MESSAGE(std::string(c.id) << " " << std::string(c.method) << (x2c ? " X2C" : " non-relativistic") << ": max |g - pyscf| = " << d
+                 << ", |sum_A g_A| = " << std::hypot(tr[0], tr[1], tr[2]));
+    if (x2c) {
+      CHECK(std::abs(r.energy - c.e) < (c.method == std::string("hf") ? kHF : kPBE));
+      CHECK(d < kGradTol);
+      g = gx;
+    }
+  }
+  return g;
+}
+
+// four-point central difference of DUSK's X2C energy along coordinate (atom, x) (step h = 2e-3 bohr: truncation
+// h^4 E^(5) / 30 and the SCF convergence 1e-12 / h are both below 1e-8), against g(atom, x)
+void check_fd(const X2CGradRef& c, const Matrix& g, std::size_t atom, int x) {
+  const Molecule mol = grad_mol(c);
+  const double h = 2e-3;
+  const auto e = [&](double d) {
+    Molecule m = mol;
+    m.atoms[atom].position[x] += d;
+    SCF scf(m, grad_basis(m, c), grad_options(c));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    return r.energy;
+  };
+  const double fd = (8 * (e(h) - e(-h)) - (e(2 * h) - e(-2 * h))) / (12 * h);
+  MESSAGE(std::string(c.id) << " " << std::string(c.method) << " atom " << atom << " xyz " << x << ": g = " << g(atom, x) << ", |g - FD(E)| = "
+                << std::abs(g(atom, x) - fd));
+  CHECK(std::abs(g(atom, x) - fd) < kGradTol);
+}
+
+}  // namespace
+
+TEST_CASE("x2c: gradient against pyscf and finite differences of the energy (HBr HF, def2-SVP)") {
+  const X2CGradRef& c = grad_ref("hbr_svp", "hf");
+  const Matrix g = check_against_pyscf(c);
+  check_fd(c, g, 1, 0);  // H x
+  check_fd(c, g, 0, 2);  // Br z
+}
+
+TEST_CASE("slow-x2c: gradient against pyscf and finite differences (HBr PBE, HI HF and PBE, HI+ UHF, CH3I HF and PBE)") {
+  for (const auto& [id, method] : {std::pair{"hbr_svp", "pbe"}, {"hi", "hf"}, {"hi", "pbe"}, {"hi_cation", "hf"},
+                                   {"ch3i", "hf"}, {"ch3i", "pbe"}}) {
+    CAPTURE(id);
+    CAPTURE(method);
+    const X2CGradRef& c = grad_ref(id, method);
+    const Matrix g = check_against_pyscf(c);
+    if (std::string(id) == "ch3i") {
+      check_fd(c, g, 0, 2);  // I z
+      check_fd(c, g, 2, 0);  // H x
+    } else {
+      check_fd(c, g, 0, 1);  // heavy atom y
+    }
+  }
+}
+
+TEST_CASE("slow-x2c: gradient step study of the X2C correction (HBr, HI, CH3I HF)") {
+  // G(step) = SCF::gradient - x2c_core_gradient(kX2CGradientStep) + x2c_core_gradient(step): the gradient as it would
+  // be with another step, against pyscf's exact derivative
+  for (const char* id : {"hbr_svp", "hi", "ch3i"}) {
+    const X2CGradRef& c = grad_ref(id, "hf");
+    const Molecule mol = grad_mol(c);
+    const bite::Basis basis = grad_basis(mol, c);
+    const Options o = grad_options(c);
+    SCF scf(mol, basis, o);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const Matrix g = scf.gradient(r);
+    std::vector<bite::PointCharge> nuclei;
+    for (std::size_t i = 0; i < mol.atoms.size(); ++i) nuclei.push_back({mol.z_eff(i), mol.atoms[i].position});
+    const Matrix D = r.wfn.total_density();
+    const Matrix c0 = x2c_core_gradient(basis, nuclei, D, o, kX2CGradientStep);
+    for (const double step : {5e-2, 2e-2, 1e-2, 5e-3, 3e-3, 1e-3, 3e-4, 1e-4, 1e-5}) {
+      Matrix gs = g;
+      la::axpy(gs, -1.0, c0);
+      la::axpy(gs, 1.0, x2c_core_gradient(basis, nuclei, D, o, step));
+      const double d = max_dev(gs, c.g);
+      MESSAGE(std::string(id) << " step " << step << ": max |G(step) - pyscf| = " << d);
+      if (step == kX2CGradientStep) CHECK(d < kGradTol);
+    }
+  }
+}
+
+TEST_CASE("x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)") {
+  // start: the stretched, tilted HBr of the gradient test; tolerances as test_opt's (energy 1e-6 Eh, geometry 2e-3 bohr)
+  const X2CGradRef& c = grad_ref("hbr_svp", "hf");
+  const Molecule mol = grad_mol(c);
+  const OptResult res = optimize(mol, std::string(DUSK_TEST_DIR) + "/../" + c.basis, grad_options(c));
+  const auto &p = res.molecule.atoms[0].position, &q = res.molecule.atoms[1].position;
+  const double r = std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  MESSAGE("HBr X2C opt: " << res.evaluations << " evaluations, r - r_e(pyscf) = " << r - kHBrMinR << " bohr, E - E_min = "
+                          << res.energy - kHBrMinE);
+  CHECK(res.converged);
+  CHECK(std::abs(r - kHBrMinR) < 2e-3);
+  CHECK(std::abs(res.energy - kHBrMinE) < 1e-6);
+}
+
+TEST_CASE("slow-x2c: finite-difference Hessian at pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused") {
+  // pyscf's force constant: central difference of its analytic gradient (step 1e-3); DUSK's hessian_fd differences its
+  // gradients with its default step. Tolerance 1e-4 Eh/bohr^2 (2.5e-4 of k) set before the comparison.
+  Molecule m;
+  m.atoms.push_back({35, {0, 0, 0}});
+  m.atoms.push_back({1, {0, 0, kHBrMinR}});
+  const X2CGradRef& c = grad_ref("hbr_svp", "hf");
+  const std::string basis = std::string(DUSK_TEST_DIR) + "/../" + c.basis;
+  const HessianResult h = hessian_fd(m, basis, grad_options(c));
+  const Frequencies f = frequencies(h.molecule, h.hessian);
+  MESSAGE("HBr X2C: H_zz(H) = " << h.hessian(5, 5) << ", pyscf k = " << kHBrMinK << ", |diff| = "
+                                << std::abs(h.hessian(5, 5) - kHBrMinK) << "; highest frequency " << f.frequencies.back() << " cm^-1");
+  CHECK(std::abs(h.hessian(5, 5) - kHBrMinK) < 1e-4);
+  CHECK(std::abs(h.hessian(2, 5) + kHBrMinK) < 1e-4);  // Br z / H z
+  CHECK_THROWS_AS(hessian_analytic(m, basis, grad_options(c)), std::invalid_argument);
+}
+
+// ---- review of V6 (2026-12-19): the gradient on a molecule without symmetry, combined with RI and C-PCM, and the
+// threading of x2c_core_gradient
+namespace {
+
+// four-point central difference of f at 0 with step h (as check_fd)
+template <class F>
+double fd4(const F& f, double h) {
+  return (8 * (f(h) - f(-h)) - (f(2 * h) - f(-2 * h))) / (12 * h);
+}
+
+// CH3I of ch3i.xyz with every atom displaced (bohr) so that no gradient component vanishes by symmetry
+Molecule bent_ch3i() {
+  Molecule m = read_xyz(ref_path("geom/ch3i.xyz"));
+  const double d[5][3] = {{0.05, -0.03, 0.02}, {-0.08, 0.06, 0.04}, {0.10, 0.07, -0.05}, {-0.04, -0.09, 0.06}, {0.03, 0.05, 0.11}};
+  for (std::size_t a = 0; a < 5; ++a)
+    for (int x = 0; x < 3; ++x) m.atoms[a].position[x] += d[a][x];
+  return m;
+}
+bite::Basis dzp_dkh(const Molecule& m) { return load_basis(m, ref_path("dzp-dkh.gbs")); }
+
+}  // namespace
+
+TEST_CASE("x2c: gradient with RI and with C-PCM (water) against finite differences of the energy (HBr HF, def2-SVP)") {
+  // X2C changes the core Hamiltonian only: the RI J/K gradient and the PCM term add to it unchanged. Tolerance kGradTol.
+  const X2CGradRef& c = grad_ref("hbr_svp", "hf");
+  const Molecule mol = grad_mol(c);
+  for (const bool pcm : {false, true}) {
+    CAPTURE(pcm);
+    const auto run = [&](const Molecule& m, Matrix* g) {
+      Options o = grad_options(c);
+      if (pcm) o.solvent.name = "water";
+      SCF scf(m, grad_basis(m, c), o);
+      if (!pcm) scf.set_aux_basis(load_basis(m, "def2-universal-jkfit"));
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      if (g) *g = scf.gradient(r);
+      return r.energy;
+    };
+    Matrix g;
+    run(mol, &g);
+    for (const auto& [atom, x] : {std::pair<std::size_t, int>{1, 0}, {0, 2}}) {
+      const double fd = fd4([&](double d) {
+        Molecule m = mol;
+        m.atoms[atom].position[x] += d;
+        return run(m, nullptr);
+      }, 2e-3);
+      MESSAGE(std::string(pcm ? "X2C + C-PCM" : "X2C + RI") << " atom " << atom << " xyz " << x << ": |g - FD(E)| = " << std::abs(g(atom, x) - fd));
+      CHECK(std::abs(g(atom, x) - fd) < kGradTol);
+    }
+  }
+}
+
+TEST_CASE("x2c: the gradient's X2C term is reproducible bit for bit and independent of the thread count (bent CH3I)") {
+  // every displaced build runs on one thread with sequential BLAS whatever the team size, so the term is the same bits
+  // for 1, 3 and 8 threads and on repetition; memory_mb = 1 forces one build at a time, threaded inside: another
+  // rounding of h_X2C (~1e-10 Eh in Tr(D h), docs/x2c.md) divided by 2 step = 0.02, bound 1e-7 (measured: MKL 0,
+  // OpenBLAS 1.9e-8; 1e-8 at first was below OpenBLAS's threaded LAPACK)
+  const Molecule mol = bent_ch3i();
+  const bite::Basis basis = dzp_dkh(mol);
+  Options o = tight();
+  o.relativity = Relativity::X2C;
+  SCF scf(mol, basis, o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix D = r.wfn.total_density();
+  std::vector<bite::PointCharge> nuclei;
+  for (std::size_t i = 0; i < mol.atoms.size(); ++i) nuclei.push_back({mol.z_eff(i), mol.atoms[i].position});
+  const auto term = [&](int threads, double memory_mb) {
+    Options t = o;
+    t.threads = threads;
+    t.memory_mb = memory_mb;
+    return x2c_core_gradient(basis, nuclei, D, t, kX2CGradientStep);
+  };
+  const auto dev = [](const Matrix& a, const Matrix& b) {
+    double d = 0;
+    for (std::size_t k = 0; k < a.a.size(); ++k) d = std::max(d, std::abs(a.a[k] - b.a[k]));
+    return d;
+  };
+  const Matrix ref = term(1, o.memory_mb);
+  for (const int th : {1, 3, 8, 8, 8}) {
+    const double d = dev(term(th, o.memory_mb), ref);
+    MESSAGE(th << " threads: max |term - term(1 thread)| = " << d);
+    CHECK(d == 0);
+  }
+  const double d = dev(term(8, 1), ref);
+  MESSAGE("8 threads, one build at a time: max |term - term(1 thread)| = " << d);
+  CHECK(d < 1e-7);
+}
+
+TEST_CASE("slow-x2c: the gradient's X2C term of iodobenzene (DZP-DKH) is the same bits for 1 and 16 threads") {
+  // 2 np is above kSerialDim here (CH3I's is not): with 1 thread the one build at a time must not run threaded LAPACK
+  const Molecule mol = read_xyz(ref_path("geom/iodobenzene.xyz"));
+  const bite::Basis basis = dzp_dkh(mol);
+  Options o;
+  o.relativity = Relativity::X2C;
+  o.verbosity = 0;
+  SCF scf(mol, basis, o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix D = r.wfn.total_density();
+  std::vector<bite::PointCharge> nuclei;
+  for (std::size_t i = 0; i < mol.atoms.size(); ++i) nuclei.push_back({mol.z_eff(i), mol.atoms[i].position});
+  const auto term = [&](int threads) {
+    Options t = o;
+    t.threads = threads;
+    return x2c_core_gradient(basis, nuclei, D, t, kX2CGradientStep);
+  };
+  const Matrix a = term(1), b = term(16);
+  double d = 0;
+  for (std::size_t k = 0; k < a.a.size(); ++k) d = std::max(d, std::abs(a.a[k] - b.a[k]));
+  MESSAGE("iodobenzene: max |term(1 thread) - term(16 threads)| = " << d);
+  CHECK(d == 0);
+}
+
+TEST_CASE("slow-x2c: gradient of bent CH3I (HF, DZP-DKH) against finite differences of the energy, every coordinate") {
+  // no symmetry: every component of every atom against the four-point difference of the X2C energy (h = 2e-3 bohr,
+  // as check_fd); tolerance kGradTol
+  const Molecule mol = bent_ch3i();
+  Options o = tight();
+  o.relativity = Relativity::X2C;
+  const auto energy = [&](const Molecule& m) {
+    SCF scf(m, dzp_dkh(m), o);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    return r.energy;
+  };
+  SCF scf(mol, dzp_dkh(mol), o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix g = scf.gradient(r);
+  double worst = 0;
+  for (std::size_t a = 0; a < mol.atoms.size(); ++a)
+    for (int x = 0; x < 3; ++x) {
+      const double fd = fd4([&](double d) {
+        Molecule m = mol;
+        m.atoms[a].position[x] += d;
+        return energy(m);
+      }, 2e-3);
+      worst = std::max(worst, std::abs(g(a, x) - fd));
+      CHECK(std::abs(g(a, x) - fd) < kGradTol);
+    }
+  MESSAGE("bent CH3I X2C HF: max |g - FD(E)| over 15 components = " << worst);
 }
