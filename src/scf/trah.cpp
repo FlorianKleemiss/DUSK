@@ -297,9 +297,13 @@ Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron) {
 }
 
 // NoSpherA2's trah_precondition: the diagonal, refined by up to refine_steps_ (Options::trah_refine_steps, 10)
-// conjugate-gradient steps on the Hessian without its two-electron part, whose products cost a perturbation response instead of a J/K build. That part is what the
-// diagonal misses: a term like XCW's chi^2 is stiff along few directions. Davidson takes the exact product of
-// whatever comes back, so this only decides how many J/K builds a step costs.
+// conjugate-gradient steps on the Hessian without its two-electron part, whose products cost a perturbation response
+// instead of a J/K build. That part is what the diagonal misses: a term like XCW's chi^2 is stiff along few directions.
+// Davidson takes the exact product of whatever comes back, so this only decides how many J/K builds a step costs.
+// The relative stop: kPcgTol where a product is the orbital part and the learnt memory alone (free next to a J/K
+// build), refine_tol_terms_ (Options::trah_refine_tolerance, 0.1) where it includes a term's response: an inexact
+// correction vector costs Davidson no J/K build there (NoSpherA2's XCW: 79 J/K builds at 0.1, 81 at 0.01) and the
+// last digits of a 0.01 solve cost a response per step.
 Vec Trah::precondition(const Vec& r, double shift, bool refine) {
   constexpr double kPcgTol = 1e-2;
   Vec d(r.size()), x(r.size());
@@ -317,7 +321,8 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine) {
   for (std::size_t i = 0; i < r.size(); ++i) res[i] = r[i] - (Ax[i] - shift * x[i]), z[i] = res[i] / d[i];
   Vec p = z;
   double rz = dot(res, z);
-  const double stop = kPcgTol * norm(r);
+  // model_terms_: whether the product just made (Ax) included a term's response
+  const double stop = (model_terms_ ? refine_tol_terms_ : kPcgTol) * norm(r);
   for (int k = 0; k < refine_steps_ && norm(res) > stop; ++k) {
     Vec Ap = model_product(p, QW);
     for (std::size_t i = 0; i < p.size(); ++i) Ap[i] -= shift * p[i];

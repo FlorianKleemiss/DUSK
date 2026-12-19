@@ -36,8 +36,9 @@ class Trah {
     double trust = 0;
   };
   Memory memory() const { return {Q_, W_, Cq_, trust_}; }
-  /// Options::trah_refine_steps: conjugate-gradient steps of precondition(refine = true); 0 = the diagonal alone
-  void set_refine_steps(int n) { refine_steps_ = n; }
+  /// Options::trah_refine_steps (conjugate-gradient steps of precondition(refine = true); 0 = the diagonal alone) and
+  /// Options::trah_refine_tolerance (their relative stop while the products include a term's response)
+  void set_refine(int steps, double tol_terms) { refine_steps_ = steps, refine_tol_terms_ = tol_terms; }
   void recall(Memory m);
 
   void reset();
@@ -102,6 +103,7 @@ class Trah {
   double trust_, Eref_ = 0, pred_ = 0;
   bool boundary_ = false, model_terms_ = true, rohf_ = false;
   int refine_steps_ = 10;
+  double refine_tol_terms_ = 0.1;
   int floored_ = 0;
   std::vector<Matrix> Cref_, Dref_, Fref_, Foo_, Fvv_;
   std::vector<double> g_, hdiag_, kappa_;

@@ -113,11 +113,15 @@ struct Options {
   bool warm_start_eigenvalue_check = false;
   /// Conjugate-gradient steps that refine the second-order solver's preconditioner on the Hessian without its J/K
   /// part (the orbital part, the responses of the perturbation terms, the J/K correction learnt so far); each step
-  /// costs one Perturbation::response of every term, no J/K build. 0: the diagonal alone. Pays off where a term's
-  /// response is cheap next to a J/K build; where it is not, fewer steps are faster: NoSpherA2's XCW P1 tests (sto-3g,
-  /// the response costs 2-3 J/K builds) take the same 80 J/K builds with 2 steps as with 10 and 34-42 % less time
-  /// (docs/CHANGES.md). Changes the path, not the minimum.
+  /// costs one Perturbation::response of every term, no J/K build. 0: the diagonal alone. The most steps: the
+  /// refinement stops earlier at trah_refine_tolerance. Changes the path, not the minimum.
   int trah_refine_steps = 10;
+  /// Relative residual at which that refinement stops while its products include a term's response (each step one
+  /// Perturbation::response): 0.1, in (0, 1). 0.01 = the behaviour before 2026-12-19. A refinement on the learnt J/K
+  /// correction alone (no term with a response: plain HF/DFT) costs no response and keeps 0.01, unchanged. NoSpherA2's
+  /// XCW P1 tests (sto-3g, a response costs 2-3 J/K builds) refined to 0.01 in ~9 steps for no fewer J/K builds;
+  /// 0.1 takes 2-4 and less time (docs/CHANGES.md, docs/performance.md U3). Changes the path, not the minimum.
+  double trah_refine_tolerance = 0.1;
 
   // Solver features of NoSpherA2's SCF_solver; docs/conventions.md lists the values that reproduce NoSpherA2. On by
   // default: second_order = Auto, warm_start_second_order and its dynamic damping (damping_eases); the SOSCF rung of
