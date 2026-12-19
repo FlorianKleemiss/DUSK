@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--reference")
     ap.add_argument("--threads", type=int, default=0)
     args = ap.parse_args()
+    print("python: struct layout of %d fields equals dusk.h" % dusk.check_layout())
     if args.lib == "":  # ctest in a static build: no shared library configured
         print("python: SKIP, no shared library (build with -DDUSK_SHARED=ON or set DUSK_PYTHON_LIB)")
         return 77

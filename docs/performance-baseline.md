@@ -20,7 +20,8 @@ and the occ comparison have NOT been measured yet: see "To run on an idle machin
   `grid_build`, `xc_setup`, `jk_build` (every J/K call), RI details `ri_j`, `ri_k` (`ri_k_factor` = symmetrise + eigh of D,
   `ri_k_unpack`, `ri_k_dgemm`, `ri_k_dsyrk`), `ri_fit_coulomb` / `exact_k` (B not in core), `xc` (evaluate), `xc_response`,
   `xc_alloc` / `xc_blocks` / `xc_reduce` (the three phases of every XC pass), `fock_diag`, `commutator`, `diis` (ADIIS/CDIIS),
-  `second_order` (TRAH, its own Fock/response work excluded), `perturbation_eval`.
+  `second_order` (TRAH, its own Fock/response work excluded), `trah_precondition` (the conjugate-gradient refinement of
+  TRAH's preconditioner), `perturbation_eval`, `perturbation_response` (`Perturbation::response`, e.g. XCW's).
 - `bench\bench_scf.cpp`, target `dusk_bench`:
   `dusk_bench <xyz> <basis> <method> <direct|stored|ri> <aux|-> <threads> <grid> <repeats> [conv] [memory_mb]`, one CSV line per
   repeat (`--header` prints the columns). `threads` caps OpenMP and MKL for the whole process (`la::` ignores `Options::threads`).

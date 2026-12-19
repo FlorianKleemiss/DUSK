@@ -29,6 +29,63 @@ covers it. Commits and branches in brackets.
   with SCF::gradient (ROHF, COSX, X2C, double hybrids, host J/K) now say "analytic Hessian" instead of "gradient". Test
   "hessian: analytic CPHF in batches (memory_mb) gives the unbatched Hessian; refusals name the Hessian".
   [u9-uhf-analytic-hessian]
+- Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
+  8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
+  with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their
+  columns, and those on disk from one `MOBlock::on_disk` half transform (with oovv when it would be alone). Passes with
+  the blocks in memory 7 -> 2; (ac|bd) on disk 6 + 1 -> 2 + 1; (ia|bc) on disk too 5 + 2 -> 1 + 1. A group whose pass
+  would exceed both `memory_mb` and the iterations' own need falls back to one pass per block. Energies and densities
+  identical to all printed digits. CCSD(T) + density, 8 threads: integral phase benzene 6.6 -> 3.4 s and alanine
+  7.2 -> 4.1 s at memory_mb 3000 (alanine 7.5 -> 4.1 s at the default), 10.7 -> 8.3 s and 18.6 -> 13.1 s at 1600;
+  total new/old n = 5: 0.940 [0.929, 0.951] and 0.963 [0.959, 0.968] at 3000, 0.99 / 0.94 (inside the interval,
+  shared node) at 1600; peak RSS unchanged (within 70 MB). Test "cc: grouped integral passes equal the in-memory
+  blocks (closed shell, small memory_mb)" (tests/test_cc_closed_shell.cpp, also checks the pass counts).
+  [u4-cc-grouped-passes]
+- New `Options::trah_refine_steps` (default 10 = the previous fixed number, results unchanged): conjugate-gradient
+  steps refining the second-order (TRAH) preconditioner, each one `Perturbation::response` of every term and no J/K
+  build; 0 = the diagonal alone. A profile of NoSpherA2's XCW tests (U3, docs/performance.md) found 85 % of their
+  perturbation responses and 54 % of P1_test_XCW's wall time in this refinement, while 2 steps instead of 10 left the
+  J/K builds unchanged (80) and took 34-39 % off the TOML XCW tests (n = 5); NoSpherA2 chooses (patch proposal in the U3
+  report). Other settings change the path, not the minimum: the XCW F2 scan's total energies move by up to 1.5e-6 Eh at
+  NoSpherA2's `normal` thresholds (the minimised target by <= 1.3e-7), and agree to <= 1e-10 Eh with thresholds
+  1e-9..1e-11 and the double grid (docs/performance.md, U3). A cost-blind adaptive stop as the default was measured and
+  not taken (half the XCW gain, more J/K builds where a response is cheap). Not in the C API: NoSpherA2 uses the C++
+  API, and no C caller has a response costly enough to need it (dusk.h unchanged). New timer
+  sections `perturbation_response`, `trah_precondition` (verbosity 2). Test "convergence: trah_refine_steps changes the
+  second-order path, not the minimum". [u3-xcw-profile]
+- C API fix (ABI): `dusk_options_default` wrote the library's whole `dusk_options`, so a program compiled against an
+  older (smaller) `dusk.h` that loads a newer shared library had its struct overrun; the same held for
+  `dusk_opt_options_default` and `dusk_freq_options_default`. New `dusk_options_init(out, struct_size)`,
+  `dusk_opt_options_init`, `dusk_freq_options_init`: the defaults of the first `struct_size` bytes (at most the
+  library's struct), `out->struct_size = struct_size`, nothing written beyond; `struct_size < 2 * sizeof(size_t)` (also refused by dusk_set_options, dusk_optimize, dusk_frequencies) or NULL is
+  `DUSK_ERR_INVALID_ARGUMENT`. Every C API function now writes or reads at most the caller's `struct_size`. MIGRATION:
+  C/C++ source needs no change: `dusk_options_default(&o)` (and the opt/freq ones) are now macros in `dusk.h` for
+  `*_init(&o, sizeof(...))` of the compiling header. The exported functions of those names (the ABI of existing binaries)
+  write only the struct of the last published header: `dusk_options` of main 6567afa (up to `spill`; the fields appended
+  since keep their defaults through `struct_size`), `dusk_freq_options` without the qrrho fields. Bindings that call the
+  symbols directly (ctypes, Fortran `bind(C)`) must switch to the `*_init` functions with their own struct size to get
+  the newer fields; `examples/python_ctypes/dusk_ctypes.py` does. NoSpherA2 uses the C++ API only (unaffected). Tests
+  "capi: dusk_options_default never writes past an older caller's struct (guard bytes)" and "capi: dusk_opt_options_default
+  and dusk_freq_options_default never write past an older caller's struct" (guard bytes; exact-size heap blocks under
+  ASan); ctest `python`. Docs: user guide section 10; stale `warm_start_second_order` default (on) in conventions.md
+  and STATUS.md, HANDOVER.md on `build_response`. [u6-capi-default-abi]
+- Local correlation without a fitting basis (NoSpherA2's `-occ` LNO-CCSD density) no longer recomputes the whole AO
+  tensor (nbf^4) for every localised orbital, and no longer holds it whatever `memory_mb` says: the closed-shell canonical
+  (ia|jb) step and the clusters without domains share one AO tensor (read in place, no copy per block) while it fits
+  `memory_mb` with what the largest cluster's CCSD holds (two AO tensors, three nc^4, CCSD's amplitudes; the kept tensor
+  also counts in the tape pool's budget), else every block comes from BITE's mo_eri without it; with domains each cluster basis
+  follows mo_eri's rule; the open-shell path likewise. Same results: default `memory_mb` bit-identical energies and
+  densities (water dimer, alanine def2-SVP, frozen core, LNO 1e-6), the mo_eri route within 4.4e-16 Eh / 1.4e-14 in the
+  density. Alanine (8 threads, n = 5, new/old [95 %]): 0.969 [0.886, 1.058], post_ao_eri 12.6 -> 0.65 s (timing of the
+  first version, which copied the kept tensor per cluster); peak RSS (n = 1, 4 runs on one node) 4849 -> 5913..6338 MB at
+  the default `memory_mb` 8000; at `memory_mb` 5950 mo_eri (3505 MB), from 6050 the AO tensor kept (6050: 5718, 6200:
+  5552 MB); the first version kept it from 5400 with peaks 6139..6417 MB (5400..6000), over `memory_mb`. Three runs
+  each at 8 threads bit-identical (water dimer default and mo_eri route, alanine default and `memory_mb` 1000); at `memory_mb` 1000 1.004 [0.949, 1.062], peak 5068 -> 3282 MB (the
+  cluster's own nc^4 block and CCSD intermediates, not the AO tensor; MP2 only: 2208 -> 359 MB). gly3 (237 functions,
+  AO tensor 25 GB, default `memory_mb`), LMP2 + density: peak 29508 -> 2936 MB, wall 31.9 -> 32.1 s, |dE| 1.3e-15 (its
+  LNO-CCSD, about 37 clusters of up to ~140 orbitals, was not timed: hours). The per-cluster transform (nbf^4 nc, 8 % of
+  the alanine run) stays. Test "local: cluster integrals without the AO tensor equal the
+  in-memory route (small memory_mb), closed and open shell" (tests/test_local.cpp). [u1-local-corr-integrals]
 - Faster RI SCF at high thread counts (P3): the RI tensor B is zeroed by the threads (rows split statically) instead
   of one thread, so on two-socket nodes its pages are spread over both sockets' memory and the bandwidth-bound RI-J
   and RI-K passes read them locally; CDIIS keeps the overlaps of its stored error vectors between iterations. Results are
