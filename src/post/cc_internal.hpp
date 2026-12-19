@@ -94,15 +94,21 @@ struct SpinOrbitalAmplitudes {
   int iterations = 0;
   double e_triples_central = 0;  ///< only with opt.triples and `central`: (T) with the first occupied index turned to it
   double e_triples = 0;          ///< only with opt.triples and no `central`: the (T) of these orbitals
+  /// Only with want_density: the correlation part of the unrelaxed CCSD one-particle density gamma_pq = dL/df_pq over
+  /// the no + nv spin orbitals (symmetric; the HF occupations are not included), and the Lambda iterations
+  Matrix gamma;
+  int iterations_lambda = 0;
 };
 
 /// Spin-orbital CCSD (the equations of cc() for an unrestricted reference) in any orthonormal spin-orbital set (issue
 /// #10, open-shell local correlation): spin orbitals 0..no-1 active occupied, no..no+nv-1 virtual, G = <pq||rs> over
 /// them (row-major (no+nv)^4), foo and fvv the Fock blocks, f_ov = 0. With opt.triples also (T): with `central` the
 /// partitioned (T) of the spin orbital sum_i central[i] |i>, without it the whole (T); diagonal Fock blocks needed
-/// (std::invalid_argument otherwise). No Lambda, no density.
+/// (std::invalid_argument otherwise). want_density (opt.density is ignored here): also the Lambda equations and `gamma`
+/// (the unrelaxed CCSD density of these spin orbitals, as cc() forms it; (T) does not enter it).
 SpinOrbitalAmplitudes ccsd_spin_orbital_amplitudes(const std::vector<double>& G, std::size_t no, std::size_t nv, const Matrix& foo,
-                                                   const Matrix& fvv, const CCOptions& opt, const std::vector<double>* central);
+                                                   const Matrix& fvv, const CCOptions& opt, const std::vector<double>* central,
+                                                   bool want_density = false);
 /// Active spin orbitals (occupied alpha, occupied beta, virtual alpha, virtual beta; the lowest `nfc` of each spin
 /// left out) and the blocks of <pq||rs> over them, named by their o/v pattern. Checks the reference (`who` names
 /// the caller in the messages); the SCF convergence is the caller's check. In cc.cpp.
