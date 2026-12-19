@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Closed-shell (T) (`cc()` RHF, local (T) with central orbitals) about 1.3x (MKL) to 1.5x (OpenBLAS) faster: the W
+  intermediates are built by dgemm in four index orders without strided add-backs, the energy loops are tiled; one v^3
+  scratch per thread less. Same energies to 14 digits (benzene def2-SVP, acetaldehyde def2-TZVP). Tests "cc" (CCSD(T)
+  references) and "local" (local (T)). docs/performance.md. [s9-cc-triples]
 - DF-CCSD(T) (`df_correlation`) and the per-cluster CCSD of `local_correlation` count the tape's buffer pool against
   `memory_mb` as `cc()` and `mpn()` do: half of what `memory_mb` leaves after the caller's integrals, amplitudes and
   densities (an estimate), the tape constants and the denominators. Same energies bit for bit. Peak RSS (8 threads):

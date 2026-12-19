@@ -1,6 +1,27 @@
 # DUSK performance report
 
-The first section is the newest measurement (OpenBLAS threads in config B, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (closed-shell (T) kernel, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## Closed-shell (T) kernel: W without strided add-backs (2026-12-19, backlog S9, branch `claude/s9-cc-triples`)
+
+`triples_w` (src/post/cc_rhf.cpp) wrote each of its twelve dgemm products per (i, j, k) into scratch and added it to W
+in six loops, four of them with a strided inner loop, and the energy loop read W at five strided positions per element over v^3
+arrays larger than L2. Now dgemm writes every product (transposed operands where needed; the m-sum product reads
+t2[m][z] through the leading dimension) into one of four orders of (a, b, c), the minimum (the products form two
+triangles of orders; each needs two), accumulating with beta = 1; three tiled 3-D adds bring them into W; the energy
+loops run in 16^3 tiles. One v^3 scratch per thread instead of two. Profile after (benzene def2-SVP, 4 threads): the
+three tiled adds and the energy loop are each ~15 % of (T), the rest is dgemm.
+
+| case (CCSD(T), 8 threads, n = 3, alternating) | cfg | (T) old s | (T) new/old [95 %] | wall new/old [95 %] |
+| --- | --- | --- | --- | --- |
+| benzene def2-SVP (114 bf) | A | 15.42 | 0.753 [0.738, 0.769] | 0.873 [0.845, 0.902] |
+| acetaldehyde def2-TZVP | A | 4.99 | 0.751 [0.728, 0.775] | 0.916 [0.912, 0.920] |
+| benzene def2-SVP | B | 16.37 | 0.677 [0.655, 0.699] | 0.832 [0.818, 0.846] |
+| acetaldehyde def2-TZVP | B | 5.04 | 0.685 [0.674, 0.696] | 0.895 [0.888, 0.901] |
+
+A on AKL003G, B on AKL013 (shared nodes, `$D/bench/s9/r1-{A,B}`); e_ccsd and e_t identical to all 14 printed digits.
+Tried and dropped (within noise or mixed between A and B, +-3 %): visiting the tiles in orbits of block permutations,
+adding two orders in one pass. Left: the CCSD part (tn::permute, small dgemms) is now ~55 % of benzene's wall.
 
 ## OpenBLAS threads next to OpenMP: config B (2026-12-19, backlog P7, branch `claude/p7-blas-threads`)
 
