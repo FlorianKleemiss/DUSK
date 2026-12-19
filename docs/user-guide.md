@@ -108,6 +108,19 @@ Frequently used fields:
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
+Solver and convergence options that NoSpherA2 sets (details and the NoSpherA2 keyword mapping: [conventions.md](conventions.md), "Options and what each value does"):
+
+| Field | Default | What it does |
+|---|---|---|
+| `convergence.density_rms`, `convergence.density_max` | 1e-6, 1e-5 | the two density-change criteria (with `energy`, `commutator`, `gradient` the five that must all hold; presets `sloppy()`, `tight()`, `nosphera2()`) |
+| `gradient_norm`, `commutator_ao` | false | NoSpherA2's measures of the orbital gradient and of the commutator (AO basis) instead of DUSK's |
+| `second_order_start` | 0 (off) | commutator below which `second_order = Auto` also hands over to the trust-region solver, not only when DIIS is stuck (NoSpherA2 without SOSCF: 3.3e-3) |
+| `warm_start_second_order` | true | under `Auto` a run that starts from orbitals (`SCF::set_guess`, a previous run) goes straight to the second-order solver, back to DIIS if the commutator does not halve in 10 iterations (test_interface; costs more J/K builds than DIIS for some scans) |
+| `warm_start_eigenvalue_check` | false | also do the lowest-eigenvalue (saddle) check of `Result::lowest_hessian_eigenvalue` for a warm-started second-order run |
+| `trah_refine_steps` | 10 | conjugate-gradient steps refining the second-order preconditioner without J/K builds; 0 = diagonal only; NoSpherA2's XCW fits use 2 (34-42 % less time than 10, same J/K builds; docs/CHANGES.md) |
+| `check_hessian` | false | finite-difference check of the Hessian-vector product at the first second-order step, into `Result::hessian_check` (three Fock builds) |
+| `full_rebuild_drop`, `full_rebuild_every` | 0 (off), 8 | with `incremental_fock`: a full J/K rebuild every N iterations, or once the commutator has fallen by this factor since the last one (NoSpherA2: 10) |
+
 For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points leave 2.3e-5 Eh on water, 400 points are within
 1e-8 Eh of pyscf's converged grid (r2SCAN and the GGAs do not need it).
 
@@ -149,6 +162,19 @@ change); the remaining time is spread over many short steps. Measurements and th
 gaining: [performance.md](performance.md), "Small-molecule fixed costs and thread scaling".
 
 #### Memory of the SCF (`memory_mb`, 2026-12-19)
+
+**The rules in short.**
+(a) `memory_mb` is a budget for the SCF's J/K builders, XC cache and matrices; it is planned, not enforced: the peak resident
+memory is about `memory_mb` + what the XC object's work and buffers exceed their share (the `verbosity` 2 line) + 0.1 GB + 20 MB
+a thread (the documented overhead rule; every run of the tables below meets it). Host builders, COSX, the SAD guess and
+MKL's allocator cache are outside the plan.
+(b) Post-HF methods (MP2, closed-shell CCSD and (T), UHF CC) plan within `memory_mb` by spilling to `scratch_dir` and by batching
+(section 8; local and DF correlation are not yet bounded) and do not refuse for memory, except as in (c).
+(c) The relaxed coupled-cluster density (`relaxed_density`, spin-orbital route) is the exception, refused only when its estimated
+need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices); between one and two times it runs and may overrun
+`memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`).
+(d) With MKL (config A) set `MKL_DISABLE_FAST_MM=1` where `memory_mb` is tight; DUSK does not set it itself.
+(e) Analytic Hessians batch their coupled-perturbed products to fit `memory_mb` beside the SCF object (section 12).
 
 `memory_mb` is one budget for what the SCF keeps between iterations (`FockModel::MemoryPlan`, printed at
 `verbosity` >= 2 as `memory_mb ...: J/K ... MB`):
@@ -267,6 +293,33 @@ their defaults are listed in `Result::ignored_options` and printed as a warning 
 affected; a run that took no step at all (converged or stopped on its first iteration) reports nothing.
 
 The full list with every value's effect: `include/dusk/options.hpp` and [conventions.md](conventions.md).
+
+### What is supported (2026-12-19)
+
+The short form of the matrix below (every cell there has a test or a named refusal). Y = analytic or direct, F = by finite
+differences of analytic gradients (`hessian_fd`), - = refused with a message that names the reason, `x` = not meaningful.
+
+| Method | Energy | Gradient, `optimize` | Hessian, frequencies, thermochemistry | TDDFT / CPKS | Post-HF (HF reference) |
+|---|---|---|---|---|---|
+| RHF, UHF | Y | Y | Y analytic (`freq_method = analytic`), F | Y | MP2, MPn, CCSD, CCSD(T), CI, local, DF |
+| RKS, UKS: LDA, GGA, global hybrids | Y | Y | Y analytic, F | Y | x (KS reference refused) |
+| range-separated hybrids (wB97X, CAM-B3LYP) | Y | Y | Y analytic with RI-JK or exact, F | Y | x |
+| meta-GGA (tau) | Y | Y | F | Y | x |
+| VV10 (wB97X-V, B97M-V, ...) | Y | Y | F | Y | x |
+| laplacian meta-GGA | Y | - | - | Y | x |
+| double hybrid | Y | - | - | - | MP2 part: Y (`dusk::double_hybrid`) |
+| RI-JK | Y | Y | Y analytic, F | Y | refused (exact reference needed) |
+| COSX | Y | Y with `cosx_overlap_fit = false` and level >= 2 advised | - | Y | refused |
+| X2C | Y | Y (X2C term by differences) | F (analytic refused) | Y | MP2, CCSD |
+| ECP | Y | Y | Y analytic, F | Y | MP2 (frozen core), others untested |
+| PCM (C-PCM, IEF-PCM, COSMO) | Y | Y | F (analytic refused) | Y | MP2, CCSD without reaction-field relaxation |
+| fields, point charges | Y | Y | point charges: Y analytic (held fixed), F; uniform field: F (analytic refused); library only | Y | MP2, CC |
+| ROHF (experimental) | Y | - | - | - | MP2 (energy), CI |
+| host J/K builder (`set_jk_builder`) | Y | - | - | Y | MP2, CCSD |
+
+C interface: energies, gradient, `dusk_optimize`, `dusk_frequencies` (finite differences only), the options of the table
+at the end of this section; TDDFT and post-HF are C++ and `dusk_cli` only. Planned or in review and not yet documented here: the analytic
+meta-GGA Hessian, COSX frequencies, local CC memory.
 
 ### What combines with what (2026-12-19)
 
@@ -1357,9 +1410,12 @@ last `Result` is accepted. In a geometry loop, keep each step's `SCF` object and
 | density fitting (`JKMethod::RI`, an auxiliary basis): RI-J, RI-K, short-range RI-K | density fitting with a linearly dependent auxiliary basis (directions of the fitting metric dropped) |
 | effective core potentials | density-fitted exchange whose fitted tensor did not fit `Options::memory_mb` |
 | external electric fields and point charges (`electric_field`, `point_charges`), with the forces on the charges | |
+| implicit solvent (C-PCM, IEF-PCM, COSMO; docs/pcm.md) | |
+| spin-free X2C-1e (`relativity = X2C`): the X2C term of the core Hamiltonian by finite differences (docs/x2c.md) | |
+| COSX exchange with `cosx_overlap_fit = false` (use `cosx_grid_level` >= 2; docs/cosx.md "Gradient") | COSX with the overlap fit (the default) |
 | | functionals of the density laplacian (`scan-l`, ...) |
 | | a run with `set_jk_builder` (the host's J/K are not differentiated) |
-| | a run that did not converge; a `Result` that is not the last `run()`'s (run stamp); second derivatives; gradients of MP2 and coupled cluster |
+| | a run that did not converge; a `Result` that is not the last `run()`'s (run stamp); double hybrids (the MP2 part is not differentiated); gradients of MP2 and coupled cluster |
 
 An unsupported case throws (`std::invalid_argument`, `std::logic_error` when `run()` is missing or stale,
 `std::runtime_error` when the SCF did not converge); it never returns an approximate gradient.
@@ -1593,11 +1649,22 @@ keeps (the coupled-perturbed products go in batches, docs/hessian-analytic.md "M
 resident memory at `memory_mb` 300 / 1000 / 4000 0.70 / 1.42 / 3.45 GB (before 1.40 / 2.11 / 3.62 GB); PBE 0.98 / 1.62 / 4.26 GB (the
 RKS SCF itself keeps its grid cache, 0.67 / 0.93 GB at 300 / 1000). The Hessian equals the unbatched one to rounding.
 
+**Grid for Kohn-Sham Hessians.** Use `grid_level` 5 (also for `hessian_fd`'s comparison): the analytic Hessian holds the
+grid fixed, and the frequencies of water PBE0/def2-SVP are 0.003 cm^-1 from the finite-difference ones at level 5 but 0.09 cm^-1
+at level 3, and in a scan of larger systems the analytic-minus-FD frequency gap at level 4 was not smaller than at level 3
+(cause not found), so use 5, not 4. This advice may change once the grid behaviour is understood.
+`dusk::Frequencies` also carries `force_constants` (eigenvalues of the projected mass-weighted Hessian, hartree/(bohr^2 amu))
+and `n_external` (6, 5 for a linear molecule, 3 for an atom). The C interface has the finite-difference route only
+(`dusk_frequencies`); `dusk_cli task=freq freq_method=analytic` uses the analytic one (section 13).
+
 ```cpp
 dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"), o);
 dusk::Result r = scf.run();
 dusk::HessianResult h = dusk::hessian_analytic(scf, r);            // then frequencies() and thermo() as above
 ```
+
+Optimiser limits (`OptOptions`): `trust_min` (1e-3 bohr) and `trust_max` (1.0 bohr) bound the trust radius, `drms` and `dmax`
+(2.27e-3, 3.4e-3 bohr) are the step criteria of the GAU preset (`opt_drms`, `opt_dmax` in `dusk_cli`).
 
 `OptOptions::hessian` (dusk/opt.hpp) takes such a Hessian (3N x 3N Cartesian) as the optimiser's initial Hessian instead
 of the Lindh model: `oo.hessian = dusk::hessian_fd(start, "def2-svp", o).hessian;` (useful for difficult starts; the

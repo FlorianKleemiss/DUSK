@@ -16,6 +16,13 @@ covers it. Commits and branches in brackets.
   (RHF water, UHF CH2 triplet); fields refused", "slow-hessian: analytic Hessians in 2-20 point charges against 5-point
   differences of DUSK's gradients ...". [y8-hessian-point-charges]
 
+- Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
+  "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,
+  the NoSpherA2 solver options (`second_order_start`, `trah_refine_steps`, `warm_start_*`, `check_hessian`, `full_rebuild_drop`,
+  `gradient_norm`, `commutator_ao`, `density_rms/max`), the memory rules in short (documented overhead, relaxed-CC refusal only above
+  2 x `memory_mb`, `MKL_DISABLE_FAST_MM`) and the grid advice for Hessians (level 5); the gradient table lists PCM, X2C and COSX
+  without the fit; `conventions.md` and `HANDOVER.md` lose their statements that Hessians, X2C gradients, the shared library and
+  `find_package(dusk)` do not exist. Checked by: `verify.sh quick` (build and unit tests unchanged).
 - Hessian eigenvalue check reports an unconverged stop (W1): `Result::hessian_eigenvalue_converged` (JSON key
   `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false only when the
   Davidson behind `lowest_hessian_eigenvalue` stopped at its product cap (60 post-run, 40 stability) with a residual above
