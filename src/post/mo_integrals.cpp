@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <memory>
+#include <new>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -23,6 +25,23 @@ std::vector<double> ao_eri(const bite::Basis& basis) {
 
 namespace {
 
+// a vector whose new elements are left uninitialised: the quarter steps' outputs are written whole by dgemm, so a
+// zero fill (one thread over up to nbf^3 n doubles, and the page faults of fresh memory with it) is not needed and the
+// pages are first touched by dgemm's threads (local CCSD without a fitting basis: a transform per cluster, U5)
+template <class T>
+struct NoInit : std::allocator<T> {
+  template <class U>
+  struct rebind { using other = NoInit<U>; };
+  NoInit() = default;
+  template <class U>
+  NoInit(const NoInit<U>&) noexcept {}
+  template <class U>
+  void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
+  template <class U, class... A>
+  void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+};
+using RawVec = std::vector<double, NoInit<double>>;
+
 // transform_eri from `ao` (nbf^4, read only); `owned` (null or the vector holding ao) is freed after the first quarter
 // step, so the caller's copy is not held next to the rest of the transformation
 std::vector<double> transform_from(const double* ao, std::vector<double>* owned, std::size_t nbf, const Matrix& C1,
@@ -39,32 +58,34 @@ std::vector<double> transform_from(const double* ao, std::vector<double>* owned,
   const bool swap = flops(C3, C4, C1, C2) < flops(C1, C2, C3, C4);
   const std::array<const Matrix*, 4> order = swap ? std::array<const Matrix*, 4>{&C3, &C4, &C1, &C2}
                                                   : std::array<const Matrix*, 4>{&C1, &C2, &C3, &C4};
-  Matrix X;
-  {  // the first step reads `ao` in place (la::gemm's call on a matrix view): (rest x nbf)(nbf x ncol)
-    const Matrix& C = *order[0];
+  // X: the current [rest][new] as nbf x (size / nbf), row-major; each step (rest x nbf)(nbf x ncol) on X read
+  // transposed, as la::gemm(X, true, C, false) did; the last step of the unswapped order writes the returned vector
+  RawVec X, Y;
+  std::vector<double> last;
+  std::size_t xcols = 0;
+  for (std::size_t k = 0; k < 4; ++k) {
+    const Matrix& C = *order[k];
     if (C.rows != nbf) throw std::invalid_argument("transform_eri: coefficient rows differ from nbf");
-    const std::size_t rest = nbf * nbf * nbf;
-    Matrix Y(rest, C.cols);
-    if (rest && C.cols)
-      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)rest, (int)C.cols, (int)nbf, 1.0, ao, (int)rest, C.data(),
-                  (int)C.cols, 0.0, Y.data(), (int)C.cols);
-    if (owned) std::vector<double>().swap(*owned);
-    X.rows = nbf;
-    X.cols = Y.size() / nbf;
-    X.a = std::move(Y.a);
+    const double* in = k == 0 ? ao : X.data();
+    const std::size_t rest = k == 0 ? nbf * nbf * nbf : xcols, len = rest * C.cols;
+    double* out;
+    if (k == 3 && !swap) last.resize(len), out = last.data();
+    else Y.resize(len), out = Y.data();
+    if (rest && C.cols && nbf)  // the first step reads `ao` in place
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)rest, (int)C.cols, (int)nbf, 1.0, in, (int)rest, C.data(),
+                  (int)C.cols, 0.0, out, (int)C.cols);
+    else
+      std::fill(out, out + len, 0.0);
+    if (k == 0 && owned) std::vector<double>().swap(*owned);
+    RawVec().swap(X);
+    if (!(k == 3 && !swap)) X.swap(Y);
+    xcols = len / nbf;
   }
-  for (std::size_t k = 1; k < 4; ++k) {
-    Matrix Y = la::gemm(X, true, *order[k], false);  // (rest x nbf)(nbf x ncol)
-    X = Matrix();
-    X.rows = nbf;
-    X.cols = Y.size() / nbf;
-    X.a = std::move(Y.a);
-  }
-  if (!swap) return std::move(X.a);
+  if (!swap) return last;
   // [r s][p q] -> [p q][r s], a transpose in tiles of 16 x 16
   const std::size_t rs = C3.cols * C4.cols, pq = C1.cols * C2.cols;
   std::vector<double> out(rs * pq);
-  const double* x = X.a.data();
+  const double* x = X.data();
   constexpr std::size_t T = 16;
   OmpExceptions ex;
 #pragma omp parallel for schedule(static)

@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
+  when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
+  the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in
+  `Result::fock_builds`. One J/K build fewer per SCF run: XCW at a realistic size (P1 fixture, def2-SVP, 6 lambdas)
+  0.94 [0.90, 0.99] with RI-JK, 0.96 [0.90, 1.04] with stored integrals (J/K builds 66 -> 60). Runs without confirm_convergence are unchanged (bit-identical); with it and RI the confirmation's
+  J/K now come from the orbitals instead of the factored density (equal to rounding). Profile of that XCW case and
+  NoSpherA2 proposals (trah_refine_steps 2: 0.86-0.89 there; integral file; hessian_df_basis): docs/performance.md, V1.
+  Test "jk: the confirmation iteration keeps the full J/K build of its density (one J/K call fewer)". [v1-xcw-realistic]
 - Lower peak memory of the CC Lambda equations and density (U12), so NoSpherA2's ccsd_density and LNO-CCSD density
   (-occ) runs stay closer to `memory_mb`. `Tape::backward` used to keep the gradient of every intermediate until the
   next backward pass. Now it gives each one back as soon as the operation that made it has been processed. Before the
@@ -17,6 +25,14 @@ covers it. Commits and branches in brackets.
   CCSD iterations: a run without density peaks within 5 MB of these. Tests "cc: backward keeps only the leaves'
   gradients, and they match finite differences" and "cc: release_unread_values keeps the gradients and stops
   recording" (tests/test_tape.cpp), plus the cc and local density tests. [u12-tape-backward-memory]
+- Faster local CCSD density (NoSpherA2's `-occ`; U5 profile in docs/performance.md): the CC amplitude and Lambda
+  solvers' DIIS (overlaps, extrapolation) and their element loops run on the threads instead of one, the DIIS history
+  takes its vectors without a copy, and `transform_eri` no longer zero-fills its quarter-step intermediates. Results
+  bit-identical (every sum keeps its serial order; energies and densities %.17g equal for water dimer, alanine and
+  C6H14 def2-SVP). Alanine def2-SVP LNO-CCSD density, 8 threads: 181 -> 151 s (cc_amplitudes + cc_lambda 32 -> 9.5 s,
+  transform 16.6 -> 8.2 s), C6H14 232 -> 213 s; canonical CC and MP2 on the AO route get the same solver and transform
+  changes. Test "cc: DIIS steps of long vectors are the same on one thread, on several and on disk"
+  (tests/test_cc_closed_shell.cpp); slow-local and slow-cc pass. [u5-local-ccsd-profile]
 - Second-order SCF (TRAH) with DFT: fewer response builds, and a correct `Result::lowest_hessian_eigenvalue` (U10).
   (1) With an XC functional and no perturbation response the preconditioner is the diagonal: the CG refinement on the
   memory of earlier J/K + XC products (stale, the kernel depends on the density) cost Davidson products. (2) The

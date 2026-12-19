@@ -110,19 +110,43 @@ Res residual(Tape& T, const Consts& c, int t1, int t2) {
   return r;
 }
 
+// The solvers' element loops over amplitude-sized vectors, threaded in chunks (each element is computed as in the serial
+// loop, so the results do not depend on the thread count; local CCSD runs many small clusters, where these loops on
+// one thread were about a tenth of the run, U5): f(k0, k1) for [k0, k1) of [0, n).
+template <class F>
+void for_chunks(std::size_t n, F&& f) {
+  constexpr std::size_t chunk = 32768;
+  const std::ptrdiff_t nch = (std::ptrdiff_t)((n + chunk - 1) / chunk);
+#pragma omp parallel for schedule(static) if (n >= 262144)
+  for (std::ptrdiff_t c = 0; c < nch; ++c) f(std::size_t(c) * chunk, std::min(n, (std::size_t(c) + 1) * chunk));
+}
 double max_abs(const Tensor& t) {
   double m = 0;
-  for (double x : t.d) m = std::max(m, std::abs(x));
+  const double* d = t.d.data();
+  const std::ptrdiff_t n = (std::ptrdiff_t)t.d.size();
+#pragma omp parallel for reduction(max : m) schedule(static) if (n >= 262144)
+  for (std::ptrdiff_t k = 0; k < n; ++k) m = std::max(m, std::abs(d[k]));
   return m;
 }
-Vec flat(const Tensor& a, const Tensor& b) {
-  Vec v(a.d);
-  v.insert(v.end(), b.d.begin(), b.d.end());
-  return v;
+// The Jacobi step of the amplitudes (a, b) with residuals (Oa, Ob) and denominators (Da, Db): err = O / D and
+// x = (a, b) + err, flat, in buffers of the tape pool (both are written whole)
+void jacobi_step(const Tensor& a, const Tensor& b, const Tensor& Oa, const Tensor& Ob, const Vec& Da, const Vec& Db, Vec& x, Vec& err) {
+  const std::size_t na = a.d.size(), n = na + b.d.size();
+  x = tn::take(n, false), err = tn::take(n, false);
+  for_chunks(n, [&](std::size_t k0, std::size_t k1) {
+    for (std::size_t k = k0; k < k1; ++k) {
+      err[k] = k < na ? Oa.d[k] / Da[k] : Ob.d[k - na] / Db[k - na];
+      x[k] = (k < na ? a.d[k] : b.d[k - na]) + err[k];
+    }
+  });
 }
-void unflat(const Vec& v, Tensor& a, Tensor& b) {
-  std::copy(v.begin(), v.begin() + a.d.size(), a.d.begin());
-  std::copy(v.begin() + a.d.size(), v.end(), b.d.begin());
+// (a, b) = v; v goes back to the tape pool
+void unflat(Vec&& v, Tensor& a, Tensor& b) {
+  const std::size_t na = a.d.size();
+  for_chunks(v.size(), [&](std::size_t k0, std::size_t k1) {
+    for (std::size_t k = k0; k < k1; ++k) (k < na ? a.d[k] : b.d[k - na]) = v[k];
+  });
+  tn::give(std::move(v));
 }
 
 // Loops over (a, b, c) that read or write v^3 arrays in permuted orders run in tiles of kTile^3: inside a tile every
@@ -630,11 +654,9 @@ Amplitudes solve_amplitudes(Tape& T, const Consts& c, std::size_t base, const Ve
       break;
     }
     eprev = e;
-    Vec x = flat(t1, t2), err(x.size());
-    for (std::size_t m = 0; m < O1.d.size(); ++m) err[m] = O1.d[m] / D1[m];
-    for (std::size_t m = 0; m < O2.d.size(); ++m) err[O1.d.size() + m] = O2.d[m] / D2[m];
-    for (std::size_t m = 0; m < x.size(); ++m) x[m] += err[m];
-    unflat(diis.next(x, err), t1, t2);
+    Vec x, err;
+    jacobi_step(t1, t2, O1, O2, D1, D2, x, err);
+    unflat(diis.next(std::move(x), std::move(err)), t1, t2);
   }
   if (!ok) throw std::runtime_error("cc: the CCSD amplitude equations did not converge");
   return r;
@@ -677,7 +699,8 @@ Lambda solve_lambda(Tape& T, const Amplitudes& amp, const Vec& D1, const Vec& D2
     T.v[r.vl1] = l1, T.v[r.vl2] = l2;
     T.backward(r.L);
     const Tensor &g1 = T.g[amp.a1], &g2 = T.g[amp.a2];
-    Tensor r1 = g1, r2 = tn::make(t2.dim);  // r2: the part of g2 with the symmetry of t2
+    Tensor r1 = g1, r2{t2.dim, tn::take(t2.d.size(), false)};  // r2: the part of g2 with the symmetry of t2
+#pragma omp parallel for collapse(2) schedule(static) if (no * no * nv * nv >= 262144)
     for (std::size_t i = 0; i < no; ++i)
       for (std::size_t j = 0; j < no; ++j)
         for (std::size_t a = 0; a < nv; ++a)
@@ -688,11 +711,10 @@ Lambda solve_lambda(Tape& T, const Amplitudes& amp, const Vec& D1, const Vec& D2
       ok = true;
       break;
     }
-    Vec x = flat(l1, l2), err(x.size());
-    for (std::size_t m = 0; m < r1.d.size(); ++m) err[m] = r1.d[m] / D1[m];
-    for (std::size_t m = 0; m < r2.d.size(); ++m) err[r1.d.size() + m] = r2.d[m] / D2[m];
-    for (std::size_t m = 0; m < x.size(); ++m) x[m] += err[m];
-    unflat(diis.next(x, err), l1, l2);
+    Vec x, err;
+    jacobi_step(l1, l2, r1, r2, D1, D2, x, err);
+    tn::give(std::move(r2.d));
+    unflat(diis.next(std::move(x), std::move(err)), l1, l2);
   }
   if (!ok) throw std::runtime_error("cc: the CCSD Lambda equations did not converge");
   return r;
