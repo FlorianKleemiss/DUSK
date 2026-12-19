@@ -1139,6 +1139,59 @@ TEST_CASE("jk: the confirmation iteration keeps the full J/K build of its densit
   }
 }
 
+// FockModel::reuse_built directly: a stale build must never be kept. Same density after a full build: no J/K call, the same
+// F bit for bit; another density (also a tiny change), or the last build incremental: built afresh, F equal to a new model's.
+TEST_CASE("jk: reuse_built keeps a build only for a bitwise-equal density of a full build") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "sto-3g");
+  for (const char* method : {"hf", "pbe0"}) {
+    CAPTURE(method);
+    Options o = tight();
+    o.jk = JKMethod::Direct;
+    o.method = method;
+    o.grid_level = 1;
+    SCF scf(mol, basis, o);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const std::vector<Term> none;
+    HookStats st;
+    FockModel m(mol, basis, nullptr, o, scf.core_hamiltonian(), none, false, exact_hook(basis, o, st));
+    auto fresh = [&](const std::vector<Matrix>& D) {
+      HookStats s2;
+      FockModel f(mol, basis, nullptr, o, scf.core_hamiltonian(), none, false, exact_hook(basis, o, s2));
+      std::vector<Matrix> F;
+      f.build(D, true, F, nullptr, false);
+      return F;
+    };
+    auto same = [](const Matrix& a, const Matrix& b) { return a.a == b.a; };
+    const std::vector<Matrix> D1 = r.wfn.D;
+    std::vector<Matrix> D2 = D1, F;
+    D2[0].a[3] = std::nextafter(D2[0].a[3], 1.0);  // one ulp
+    const std::vector<Matrix> Fref1 = fresh(D1), Fref2 = fresh(D2);
+    m.build(D1, true, F, nullptr, false);
+    const int c1 = st.calls;
+    CHECK(same(F[0], Fref1[0]));
+    m.reuse_built = true;  // same density, full build: kept
+    m.build(D1, true, F, nullptr, false);
+    CHECK(st.calls == c1);
+    CHECK(same(F[0], Fref1[0]));
+    CHECK_FALSE(m.reuse_built);  // reset by build()
+    m.reuse_built = true;  // one ulp elsewhere: built afresh
+    m.build(D2, true, F, nullptr, false);
+    CHECK(st.calls == c1 + 1);
+    CHECK(same(F[0], Fref2[0]));
+    m.build(D1, false, F, nullptr, false);  // incremental build of D1 (the change D1 - D2)
+    const int c3 = st.calls;
+    CHECK(c3 == c1 + 2);
+    m.reuse_built = true;  // the last build was incremental: not kept
+    m.build(D1, true, F, nullptr, false);
+    CHECK(st.calls == c3 + 1);
+    CHECK(same(F[0], Fref1[0]));
+    m.build(D1, true, F, nullptr, false);  // flag unset: always built
+    CHECK(st.calls == c3 + 2);
+  }
+}
+
 TEST_CASE("jk: external J/K builder is refused for range-separated exchange and for RI, and can be removed") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "sto-3g");
