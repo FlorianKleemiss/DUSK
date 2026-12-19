@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Config B (GCC + OpenBLAS, BITE built with `BITE_BLAS=NONE`): RI-JK setup no longer runs BITE's scalar fallback for the
+  metric product of the B tensor. `RIBuilder` takes the three-index integrals and the Cholesky/eigen choice from BITE
+  and forms X = L^-T (LAPACK dpotrf + dtrtri, sequential) and B = (mu nu|P) X (sequential dtrmm, or dgemm on the eigen
+  path, per fixed block of nonzero rows, OpenMP over the blocks) with DUSK's BLAS. The B tensor of sucrose def2-SVP
+  takes 1.7 s instead of 16 s at 8 threads. Ratio B/A, same node, n = 5: sucrose RI-HF 2.78 -> 1.07, sucrose RI-PBE
+  2.47 -> 1.32, alanine RI-HF 1.72 -> 1.30. Config A (MKL) runs the same calls as before, with bit-identical energies.
+  Config B energies change by the rounding of B only (sucrose RI-HF, tight convergence: 1.4e-10 Eh of 1290 Eh; before
+  the change B and A already differed by 1.2e-10). Profile and tables: docs/performance.md, V10. Test "jk: RI B tensor
+  equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical". [v10-cfgb-rik]
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
   the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in

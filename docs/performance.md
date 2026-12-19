@@ -1,6 +1,67 @@
 # DUSK performance report
 
-The first section is the newest measurement (TRAH second order for DFT, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (config B RI-JK gap, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## Config B RI-JK gap: the B tensor ran in BITE's scalar fallback (2026-12-19, backlog V10, branch `claude/v10-cfgb-rik`)
+
+Question (V10): config B (GCC 11.5, libgomp, pthreads OpenBLAS 0.3.34, BITE built with `BITE_BLAS=NONE`) RI-HF was
+4.8-5.7x config A in BENCH_W51. X2 fixed the RI-K half-transform regression. Is the rest OpenBLAS's dgemm/dsyrk on
+RI-K's shapes?
+
+**Answer: no. RI-K's BLAS takes the same time in both configs. The gap was the setup of the B tensor.** With
+`BITE_BLAS=NONE`, BITE does `B = (mu nu|P) X` in `bite::DensityFitter::b_tensor_pairs` with its built-in
+`trmm_right_upper`, an axpy loop over one row at a time. It also forms X = L^-T by scalar forward substitution
+(`invert_lower`). Profile of B on sucrose RI-HF (gperftools, 8 threads; prof.sh is A only, so the job was written by
+hand with the same profiler): `trmm_right_upper` 60 %, libopenblas 23 %, `dot` 4 %, `invert_lower` 3.7 %. In A, MKL's
+dgemm kernels lead. Per-section times (s) at the parent aece045, all from one node (AKL006), n = 4:
+
+| case | cfg | wall_run | ri_btensor | ri_fitter | ri_j | ri_k_dgemm | ri_k_dsyrk |
+|---|---|---|---|---|---|---|---|
+| sucrose RI-HF | A | 8.09 | 1.50 | 0.09 | 0.44 | 3.89 | 1.62 |
+| sucrose RI-HF | B | 25.96 | 18.12 | 0.99 | 0.52 | 4.00 | 1.74 |
+| sucrose RI-PBE | A | 10.92 | 1.64 | 0.09 | 0.52 | - | - |
+| sucrose RI-PBE | B | 27.83 | 17.00 | 0.98 | 0.61 | - | - |
+
+The B tensor is built inside the SCF's first Fock build, so it counts in `wall_run`. Because RI-K's sections already
+match A, no change of dgemm shapes, batching or BLAS thread counts in the exchange loop can close this gap.
+
+Fix in DUSK (`src/integrals/ri_jk.cpp`, under `DUSK_BITE_NO_BLAS`, which CMake defines for a BITE without BLAS):
+BITE still computes the three-index integrals (`bite::coulomb_3c_pairs`) and decides between the Cholesky and eigen
+paths. DUSK then forms X itself: LAPACK dpotrf + dtrtri of `metric()`, run sequentially and kept in the RIBuilder; on
+the eigen path BITE's X is used. DUSK also does the product itself. It follows BITE's `apply_inverse_root` with a BLAS:
+fixed blocks of 64 (naux > 2048: 128) nonzero rows, one sequential dtrmm per block (dgemm over the kept modes on the
+eigen path), and OpenMP over the blocks under `ThreadScope(1)`. B is therefore the same for every thread count. Config
+A calls `b_tensor_pairs` as before.
+
+After the fix: A = parent aece045, B before = parent, B after = d485e20. One shared node (AKL003G), 8 threads, B
+unpinned, `OMP_WAIT_POLICY=passive`, n = 5 interleaved rounds, minimum of 2 in-process repeats after a warm-up
+(`bench/v10/v10_run.py` under `$D/bench`). Ratio = geometric mean of the paired rounds with a 95 % t interval:
+
+| case | A s | B before s | B after s | B/A before | B/A after | after/before (B) |
+|---|---|---|---|---|---|---|
+| sucrose RI-HF | 8.70 | 24.22 | 9.89 | 2.78 [2.40, 3.23] | 1.07 [0.88, 1.29] | 0.38 [0.35, 0.43] |
+| sucrose RI-PBE | 10.42 | 27.18 | 13.80 | 2.47 [2.04, 2.99] | 1.32 [1.25, 1.38] | 0.53 [0.42, 0.67] |
+| alanine RI-HF | 0.170 | 0.304 | 0.227 | 1.72 [1.52, 1.95] | 1.30 [1.18, 1.43] | 0.76 [0.68, 0.84] |
+| alanine RI-PBE | 0.971 | 1.283 | 1.246 | 1.28 [1.16, 1.41] | 1.24 [1.08, 1.44] | 0.97 [0.91, 1.04] |
+
+Sucrose `ri_btensor`: A 1.59 s, B 16.0 s before, 1.68 s after.
+
+What is left of B/A:
+- `ri_fitter`, 1.0 s against A's 0.09 s. This is BITE's fallback Cholesky and condition estimate inside the
+  `DensityFitter` constructor, which DUSK cannot replace without bypassing the fitter. It is a BITE item: build BITE
+  with a BLAS for config B, or use a blocked fallback.
+- RI-PBE's XC block loop, 8.3 s against 6.9 s. This is not RI.
+- `ri_j` is 1.5-2x A on that node (0.9 s against 0.5 s). It is bound by memory bandwidth, and B is unpinned.
+
+Energies:
+- Config A: bit-identical (tight sucrose RI-HF and RI-PBE, %.17g).
+- Config B: changes by the rounding of X and B only. Sucrose RI-HF, tight convergence: 1.4e-10 Eh (1e-13 relative).
+  Before the change, A and B already differed by 1.2e-10. Alanine: 1e-11 at default convergence.
+- B tensor of the water-dimer test against BITE's own: 1.4e-12 of max|B|. Almost all of that comes from the second
+  Cholesky; BITE's X with DUSK's product gave 1.9e-12 Eh in the alanine energy.
+- Config A, the same binaries as before in the code they run: new/old on AKL027, n = 3-4 (`v10_run.py`): sucrose RI-HF
+  0.999 [0.981, 1.018], sucrose RI-PBE 0.963 [0.883, 1.051], alanine RI-HF 0.950 [0.812, 1.113], alanine RI-PBE
+  0.988 [0.952, 1.026]. The energies are identical.
 
 ## NoSpherA2 XCW at a realistic size: where the time goes (2026-12-19, backlog V1, branch `claude/v1-xcw-realistic`)
 
