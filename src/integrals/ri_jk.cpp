@@ -198,6 +198,10 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
       }
       buf_ = {};
     }
+    // the temporary block of K (Z, or the float B build above) within the budget next to B, as long as that leaves it
+    // 32 MB (Options::memory_mb is one budget, FockModel::MemoryPlan); the Q blocking of K changes only then
+    const double left = budget_ - static_cast<double>(rows) * na * elem;
+    temp_bytes_ = std::min(temp_bytes_, std::max(static_cast<std::size_t>(left), std::min<std::size_t>(temp_bytes_, 32u << 20)));
   } else {
     // direct: a quarter of the budget for one batch of B rows, half for Z (see exchange)
     batches_ = make_batches(basis, pairs, std::max<std::size_t>(1, static_cast<std::size_t>(budget_ / 4 / (8.0 * na))));
@@ -214,6 +218,31 @@ std::size_t RIBuilder::estimated_bytes() const {
   std::size_t rows = 0;
   for (const Batch& b : batches_) rows = std::max(rows, b.nrow);
   return rows * fitter_.naux() * sizeof(double) + static_cast<std::size_t>(budget_ / 2) + thread_bytes_;
+}
+
+std::size_t RIBuilder::in_core_bytes(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega) {
+  std::size_t rows = 0;
+  for (const auto& p : bite::coulomb_3c_significant_pairs(basis, aux, fit_options(opt, omega).exec))
+    rows += basis.shell(p.i).nfunc * basis.shell(p.j).nfunc;
+  const bool single = opt.ri_single_precision || std::getenv("DUSK_RI_SINGLE") != nullptr;  // as make_jk
+  const std::size_t nd = opt.reference == Reference::Restricted ? 1 : 2;
+  return rows * aux.nbf() * (single ? sizeof(float) : sizeof(double)) +
+         static_cast<std::size_t>(std::min(opt.memory_mb / 4, 256.0) * kMB) +
+         thread_buffer_bytes(basis.nbf(), aux.nbf(), nd, opt.threads);
+}
+
+std::size_t RIBuilder::memory_bytes(std::size_t response_columns) const {
+  const std::size_t base = estimated_bytes();
+  if (!in_core() || response_columns == 0) return base;
+  // as build_response decides (B Co next to B within the budget); what zo_ holds already is in estimated_bytes()
+  const double held = 8.0 * (double)B_.size() + 4.0 * (double)B32_.size() + (double)temp_bytes_;
+  const double zo = 8.0 * (double)basis_.nbf() * (double)response_columns * (double)(fitter_.naux() - fitter_.info().ndropped);
+  if (held + zo > budget_) return base;
+  return base + static_cast<std::size_t>(std::max(0.0, zo - 8.0 * (double)zo_.capacity()));
+}
+
+void RIBuilder::limit_memory(std::size_t bytes) {
+  if (in_core()) budget_ = std::min(budget_, std::max(0.0, static_cast<double>(bytes) - static_cast<double>(thread_bytes_)));
 }
 
 double RIBuilder::b(std::size_t mu, std::size_t nu, std::size_t q) const {

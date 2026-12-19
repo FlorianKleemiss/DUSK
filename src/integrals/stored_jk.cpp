@@ -27,6 +27,7 @@ std::size_t budget(const Options& opt) { return static_cast<std::size_t>(opt.mem
 struct StoredJK::Impl {
   bite::ExecOptions exec;
   std::optional<bite::StoredJK> jk;
+  std::size_t stream_buffer = 0;  ///< streaming: the read buffer; 0 in memory
 };
 
 std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega) {
@@ -65,6 +66,7 @@ StoredJK::StoredJK(const bite::Basis& basis, const Options& opt, const std::file
   Timer tm("stored_eri_stream_setup");
   p_->exec = exec(opt, omega);
   std::string reason;
+  p_->stream_buffer = buffer_bytes;
   p_->jk = create ? bite::StoredJK::create_streaming(file, basis, p_->exec, buffer_bytes, &reason)
                   : bite::StoredJK::open_streaming(file, basis, p_->exec, buffer_bytes, &reason);
   if (!p_->jk) throw std::runtime_error("StoredJK: cannot stream " + file.string() + ": " + reason);
@@ -151,6 +153,7 @@ void SpilledJK::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Mat
 
 void StoredJK::save(const std::filesystem::path& file) const { p_->jk->save(file); }
 std::size_t StoredJK::bytes() const { return p_->jk->bytes(); }
+std::size_t StoredJK::memory_bytes(std::size_t) const { return p_->stream_buffer ? p_->stream_buffer : bytes(); }
 
 void StoredJK::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
   p_->exec.nonsymmetric_k = true;

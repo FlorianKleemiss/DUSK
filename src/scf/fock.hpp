@@ -66,6 +66,16 @@ class FockModel {
   /// J/K come from the host callback of SCF::set_jk_builder (at most two densities per call, symmetric only)
   bool host_jk() const { return hooked_; }
 
+  /// How Options::memory_mb is shared in the SCF stage (bytes; the constructor's plan, see docs/user-guide.md "Memory
+  /// of the SCF"): the J/K builders within 3/4 of it (jk first, jk_sr from what jk leaves, response = B Co of the
+  /// factored RI-K products if it still fits, reserved = the rest of the 3/4 for the Options::hessian_df builders),
+  /// scf = an estimate of the SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals), xc = what is left for the
+  /// XC object (Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below about 64 MB).
+  struct MemoryPlan {
+    double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, xc = 0;
+  };
+  const MemoryPlan& memory_plan() const { return plan_; }
+
   int builds = 0, responses = 0;  ///< Fock builds of densities and of trial density changes
   int responses_df = 0;           ///< of responses, those with the density-fitting builders of Options::hessian_df
   /// Handed to Perturbation::exact_evaluation before every evaluate(): false in DIIS and SOSCF iterations
@@ -88,6 +98,7 @@ class FockModel {
   Options opt_;
   double omega_ = 0;
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
+  MemoryPlan plan_;
   std::unique_ptr<dft::XC> xc_;
   std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_;
 };

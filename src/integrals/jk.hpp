@@ -62,6 +62,17 @@ class JKBuilder {
   /// stability, TDDFT, Z-vector) assume a self-adjoint K super-operator, sum D1 . K[D2] = sum D2 . K[D1]. A builder whose
   /// K is not (COSX with the overlap fit) builds a self-adjoint variant while this is on. Default: nothing changes.
   virtual void set_response_mode(bool on) { (void)on; }
+  /// Bytes the builder keeps between builds plus the working memory of its builds, for the SCF's share of
+  /// Options::memory_mb (FockModel::MemoryPlan). response_columns > 0: plus what build_response() would keep for that
+  /// many occupied orbitals (all spins) if the builder does so within its budget. 0 for builders whose memory is
+  /// transient and small (integral-direct accumulation buffers) or not DUSK's (the host callback).
+  virtual std::size_t memory_bytes(std::size_t response_columns = 0) const {
+    (void)response_columns;
+    return 0;
+  }
+  /// Lowers the builder's budget to `bytes` in all (what it already holds stays; only later optional work, such as
+  /// build_response()'s B Co, must fit what is left). Default: nothing to lower.
+  virtual void limit_memory(std::size_t bytes) { (void)bytes; }
 };
 
 /// set_response_mode(true) on the given builders (null skipped) for the scope.

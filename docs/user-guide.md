@@ -102,7 +102,7 @@ Frequently used fields:
 | `grid_radial_points` | 0 | radial points per atom instead of the level's count (0 = from the level); SCAN wants 300 to 400 where level 5 has 150 |
 | `nl_grid_level` | 0 | grid of the VV10 double integral (section 4): 0 = two levels below `grid_level`, or 1..5 |
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
-| `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
+| `memory_mb` | 8000 | one budget for the SCF stage: J/K builders (stored integrals, RI tensor), XC grid cache, SCF matrices ("Memory of the SCF" below); post-HF methods have their own rules (section 8) |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
 | `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
@@ -141,12 +141,41 @@ each, with their integrals stored in memory. Those integrals come on top of the 
 atoms may use 1/16 of `memory_mb`, split evenly among them, and an atom whose integrals do not fit its share runs
 integral-direct (silently, same density). The atomic densities agree with the integral-direct ones to round-off, so converged
 energies move by less than 1e-10 Eh (4e-11 on sucrose, the convergence threshold's scale). A DFT run keeps the XC
-block buffers of one accumulation chunk (about 64 MB) between iterations instead of allocating them each time; they are
-not counted in `memory_mb`. What to expect from more threads on a molecule of 10 to 30 atoms: the RI-J step reads
+block buffers of one accumulation chunk (about 64 MB) between iterations instead of allocating them each time; they come
+out of the XC share of `memory_mb` (below), but are kept even when that share is smaller. What to expect from more threads on a molecule of 10 to 30 atoms: the RI-J step reads
 the whole three-index tensor twice per iteration and is limited by memory bandwidth, not by cores; the Fock-matrix
 diagonalisation runs on one thread below 1000 basis functions (threaded LAPACK was slower there, measured again for this
 change); the remaining time is spread over many short steps. Measurements and the thread counts at which each case stops
 gaining: [performance.md](performance.md), "Small-molecule fixed costs and thread scaling".
+
+#### Memory of the SCF (`memory_mb`, 2026-12-19)
+
+`memory_mb` is one budget for what the SCF keeps between iterations (`FockModel::MemoryPlan`, printed at
+`verbosity` >= 2 as `memory_mb ...: J/K ... MB`):
+
+1. J/K builders: together within 3/4 of `memory_mb`. The builder of J and K(1/r) is planned first, as before (RI: B in
+   core when it fits, else integral-direct batches; stored integrals: in memory when they fit `memory_mb`, else on disk
+   or integral-direct). A range-separated hybrid (wB97X, wB97X-V, ...) has a second builder for K(erfc(omega r)/r):
+   with RI both tensors stay in core when they fit the 3/4 together (as for def2-SVP sucrose at the default), else each
+   builder gets half of it and runs integral-direct RI (same fit; the exact K when that would take more than two
+   passes over B). Before, each planned with 3/4 of its own (both in core up to 1.5 x `memory_mb`). Other builders:
+   the second gets what the first leaves. An in-core RI builder keeps its temporary K block (up to 256 MB) within
+   its share as long as that leaves the block 32 MB. `Options::hessian_df` builders get the rest of the 3/4.
+2. RI-K's B C_occ of the second-order products (section 5) only when it fits the 3/4 next to both builders.
+3. The SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals; an estimate, 8 nbf^2 (nd (2 diis_size + 5) + 10) bytes).
+4. The XC object everything that is left: Vxc accumulation buffers, the incremental state and the AO cache (section 4,
+   "Incremental XC potential"). This is the quarter it had before, less the SCF's matrices, whenever the J/K builders
+   keep within their 3/4, and more when they need less (e.g. RI-J only, or a small B), so DFT iterations at the default `memory_mb` are
+   as fast or faster.
+
+Not counted (the fixed overhead on top of `memory_mb`): the program, libraries and BLAS/OpenMP workspaces, the basis,
+the grids (32 bytes a point) and their block lists, temporary matrices of one iteration, the XC buffers beyond a small
+share (about 64 MB) and the incremental state beyond it, integral-direct accumulation buffers, a host J/K builder
+(`SCF::set_jk_builder`), COSX (its own quarter and eighth of `memory_mb`, section 5), and the SAD guess's atoms (1/16,
+freed before the first XC pass). Measured peak RSS of the whole SCF (8 threads; sucrose def2-SVP PBE, B3LYP, wB97X-V RI
+and def2-TZVP r2SCAN RI, alanine def2-TZVP r2SCAN, `memory_mb` 2000 to 8000) stayed below `memory_mb` + 0.5 GB (PBE
+2007 MB at 2000, wB97X-V 2461 MB at 2000 where it was 3999 MB, r2SCAN TZVP 8038 MB at 8000); plan for that much on top.
+Gradients, TDDFT and post-HF methods add their own memory on top of the SCF's builders and XC cache.
 
 #### Near-linear dependence and saddle points (2026-12-04)
 
@@ -486,10 +515,11 @@ bound exceeds 1e-9 (100 times below the commutator threshold of `Convergence::ti
 moved by less than 1e-9 Eh on the systems checked: up to 5e-10 Eh on gly15 at the default convergence, below 1e-10 Eh
 at `Convergence::tight()` ([performance-xc.md](performance-xc.md), section (C)); the difference comes from the
 convergence path, not from a systematic error. The incremental state (the potential at every grid point and the last
-Vxc, e.g. about 50 MB for gly15 def2-SVP PBE) is taken out of the AO cache's quarter of `memory_mb`, and so are the
+Vxc, e.g. about 50 MB for gly15 def2-SVP PBE) is taken out of the XC share of `memory_mb` (section 3, "Memory of the
+SCF": what the J/K builders and the SCF's matrices leave, at least about a quarter), and so are the
 Vxc accumulation buffers (up to half of what is left; 8 grid blocks per thread). The AO cache
 (values and gradients of the basis functions on the grid, kept across SCF iterations) caches as many grid blocks as
-fit that quarter; the others are recomputed in every XC pass, so a larger `memory_mb` makes DFT iterations faster
+fit that share; the others are recomputed in every XC pass, so a larger `memory_mb` makes DFT iterations faster
 when the grid does not fit (sucrose def2-SVP needs about 3 GB, def2-TZVP more).
 `incremental_fock = false` switches it off together with the incremental J/K builds and keeps no such state.
 
