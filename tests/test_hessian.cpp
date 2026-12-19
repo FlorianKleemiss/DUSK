@@ -575,7 +575,7 @@ TEST_CASE("slow-hessian: analytic Hessians in 2-20 point charges against 5-point
       f[k] = dusk::hessian_fd_scf(molecule(r), [&](const dusk::Molecule& g) { return make_charged(g, o, q); }, ho).hessian;
       if (dft) f0[k] = dusk::hessian_fd_scf(molecule(r), [&](const dusk::Molecule& g) { return make_charged(g, o, {}); }, ho).hessian;
     }
-    double worst = 0;
+    double worst = 0, best = 1;  // over the two steps
     for (int k = 0; k < 2; ++k) {
       dusk::Matrix h5 = a.hessian, d5 = a.hessian, da = a.hessian;
       for (std::size_t i = 0; i < h5.a.size(); ++i) {
@@ -583,13 +583,16 @@ TEST_CASE("slow-hessian: analytic Hessians in 2-20 point charges against 5-point
         if (dft) d5.a[i] = h5.a[i] - (4 * f0[k].a[i] - f0[k + 1].a[i]) / 3, da.a[i] = a.hessian.a[i] - a0.hessian.a[i];
       }
       const double full = max_diff(a.hessian, h5), three = max_diff(a.hessian, f[k]), part = dft ? max_diff(da, d5) : full;
-      MESSAGE(c.id << " " << c.method << (r.mult > 1 ? " (UKS)" : "") << " in " << c.ncharge << " charges, h = " << steps[k]
+      MESSAGE(std::string(c.id) << " " << c.method << (r.mult > 1 ? " (UKS)" : "") << " in " << c.ncharge << " charges, h = " << steps[k]
                    << ": max |H_analytic - H_5point| = " << full << " (3-point " << three << ")"
                    << ", charges' part max |dH_analytic - dH_5point| = " << part
                    << ", the charges change H by " << max_diff(a.hessian, a0.hessian));
-      worst = std::max(worst, part);
+      worst = std::max(worst, part), best = std::min(best, part);
     }
-    CHECK(worst < 1e-6);
+    // measured (HF whole Hessian, PBE the charges' part): h = 1e-3 3e-8 .. 1.7e-7 (SCF noise), h = 2e-3 4e-8 .. 7.2e-8;
+    // the PBE whole Hessians 3.6e-7 .. 5.0e-7 (the fixed grid's error at level 5, as without charges)
+    CHECK(best < 1e-7);
+    CHECK(worst < 3e-7);
   }
 }
 

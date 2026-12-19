@@ -5,6 +5,17 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Analytic Hessian in point charges (Y8): `hessian_analytic` no longer refuses `point_charges` with a non-zero strength
+  (RHF / UHF / RKS / UKS, exact integrals and RI). The charges are held fixed in space: no derivatives with respect to their
+  positions, and the Hessian is not translationally invariant. New virtual `Perturbation::nuclear_hessian` (default
+  false: refused as before); `electric_field`, one-electron and callback terms and `Options::solvent` stay refused (BITE
+  has no second derivative of the dipole integrals, docs/hessian-analytic.md request 4). Against five-point differences
+  of DUSK's gradients with the charges (pyscf 2.15.1 has no QM/MM Hessian): water and NH3 in 2-20 charges, RHF and PBE
+  (grid 5, the charges' part), CH2 triplet UKS PBE, def2-SVP: <= 7.2e-8 hartree/bohr^2 at h = 2e-3. `dusk_cli task=freq`
+  with point charges stays refused (R14). Tests "hessian: analytic Hessian with point charges against finite differences
+  (RHF water, UHF CH2 triplet); fields refused", "slow-hessian: analytic Hessians in 2-20 point charges against 5-point
+  differences of DUSK's gradients ...". [y8-hessian-point-charges]
+
 - Hessian eigenvalue check reports an unconverged stop (W1): `Result::hessian_eigenvalue_converged` (JSON key
   `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false only when the
   Davidson behind `lowest_hessian_eigenvalue` stopped at its product cap (60 post-run, 40 stability) with a residual above
