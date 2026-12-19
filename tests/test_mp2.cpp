@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -79,32 +80,38 @@ double max_diff(const Matrix& A, const Matrix& B) {
   return m;
 }
 
-double mp2_total(SCF& scf, std::size_t p, double f, int nfc) {
+double mp2_total(SCF& scf, std::size_t p, double f, int nfc, const bite::Basis* aux = nullptr) {
   scf.set_strength(p, f);
   const Result r = scf.run();
   REQUIRE(r.converged);
-  return mp2(scf, r, {.frozen_core = nfc, .relaxed = false}).e_total;
+  return mp2(scf, r, {.frozen_core = nfc, .relaxed = false, .aux_basis = aux}).e_total;
 }
 
 struct Dipoles {
   double relaxed, unrelaxed, fd;
 };
 
-Dipoles dipole_check(const Molecule& mol, const char* basis_name, bool uhf, int nfc) {
+// aux_name: RI-MP2 (MP2Options::aux_basis) for the density and every energy of the finite difference
+Dipoles dipole_check(const Molecule& mol, const char* basis_name, bool uhf, int nfc, const char* aux_name = nullptr) {
   const auto basis = load_basis(mol, basis_name);
+  std::optional<bite::Basis> aux_set;
+  if (aux_name != nullptr) aux_set.emplace(load_basis(mol, aux_name));
+  const bite::Basis* aux = aux_set ? &*aux_set : nullptr;
   SCF scf(mol, basis, conv(uhf));
   const std::size_t p = scf.add_perturbation(electric_field(scf, {0, 0, 1}), 0.0);
   const Result r = scf.run();
   REQUIRE(r.converged);
-  const MP2Result m = mp2(scf, r, {.frozen_core = nfc});
+  const MP2Result m = mp2(scf, r, {.frozen_core = nfc, .aux_basis = aux});
   Dipoles d;
   d.relaxed = dipole_z(mol, basis, m.D_relaxed);
   d.unrelaxed = dipole_z(mol, basis, m.D_unrelaxed);
-  auto central = [&](double h) { return -(mp2_total(scf, p, h, nfc) - mp2_total(scf, p, -h, nfc)) / (2 * h); };
+  auto central = [&](double h) { return -(mp2_total(scf, p, h, nfc, aux) - mp2_total(scf, p, -h, nfc, aux)) / (2 * h); };
   const double d1 = central(1e-3), d2 = central(5e-4);
   d.fd = (4 * d2 - d1) / 3;
-  std::printf("mp2 dipole check %s nfc=%d %s: relaxed %.8f unrelaxed %.8f FD(h=1e-3) %.8f FD(5e-4) %.8f Richardson %.8f\n",
-              basis_name, nfc, uhf ? "UHF" : "RHF", d.relaxed, d.unrelaxed, d1, d2, d.fd);
+  std::printf("mp2 dipole check %s%s%s nfc=%d %s: relaxed %.8f unrelaxed %.8f FD(h=1e-3) %.8f FD(5e-4) %.8f Richardson %.8f "
+              "relaxed - Richardson %.2e\n",
+              basis_name, aux != nullptr ? " RI " : "", aux != nullptr ? aux_name : "", nfc, uhf ? "UHF" : "RHF", d.relaxed, d.unrelaxed,
+              d1, d2, d.fd, d.relaxed - d.fd);
   return d;
 }
 
@@ -122,6 +129,13 @@ TEST_CASE("mp2: relaxed density dipole is dE/dF, water RHF frozen core") {
 }
 TEST_CASE("mp2: relaxed density dipole is dE/dF, OH UHF") { check_dipole(dipole_check(oh(), "def2-svp", true, 0)); }
 TEST_CASE("mp2: relaxed density dipole is dE/dF, OH UHF frozen core") { check_dipole(dipole_check(oh(), "def2-svp", true, 1)); }
+
+// RI-MP2 (Z3): the relaxed density of the fitted energy; the finite differences use the same fitted energy
+TEST_CASE("mp2: RI-MP2 relaxed density is the field derivative of the RI-MP2 energy (RHF, UHF, both with frozen core)") {
+  check_dipole(dipole_check(from_file("water.xyz"), "def2-svp", false, 1, "def2-svp-rifit"));
+  check_dipole(dipole_check(oh(), "def2-svp", true, 0, "def2-svp-rifit"));
+  check_dipole(dipole_check(oh(), "def2-svp", true, 1, "def2-svp-rifit"));  // UHF frozen core: core-active rotations
+}
 
 TEST_CASE("mp2: unrelaxed density is symmetric, conserves electrons, occupations in [0,1]") {
   struct Case { Molecule mol; bool uhf; };
@@ -621,4 +635,150 @@ TEST_CASE("mp2: chemical_core counts against pyscf") {
   std::vector<bite::EcpCenter> stray(1);
   stray[0].atom = 5;
   CHECK_THROWS_AS(chemical_core(ch3i, stray), std::invalid_argument);
+}
+
+// ---- RI-MP2 (MP2Options::aux_basis, Z3) against pyscf 2.15.1's native DF-MP2 relaxed density (dfmp2_native.DFRMP2,
+//      dfump2_native.DFUMP2: fitted Lagrangian, CPHF with the exact-integral orbital Hessian, the same definition), with
+//      DUSK's def2-svp.gbs and def2-svp-rifit.gbs read by pyscf (tools/gen_ri_mp2_relaxed_refs.py,
+//      tests/ref/ri_mp2_relaxed_pyscf.txt, AO densities in bite's function order) ----
+namespace {
+
+constexpr double kRiDensityTol = 1e-7;  // max |D - D_pyscf| over the AO elements (the item's bound), fixed before the run
+constexpr double kRiDipoleTol = 1e-7;   // each dipole component, au
+constexpr double kRiEnergyTol = 1e-9;   // RI-MP2 correlation energy vs pyscf (two SCFs converged to 1e-13 / 1e-10)
+constexpr double kRiSameTol = 1e-10;    // vs df_correlation and the energy-only path on the same orbitals
+
+struct RiRef {
+  std::string label;
+  bool uhf = false;
+  int nfc = 0, nbf = 0;
+  double e_hf = 0, e_corr = 0;
+  std::array<double, 3> mu{};
+  std::vector<Matrix> D;  // RHF: the total density; UHF: alpha, beta
+};
+
+std::vector<RiRef> ri_refs() {
+  std::ifstream in(std::string(DUSK_TEST_DIR) + "/ref/ri_mp2_relaxed_pyscf.txt");
+  REQUIRE(in.good());
+  std::vector<RiRef> refs;
+  for (std::string line; std::getline(in, line);) {
+    if (line.empty() || line[0] == '#') continue;
+    std::stringstream ss(line);
+    std::string tag;
+    RiRef c;
+    int uhf = 0;
+    ss >> tag >> c.label >> uhf >> c.nfc >> c.nbf >> c.e_hf >> c.e_corr >> c.mu[0] >> c.mu[1] >> c.mu[2];
+    REQUIRE(tag == "case");
+    c.uhf = uhf != 0;
+    for (int s = 0; s < (c.uhf ? 2 : 1); ++s) {
+      REQUIRE(static_cast<bool>(std::getline(in, line)));
+      std::stringstream vs(line);
+      Matrix M(c.nbf, c.nbf);
+      for (int i = 0; i < c.nbf; ++i)
+        for (int j = 0; j <= i; ++j) {
+          REQUIRE(static_cast<bool>(vs >> M(i, j)));
+          M(j, i) = M(i, j);
+        }
+      c.D.push_back(M);
+    }
+    refs.push_back(c);
+  }
+  return refs;
+}
+
+Molecule ri_molecule(const std::string& label) {
+  if (label == "water") return from_file("water.xyz");
+  if (label == "nh3") return from_file("nh3.xyz");
+  if (label == "alanine") return from_file("alanine.xyz");
+  REQUIRE(label == "nh2");  // a non-degenerate doublet (OH's pi hole could sit in either pi orbital)
+  return make_mol({{7, {0, 0, 0}}, {1, {0, 0.803615, 0.634655}}, {1, {0, -0.803615, 0.634655}}}, 0, 2);
+}
+
+void ri_compare(const RiRef& c) {
+  const Molecule mol = ri_molecule(c.label);
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-svp-rifit");
+  REQUIRE(basis.nbf() == static_cast<std::size_t>(c.nbf));
+  SCF scf(mol, basis, conv(c.uhf));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const MP2Result m = mp2(scf, r, {.frozen_core = c.nfc, .aux_basis = &aux});
+  const MP2Result e = mp2(scf, r, {.frozen_core = c.nfc, .relaxed = false, .density = false, .aux_basis = &aux});
+  const DFCorrelationResult x = df_correlation(scf, r, {.aux_basis = &aux, .frozen_core = c.nfc, .open_shell = c.uhf});
+  double dmax = 0;
+  if (c.uhf) {
+    for (int s = 0; s < 2; ++s) dmax = std::max(dmax, max_diff(m.D_relaxed[s], c.D[static_cast<std::size_t>(s)]));
+  } else {
+    Matrix T = m.D_relaxed[0];
+    la::axpy(T, 1.0, m.D_relaxed[1]);
+    dmax = max_diff(T, c.D[0]);
+  }
+  const auto mpole = bite::multipole(basis, {0, 0, 0}, 1);
+  const std::size_t nn = basis.nbf() * basis.nbf();
+  double mudiff = 0;
+  for (int k = 0; k < 3; ++k) {
+    double mu = 0;
+    for (std::size_t q = 0; q < nn; ++q) mu -= (m.D_relaxed[0].a[q] + m.D_relaxed[1].a[q]) * mpole[static_cast<std::size_t>(k) * nn + q];
+    for (const auto& a : mol.atoms) mu += a.Z * a.position[k];
+    mudiff = std::max(mudiff, std::abs(mu - c.mu[static_cast<std::size_t>(k)]));
+  }
+  MESSAGE("RI-MP2 ", c.label, (c.uhf ? " UHF" : " RHF"), " nfc ", c.nfc, ": E_hf - pyscf ", r.energy - c.e_hf, ", E_corr - pyscf ",
+          m.e_corr - c.e_corr, ", - df_correlation ", m.e_corr - x.e_mp2, ", - energy-only path ", m.e_corr - e.e_corr,
+          "; max |D - D_pyscf| ", dmax, ", max |mu - mu_pyscf| ", mudiff);
+  CHECK(std::abs(m.e_corr - c.e_corr) < kRiEnergyTol);
+  CHECK(std::abs(m.e_corr - x.e_mp2) < kRiSameTol);
+  CHECK(std::abs(m.e_corr - e.e_corr) < kRiSameTol);
+  CHECK(dmax < kRiDensityTol);
+  CHECK(mudiff < kRiDipoleTol);
+}
+
+}  // namespace
+
+TEST_CASE("mp2: RI-MP2 relaxed density and energy equal pyscf's DF-MP2 (water and NH3 RHF, NH2 UHF, frozen core)") {
+  int n = 0;
+  for (const RiRef& c : ri_refs())
+    if (c.label != "alanine") ri_compare(c), ++n;
+  CHECK(n == 5);
+}
+
+TEST_CASE("slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) equals pyscf's DF-MP2") {
+  int n = 0;
+  for (const RiRef& c : ri_refs())
+    if (c.label == "alanine") ri_compare(c), ++n;
+  CHECK(n == 1);
+}
+
+TEST_CASE("mp2: RI-MP2 refuses an RI or COSX reference (its Z-vector needs the exact-integral SCF)") {
+  const Molecule mol = from_file("water.xyz");
+  const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
+  for (const JKMethod jk : {JKMethod::RI, JKMethod::COSX}) {
+    Options o = tight(false);
+    o.jk = jk;
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    if (jk == JKMethod::RI) scf.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    CHECK_THROWS_AS(mp2(scf, hf, {.aux_basis = &aux}), std::invalid_argument);
+    CHECK_THROWS_AS(mp2(scf, hf, {.relaxed = false, .density = false, .aux_basis = &aux}), std::invalid_argument);
+  }
+}
+
+TEST_CASE("mp2: RI-MP2 refuses an ROHF reference and a memory_mb far below its estimate") {
+  {
+    Options o = conv(true);
+    o.reference = Reference::RestrictedOpen;
+    const Molecule mol = oh();
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
+    CHECK_THROWS_AS(mp2(scf, hf, {.relaxed = false, .density = false, .aux_basis = &aux}), std::invalid_argument);
+  }
+  const Molecule mol = from_file("water.xyz");
+  Options o = conv(false);
+  o.memory_mb = 0.25;  // the estimate for water def2-SVP is about 1 MB: more than 2 x memory_mb
+  SCF scf(mol, load_basis(mol, "def2-svp"), o);
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
+  CHECK_THROWS_AS(mp2(scf, hf, {.aux_basis = &aux}), std::runtime_error);
 }
