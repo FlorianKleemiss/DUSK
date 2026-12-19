@@ -554,6 +554,40 @@ TEST_CASE("gradient: screened Becke weight gradient equals the full product (ala
                   std::invalid_argument);
 }
 
+TEST_CASE("gradient: screened Becke weight gradient on very different radii and a compact cluster equals the full product to 1e-12") {
+  // HI, a heavy-element mix (F8a radii: Cs, I, Au, U beside H, clamped size adjustments) and (H2O)6 at short distances
+  std::vector<std::pair<std::string, Molecule>> cases;
+  cases.emplace_back("HI", hi_d());
+  cases.emplace_back("CsI-AuH-UH", make_mol({{55, {0, 0, 0}}, {53, {0.2, 0, 3.3}}, {79, {2.5, 1.0, 5.5}}, {1, {2.6, 1.1, 7.1}},
+                                              {92, {-2.0, 0.5, 6.0}}, {1, {-2.1, 0.4, 7.9}}}));
+  std::vector<std::pair<int, std::array<double, 3>>> w6;
+  const double c[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  for (int m = 0; m < 6; ++m) {
+    const double r = 1.9;  // O at 1.9 A from the centre: O...O 2.7 A
+    std::array<double, 3> o = {r * c[m][0], r * c[m][1], r * c[m][2]};
+    w6.push_back({8, o});
+    w6.push_back({1, {o[0] * 0.8 + 0.5, o[1] * 0.8 + 0.4 * (m % 2 ? 1 : -1), o[2] * 0.8 - 0.3}});
+    w6.push_back({1, {o[0] * 0.8 - 0.4, o[1] * 0.8 + 0.5, o[2] * 0.8 + 0.45 * (m % 2 ? 1 : -1)}});
+  }
+  cases.emplace_back("(H2O)6", make_mol(w6));
+  for (const auto& [name, mol] : cases) {
+    const std::size_t na = mol.atoms.size();
+    for (int level : {1, 3}) {
+      const dft::Grid G = dft::make_grid(mol, level, 0);
+      const std::vector<double> f = promolecular_exchange(mol, G);
+      std::vector<double> screened(3 * na, 0.0), full(3 * na, 0.0);
+      dft::becke_weight_gradient(mol, G, f, 0, screened.data());
+      dft::becke_weight_gradient(mol, G, f, 0, full.data(), 0.0);
+      double dmax = 0, gmax = 0;
+      for (std::size_t i = 0; i < 3 * na; ++i)
+        dmax = std::max(dmax, std::abs(screened[i] - full[i])), gmax = std::max(gmax, std::abs(full[i]));
+      MESSAGE(name, " grid ", level, ": max |screened - full| ", dmax, " of max |g| ", gmax);
+      CHECK(gmax > 1e-8);
+      CHECK(dmax < 1e-12 * std::max(1.0, gmax));
+    }
+  }
+}
+
 TEST_CASE("gradient: unsupported combinations throw") {
   const Molecule mol = water();
   {
