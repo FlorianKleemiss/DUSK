@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- A background `save_eri` write whose builder is destroyed before `SCF::run` collects it (FockModel reset, exception path, direct
+  `StoredJK` use) no longer loses its error (Z5): the destructor collects its own entry, never throws, removes the target and its
+  `.tmp` (no truncated file stays behind) and prints "dusk: warning: integral file ... not written: ..." on stderr (verbosity >= 0);
+  no pending entry outlives its builder. Normal collection by `SCF::run` is unchanged. An older file at the target is removed too: bite's reader would reject a file of another basis, geometry, omega or threshold (header fingerprint + checksum), so the removal is not needed for safety, only conservative (the state after a failed write/rename is unknown, the next run recomputes and rewrites). Test: "jk: a background integral save
+  whose builder goes first reports its error and leaves no pending entry".
 - COSX frequencies by finite differences (Y7): `hessian_fd` / `hessian_fd_scf` and `dusk_cli task=freq` (freq_method=fd)
   take `jk = COSX` with `cosx_overlap_fit = false` (central differences of the analytic COSX gradient; the grid moves with
   the atoms and the gradient carries its response). Still refused, before any SCF: the overlap fit (new message
