@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -841,30 +843,129 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
     std::size_t ovvv_batch = 1;
     {
       const MOSource source(scf.basis(), scf.options(), others + (vvvv_in_memory ? vvvv_bytes : 0.0));
-      auto block = [&](const char* types) {
-        const Matrix* C[4];
-        std::size_t dim[4];
-        for (int k = 0; k < 4; ++k) C[k] = types[k] == 'o' ? &Co : &Cv, dim[k] = types[k] == 'o' ? no : nv;
-        Tensor t = tn::make({dim[0], dim[1], dim[2], dim[3]});
-        t.d = source(*C[0], *C[1], *C[2], *C[3]);
+      const Matrix Ca = cols(nfc, no + nv);  // all active orbitals, occupied first
+      // block types: 'o' active occupied, 'v' virtual, 'a' both ('o' then 'v')
+      auto mat = [&](char t) -> const Matrix& { return t == 'o' ? Co : t == 'v' ? Cv : Ca; };
+      auto len = [&](char t) { return t == 'o' ? no : t == 'v' ? nv : no + nv; };
+      auto bytes = [&](const std::string& b) { return 8.0 * len(b[0]) * len(b[1]) * len(b[2]) * len(b[3]); };
+      std::map<std::string, Tensor> made;  // the blocks for load_constants, each handed out once
+      double held = 0;                      // bytes of the blocks made so far (packed (ac|bd) included)
+      const double steady = others + (vvvv_in_memory ? vvvv_bytes : 0.0) + 8 * 30 * o * o * v * v;
+      // Several blocks from ONE integral pass (bite::mo_eri or one transform of the AO tensor) over the union of their
+      // columns, `pass` (e.g. "oaoa" for ovov, ovoo, oooo): one pass instead of one per block. Each block is cut from
+      // the result, the largest last and in place (a block's elements only move down). While the pass and the cut, with
+      // what is held and `extra` (bytes added right after: the packed (ac|bd)), fit memory_mb or stay below the iterations'
+      // own need (`steady`: the blocks and the working set of the budget above); else one pass per block.
+      auto grouped = [&](std::string pass, std::vector<std::string> names, double extra) {
+        std::sort(names.begin(), names.end(), [&](const std::string& x, const std::string& y) { return bytes(x) < bytes(y); });
+        double sum = 0;
+        for (const std::string& b : names) sum += bytes(b);
+        const double all = bytes(pass), nbf4 = 8 * nb * nb * nb * nb;
+        // bite::mo_eri's row buffers about half its output; the AO route keeps the tensor, and transform_eri the
+        // result and its transpose
+        const double pass_peak = source.ao_route() ? 3 * nbf4 + 2 * all : 1.5 * all;
+        const double need = held + std::max(pass_peak, all + sum - bytes(names.back()) + extra);
+        if (names.size() > 1 && need > std::max(scf.options().memory_mb * 1048576.0, steady)) {
+          for (const std::string& b : names) {
+            std::vector<double> g = source(mat(b[0]), mat(b[1]), mat(b[2]), mat(b[3]));
+            made[b] = Tensor{{len(b[0]), len(b[1]), len(b[2]), len(b[3])}, std::move(g)};
+            held += bytes(b);
+          }
+          return;
+        }
+        std::vector<double> g = source(mat(pass[0]), mat(pass[1]), mat(pass[2]), mat(pass[3]));
+        const std::size_t L1 = len(pass[1]), L2 = len(pass[2]), L3 = len(pass[3]);
+        for (std::size_t k = 0; k < names.size(); ++k) {
+          const std::string& b = names[k];
+          const bool last = k + 1 == names.size();
+          std::size_t n[4], off[4];
+          for (int x = 0; x < 4; ++x) n[x] = len(b[x]), off[x] = pass[x] == 'a' && b[x] == 'v' ? no : 0;
+          std::vector<double> out;
+          if (!last) out.resize(n[0] * n[1] * n[2] * n[3]);
+          double* dst = last ? g.data() : out.data();
+          const double* src = g.data();
+          auto row = [&](std::size_t p, std::size_t q, std::size_t r) {
+            std::memmove(dst + ((p * n[1] + q) * n[2] + r) * n[3], src + (((off[0] + p) * L1 + off[1] + q) * L2 + off[2] + r) * L3 + off[3],
+                         n[3] * sizeof(double));
+          };
+          if (last) {  // in place, in order: every row goes to or below where it is, never onto one not yet moved
+            for (std::size_t p = 0; p < n[0]; ++p)
+              for (std::size_t q = 0; q < n[1]; ++q)
+                for (std::size_t r = 0; r < n[2]; ++r) row(p, q, r);
+            g.resize(n[0] * n[1] * n[2] * n[3]);
+            out = std::move(g);
+          } else {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t p = 0; p < static_cast<std::ptrdiff_t>(n[0]); ++p)
+              for (std::size_t q = 0; q < n[1]; ++q)
+                for (std::size_t r = 0; r < n[2]; ++r) row(static_cast<std::size_t>(p), q, r);
+          }
+          made[b] = Tensor{{n[0], n[1], n[2], n[3]}, std::move(out)};
+          held += bytes(b);
+        }
+      };
+      auto take = [&](const std::string& b) {
+        auto it = made.find(b);
+        if (it == made.end()) throw std::logic_error("cc: integral block " + b + " was not made");
+        Tensor t = std::move(it->second);
+        made.erase(it);
         return t;
       };
-      // in memory: packed by the symmetry in (c, d) (vvvv_packed); on disk: row by row
-      std::function<Tensor(const Tensor&)> vvvv;
-      if (vvvv_in_memory) {
-        vvvv = vvvv_packed(block("vvvv"), nv);
-      } else {
-        vvvv = vvvv_from_rows(std::make_shared<MOBlock>(scf.basis(), scf.options(), vvvv_budget, Cv, Cv, Cv, Cv), no, nv,
-                              std::max(vvvv_budget, 0.0), scf.options().scratch_dir);
+      // The blocks with (C3 C4) = (v v): oovv always in memory; (ia|bc) and (ac|bd) in memory or as rows (MOBlock), the
+      // rows in memory when they fit (cut from the pass too) or on disk. Those in memory from one pass, those on disk from
+      // one half-transform pass (MOBlock::on_disk), which then also makes oovv when it is the only one left in memory.
+      const bool ovvv_rows_fit = ovvv_disk && MOBlock::fits(8 * o * v * v * v, vvvv_budget, scf.options());
+      const bool vvvv_rows_fit = !vvvv_in_memory && MOBlock::fits(vvvv_bytes, vvvv_budget, scf.options());
+      std::vector<std::string> in_memory = {"oovv"}, to_disk;
+      (!ovvv_disk || ovvv_rows_fit ? in_memory : to_disk).push_back("ovvv");
+      (vvvv_in_memory || vvvv_rows_fit ? in_memory : to_disk).push_back("vvvv");
+      if (!to_disk.empty() && in_memory.size() == 1) to_disk.insert(to_disk.begin(), "oovv"), in_memory.clear();
+      if (!in_memory.empty()) {
+        std::string pass = "  vv";
+        for (int x = 0; x < 2; ++x) {
+          bool has_o = false, has_v = false;
+          for (const std::string& b : in_memory) has_o |= b[x] == 'o', has_v |= b[x] == 'v';
+          pass[x] = has_o && has_v ? 'a' : has_o ? 'o' : 'v';
+        }
+        const bool packs = vvvv_in_memory && std::find(in_memory.begin(), in_memory.end(), "vvvv") != in_memory.end();
+        grouped(pass, in_memory, packs ? vvvv_bytes : 0.0);
       }
+      // in memory: packed by the symmetry in (c, d) (vvvv_packed); as rows: row by row
+      std::function<Tensor(const Tensor&)> vvvv;
+      std::shared_ptr<MOBlock> vvvv_rows;
+      if (vvvv_in_memory) {
+        vvvv = vvvv_packed(take("vvvv"), nv);
+      } else if (vvvv_rows_fit) {
+        vvvv_rows = std::make_shared<MOBlock>(nv, nv * nv * nv, take("vvvv").d);
+      }
+      if (ovvv_rows_fit) ovvv_block = std::make_shared<MOBlock>(no, nv * nv * nv, take("ovvv").d);
+      if (!to_disk.empty()) {
+        std::vector<std::array<const Matrix*, 2>> c12;
+        for (const std::string& b : to_disk) c12.push_back({&mat(b[0]), &mat(b[1])});
+        std::vector<MOBlock> blocks = MOBlock::on_disk(scf.basis(), scf.options(), vvvv_budget, c12, Cv, Cv);
+        for (std::size_t k = 0; k < to_disk.size(); ++k) {
+          auto B = std::make_shared<MOBlock>(std::move(blocks[k]));
+          if (to_disk[k] == "oovv") {
+            Tensor t = tn::make({no, no, nv, nv});
+            std::copy_n(B->rows_at(0, no), t.d.size(), t.d.begin());
+            made["oovv"] = std::move(t);
+          } else if (to_disk[k] == "ovvv") {
+            ovvv_block = std::move(B);
+          } else {
+            vvvv_rows = std::move(B);
+          }
+        }
+      }
+      if (vvvv_rows) vvvv = vvvv_from_rows(vvvv_rows, no, nv, std::max(vvvv_budget, 0.0), scf.options().scratch_dir);
+      // (C1 C3) = (o o): ovov, ovoo and oooo from one pass; ovvo is ovov with its last pair swapped, (ia|bj) = (ia|jb)
+      grouped("oaoa", {"ovov", "ovoo", "oooo"}, 0.0);
+      made["ovvo"] = tn::permute(made.at("ovov"), "iajb", "iabj");
       Tensor foo = tn::make({no, no}), fvv = tn::make({nv, nv});
       for (std::size_t i = 0; i < no; ++i) foo.d[i * no + i] = eps[nfc + i];
       for (std::size_t a = 0; a < nv; ++a) fvv.d[a * nv + a] = eps[nocc + a];
-      if (ovvv_disk) {
-        ovvv_block = std::make_shared<MOBlock>(scf.basis(), scf.options(), vvvv_budget, Co, Cv, Cv, Cv);
-        ovvv_batch = ovvv_block->batch(vvvv_budget / 3);
-      }
-      c = load_constants(T, block, std::move(vvvv), no, nv, std::move(foo), std::move(fvv), ovvv_block, ovvv_batch);
+      if (ovvv_disk) ovvv_batch = ovvv_block->batch(vvvv_budget / 3);
+      c = load_constants(T, [&](const char* b) { return take(b); }, std::move(vvvv), no, nv, std::move(foo), std::move(fvv),
+                         ovvv_block, ovvv_batch);
     }
     }
   }

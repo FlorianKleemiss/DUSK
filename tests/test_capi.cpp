@@ -2,10 +2,12 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 
 #include "doctest.h"
@@ -1344,5 +1346,248 @@ TEST_CASE("capi: dusk_optimize and dusk_frequencies check their arguments and re
     CHECK(dusk_optimize(p.p, nullptr, nullptr, x.data(), 9) == DUSK_ERR_INVALID_ARGUMENT);
     CHECK(std::string(dusk_last_error()).find("perturbations") != std::string::npos);
     CHECK(dusk_frequencies(p.p, nullptr, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  }
+}
+
+namespace {
+
+// dusk_options of the last published header (main 6567afa), field for field: an "old caller" compiled before the
+// appends of 2026-12 (nl_grid_level ... ri_mixed_precision) that links today's library
+struct OptionsV6567afa {
+  size_t struct_size;
+  const char* method;
+  int reference, jk, guess;
+  int verbosity;
+  const char* guess_basis;
+  double conv_energy, conv_commutator, conv_gradient, conv_density_rms, conv_density_max;
+  int max_iterations;
+  int diis_size;
+  int adiis;
+  double adiis_threshold;
+  double damping;
+  double level_shift;
+  int second_order;
+  int incremental_fock;
+  int full_rebuild_every;
+  double integral_threshold;
+  double linear_dependence;
+  int grid_level;
+  double memory_mb;
+  int threads;
+  const char* eri_file;
+  int warm_start_second_order;
+  int reserved0;
+  int stability_check, confirm_convergence, soscf;
+  double soscf_start, second_order_start;
+  int rescues;
+  double level_shift_off, damping_off, broken_symmetry;
+  int check_hessian;
+  double full_rebuild_drop;
+  int conv_gradient_norm, conv_commutator_ao;
+  int damping_eases;
+  int reserved1;
+  int ri_single_precision;
+  int reserved2;
+  const char* scratch_dir;
+  int spill;
+};
+
+// dusk_freq_options as first added (101b2a7), before the qrrho fields were appended
+struct FreqOptionsV1 {
+  size_t struct_size;
+  double step, temperature, pressure;
+  int symmetry_number, grid_response, verbosity, reserved0;
+};
+
+constexpr unsigned char kGuard = 0xA5;
+
+// the caller's struct followed by guard bytes the library must not touch
+template <class T>
+struct Guarded {
+  T s;
+  unsigned char guard[64];
+  Guarded() { std::memset(static_cast<void*>(this), kGuard, sizeof *this); }
+  bool intact() const {
+    return std::all_of(std::begin(guard), std::end(guard), [](unsigned char b) { return b == kGuard; });
+  }
+};
+
+bool all_guard(const void* p, size_t from, size_t to) {
+  const auto* b = static_cast<const unsigned char*>(p);
+  return std::all_of(b + from, b + to, [](unsigned char c) { return c == kGuard; });
+}
+
+// a heap block of exactly sizeof(T), filled with kGuard: under ASan any access past it is reported
+template <class T>
+std::unique_ptr<T, void (*)(void*)> exact_block() {
+  std::unique_ptr<T, void (*)(void*)> p(static_cast<T*>(std::malloc(sizeof(T))), std::free);
+  REQUIRE(p);
+  std::memset(static_cast<void*>(p.get()), kGuard, sizeof(T));
+  return p;
+}
+
+}  // namespace
+
+TEST_CASE("capi: dusk_options_default never writes past an older caller's struct (guard bytes)") {
+  static_assert(offsetof(OptionsV6567afa, warm_start_second_order) == offsetof(dusk_options, warm_start_second_order));
+  static_assert(offsetof(OptionsV6567afa, scratch_dir) == offsetof(dusk_options, scratch_dir));
+  static_assert(offsetof(OptionsV6567afa, spill) == offsetof(dusk_options, spill));
+  static_assert(sizeof(OptionsV6567afa) < sizeof(dusk_options));
+  static_assert(sizeof(void*) != 8 || sizeof(OptionsV6567afa) == offsetof(dusk_options, nl_grid_level));
+  const dusk::Options d;
+  const auto defaults = [&](const OptionsV6567afa& o) {
+    CHECK(o.struct_size == sizeof(OptionsV6567afa));
+    REQUIRE(o.method);
+    CHECK(std::string(o.method) == "hf");
+    CHECK(o.jk == DUSK_JK_AUTO);
+    CHECK(o.guess == DUSK_GUESS_SAD);
+    CHECK(o.conv_energy == d.convergence.energy);
+    CHECK(o.max_iterations == d.max_iterations);
+    CHECK(o.memory_mb == d.memory_mb);
+    CHECK(o.warm_start_second_order == (d.warm_start_second_order ? 1 : 0));
+    CHECK(o.full_rebuild_drop == d.full_rebuild_drop);
+    CHECK(o.scratch_dir == nullptr);
+    CHECK(o.spill == static_cast<int>(d.spill));
+  };
+  // the exported symbol an old binary calls (it passes no size): exactly the 6567afa struct
+  {
+    Guarded<OptionsV6567afa> g;
+    REQUIRE((dusk_options_default)(reinterpret_cast<dusk_options*>(&g.s)) == 0);
+    defaults(g.s);
+    CHECK(g.intact());
+  }
+  // the sized call with the old size: the same
+  {
+    Guarded<OptionsV6567afa> g;
+    REQUIRE(dusk_options_init(reinterpret_cast<dusk_options*>(&g.s), sizeof g.s) == 0);
+    defaults(g.s);
+    CHECK(g.intact());
+  }
+  // a heap block of exactly the old size: filled, then read by dusk_set_options (ASan: nothing beyond it is touched)
+  Handle h{create(water(), "sto-3g")};
+  REQUIRE(h.p);
+  {
+    auto p = exact_block<OptionsV6567afa>();
+    REQUIRE((dusk_options_default)(reinterpret_cast<dusk_options*>(p.get())) == 0);
+    defaults(*p);
+    p->conv_energy = 1e-9;
+    CHECK(dusk_set_options(h.p, reinterpret_cast<const dusk_options*>(p.get())) == 0);
+  }
+  // a part of a field-wise struct: only struct_size bytes are written
+  {
+    Guarded<dusk_options> g;
+    const size_t n = offsetof(dusk_options, guess_basis);
+    REQUIRE(dusk_options_init(&g.s, n) == 0);
+    CHECK(g.s.struct_size == n);
+    CHECK(g.s.verbosity == d.verbosity);
+    CHECK(all_guard(&g.s, n, sizeof g.s));
+    CHECK(g.intact());
+  }
+  // a caller newer than the library (larger struct): the library's part is written, the rest left alone, struct_size kept
+  {
+    Guarded<dusk_options> g;
+    REQUIRE(dusk_options_init(&g.s, sizeof g.s + 16) == 0);
+    CHECK(g.s.struct_size == sizeof g.s + 16);
+    CHECK(g.s.ri_mixed_precision == (d.ri_mixed_precision ? 1 : 0));
+    CHECK(g.intact());
+  }
+  // refused: no struct_size room, NULL; nothing written
+  {
+    Guarded<dusk_options> g;
+    CHECK(dusk_options_init(&g.s, sizeof(size_t) - 1) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(dusk_options_init(&g.s, 2 * sizeof(size_t) - 1) == DUSK_ERR_INVALID_ARGUMENT);
+    {  // a reader refuses a struct_size below the minimum too (nothing beyond it is read as a member)
+      dusk_options small;
+      REQUIRE(dusk_options_init(&small, 2 * sizeof(size_t)) == 0);
+      small.struct_size = 2 * sizeof(size_t) - 1;
+      CHECK(dusk_set_options(h.p, &small) == DUSK_ERR_INVALID_ARGUMENT);
+    }
+    CHECK(dusk_options_init(&g.s, 0) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(all_guard(&g.s, 0, sizeof g.s));
+    CHECK(dusk_options_init(nullptr, sizeof g.s) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(dusk_options_default(nullptr) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK((dusk_options_default)(nullptr) == DUSK_ERR_INVALID_ARGUMENT);
+  }
+  // the header macro: the whole struct of this header
+  {
+    Guarded<dusk_options> g;
+    REQUIRE(dusk_options_default(&g.s) == 0);
+    CHECK(g.s.struct_size == sizeof(dusk_options));
+    CHECK(g.s.light_speed == d.light_speed);
+    CHECK(g.s.cosx_grid_level == d.cosx_grid_level);
+    CHECK(g.s.solvent_name == nullptr);
+    CHECK(g.intact());
+    CHECK(dusk_set_options(h.p, &g.s) == 0);
+  }
+}
+
+TEST_CASE("capi: dusk_opt_options_default and dusk_freq_options_default never write past an older caller's struct") {
+  static_assert(offsetof(FreqOptionsV1, verbosity) == offsetof(dusk_freq_options, verbosity));
+  static_assert(sizeof(FreqOptionsV1) == offsetof(dusk_freq_options, qrrho_freq0));
+  static_assert(sizeof(dusk_opt_options) == offsetof(dusk_opt_options, verbosity) + sizeof(int));  // not grown yet
+  const dusk::HessianOptions hd;
+  const dusk::OptOptions od;
+  Handle h{create(water(), "sto-3g")};
+  REQUIRE(h.p);
+  const dusk_options o = tight_c(false);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  std::vector<double> buf(9, 0.0);
+  // freq: the exported symbol writes the first layout (no qrrho fields), the sized call the size asked for
+  for (int sized = 0; sized < 2; ++sized) {
+    Guarded<FreqOptionsV1> g;
+    auto* out = reinterpret_cast<dusk_freq_options*>(&g.s);
+    REQUIRE((sized ? dusk_freq_options_init(out, sizeof g.s) : (dusk_freq_options_default)(out)) == 0);
+    CHECK(g.s.struct_size == sizeof(FreqOptionsV1));
+    CHECK(g.s.step == hd.step);
+    CHECK(g.s.temperature == 298.15);
+    CHECK(g.s.symmetry_number == 0);
+    CHECK(g.s.grid_response == 1);
+    CHECK(g.intact());
+  }
+  {
+    // read back by dusk_frequencies from an exact-size heap block (stops at the too-small buffer, after the options)
+    auto p = exact_block<FreqOptionsV1>();
+    REQUIRE((dusk_freq_options_default)(reinterpret_cast<dusk_freq_options*>(p.get())) == 0);
+    CHECK(dusk_frequencies(h.p, reinterpret_cast<const dusk_freq_options*>(p.get()), nullptr, buf.data(), 8, nullptr, 0) ==
+          DUSK_ERR_BUFFER_TOO_SMALL);
+  }
+  // opt: the exported symbol writes the whole (first) struct; a smaller struct_size is honoured
+  {
+    Guarded<dusk_opt_options> g;
+    REQUIRE((dusk_opt_options_default)(&g.s) == 0);
+    CHECK(g.s.struct_size == sizeof(dusk_opt_options));
+    CHECK(g.s.verbosity == od.verbosity);
+    CHECK(g.intact());
+  }
+  struct OptHead {  // dusk_opt_options up to the trust radii
+    size_t struct_size;
+    double conv_energy, conv_grms, conv_gmax, conv_drms, conv_dmax;
+    int coordinates, max_steps;
+  };
+  static_assert(sizeof(OptHead) == offsetof(dusk_opt_options, trust));
+  {
+    Guarded<OptHead> g;
+    REQUIRE(dusk_opt_options_init(reinterpret_cast<dusk_opt_options*>(&g.s), sizeof g.s) == 0);
+    CHECK(g.s.struct_size == sizeof(OptHead));
+    CHECK(g.s.max_steps == od.max_steps);
+    CHECK(g.s.conv_gmax == od.convergence.gmax);
+    CHECK(g.intact());
+    auto p = exact_block<OptHead>();
+    std::memcpy(static_cast<void*>(p.get()), &g.s, sizeof g.s);
+    CHECK(dusk_optimize(h.p, reinterpret_cast<const dusk_opt_options*>(p.get()), nullptr, buf.data(), 8) ==
+          DUSK_ERR_BUFFER_TOO_SMALL);
+  }
+  // refused like dusk_options_init
+  CHECK(dusk_opt_options_init(nullptr, sizeof(dusk_opt_options)) == DUSK_ERR_INVALID_ARGUMENT);
+  CHECK(dusk_freq_options_init(nullptr, sizeof(dusk_freq_options)) == DUSK_ERR_INVALID_ARGUMENT);
+  {
+    Guarded<dusk_freq_options> g;
+    CHECK(dusk_freq_options_init(&g.s, 4) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(all_guard(&g.s, 0, sizeof g.s));
+    REQUIRE(dusk_freq_options_default(&g.s) == 0);  // the macro: the whole struct of this header
+    CHECK(g.s.struct_size == sizeof(dusk_freq_options));
+    CHECK(g.s.qrrho_freq0 == 100.0);
+    CHECK(g.s.qrrho == 0);
+    CHECK(g.intact());
   }
 }

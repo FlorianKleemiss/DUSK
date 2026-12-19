@@ -242,6 +242,7 @@ bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Ma
   bool any = false;
   for (const auto& t : terms_) {
     if (t.solvent && !with_solvent) continue;
+    Timer tm(t.solvent ? "solvent_response" : "perturbation_response");
     Matrix F1(n, n);
     // false: no response available, the term counts as linear in D (zero second derivative)
     if (t.strength != 0 && t.p->response(Dt, dDt, F1)) {

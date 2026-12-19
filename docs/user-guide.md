@@ -1135,8 +1135,15 @@ complete program. With `-DDUSK_SHARED=ON` the library is a shared object exporti
 see its README).
 
 Every struct starts with `struct_size`; fields are only appended, so a program compiled against an older `dusk.h`
-keeps working (options it does not know keep their defaults, results it does not know are not written). The fields
-appended on 2026-12-19 reach the features of sections 4 and 12:
+keeps working (options it does not know keep their defaults, results it does not know are not written). No function
+writes or reads more of a caller's struct than its `struct_size`. The option structs are filled by
+`dusk_options_init(&o, sizeof o)` (likewise `dusk_opt_options_init`, `dusk_freq_options_init`): the defaults of the
+first `struct_size` bytes, nothing beyond. `dusk_options_default(&o)` in C/C++ source is a macro for exactly that call
+with this header's size; the exported function of that name, which a program compiled against an older `dusk.h` calls,
+writes only the struct of the last published header (main 6567afa, up to `spill`; `dusk_freq_options` without the
+qrrho fields). Bindings that call the library directly (ctypes, Fortran `bind(C)`) use the `*_init` functions with
+their own struct size (`examples/python_ctypes/`). The fields appended on 2026-12-19 reach the features of sections 4
+and 12:
 
 | `dusk_options` field | C++ (`dusk::Options`) | Checked by `dusk_set_options` |
 |---|---|---|
