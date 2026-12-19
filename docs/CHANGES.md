@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- `Options::eri_file` (NoSpherA2 `save_eri`): stored integrals computed by an SCF are written to the file on a
+  background thread while the SCF iterates, instead of before its first iteration (Y2). The file is byte for byte the
+  one written before (bite's `<path>.tmp` + rename), complete when `SCF::run` returns, and a write error still leaves
+  `run()` as the same `std::runtime_error`; the tensor is streamed from memory, no copy. NoSpherA2 XCW P1 with
+  `save_eri` (2.8 GB file): first run 25.3 -> 23.0 s, 0.911 [0.876, 0.948] (docs/performance.md). Test "jk: stored
+  integrals saved in the background equal the synchronous file and are read back". [y2-xcw-eri-save]
+
 - Lower peak memory of the CCSD amplitude iterations (V2), so NoSpherA2's -occ CCSD / CCSD(T) / LNO-CCSD density
   runs stay closer to `memory_mb`. Every iteration recorded the whole residual on the tape and kept all its
   intermediates until the next one. Now the residual's structure is planned once (`Tape::begin_plan`) and each
