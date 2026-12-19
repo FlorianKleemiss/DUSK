@@ -797,6 +797,11 @@ TEST_CASE("local: the tape pool of local and DF CCSD stays within memory_mb") {
     const tn::PoolStats free = tn::pool_stats();
     const double held = scf.options().memory_mb * 1048576.0 - 2 * free.cap_min;  // pool_budget's held_bytes
     scf.options().memory_mb = (held + free.peak) / 1048576.0;
+    // the held bytes depend on the route: local CCSD counts the AO tensor it keeps (U1), which this memory_mb need not
+    // keep; one run here gives them for this route (a smaller memory_mb below keeps the same route)
+    energy();
+    const double held_here = scf.options().memory_mb * 1048576.0 - 2 * tn::pool_stats().cap_min;
+    scf.options().memory_mb = (held_here + free.peak) / 1048576.0;
     const double e_capped = energy();
     const tn::PoolStats capped = tn::pool_stats();
     std::printf("local PRINT tape pool, %s: default memory_mb peak %.2f MB (cap %.0f MB); memory_mb %.2f: peak %.2f MB, cap %.2f MB; "
