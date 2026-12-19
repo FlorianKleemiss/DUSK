@@ -5,6 +5,18 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- COSX faster: grid schedule `Options::cosx_grid_schedule` (default on; `dusk_cli` `cosx_schedule=`): from a cold start
+  the guess, the first step length and the DIIS iterations until the commutator is below 1e-4 take K from a coarse grid
+  (level 1 with 20 radial points per atom, or `cosx_grid_level - 1`), then the final grid to convergence, so the
+  converged energy is the final grid's (water tight 3e-11 Eh, TDA roots 6e-9 Eh); grid points with negligible weighted
+  AO values dropped and the K contraction screened at 10 x `integral_threshold` (energy changes below 1e-8 Eh, COSX
+  error against exact K unchanged: alanine HF 8.567e-5 / B3LYP 1.697e-5, sucrose HF 1.1819e-4 / 1.1822e-4 Eh before /
+  after). RI-J + COSX HF def2-SVP, 16 threads, ab.sh n = 5 (time new/old, 95 % interval): sucrose 0.601 [0.589, 0.614]
+  (53.6 -> 32.2 s), alanine 0.691 [0.679, 0.704], water 0.877 [0.831, 0.927]; still slower than RI-K. The overlap fit now refuses a grid
+  whose overlap has an eigenvalue below 1e-2 relative to S (before: only an exactly singular one; a coarse grid that
+  fails it disables the schedule). Tests "cosx: grid schedule ends on the final grid (energy and TDA roots of level 1
+  alone); coarse K only on request", "cosx: overlap fit refuses an ill-conditioned grid overlap, water def2-SVP";
+  docs/cosx.md "Grid schedule". [f5b-cosx-speed]
 - Hessian by central differences of the analytic gradients, harmonic frequencies and RRHO thermochemistry, new header
   `dusk/hessian.hpp`: `hessian_fd(molecule, basis, Options)`, `hessian_fd(Input)`, `hessian_fd_scf(molecule, SCFFactory,
   HessianOptions, add)`, `hessian_fd(molecule, energy-and-gradient function)`; `frequencies(molecule, H, masses)`
