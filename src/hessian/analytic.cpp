@@ -445,6 +445,14 @@ void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const std::vector<Orb
 // products are what this adds to the J/K builders' own buffers); trial(t) makes trial t (one matrix per spin) when its
 // batch comes. The batches change only the screening maxima of the J/K builders (block maxima over the densities of one
 // call). Returns out[t][s].
+// Gives the free pages of the heap back to the system (glibc keeps what its per-thread arenas freed; the peak of the
+// next part of the Hessian would come on top). Elsewhere nothing.
+void trim_heap() {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#endif
+}
+
 template <class MakeTrial>
 std::vector<std::vector<Matrix>> mo_response(SCF& scf, const Result& r, const std::vector<Orbitals>& orbs, std::size_t count,
                                              std::size_t batch, MakeTrial&& trial) {
@@ -468,28 +476,23 @@ std::vector<std::vector<Matrix>> mo_response(SCF& scf, const Result& r, const st
       }
       if (m > 0) scale[t] = m;
     }
-    ResponseProducts rp = response_products(scf, r, X, ns == 1 ? ResponseSpin::Singlet : ResponseSpin::Unrestricted);
-    X.clear(), X.shrink_to_fit();
-    for (std::size_t t = 0; t < nb; ++t)
-      for (std::size_t s = 0; s < ns; ++s) {
-        const std::size_t q = t * ns + s;
-        Matrix R = std::move(rp.J[q]);
-        la::axpy(R, -1.0, rp.K[q]);
-        la::axpy(R, 1.0, rp.fxc[q]);
-        rp.K[q] = Matrix(), rp.fxc[q] = Matrix();
-        for (double& v : R.a) v *= scale[t];
-        out[b0 + t][s] = mo_block(orbs[s], R);
-      }
+    {
+      ResponseProducts rp = response_products(scf, r, X, ns == 1 ? ResponseSpin::Singlet : ResponseSpin::Unrestricted);
+      X.clear(), X.shrink_to_fit();
+      for (std::size_t t = 0; t < nb; ++t)
+        for (std::size_t s = 0; s < ns; ++s) {
+          const std::size_t q = t * ns + s;
+          Matrix R = std::move(rp.J[q]);
+          la::axpy(R, -1.0, rp.K[q]);
+          la::axpy(R, 1.0, rp.fxc[q]);
+          rp.K[q] = Matrix(), rp.fxc[q] = Matrix();
+          for (double& v : R.a) v *= scale[t];
+          out[b0 + t][s] = mo_block(orbs[s], R);
+        }
+    }
+    trim_heap();  // the builders' per-thread buffers of this batch, before the next one allocates its own
   }
   return out;
-}
-
-// Gives the free pages of the heap back to the system (glibc keeps what its per-thread arenas freed; the peak of the
-// next part of the Hessian would come on top). Elsewhere nothing.
-void trim_heap() {
-#if defined(__GLIBC__)
-  malloc_trim(0);
-#endif
 }
 
 // X = Cv U Co^T + Co U^T Cv^T (the spin density change of the virtual-occupied rotation U, nv x no)
