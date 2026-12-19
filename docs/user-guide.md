@@ -183,7 +183,9 @@ builder (`SCF::set_jk_builder`), COSX (its own quarter and eighth of `memory_mb`
 freed BLAS buffers per thread: alanine def2-TZVP, 16 threads, `memory_mb` 300, peak RSS with `MKL_DISABLE_FAST_MM=1`
 357 against 424 MB (PBE RI), 270 against 414 (B3LYP integral-direct), 468 against 706 (PBE, stored integrals on
 disk), at the same wall time (one run each): set it where `memory_mb` is tight. `verbosity` 2 also prints the resident
-memory at the end of `run()`.
+memory at the end of `run()`. BITE request (BITE is not changed here): a way to bound or query its per-thread
+workspaces (`bite::ExecOptions` has none), the integral workspaces above and `coulomb_4c_hessian`'s quartet scratch
+(about 0.28 GB at 16 threads, docs/hessian-analytic.md), so that DUSK could count them.
 
 Inventory (V5, 2026-12-19; gperftools heap profile at the peak, before the two counting changes above; alanine
 def2-TZVP, 16 threads, `memory_mb` 300; MB):
