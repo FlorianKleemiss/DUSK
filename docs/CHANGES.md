@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
+  the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
+  they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the
+  default) unchanged. Test "slow-cosx: error against exact K shrinks with the grid, water levels 1-5 HF and B3LYP,
+  alanine levels 1-2 HF, def2-SVP". docs/cosx.md. [fix-cosx-slow]
 - Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
   proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
   number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:
