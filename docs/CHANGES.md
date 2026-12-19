@@ -15,6 +15,10 @@ covers it. Commits and branches in brackets.
   with point charges stays refused (R14). Tests "hessian: analytic Hessian with point charges against finite differences
   (RHF water, UHF CH2 triplet); fields refused", "slow-hessian: analytic Hessians in 2-20 point charges against 5-point
   differences of DUSK's gradients ...". [y8-hessian-point-charges]
+  Review: the chain's anchor, DUSK's gradient in point charges, agrees with pyscf `qmmm.mm_charge` to 2.9e-9 Eh/bohr
+  (water RHF/def2-SVP in the five test charges; one-off check); a charge 0.5 Angstrom from an H atom, exact and RI-JK,
+  is within 2.6e-7 of 5-point differences (test "hessian: analytic Hessian with a point charge 0.5 Angstrom from an atom
+  ..."); the charges' dF/dR is no longer held through the two-electron stage (`nuclear_hessian` with an empty H or hx).
 
 - Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
   "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,

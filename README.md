@@ -23,7 +23,7 @@ come from the integral library [BITE](https://github.com/RealUranar/BITE), funct
 - **Nuclear derivatives**: analytic gradients (RHF, UHF, RKS, UKS with exact or RI integrals, ECPs, fields and point
   charges, VV10, C-PCM, X2C by finite differences of the X2C term, COSX without the overlap fit); geometry
   optimiser (BFGS/RFO in redundant internals); Hessians by finite differences of gradients or analytic (RHF, RKS,
-  UHF, UKS, RI-JK, range-separated hybrids); harmonic frequencies and RRHO thermochemistry.
+  UHF, UKS, RI-JK, range-separated hybrids, point charges); harmonic frequencies and RRHO thermochemistry.
 - **Relativity and solvent**: spin-free X2C-1e for all-electron bases (energy, gradient, optimisation, finite-difference
   Hessian); implicit solvent (C-PCM, IEF-PCM, COSMO) for SCF, TDDFT, MP2/CCSD on the solvated reference and
   gradients. Semi-numerical exchange (COSX) as an opt-in K builder.
@@ -141,7 +141,7 @@ For developers:
 
 Cartesian basis functions, point-group symmetry, ROHF/ROKS beyond the experimental `RestrictedOpen`, relativistic
 Hamiltonians beyond ECPs and spin-free X2C-1e, solvent models beyond the electrostatic PCM family, gradients of double hybrids,
-laplacian meta-GGAs and runs with a host J/K builder, analytic Hessians of meta-GGA, VV10, X2C, PCM and COSX, transition-state
+laplacian meta-GGAs and runs with a host J/K builder, analytic Hessians of meta-GGA, VV10, X2C, PCM, COSX and a uniform field, transition-state
 searches. Every refusal throws with its reason; the full list is at the end of [docs/conventions.md](docs/conventions.md).
 
 ## Licence

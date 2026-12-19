@@ -151,7 +151,9 @@ Z_a q_k (3 d d^T / r^5 - 1 / r^3) on the diagonal atom blocks. There are no deri
 positions (the Hessian is over the 3N nuclear coordinates; `SCF::source_gradient` gives the first derivative), and the
 Hessian is not translationally invariant (the charges do not move with the molecule). `electric_field` returns false
 (its second derivative needs d^2<mu|r|nu>/dR dR, which BITE has not; request 4 below), as do one-electron, callback and
-constraint terms: refused. RHF / UHF / RKS / UKS, exact and RI alike (the terms are one-electron).
+constraint terms: refused. RHF / UHF / RKS / UKS, exact and RI alike (the terms are one-electron). Memory: H is asked for
+with the one-electron second derivatives (hx empty) and hx only where the derivative Fock matrices are built (H empty),
+so no 3N nbf^2 array is held through the two-electron stage; `point_charges` forms dV/dR in at most 8 batches of atoms.
 
 ## Refused (std::invalid_argument, before any work)
 
@@ -186,6 +188,8 @@ stage listed as missing in the status line below would need.
 * "hessian: analytic Hessian, what is refused and the options".
 * "hessian: analytic Hessian with point charges against finite differences (RHF water, UHF CH2 triplet); fields
   refused", 2e-6 against 3-point differences (Y8; measured 4.1e-7 / 5.2e-7), the field refused, strength 0 accepted.
+* "hessian: analytic Hessian with a point charge 0.5 Angstrom from an atom (water RHF; exact and RI-JK) against 5-point
+  differences", 5e-7 (Y8 review; measured 2.6e-7 at h = 1e-3, the charges change H by 0.58).
 * "slow-hessian: analytic Hessians in 2-20 point charges against 5-point differences of DUSK's gradients (water, NH3:
   RHF, PBE; CH2 triplet UKS PBE; grid 5; step study)": 1e-7 at the better step, 3e-7 at both (Y8, table in Status).
 * "cli: freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)" (suite `cli`).
