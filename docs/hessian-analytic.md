@@ -178,8 +178,11 @@ derivative Fock and XC accumulators, the density-fitting tensors: 3/4 of `memory
 object keeps (J/K builder, grid cache); the response products of the 3N CPHF trials (all at once; the exact
 builders hold nthreads x 2 nbf^2 doubles per trial) are not counted. Alanine def2-TZVP HF (228 functions), 16
 threads, `memory_mb` 1000: peak RSS of the SCF alone 0.86 GB, with the analytic Hessian 2.0 GB (1.48 GB with
-`MALLOC_ARENA_MAX=1`: glibc's per-thread arenas hold the rest), 1.3 GB at 4 threads; PBE 2.1 GB. RI-HF at
-`memory_mb` 3500 1.96 GB; at 1500 refused after the SCF (tensors 1645 MB). Plan about twice `memory_mb`.
+`MALLOC_ARENA_MAX=1`: glibc's per-thread arenas hold the rest), 1.3 GB at 4 threads; PBE 2.1 GB. At `memory_mb`
+300 the SCF stays at 0.31 GB but the Hessian still reaches 0.85 GB in BITE's four-index second derivatives and
+1.39 GB in the CPHF: those two parts do not shrink with `memory_mb`. RI-HF at `memory_mb` 3500 1.96 GB; at 1500
+refused after the SCF (tensors 1645 MB). Shortcut: the CPHF products are not batched by `memory_mb`; batch the 3N
+trials (and ask BITE for a bounded `coulomb_4c_hessian`) before relying on `memory_mb` for the analytic Hessian.
 
 Not done (what remains): unrestricted references (UHF / UKS); meta-GGA and VV10 functionals; grid response of the
 Kohn-Sham Hessian (weight derivatives); RI-K for range-separated hybrids; COSX; solvent and external-field terms;
