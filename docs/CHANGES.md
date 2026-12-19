@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Tests only (T1): the untested cells of the feature table (user-guide section 3) now have tests or refusal tests, in
+  `tests/test_combo.cpp` (new cases under the prefixes pcm, opt, hessian, tddft, x2c, solver, mp2, cc, response, gradient, jk),
+  `tests/test_tddft.cpp` (polarisability with ECP and VV10) and `tests/test_cli.cpp`. References: `tools/gen_combo_refs.py`
+  (pyscf 2.15.1, geomeTRIC 1.1.1) -> `tests/ref/combo_{pcm,opt,hess,td,x2c}.inc`: PCM with RI-JK, ECP and X2C (energies and
+  MP2/CCSD, <= 7e-11 Eh), optimisation and finite-difference Hessians with RI-JK, ECP and PCM, TDA/RPA with an ECP, MP2, CCSD and
+  TDA/RPA on an X2C reference, second order with X2C, ECP, VV10, laplacian functionals and double hybrids. No library change.
 - MP2 under a memory limit cheaper and smaller: the amplitudes are made per occupied j from the rows of j of one
   integral block (pq|jb) at a time and never stored (before: o^2 v^2 per spin pair, four copies for RHF with the
   relaxed density, all blocks held at once and read twice); without the relaxed density only (ia|jb) is transformed
