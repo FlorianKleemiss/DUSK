@@ -611,10 +611,15 @@ struct Amplitudes {
   int iterations = 0;
 };
 
-// Jacobi + DIIS on the amplitude equations, starting from t1 = 0, t2 = MP2. The tape keeps the last residual.
-// diis_dir: the DIIS history on disk there (Diis::disk_dir)
+// Jacobi + DIIS on the amplitude equations, starting from t1 = 0, t2 = MP2. Every residual is a tape pass that gives
+// each intermediate back after its last read (Tape::begin_pass), so an iteration holds a few intermediates at a time
+// instead of all of them. record (Lambda follows): the passes are recorded and keep the values a backward step reads,
+// so the tape ends with the residual at the converged amplitudes, as release_unread_values would leave it.
+// diis_dir: the DIIS history on disk there (Diis::disk_dir). planned: called before the first pass with the most bytes
+// of intermediates a pass holds at once (Tape::planned_peak_bytes; for the pool's cap)
 Amplitudes solve_amplitudes(Tape& T, const Consts& c, std::size_t base, const Vec& D1, const Vec& D2, std::size_t no,
-                            std::size_t nv, const CCOptions& opt, std::optional<std::string> diis_dir = std::nullopt) {
+                            std::size_t nv, const CCOptions& opt, bool record, std::optional<std::string> diis_dir = std::nullopt,
+                            const std::function<void(double)>& planned = {}) {
   Amplitudes r;
   r.t1 = tn::make({no, nv}), r.t2 = T.v[c.src];
   Tensor &t1 = r.t1, &t2 = r.t2;
@@ -624,10 +629,22 @@ Amplitudes solve_amplitudes(Tape& T, const Consts& c, std::size_t base, const Ve
   diis.disk_dir = diis_dir;
   double eprev = 0;
   bool ok = false;
+  // the residual's structure once, nothing computed: how often each intermediate is read
+  T.reset(base);
+  T.begin_plan();
+  {
+    const int p1 = T.leaf(Tensor{t1.dim, {}}), p2 = T.leaf(Tensor{t2.dim, {}});
+    const Res p = residual(T, c, p1, p2);
+    T.end_plan({p.E, p.Om1, p.Om2});
+  }
+  const Tape::Pass mode = record ? Tape::Pass::Lean : Tape::Pass::Forward;
+  if (planned) planned(T.planned_peak_bytes(mode));
   for (int it = 1; it <= opt.max_iter && !ok; ++it) {
     T.reset(base);
+    T.begin_pass(mode);
     r.a1 = T.leaf(t1), r.a2 = T.leaf(t2);
     r.out = residual(T, c, r.a1, r.a2);
+    T.end_pass();
     const double e = T.v[r.out.E].d[0];
     const Tensor &O1 = T.v[r.out.Om1], &O2 = T.v[r.out.Om2];
     r.iterations = it;
@@ -772,8 +789,11 @@ ClosedShellAmplitudes ccsd_closed_shell_amplitudes(const std::vector<double>& g,
   Vec D1, D2;
   denominators(eo, ev, D1, D2);
   // the tape's buffer pool: half of what memory_mb leaves after the caller's holdings, the constants and denominators
-  if (capped) tn::pool_budget(budget.memory_bytes, budget.held_bytes + T.bytes() + 8.0 * double(D1.size() + D2.size()));
-  Amplitudes a = solve_amplitudes(T, c, base, D1, D2, no, nv, opt);
+  // and the residual's intermediates held at once
+  const double held = budget.held_bytes + T.bytes() + 8.0 * double(D1.size() + D2.size());
+  std::function<void(double)> planned;
+  if (capped) planned = [&](double live) { tn::pool_budget(budget.memory_bytes, held + live); };
+  Amplitudes a = solve_amplitudes(T, c, base, D1, D2, no, nv, opt, want_density, std::nullopt, planned);
   ClosedShellAmplitudes r;
   if (want_t) tn::pool_trim();  // (T) does not use the tape
   if (want_t && central) {
@@ -996,8 +1016,9 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
 
   Vec D1, D2;
   denominators(Vec(eps.begin() + nfc, eps.begin() + nocc), Vec(eps.begin() + nocc, eps.begin() + n), D1, D2);
-  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the read buffers and the denominators
-  tn::pool_budget(scf.options().memory_mb * 1048576.0, T.bytes() + read_buffers + 8.0 * double(D1.size() + D2.size()));
+  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the read buffers, the denominators and the
+  // residual's intermediates held at once (set when solve_amplitudes has planned the residual)
+  const double held = T.bytes() + read_buffers + 8.0 * double(D1.size() + D2.size());
 
   CCResult res;
   res.e_hf = hf.energy;
@@ -1006,7 +1027,8 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
   // memory this tight (the blocks with one occupied index on disk): the DIIS history on disk too
   const std::optional<std::string> diis_dir =
       ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()) ? std::optional<std::string>(scf.options().scratch_dir) : std::nullopt;
-  Amplitudes amp = solve_amplitudes(T, c, base, D1, D2, no, nv, opt, diis_dir);
+  Amplitudes amp = solve_amplitudes(T, c, base, D1, D2, no, nv, opt, opt.density, diis_dir,
+                                    [&](double live) { tn::pool_budget(scf.options().memory_mb * 1048576.0, held + live); });
   Tensor &t1 = amp.t1, &t2 = amp.t2;
   res.iterations = amp.iterations;
   res.e_ccsd_corr = amp.e;

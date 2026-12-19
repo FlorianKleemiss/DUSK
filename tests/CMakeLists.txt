@@ -51,13 +51,22 @@ function(dusk_test_threads suite)
   endif()
   set_tests_properties(${suite} PROPERTIES PROCESSORS ${n} ENVIRONMENT OMP_NUM_THREADS=${n})
 endfunction()
+# Each entry runs in its own working directory (wd/<entry>): cases that write scratch files to the default scratch_dir
+# (the working directory) cannot meet another entry's files under ctest -j ("mp2: scratch files only in scratch_dir ..."
+# counts dusk-* files in its working directory).
+function(dusk_test_wd entry)
+  file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wd/${entry})
+  set_tests_properties(${entry} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wd/${entry})
+endfunction()
 foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx pcm opt hessian)
   add_test(NAME ${suite} COMMAND dusk_tests -tc=${suite}*)
+  dusk_test_wd(${suite})
   set_tests_properties(${suite} PROPERTIES LABELS fast)
   dusk_test_threads(${suite})
 endforeach()
 if(TARGET dusk_cli)  # the cli cases run the dusk_cli executable; without programs they are not registered
   add_test(NAME cli COMMAND dusk_tests -tc=cli*)
+  dusk_test_wd(cli)
   set_tests_properties(cli PROPERTIES LABELS fast)
   dusk_test_threads(cli)
 endif()
@@ -91,4 +100,5 @@ set_tests_properties(install PROPERTIES LABELS slow TIMEOUT 3000 SKIP_REGULAR_EX
 endif()
 # long cases are named "slow-<suite>: ..." and only run with ctest -L slow
 add_test(NAME slow COMMAND dusk_tests -tc=slow*)
+dusk_test_wd(slow)
 set_tests_properties(slow PROPERTIES LABELS slow)

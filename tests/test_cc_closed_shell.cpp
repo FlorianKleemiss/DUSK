@@ -196,6 +196,7 @@ TEST_CASE("cc: closed-shell CCSD(T) and density with (ia|bc) and (ac|bd) on disk
   const std::size_t no = static_cast<std::size_t>(hf.wfn.nalpha), nv = hf.wfn.nmo - no;
   REQUIRE_FALSE(ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()));
   scf.options().memory_mb = 2.8;
+  scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
   REQUIRE(ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()));
   const CCResult b = cc(scf, hf, co);
   double dd = 0;

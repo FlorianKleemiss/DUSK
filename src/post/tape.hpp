@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <functional>
@@ -28,6 +29,9 @@ namespace dusk::tn {
 /// true: einsum, permute and the tape work as they were first written (einsum_reference below, one thread, a copy
 /// per step). For the tests and bench/bench_post.cpp, which compare the two; not thread-safe, set it between calls.
 inline bool reference_kernels = false;
+/// true: Tape::begin_pass .. end_pass computes, records and keeps every value as outside a pass (the CCSD iterations
+/// as they were before passes); for the tests that compare the two. Not thread-safe, set it between calls.
+inline bool keep_pass_values = false;
 
 struct Tensor {
   std::vector<std::size_t> dim;
@@ -130,11 +134,12 @@ struct PoolScope {
   PoolScope* prev_;  // this thread's innermost scope before this one
 };
 /// Counts the pool against memory_mb: caps the pooled bytes at half of what `memory_bytes` (Options::memory_mb in
-/// bytes) leaves after `held_bytes` (what the caller keeps: integral blocks, amplitudes, denominators); the other half
-/// is for the tape's live intermediates. Sets the cap of this thread's innermost PoolScope (until it ends; no scope open
-/// on this thread: nothing) and frees what is over the pool's cap.
-// shortcut: half and half is a guess, the live intermediates are not measured; it bounds the pool, it does not
-// guarantee the whole run fits memory_mb (the SCF's own holdings are not counted either)
+/// bytes) leaves after `held_bytes` (what the caller keeps: integral blocks, amplitudes, denominators; closed-shell and
+/// spin-blocked CC also the residual's intermediates held at once, Tape::planned_peak_bytes); the other half is for
+/// the rest of the tape's live tensors (Lambda's gradients, kernel temporaries). Sets the cap of this thread's innermost
+/// PoolScope (until it ends; no scope open on this thread: nothing) and frees what is over the pool's cap.
+// shortcut: half and half is a guess for what is not planned; it bounds the pool, it does not guarantee the whole run
+// fits memory_mb (the SCF's own holdings are not counted either)
 inline void pool_budget(double memory_bytes, double held_bytes) {
   std::vector<std::vector<double>> drop;
   const PoolScope* const sc = pool_current();
@@ -482,9 +487,10 @@ inline Tensor slice_axis(const Tensor& X, std::size_t axis, std::size_t k0, std:
   std::size_t outer = 1, inner = 1;
   for (std::size_t d = 0; d < axis; ++d) outer *= X.dim[d];
   for (std::size_t d = axis + 1; d < X.dim.size(); ++d) inner *= X.dim[d];
-  std::vector<std::size_t> dim = X.dim;
-  dim[axis] = nk;
-  Tensor Y = make(dim);
+  Tensor Y;
+  Y.dim = X.dim;
+  Y.dim[axis] = nk;
+  Y.d = take(outer * nk * inner, false);  // written whole below
   for (std::size_t o = 0; o < outer; ++o)
     std::copy_n(X.d.data() + (o * X.dim[axis] + k0) * inner, nk * inner, Y.d.data() + o * nk * inner);
   return Y;
@@ -504,12 +510,16 @@ inline void add_axis(Tensor& out, std::size_t axis, std::size_t k0, const Tensor
 // einsum(spec, C, X) for a streamed C, one batch of its first axis at a time: the batch's share of X (if X carries
 // that index) and of the output (if the output carries it, else the shares are summed).
 // its output (zero) for C of shape cdim, and the share of the batch Ck (rows k0.. of C) added into it
-inline Tensor streamed_out(const std::string& spec, const std::vector<std::size_t>& cdim, const Tensor& X) {
+inline std::vector<std::size_t> streamed_out_dim(const std::string& spec, const std::vector<std::size_t>& cdim,
+                                                 const std::vector<std::size_t>& xdim) {
   const std::size_t comma = spec.find(','), arrow = spec.find("->");
   const std::string sa = spec.substr(0, comma), sb = spec.substr(comma + 1, arrow - comma - 1), sc = spec.substr(arrow + 2);
   std::vector<std::size_t> od;
-  for (char L : sc) od.push_back(sa.find(L) != std::string::npos ? cdim[sa.find(L)] : X.dim[sb.find(L)]);
-  return make(od);
+  for (char L : sc) od.push_back(sa.find(L) != std::string::npos ? cdim[sa.find(L)] : xdim[sb.find(L)]);
+  return od;
+}
+inline Tensor streamed_out(const std::string& spec, const std::vector<std::size_t>& cdim, const Tensor& X) {
+  return make(streamed_out_dim(spec, cdim, X.dim));
 }
 inline void streamed_add(const std::string& spec, const Tensor& Ck, std::size_t k0, const Tensor& X, Tensor& out) {
   const std::size_t comma = spec.find(','), arrow = spec.find("->");
@@ -535,6 +545,14 @@ inline Tensor streamed_einsum(const std::string& spec, const Streamed& C, const 
 /// (variables made by leaf() / stream_leaf()). The gradient of an operation's result is given back as soon as that
 /// operation's backward step has used it (it is complete then: only operations recorded later read the result), so
 /// after backward() g of every non-leaf variable is empty.
+///
+/// Passes (the CCSD amplitude iterations evaluate the same chain of operations again and again, and only the last
+/// evaluation is differentiated): begin_plan() .. end_plan(outputs) runs the chain once without computing anything and
+/// keeps its structure (how often each result is read, which values a backward step reads); a pass begin_pass(mode)
+/// .. end_pass() of the same chain, from the same variable count, then gives every result back after its last read
+/// in the pass. Pass::Forward records nothing (no backward() afterwards); Pass::Lean records and keeps the values a
+/// backward step reads (what release_unread_values would keep). The outputs are always kept. A sum whose first term
+/// is read for the last time takes over that term's buffer instead of copying it.
 struct Tape {
   struct Op {
     std::string spec;
@@ -544,6 +562,12 @@ struct Tape {
     std::function<Tensor(const Tensor&)> adjoint;  // set: out = F(v[a]) for a linear F (lin), g[a] += F^T(g[out])
     std::function<void(Tape&)> custom;              // set: the whole backward step of this op (ein_streamed)
     std::vector<int> outs;                          // custom: its results
+  };
+  enum class Pass {
+    Record,   ///< values computed and kept, operations recorded (outside begin_plan / begin_pass)
+    Plan,     ///< begin_plan: nothing computed (results are empty tensors), operations recorded
+    Forward,  ///< values computed, nothing recorded; each result given back after its last read
+    Lean      ///< values computed, operations recorded; each result not read by a backward step given back after its last read
   };
   std::vector<Tensor> v, g;
   std::vector<char> nograd;  // leaves whose derivative is not wanted (the integrals)
@@ -566,7 +590,7 @@ struct Tape {
     for (const Tensor& x : v) b += 8.0 * double(x.d.size());
     return b;
   }
-  /// forget everything recorded after the first `base` variables (the constants)
+  /// forget everything recorded after the first `base` variables (the constants); ends a pass (the plan is kept)
   void reset(std::size_t base) {
     for (std::size_t k = base; k < v.size(); ++k) give(std::move(v[k].d));
     v.resize(base);
@@ -575,7 +599,76 @@ struct Tape {
     for (Tensor& x : g) give(std::move(x.d));
     g.clear();
     frozen_nograd_.clear();
+    if (mode_ == Pass::Plan) plan_ = PassPlan{};
+    mode_ = Pass::Record;
+    forward_only_ = in_pass_ = false;
   }
+
+  /// Starts the symbolic run of a pass (see the struct): until end_plan() operations record their structure and
+  /// compute nothing; leaf() works as always. The code in between must not read the values of operation results.
+  void begin_plan() {
+    if (mode_ != Pass::Record || in_pass_) throw std::logic_error("tn::Tape::begin_plan: inside a pass");
+    recording();
+    plan_ = PassPlan{};
+    plan_.begin = v.size(), plan_.ops_begin = ops.size();
+    mode_ = Pass::Plan;
+  }
+  /// Ends the symbolic run: keeps the read counts and what a backward step reads (with the nograd flags of now);
+  /// `outputs` (what the caller reads after a pass) are never given back. Then forgets the run's variables and
+  /// operations, so the state is that of begin_plan().
+  void end_plan(const std::vector<int>& outputs) {
+    if (mode_ != Pass::Plan) throw std::logic_error("tn::Tape::end_plan: no begin_plan");
+    PassPlan& P = plan_;
+    P.end = v.size(), P.ops_end = ops.size();
+    const std::size_t n = P.end - P.begin;
+    P.uses.resize(n, 0), P.result.resize(n, 0), P.bytes.resize(n, 0), P.out.assign(n, 0), P.keep.assign(n, 0);
+    const std::vector<char> rd = read_by_backward();
+    for (std::size_t i = 0; i < n; ++i) P.keep[i] = rd[P.begin + i];
+    for (int o : outputs)
+      if (o >= 0 && std::size_t(o) >= P.begin && std::size_t(o) < P.end) P.out[o - P.begin] = 1;
+    for (std::size_t k = P.begin; k < v.size(); ++k) give(std::move(v[k].d));
+    v.resize(P.begin), nograd.resize(P.begin), ops.resize(P.ops_begin);
+    streamed.erase(streamed.lower_bound(int(P.begin)), streamed.end());
+    mode_ = Pass::Record;
+  }
+  /// Starts a pass (Pass::Forward or Pass::Lean) that runs the chain of the last plan from the same state.
+  void begin_pass(Pass mode) {
+    if (mode != Pass::Forward && mode != Pass::Lean) throw std::logic_error("tn::Tape::begin_pass: mode is Forward or Lean");
+    if (mode_ != Pass::Record || in_pass_ || plan_.end == 0 || v.size() != plan_.begin || ops.size() != plan_.ops_begin)
+      throw std::logic_error("tn::Tape::begin_pass: no plan for this state");
+    recording();
+    left_ = plan_.uses;
+    live_bytes_ = peak_bytes_ = 0;
+    mode_ = keep_pass_values ? Pass::Record : mode;
+    in_pass_ = true;
+  }
+  /// Ends the pass; throws when it did not follow the plan. After a Forward pass backward() throws until reset().
+  void end_pass() {
+    if (!in_pass_) throw std::logic_error("tn::Tape::end_pass: no begin_pass");
+    in_pass_ = false;
+    if (v.size() != plan_.end || (mode_ != Pass::Forward && ops.size() != plan_.ops_end))
+      throw std::logic_error("tn::Tape::end_pass: the pass did not follow its plan");
+    forward_only_ = mode_ == Pass::Forward;
+    mode_ = Pass::Record;
+  }
+  /// most bytes of operation results held at once during the last pass
+  double pass_peak_bytes() const { return peak_bytes_; }
+  /// most bytes of operation results a pass of the last plan holds at once (`mode` Forward or Lean, from the shapes in
+  /// the plan; a buffer a sum takes over counted twice, the temporaries inside einsum not at all)
+  double planned_peak_bytes(Pass mode) const {
+    std::vector<int> left = plan_.uses;
+    double live = 0, peak = 0;
+    for (int e : plan_.events) {
+      if (e > 0) {
+        live += plan_.bytes[e - 1], peak = std::max(peak, live);
+        continue;
+      }
+      const std::size_t i = std::size_t(-e - 1);
+      if (--left[i] == 0 && plan_.result[i] && !plan_.out[i] && !(mode == Pass::Lean && plan_.keep[i])) live -= plan_.bytes[i];
+    }
+    return peak;
+  }
+
   /// A constant read in slices of its first axis instead of held (integrals on disk): ein() with it as one operand
   /// streams it (streamed_einsum) and records a lin node whose adjoint streams it again. No perm() of it.
   int stream_leaf(std::shared_ptr<const Streamed> s) {
@@ -598,22 +691,31 @@ struct Tape {
         if (alpha != 1.0) scale(t.d, alpha);
         return t;
       };
-      return lin(x, [S, fwd, scaled](const Tensor& X) { return scaled(streamed_einsum(fwd, *S, X)); },
-                 [S, adj, scaled](const Tensor& G) { return scaled(streamed_einsum(adj, *S, G)); });
+      return lin_(x, [S, fwd, scaled](const Tensor& X) { return scaled(streamed_einsum(fwd, *S, X)); },
+                  [S, adj, scaled](const Tensor& G) { return scaled(streamed_einsum(adj, *S, G)); },
+                  mode_ == Pass::Plan ? streamed_out_dim(fwd, S->dim, v[x].dim) : std::vector<std::size_t>{});
     }
-    Tensor c = tn::einsum(spec, v[a], b >= 0 ? &v[b] : nullptr, alpha);
-    const int o = leaf(std::move(c), true);
-    ops.push_back({spec, a, b, o, alpha, {}, {}, {}, {}});
+    Tensor c;
+    if (mode_ != Pass::Plan) {
+      c = tn::einsum(spec, v[a], b >= 0 ? &v[b] : nullptr, alpha);
+    } else {  // only the shape
+      const std::size_t arrow = spec.find("->"), comma = b >= 0 ? spec.find(',') : arrow;
+      const std::string sa = spec.substr(0, comma), sb = b >= 0 ? spec.substr(comma + 1, arrow - comma - 1) : std::string();
+      for (char L : spec.substr(arrow + 2))
+        c.dim.push_back(sa.find(L) != std::string::npos ? v[a].dim[sa.find(L)] : v[b].dim[sb.find(L)]);
+    }
+    const int o = result(std::move(c));
+    record({spec, a, b, o, alpha, {}, {}, {}, {}});
+    use(a);
+    if (b >= 0) use(b);
     return o;
   }
   int perm(const std::string& spec, int a, double alpha = 1.0) { return ein(spec, a, -1, alpha); }
   /// out = F(v[a]) for a linear map F given as a function (for operands that are not tensors in memory, e.g. integrals
-  /// read from disk); `adjoint` is F^T for the backward pass (F itself when F is symmetric).
+  /// read from disk); `adjoint` is F^T for the backward pass (F itself when F is symmetric). In a plan the result is
+  /// taken to have v[a]'s shape (for planned_peak_bytes).
   int lin(int a, const std::function<Tensor(const Tensor&)>& F, std::function<Tensor(const Tensor&)> adjoint) {
-    recording();
-    const int o = leaf(F(v[a]), true);
-    ops.push_back({"", a, -1, o, 1.0, {}, std::move(adjoint), {}, {}});
-    return o;
+    return lin_(a, F, std::move(adjoint), {});
   }
   struct StreamTerm {
     int c;             // a constant, streamed or in memory
@@ -661,21 +763,22 @@ struct Tape {
     std::vector<std::string> spec;
     std::vector<const Tensor*> X;
     std::vector<int> xs;
-    std::vector<Tensor> res;
+    std::vector<Tensor> res(grp.size());
     for (std::size_t t : grp) {
       C.push_back(streamed.at(terms[t].c).get());
       spec.push_back(terms[t].spec);
       X.push_back(&v[terms[t].x]);
       xs.push_back(terms[t].x);
-      res.push_back(streamed_out(terms[t].spec, C.back()->dim, v[terms[t].x]));
+      if (mode_ != Pass::Plan) res[xs.size() - 1] = streamed_out(terms[t].spec, C.back()->dim, v[terms[t].x]);
+      else res[xs.size() - 1].dim = streamed_out_dim(terms[t].spec, C.back()->dim, v[terms[t].x].dim);
     }
-    pass(C, spec, X, res);
+    if (mode_ != Pass::Plan) pass(C, spec, X, res);
     std::vector<int> outs;
-    for (std::size_t w = 0; w < grp.size(); ++w) outs.push_back(out[grp[w]] = leaf(std::move(res[w]), true));
+    for (std::size_t w = 0; w < grp.size(); ++w) outs.push_back(out[grp[w]] = result(std::move(res[w])));
     // backward: g[x] += the adjoint contraction with g[out], again in one pass
     std::vector<std::shared_ptr<const Streamed>> keep;  // the Streamed pointers above stay valid with the op
     for (std::size_t t : grp) keep.push_back(streamed.at(terms[t].c));
-    ops.push_back({"", -1, -1, -1, 1.0, {}, {}, [keep, spec, xs, outs, pass](Tape& T) {
+    record({"", -1, -1, -1, 1.0, {}, {}, [keep, spec, xs, outs, pass](Tape& T) {
       std::vector<const Streamed*> Ca;
       std::vector<std::string> sa;
       std::vector<const Tensor*> G;
@@ -697,6 +800,7 @@ struct Tape {
       }
       for (int o : outs) T.release_grad(o);  // complete and used: nothing reads it again
     }, outs});
+    for (int x : xs) use(x);
     return out;
   }
   int add(std::initializer_list<std::pair<int, double>> terms) { return sum(std::vector<std::pair<int, double>>(terms)); }
@@ -705,27 +809,43 @@ struct Tape {
     recording();
     Timer tm("tn_add");
     Tensor c;
-    if (reference_kernels) {
+    if (mode_ == Pass::Plan) {
+      c.dim = v[terms[0].first].dim;
+    } else if (reference_kernels) {
       c = make(v[terms.begin()->first].dim);
       for (const auto& [var, coef] : terms) {
         if (v[var].d.size() != c.d.size()) throw std::logic_error("tn::Tape::add: shape mismatch");
         for (std::size_t i = 0; i < c.d.size(); ++i) c.d[i] += coef * v[var].d[i];
       }
     } else {
-      bool first = true;
-      for (const auto& [var, coef] : terms) {
-        if (first) {
-          c.dim = v[var].dim, c.d = copy_of(v[var].d);  // the first term is copied, not added to zeros
-          scale(c.d, coef);
-          first = false;
-          continue;
-        }
+      // the sum starts from the first term: copied, or its buffer taken over when this is its last read in a pass.
+      // Else the second term's buffer when that is free and both coefficients are powers of two: then c0 x0 and
+      // c1 x1 are exact and c1 x1 + c0 x0 rounds as c0 x0 + c1 x1 (the sum is bit for bit the copying one)
+      std::size_t s = 0;
+      bool own = takeable(terms[0].first);
+      if (!own && terms.size() > 1 && terms[1].first != terms[0].first && takeable(terms[1].first) &&
+          pow2(terms[0].second) && pow2(terms[1].second))
+        s = 1, own = true;
+      const int sv = terms[s].first;
+      c.dim = v[sv].dim;
+      if (own) {
+        live_bytes_ -= 8.0 * double(v[sv].d.size());  // counted again as the result's
+        c.d = std::move(v[sv].d);
+        v[sv].d = std::vector<double>();
+      } else {
+        c.d = copy_of(v[sv].d);
+      }
+      scale(c.d, terms[s].second);
+      for (std::size_t t = 0; t < terms.size(); ++t) {
+        if (t == s) continue;
+        const auto& [var, coef] = terms[t];
         if (v[var].d.size() != c.d.size()) throw std::logic_error("tn::Tape::add: shape mismatch");
         axpy(coef, v[var].d, c.d);
       }
     }
-    const int o = leaf(std::move(c), true);
-    ops.push_back({"", -1, -1, o, 1.0, terms, {}, {}, {}});
+    const int o = result(std::move(c));
+    record({"", -1, -1, o, 1.0, terms, {}, {}, {}});
+    for (const auto& t : terms) use(t.first);
     return o;
   }
 
@@ -744,17 +864,14 @@ struct Tape {
   /// Until reset(): no more recording, and no leaf's nograd may be switched off (both throw std::logic_error).
   /// Returns the bytes given back.
   double release_unread_values() {
-    mark_live();
-    std::vector<char> result(v.size(), 0), read(v.size(), 0);
+    if (forward_only_) throw std::logic_error("tn::Tape::release_unread_values: after a Forward pass");
+    std::vector<char> result(v.size(), 0);
+    const std::vector<char> read = read_by_backward();
     for (const Op& op : ops) {
-      if (op.custom) {
+      if (op.custom)
         for (int o : op.outs) result[o] = 1;
-        continue;
-      }
-      result[op.out] = 1;
-      if (!op.terms.empty() || op.adjoint || op.b < 0) continue;
-      if (!nograd[op.a] && live[op.a]) read[op.b] = 1;  // g[a] += go (x) v[b]
-      if (!nograd[op.b] && live[op.b]) read[op.a] = 1;  // g[b] += v[a] (x) go
+      else
+        result[op.out] = 1;
     }
     double freed = 0;
     for (std::size_t k = 0; k < v.size(); ++k)
@@ -773,6 +890,7 @@ struct Tape {
   }
   /// `out` must be a scalar. Afterwards g holds the gradients of the leaves only (see the struct).
   void backward(int out) {
+    if (forward_only_ || mode_ != Pass::Record || in_pass_) throw std::logic_error("tn::Tape::backward: after a Forward pass or inside a pass");
     Timer tm("tn_backward");  // its exclusive time: the sums of gradients
     for (Tensor& x : g) give(std::move(x.d));
     g.assign(v.size(), Tensor{});
@@ -797,9 +915,86 @@ struct Tape {
   }
 
  private:
+  // the structure of one pass, from the symbolic run (begin_plan .. end_plan); indices relative to `begin`
+  struct PassPlan {
+    std::size_t begin = 0, end = 0, ops_begin = 0, ops_end = 0;  // variables [begin, end), operations recorded
+    std::vector<int> uses;                // reads of the variable by operations of the pass
+    std::vector<char> result, keep, out;  // made by an operation; read by a backward step; an output
+    std::vector<double> bytes;            // of a result
+    std::vector<int> events;              // in order: i + 1 result i made, -(i + 1) variable i read
+  };
   std::vector<char> frozen_nograd_;  // nograd when release_unread_values ran (empty: it did not since reset)
+  Pass mode_ = Pass::Record;
+  bool forward_only_ = false;  // the last pass was a Forward one: nothing to differentiate
+  bool in_pass_ = false;       // between begin_pass and end_pass
+  PassPlan plan_;
+  std::vector<int> left_;  // in a pass: reads still to come
+  double live_bytes_ = 0, peak_bytes_ = 0;
+
+  /// lin(); plan_dim: the result's shape in a plan (empty: v[a]'s)
+  int lin_(int a, const std::function<Tensor(const Tensor&)>& F, std::function<Tensor(const Tensor&)> adjoint,
+           std::vector<std::size_t> plan_dim) {
+    recording();
+    Tensor c;
+    if (mode_ != Pass::Plan) c = F(v[a]);
+    else c.dim = plan_dim.empty() ? v[a].dim : std::move(plan_dim);
+    const int o = result(std::move(c));
+    record({"", a, -1, o, 1.0, {}, std::move(adjoint), {}, {}});
+    use(a);
+    return o;
+  }
   void recording() const {
     if (!frozen_nograd_.empty()) throw std::logic_error("tn::Tape: recording after release_unread_values");
+  }
+  static bool pow2(double x) {
+    int e = 0;
+    return x != 0.0 && std::abs(std::frexp(x, &e)) == 0.5;
+  }
+  /// a new operation result (bookkeeping of the plan or the pass)
+  int result(Tensor t) {
+    const std::size_t i = v.size() - plan_.begin;
+    if (mode_ == Pass::Plan) {
+      if (plan_.result.size() <= i) plan_.result.resize(i + 1, 0), plan_.bytes.resize(i + 1, 0);
+      plan_.result[i] = 1;
+      double n = 1;
+      for (std::size_t x : t.dim) n *= double(x);
+      plan_.bytes[i] = 8.0 * n;
+      plan_.events.push_back(int(i) + 1);
+    } else if (mode_ != Pass::Record) {
+      if (v.size() >= plan_.end || !plan_.result[i]) throw std::logic_error("tn::Tape: the pass does not follow its plan");
+      live_bytes_ += 8.0 * double(t.d.size());
+      peak_bytes_ = std::max(peak_bytes_, live_bytes_);
+    }
+    return leaf(std::move(t), true);
+  }
+  void record(Op op) {
+    if (mode_ != Pass::Forward) ops.push_back(std::move(op));
+  }
+  /// result k of this pass is given back after its last read
+  bool freeable(std::size_t i) const { return plan_.result[i] && !plan_.out[i] && !(mode_ == Pass::Lean && plan_.keep[i]); }
+  /// the read of v[k] now is its last one in this pass and it is given back after it
+  bool takeable(int k) const {
+    if (mode_ != Pass::Forward && mode_ != Pass::Lean) return false;
+    if (std::size_t(k) < plan_.begin) return false;
+    const std::size_t i = std::size_t(k) - plan_.begin;
+    return left_[i] == 1 && freeable(i);
+  }
+  /// one read of v[k] by an operation (after the operation): counted in a plan, given back after the last in a pass
+  void use(int k) {
+    if (mode_ == Pass::Record || std::size_t(k) < plan_.begin) return;
+    const std::size_t i = std::size_t(k) - plan_.begin;
+    if (mode_ == Pass::Plan) {
+      if (plan_.uses.size() <= i) plan_.uses.resize(i + 1, 0);
+      ++plan_.uses[i];
+      plan_.events.push_back(-int(i) - 1);
+      return;
+    }
+    if (i >= left_.size() || left_[i] == 0) throw std::logic_error("tn::Tape: the pass does not follow its plan");
+    if (--left_[i] == 0 && freeable(i)) {
+      live_bytes_ -= 8.0 * double(v[k].d.size());
+      give(std::move(v[k].d));
+      v[k].d = std::vector<double>();
+    }
   }
   /// live from nograd: a leaf is live when its derivative is wanted, a result when one of its inputs is live
   void mark_live() {
@@ -813,18 +1008,36 @@ struct Tape {
       live[op.out] = any;
     }
   }
+  /// the variables whose values backward() reads: in two-operand contractions, the one operand's value for the
+  /// other's gradient (when that operand gets one)
+  std::vector<char> read_by_backward() {
+    mark_live();
+    std::vector<char> read(v.size(), 0);
+    for (const Op& op : ops) {
+      if (op.custom || !op.terms.empty() || op.adjoint || op.b < 0) continue;
+      if (!nograd[op.a] && live[op.a]) read[op.b] = 1;  // g[a] += go (x) v[b]
+      if (!nograd[op.b] && live[op.b]) read[op.a] = 1;  // g[b] += v[a] (x) go
+    }
+    return read;
+  }
   /// the adjoint of one recorded operation (not a custom one): g[inputs] += ... g[op.out]
   void backward_step(const Op& op) {
     const Tensor& go = g[op.out];
     if (!op.terms.empty()) {
-      for (const auto& [var, coef] : op.terms) {
+      // g[op.out] is given back after this step: the last term that starts its g[var] takes it over instead of a copy
+      std::size_t last = op.terms.size();
+      for (std::size_t n = 0; n < op.terms.size(); ++n)
+        if (!nograd[op.terms[n].first] && live[op.terms[n].first]) last = n;
+      for (std::size_t n = 0; n < op.terms.size(); ++n) {
+        const auto& [var, coef] = op.terms[n];
         if (reference_kernels) {
           Tensor t = go;
           for (double& x : t.d) x *= coef;
           acc(var, std::move(t));
         } else if (!nograd[var] && live[var]) {  // no temporary: the scaled gradient goes straight into g[var]
-          if (g[var].d.empty()) g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
-          else axpy(coef, go.d, g[var].d);
+          if (!g[var].d.empty()) axpy(coef, go.d, g[var].d);
+          else if (n == last) g[var].dim = go.dim, g[var].d = std::move(g[op.out].d), scale(g[var].d, coef);
+          else g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
         }
       }
       return;
