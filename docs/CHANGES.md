@@ -20,6 +20,21 @@ covers it. Commits and branches in brackets.
   spin-orbital route is unchanged. Tests "cc: amplitudes without recording equal the recorded iterations (energy,
   density; closed and open shell)" and "cc: a tape pass gives intermediates back after their last read and computes
   what recording computes" (tests/test_tape.cpp). [v2-cc-iteration-tape]
+- `hessian_analytic` (and `dusk_cli freq_method=analytic`) now covers range-separated hybrids (wB97X, CAM-B3LYP, ...)
+  with density fitting (`jk = RI` / `aux_basis`), restricted and unrestricted; this was refused before. The short-
+  range exchange is differentiated as the SCF fits it (erfc(omega r)/r in the three-index integrals and in the
+  metric), the exact second derivative of the fitted energy. Against pyscf 2.15.1 `df.hessian` (made to fit the same
+  way, grid level 3): water, NH3 wB97X, water CAM-B3LYP, CH2 triplet UKS wB97X / CAM-B3LYP <= 2.9e-9 hartree/bohr^2;
+  H_RI - H_exact against DUSK's finite differences <= 1.6e-7. Alanine def2-SVP wB97X (16 threads): RKS 40.5 s against
+  109.7 s for `hessian_fd`, UKS cation 156 s against 274 s. A short-range fitting metric with dropped directions is
+  refused. Tests "hessian: analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP;
+  restricted, unrestricted)", "hessian: analytic Hessian of a range-separated hybrid with RI-K against finite
+  differences (restricted, unrestricted)", and (review, independent of pyscf) "slow-hessian: RI-K range-separated
+  Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet; step study; grid 3 and 5)":
+  H_RI - H_exact within 1.5e-7 (grid 3) / 2.7e-9 (grid 5) at every step. wB97X-V, M11 and COSX stay refused with an
+  auxiliary basis ("hessian: analytic Hessian, what is refused and the options"). Analytic frequencies hold the grid
+  fixed: alanine wB97X differs from `hessian_fd` by 4.8 / 5.7 / 0.14 cm^-1 at grid 3 / 4 / 5 (RI and exact integrals
+  alike), so `dusk_cli`'s advice for analytic frequencies is now grid 5 (was 4 or 5). [v8-hessian-rsh-ri]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest
