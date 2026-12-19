@@ -1585,7 +1585,8 @@ hartree/bohr^2 from pyscf with the default convergence and 2e-9 with `Convergenc
 with the convergence of the finite-difference tests, which themselves reach 4e-7; with RI-JK against pyscf
 `df.hessian` 1.1e-9, 5.8e-10, 1.3e-8; Kohn-Sham against pyscf `hessian.rks` on the same grid: water LDA, PBE, B3LYP
 <= 9e-10 and wB97X 4e-9 at grid level 3, water and NH3 PBE 5e-7 and 2e-7 at level 5, where the two programs' energies
-already differ by 3e-10). `HessianAnalyticOptions`:
+already differ by 3e-10). Cost: alanine/def2-SVP on 16 threads, HF 11 s against 64 s for the 79 gradients of
+`hessian_fd` (PBE 23 s against 132 s; HF with RI-JK 19 s against 25 s). `HessianAnalyticOptions`:
 `cphf_tolerance` (1e-9, largest residual element), `cphf_max_iterations` (60), `verbosity`. `asymmetry` is here the
 asymmetry of the unsymmetrised analytic matrix (1e-10 when converged).
 

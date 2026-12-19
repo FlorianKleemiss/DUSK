@@ -126,11 +126,16 @@ status line below would need.
 
 ## Tests (suite `hessian`)
 
-* "hessian: analytic RHF Hessian against pyscf (water, NH3, CO2; exact and RI)" (water fast, the rest
-  `slow-hessian:`), references `tests/ref/hessian_pyscf.inc` (exact; existing) and the RI rows added by
-  `tools/gen_hessian_refs.py` (pyscf `df.hessian` with `auxbasis_response = 2`), tolerance 1e-7.
-* "hessian: analytic and finite-difference Hessians agree" (F6's Hessian within its step-study error; with ECP: HI).
-* "hessian: analytic RKS PBE Hessian against pyscf" (grid response off in both), 1e-6.
+* "hessian: analytic RHF Hessian against pyscf (water, NH3, CO2; exact and RI)": references
+  `tests/ref/hessian_pyscf.inc` (exact rows existing; RI rows added by `tools/gen_hessian_refs.py`, pyscf `df.hessian`
+  with `auxbasis_response = 2`), tolerance 1e-7; the default and the tight convergence.
+* "hessian: analytic and finite-difference Hessians agree (with ECP: HI)": F6's Hessian within its step-study error
+  (water HF exact and RI-JK, HI with def2-ECP).
+* "hessian: analytic RKS PBE Hessian against pyscf" (grid fixed in both; PBE at grid levels 3 and 5, LDA, B3LYP), 1e-6.
+* "slow-hessian: analytic RKS Hessians against pyscf (NH3 PBE, water PBE with RI-J, water wB97X)", 1e-6.
+* "slow-hessian: analytic (fixed grid) and finite-difference (grid response) PBE0 Hessians, grid levels 3 and 5".
+* "hessian: analytic Hessian, what is refused and the options".
+* "cli: freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)" (suite `cli`).
 
 ## Status
 
@@ -149,4 +154,21 @@ status line below would need.
   tools/gen_pyscf_gradient_refs.py, which the finite-difference tests at 1e-5 could not resolve).
   Against DUSK's finite-difference Hessian with grid response, water PBE0: 2.9e-4 / 0.09 cm^-1 at level 3, 5.4e-7 /
   0.003 cm^-1 at level 5 (the fixed-grid error; most of it is in the translations and rotations).
-* Stage 4 (`dusk_cli freq_method=analytic`): not yet.
+* Stage 4 (done): `dusk_cli freq_method=analytic` (`task=freq`, `opt+freq`; D3 by differences of its gradient).
+  Timing, alanine def2-SVP (13 atoms, 119 functions; 16 threads of a cluster node, clang + MKL build; wall time of the
+  Hessian without the reference SCF, `frequencies.seconds` of the JSON; one run each):
+
+  | method | analytic | finite differences (79 gradients) | ratio | largest frequency difference |
+  |---|---|---|---|---|
+  | HF, exact integrals | 11.1 s (17 CPHF iterations) | 64.0 s | 5.8 | 0.002 cm^-1 |
+  | PBE, grid level 3 | 22.7 s (14) | 132.3 s | 5.8 | 2.6 cm^-1 (fixed grid against grid response) |
+  | B3LYP, grid level 3 | 23.0 s (15) | not run | | |
+  | HF, RI-JK (def2-universal-jkfit) | 18.8 s (17) | 25.4 s | 1.4 | 0.002 cm^-1 |
+
+  The RI Hessian spends 13.3 s of its 18.8 s in the density-fitted second-derivative and first-derivative parts
+  (dense three-index derivative tensors, one `coulomb_3c_hessian` call per occupied pair for the exchange) and 5.4 s
+  in the coupled-perturbed equations: requests 2 and 3 of "Requests to BITE" are what would change that.
+
+Not done (what remains): unrestricted references (UHF / UKS); meta-GGA and VV10 functionals; grid response of the
+Kohn-Sham Hessian (weight derivatives); RI-K for range-separated hybrids; COSX; solvent and external-field terms;
+an RI path that scales to large molecules (now dense in the three-index derivatives); analytic D3 second derivatives.

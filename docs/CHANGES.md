@@ -5,6 +5,16 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- `dusk_cli freq_method=analytic` (S10, stage 4): `task=freq` and `opt+freq` take the Hessian from
+  `dusk::hessian_analytic` instead of 6N displaced gradients (`freq_method=fd`, still the default). New key
+  `freq_cphf_tolerance`; JSON `frequencies` gains `method`, `cphf_iterations` and `seconds` (wall time of the Hessian,
+  also for `fd`). D3 is added by differences of its own gradient; without a `convergence` key the run uses
+  `convergence=tight` (the finite-difference route keeps its tighter thresholds). Alanine (13 atoms, def2-SVP, 119
+  functions, 16 threads, clang + MKL, Hessian only): HF 11.1 s against 64.0 s by differences (5.8x; frequencies agree
+  to 0.002 cm^-1), PBE 22.7 s against 132.3 s (5.8x; grid level 3, frequencies differ by up to 2.6 cm^-1 = the fixed
+  grid against grid response: use `grid=4` or 5), B3LYP 23.0 s, HF with RI-JK 18.8 s against 25.4 s (1.4x; 13.3 s of
+  it in the dense density-fitted second derivatives, docs/hessian-analytic.md "Requests to BITE"). Test "cli:
+  freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)". [f7-analytic-hessian]
 - Analytic Hessian, stage 3 (S10): `dusk::hessian_analytic` for closed-shell Kohn-Sham with LDA and GGA functionals
   and their hybrids (range-separated ones with exact integrals), exact or density-fitted J/K. New internal
   `dft::XC::hessian` (second and third AO derivatives from bite's `ao_values`, libxc's fxc): E_xc second derivatives
