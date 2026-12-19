@@ -5,6 +5,18 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
+  8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
+  with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their
+  columns, and those on disk from one `MOBlock::on_disk` half transform (with oovv when it would be alone). Passes with
+  the blocks in memory 7 -> 2; (ac|bd) on disk 6 + 1 -> 2 + 1; (ia|bc) on disk too 5 + 2 -> 1 + 1. A group whose pass
+  would exceed both `memory_mb` and the iterations' own need falls back to one pass per block. Energies and densities
+  identical to all printed digits. CCSD(T) + density, 8 threads: integral phase benzene 6.6 -> 3.4 s and alanine
+  7.2 -> 4.1 s at memory_mb 3000 (alanine 7.5 -> 4.1 s at the default), 10.7 -> 8.3 s and 18.6 -> 13.1 s at 1600;
+  total new/old n = 5: 0.940 [0.929, 0.951] and 0.963 [0.959, 0.968] at 3000, 0.99 / 0.94 (inside the interval,
+  shared node) at 1600; peak RSS unchanged (within 70 MB). Test "cc: grouped integral passes equal the in-memory
+  blocks (closed shell, small memory_mb)" (tests/test_cc_closed_shell.cpp, also checks the pass counts).
+  [u4-cc-grouped-passes]
 - Local correlation without a fitting basis (NoSpherA2's `-occ` LNO-CCSD density) no longer recomputes the whole AO
   tensor (nbf^4) for every localised orbital, and no longer holds it whatever `memory_mb` says: the closed-shell canonical
   (ia|jb) step and the clusters without domains share one AO tensor (read in place, no copy per block) while it fits
