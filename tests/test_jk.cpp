@@ -1619,3 +1619,39 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
     CHECK_FALSE(last_flagged);
   }
 }
+
+#if defined(DUSK_OPENBLAS_CALLBACK)
+#include "core/blas.hpp"
+TEST_CASE("jk: RI-J/K make no threaded OpenBLAS call from inside their OpenMP regions (config B)") {
+  // A pthreads OpenBLAS threads also inside a parallel region; with the OpenMP callback (blas::openblas_on_openmp) each
+  // such call is serialised and starts its own threads (sucrose RI-HF 1.5x slower, OMP_PROC_BIND 176x). The regions set
+  // the BLAS count to 1 first. Alanine def2-SVP (nbf 119, naux 582): half-transform dgemms above OpenBLAS's threading
+  // threshold (before the fix 1547 such calls in an 11-iteration RI-HF; water def2-TZVP stays below it).
+  const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/alanine.xyz", 0, 1);
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::size_t n = basis.nbf(), nocc = 24;
+  Options o = with(JKMethod::RI), osmall = o;
+  o.threads = 4, osmall.threads = 4, osmall.memory_mb = 0.01;
+  RIBuilder ri(basis, aux, o, 0.0), direct_ri(basis, aux, osmall, 0.0);
+  REQUIRE(ri.in_core());
+  REQUIRE_FALSE(direct_ri.in_core());
+  Matrix C = random_symmetric(n, 41), Co(n, nocc);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < nocc; ++j) Co(i, j) = C(i, j);
+  const std::vector<Matrix> D = {la::gemm(Co, false, Co, true)}, Dfull = {random_symmetric(n, 42)};
+  blas::set_num_threads(4);
+  const long before = blas::detail::nested_calls.load();
+  Built a, b, c, d, e;
+  ri.build(D, &a.J, &a.K);
+  ri.build_occ({Co}, D, &b.J, &b.K);
+  direct_ri.build(D, &c.J, &c.K);
+  direct_ri.build_occ({Co}, D, &d.J, &d.K);
+  ri.build(Dfull, &e.J, &e.K);
+  direct_ri.build(Dfull, &e.J, &e.K);
+  if (ri.set_low_precision(true)) ri.build(Dfull, &e.J, &e.K);
+  MESSAGE("threaded OpenBLAS calls from inside a parallel region: ", blas::detail::nested_calls.load() - before);
+  CHECK(blas::detail::nested_calls.load() == before);
+  CHECK(max_diff(a.K, b.K) < 1e-10);
+  CHECK(max_diff(a.K, c.K) < 1e-10);
+}
+#endif

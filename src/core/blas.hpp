@@ -46,6 +46,7 @@ inline void set_num_threads(int) {}
 }  // namespace dusk::blas
 #endif
 #if defined(DUSK_OPENBLAS_CALLBACK)  // configure check: openblas_set_threads_callback_function (OpenBLAS 0.3.27+)
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #include <thread>
@@ -61,6 +62,9 @@ namespace dusk::blas::detail {
 // calls at once would share packing buffers (unserialised, alanine PBE on 2 threads did not converge before the region
 // guards below existed). DUSK's own regions set the count to 1 first (blas::ThreadScope), so none of DUSK's calls comes
 // here concurrently; the mutex makes a host program's concurrent calls safe (one after the other).
+// Threaded OpenBLAS calls that came from inside a parallel region (diagnostic, tests): those take the lock above and start
+// std::threads, which inherit the calling thread's affinity (with OMP_PROC_BIND all on its one core).
+inline std::atomic<long> nested_calls{0};
 inline void openblas_jobs_on_openmp(int /*sync*/, openblas_dojob_callback dojob, int numjobs, std::size_t size, void* jobs,
                                     int data) {
   const auto job = [&](int i) { dojob(i, static_cast<char*>(jobs) + static_cast<std::size_t>(i) * size, data); };
@@ -69,6 +73,7 @@ inline void openblas_jobs_on_openmp(int /*sync*/, openblas_dojob_callback dojob,
     return;
   }
   static std::mutex one_call;
+  if (omp_in_parallel()) ++nested_calls;  // a threaded BLAS call from inside a parallel region (none from DUSK's own)
   const std::lock_guard<std::mutex> lock(one_call);
   bool done = false;
   if (!omp_in_parallel()) {

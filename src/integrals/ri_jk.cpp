@@ -105,6 +105,10 @@ void half_transform(const T* B, std::size_t naux, const RIBuilder::Rows& rows, s
   const std::ptrdiff_t n = (std::ptrdiff_t)rows.ptr.size() - 1;
   work.resize(std::max<std::size_t>(work.size(), nt));
   OmpExceptions ex;  // bad_alloc of a work buffer ends the build with the exception, not the process
+  // OpenBLAS (pthreads build) threads even inside a parallel region; with the OpenMP callback every such dgemm took the
+  // callback's lock and started its own std::threads (config B sucrose RI-HF 1.5x slower than without the callback,
+  // 176x with OMP_PROC_BIND, where those threads share the pinned caller's core): sequential BLAS for the region
+  dusk::blas::ThreadScope serial_blas(1);
 #pragma omp parallel num_threads(nt)
   {
     const int old = dusk::blas::set_num_threads_local(1);
