@@ -389,6 +389,7 @@ TEST_CASE("cc: amplitudes without recording equal the recorded iterations (energ
     REQUIRE(hf.converged);
     if (k.memory_mb > 0) {
       scf.options().memory_mb = k.memory_mb;
+      scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
       const std::size_t no = static_cast<std::size_t>(hf.wfn.nalpha), nv = hf.wfn.nmo - no;
       REQUIRE(ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()));
     }
