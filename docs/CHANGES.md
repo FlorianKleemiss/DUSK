@@ -3,6 +3,17 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-19
+
+- DF-CCSD(T) (`df_correlation`) and the per-cluster CCSD of `local_correlation` count the tape's buffer pool against
+  `memory_mb` as `cc()` and `mpn()` do: half of what `memory_mb` leaves after the caller's integrals, amplitudes and
+  densities (an estimate), the tape constants and the denominators. Same energies bit for bit. Peak RSS (8 threads):
+  benzene def2-SVP DF-CCSD(T) at `memory_mb` 3382: 4576 -> 4229 MB (pool 772 MB, cap 794 MB); alanine def2-SVP local
+  CCSD(T) with density, default LNO threshold, at `memory_mb` 3360: 6136 -> 5276 MB (largest cluster's pool 1800 ->
+  896 MB, every cluster within its cap); at 16000 MB 4575 -> 4572 and 6326 -> 5382 MB. c6-local time 1.000
+  [0.979, 1.023] (n = 5). `verbosity` >= 2 prints the pool line per call (per cluster). Test "local: the tape pool of
+  local and DF CCSD stays within memory_mb" (tests/test_local.cpp). [s1-cc-pool-cap]
+
 ## 2026-12-18
 
 - Faster XC grid work (same results; E_xc and Vxc bit-identical except for the reordered dot products of the density,
