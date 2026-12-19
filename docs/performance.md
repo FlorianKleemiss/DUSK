@@ -1,6 +1,85 @@
 # DUSK performance report
 
-The first section is the newest measurement (closed-shell (T) kernel, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (small-molecule fixed costs at high thread counts, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## Small-molecule fixed costs at high thread counts (2026-12-19, backlog P3, branch `claude/p3-fixed-costs`)
+
+Question: after P1, P2, P7, S5 and F5b, where do alanine runs spend the time that does not shrink with threads?
+`dusk_bench` (RI-JK, def2-universal-jkfit, grid 3, default convergence), config A (clang 19, static MKL, libiomp5),
+`OMP_PLACES=cores OMP_PROC_BIND=close`, Slurm shared allocations of 48 cpus (24 cores and their hyperthreads) on
+Xeon 8160 nodes (2 x 24 cores), load 20-43. An exclusive node was not to be had (expected start 6 h later), so the
+46-thread column runs on hyperthreads of 24 cores; it is slower than 23 threads in every case. Driver and raw CSVs
+(all `t_` sections per run): cluster `$D/bench/p3/` (`sec.sh`, `sec_ab.py`; profile `20261219-071953-base-sh`, A/B
+`20261219-074420-ab-sec`).
+
+### Where the time went (base 9a6a576, 23 threads)
+
+| case | wall_run | largest sections (s) |
+|---|---|---|
+| def2-SVP HF (nbf 119) | 0.13 | B tensor 0.023, RI-K dgemm 0.019, Fock diagonalisation 0.019, RI-K dsyrk 0.014, RI-J 0.010, DIIS 0.007 |
+| def2-SVP PBE | 0.45 | XC blocks 0.29, grid 0.040, Fock diagonalisation 0.028, RI-J 0.023, B tensor 0.023, DIIS 0.013 |
+| def2-TZVP HF (nbf 228) | 0.53 | RI-K dgemm 0.11, RI-J 0.077, B tensor 0.073, Fock diagonalisation 0.071, RI-K dsyrk 0.039, guess 0.032, DIIS 0.022 |
+| def2-TZVP PBE | 1.28 | XC blocks 0.78, RI-J 0.11, Fock diagonalisation 0.11, B tensor 0.066, DIIS 0.044, grid 0.040, guess 0.031 |
+
+RI-J and the B tensor scaled worst (TZVP RI-J 0.35 s at 1 thread, 0.074 at 8, 0.077-0.113 at 23): B was zeroed by
+one thread (value-initialised `std::vector`), so all its pages lay on one socket and the bandwidth-bound RI-J passes and
+the RI-K half transform read half of it remotely. The Fock diagonalisation is flat in the thread count: 80-85 % of it
+is the serial `dsyevd` (5-6 ms per call at nbf 228, 1.6 ms at 119; measured with a temporary sub-timer, not kept).
+DIIS is serial and recomputed every CDIIS overlap in every iteration.
+
+### Changes
+
+1. `ri_jk`: B (and the float B of `ri_single_precision`) is allocated without initialisation and zeroed by a parallel
+   loop over its rows (schedule static, the builder's team) before the fitter fills it (f9381c1).
+2. `diis`: CDIIS keeps the overlaps `<e_i|e_j>` of the stored error vectors; `push` computes the new row only (a05d6fa).
+
+Both leave every number bit-identical (same values, same dot products in the same order): largest |dE| old/new 0 in all
+4 x 4 x 5 paired runs.
+
+### Results
+
+Paired A/B, same allocation (node AKL048, cpus on both sockets), old = 9a6a576, new = a05d6fa, n = 5 fresh processes
+per point (min of in-process repeats 2-3), order old/new per round; medians and new/old with 95 % t interval:
+
+| case | threads | wall_run old -> new (s) | new/old | RI-J | B tensor | DIIS |
+|---|---|---|---|---|---|---|
+| SVP HF | 1 | 0.785 -> 0.793 | 1.01 [0.96, 1.07] | 1.01 [0.96, 1.05] | 1.02 [0.99, 1.05] | 0.50 [0.45, 0.55] |
+| SVP HF | 8 | 0.184 -> 0.172 | 0.93 [0.91, 0.95] | 1.00 [0.95, 1.05] | 0.78 [0.74, 0.81] | 0.49 [0.48, 0.49] |
+| SVP HF | 23 | 0.140 -> 0.121 | 0.86 [0.84, 0.89] | 0.66 [0.59, 0.74] | 0.63 [0.58, 0.68] | 0.49 [0.48, 0.49] |
+| SVP HF | 46 (HT) | 0.165 -> 0.142 | 0.87 [0.82, 0.94] | 0.69 [0.57, 0.83] | 0.61 [0.56, 0.65] | 0.54 [0.52, 0.56] |
+| SVP PBE | 1 | 6.051 -> 5.962 | 0.98 [0.94, 1.01] | 0.97 [0.91, 1.03] | 1.04 [0.90, 1.20] | 0.45 [0.43, 0.47] |
+| SVP PBE | 8 | 0.999 -> 0.968 | 1.00 [0.98, 1.02] | 0.94 [0.82, 1.07] | 0.85 [0.79, 0.92] | 0.46 [0.44, 0.47] |
+| SVP PBE | 23 | 0.474 -> 0.437 | 0.93 [0.90, 0.96] | 0.54 [0.49, 0.59] | 0.64 [0.57, 0.72] | 0.44 [0.41, 0.48] |
+| SVP PBE | 46 (HT) | 0.500 -> 0.454 | 0.92 [0.89, 0.95] | 0.59 [0.57, 0.60] | 0.55 [0.47, 0.65] | 0.49 [0.43, 0.56] |
+| TZVP HF | 1 | 2.683 -> 2.737 | 1.04 [0.95, 1.13] | 1.01 [0.92, 1.11] | 1.03 [0.93, 1.14] | 0.47 [0.41, 0.54] |
+| TZVP HF | 8 | 0.657 -> 0.584 | 0.92 [0.87, 0.96] | 0.90 [0.86, 0.93] | 0.74 [0.70, 0.78] | 0.44 [0.42, 0.47] |
+| TZVP HF | 23 | 0.507 -> 0.399 | 0.79 [0.76, 0.83] | 0.47 [0.46, 0.48] | 0.54 [0.42, 0.68] | 0.45 [0.41, 0.49] |
+| TZVP HF | 46 (HT) | 0.623 -> 0.503 | 0.83 [0.78, 0.88] | 0.52 [0.44, 0.61] | 0.50 [0.45, 0.57] | 0.54 [0.40, 0.72] |
+| TZVP PBE | 1 | 15.33 -> 15.48 | 1.02 [0.97, 1.07] | 1.00 [0.92, 1.08] | 1.01 [0.95, 1.08] | 0.43 [0.40, 0.47] |
+| TZVP PBE | 8 | 2.632 -> 2.588 | 0.98 [0.97, 1.00] | 0.83 [0.80, 0.86] | 0.75 [0.70, 0.80] | 0.39 [0.33, 0.47] |
+| TZVP PBE | 23 | 1.298 -> 1.173 | 0.90 [0.89, 0.92] | 0.42 [0.39, 0.45] | 0.57 [0.51, 0.63] | 0.42 [0.38, 0.45] |
+| TZVP PBE | 46 (HT) | 1.433 -> 1.286 | 0.90 [0.88, 0.93] | 0.44 [0.42, 0.47] | 0.52 [0.45, 0.60] | 0.47 [0.45, 0.48] |
+
+RI-K dgemm (reads B too) 0.78 [0.72, 0.83] TZVP HF 23 threads. Controls (code unchanged): Fock diagonalisation 0.91-1.05,
+guess, commutator, XC blocks 0.98-1.02. `ab.sh _integration p3-fixed-costs scf` (23 threads, n = 5, node AKL006,
+shared, `$D/bench/20261219-074623-p3-ab23`): alanine-tzvp-hf-ri 0.867 [0.829, 0.906], alanine-hf-ri 0.904 [0.852, 0.960],
+alanine-tzvp-pbe-ri 0.924 [0.913, 0.935], alanine-pbe-ri 0.956 [0.936, 0.976]; RESULT: 4 faster / 0 slower / 0 no difference.
+
+The first-touch gain depends on where the job's cpus lie: on cpus of one socket (or 1 thread) there is nothing to gain,
+and the 1-thread rows are unchanged; the gain grows with the share of threads on the other socket (on an allocation
+with the master on one socket and 22 threads on the other, TZVP HF 23 threads RI-J 0.39 [0.38, 0.40]). The DIIS gain
+is the same at every thread count (serial code), 0.01-0.03 s per run here, more with nbf^2 and the subspace size.
+
+### Not changed
+
+- Fock diagonalisation: threaded `dsyevd` (`DUSK_SERIAL_DENSE=0`) was no faster (TZVP 23 threads, eigensolver 0.083 s
+  against 0.073 serial, n = 2), and running the three gemms of `solve_fock` on one thread below 400 functions changed
+  nothing within noise; the serial default stays. It is now the largest section that does not scale (18 % of TZVP HF
+  at 23 threads); left: a solver that uses the previous orbitals, or fewer eigenvectors (the orbital gradient wants all).
+- The B tensor fill itself (BITE `b_tensor_pairs`) and the metric (`make_fitter`, 6-12 ms): BITE code, read-only here.
+- RI-J is still two passes over B per build (memory bandwidth); for hybrids the first pass could come from the RI-K
+  intermediate Z (gamma = sum W Z), not done.
+- The guess (0.03 s TZVP, flat beyond 8 threads: one thread per element kind) and the grid build (0.04 s at 23 threads).
 
 ## Closed-shell (T) kernel: W without strided add-backs (2026-12-19, backlog S9, branch `claude/s9-cc-triples`)
 
