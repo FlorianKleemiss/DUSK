@@ -288,6 +288,7 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
       }
       buf_ = {};
     }
+    std::vector<double>().swap(xroot_);  // in core, B is built once: the inverse root (naux^2) is not kept (config B)
     // the temporary block of K (Z, or the float B build above) within the budget next to B, as long as that leaves it
     // 32 MB (Options::memory_mb is one budget, FockModel::MemoryPlan); the Q blocking of K changes only then
     const double left = budget_ - static_cast<double>(rows) * na * elem;

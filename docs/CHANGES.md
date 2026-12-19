@@ -13,7 +13,10 @@ covers it. Commits and branches in brackets.
   2.47 -> 1.32, alanine RI-HF 1.72 -> 1.30. Config A (MKL) runs the same calls as before, with bit-identical energies.
   Config B energies change by the rounding of B only (sucrose RI-HF, tight convergence: 1.4e-10 Eh of 1290 Eh; before
   the change B and A already differed by 1.2e-10). Profile and tables: docs/performance.md, V10. Test "jk: RI B tensor
-  equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical". [v10-cfgb-rik]
+  equals bite's b_tensor_pairs, screened rows zero, 1 and 4 threads bit-identical" and, for the eigen-pseudo-inverse path
+  (aux basis of two H atoms 5e-5 A apart, condition ~1e12), "jk: RI B tensor of an ill-conditioned auxiliary basis equals
+  bite's b_tensor_pairs". The switch DUSK_BITE_NO_BLAS is set by CMake only when BITE's BLAS is NONE (a consumer with
+  MKL, e.g. NoSpherA2, takes the unchanged path). The 1e-10 Eh shift is a config-B-only difference. [v10-cfgb-rik]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest

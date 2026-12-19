@@ -973,6 +973,36 @@ TEST_CASE("jk: RI B tensor equals bite's b_tensor_pairs, screened rows zero, 1 a
   for (std::size_t q = 0; q < na; ++q) CHECK(r4.b(0, n - 1, q) == 0.0);  // a screened cross pair
 }
 
+// Near-linearly-dependent auxiliary basis (two H atoms 0.00005 A apart): BITE's Auto solver decides Cholesky or the
+// eigen pseudo-inverse from its own factor and condition estimate; config B's own product (ri_jk.cpp) follows that
+// decision, so B is bite's tensor to rounding times the condition on either path.
+TEST_CASE("jk: RI B tensor of an ill-conditioned auxiliary basis equals bite's b_tensor_pairs") {
+  const Molecule mol = make_mol({{1, {0, 0, 0}}, {1, {0, 0, 0.0001}}, {8, {0, 0, 2.5}}});
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::size_t na = aux.nbf();
+  Options o = with(JKMethod::RI);
+  o.threads = 4;
+  RIBuilder r(basis, aux, o, 0.0);
+  const std::vector<bite::ShellPair> pairs = r.pairs();
+  std::vector<double> ref(bite::pair_blocks_size(basis, aux, pairs));
+  r.fitter().b_tensor_pairs(basis, pairs, ref.data());
+  double diff = 0, big = 0;
+  std::size_t o2 = 0;
+  for (const auto& p : pairs) {
+    const auto si = basis.shell(p.i), sj = basis.shell(p.j);
+    for (int a = 0; a < si.nfunc; ++a)
+      for (int c = 0; c < sj.nfunc; ++c, o2 += na)
+        for (std::size_t q = 0; q < na; ++q) {
+          diff = std::max(diff, std::abs(r.b(si.offset + a, sj.offset + c, q) - ref[o2 + q]));
+          big = std::max(big, std::abs(ref[o2 + q]));
+        }
+  }
+  MESSAGE("method ", (int)r.fitter().info().method, ", condition ", r.fitter().info().condition, ", dropped ",
+          r.fitter().info().ndropped, ", max|B - bite B| = ", diff, " (max|B| ", big, ")");
+  CHECK(r.fitter().info().method == bite::FitInfo::Method::EigenPseudoInverse);  // the case exercises the eigen path
+  CHECK(diff <= 1e-8 * big);
+}
+
 TEST_CASE("jk: RI with an empty density: zero rank gives K = 0, a spin without orbitals gives K = 0") {
   const Molecule mol = methyl();
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
