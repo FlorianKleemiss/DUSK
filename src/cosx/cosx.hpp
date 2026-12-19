@@ -20,9 +20,11 @@ class CosxBuilder final : public JKBuilder {
   /// points: 3 per point (bohr); weights: one per point (any sign, zero allowed). j: the J builder, null if J is never
   /// requested (then a build asking for J throws std::logic_error). omega: the operator as in bite::ExecOptions.
   /// Throws std::invalid_argument for sizes that do not match, std::runtime_error if the grid overlap S_n is singular
-  /// (overlap fit only).
+  /// or ill-conditioned (smallest eigenvalue relative to S below 1e-2; overlap fit only). plan: the point-potential
+  /// plan of another builder of the same basis (null: a new one).
   CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights, const Options& opt,
-              double omega, std::unique_ptr<JKBuilder> j);
+              double omega, std::unique_ptr<JKBuilder> j,
+              std::shared_ptr<const bite::PointPotentialPlan> plan = nullptr);
   ~CosxBuilder() override;
 
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
@@ -33,11 +35,24 @@ class CosxBuilder final : public JKBuilder {
   /// sum D2 . K[D1] at the level of the COSX error), which stalls the Davidson of TDDFT; P = 1 is exactly self-adjoint.
   void set_response_mode(bool on) override { response_ = on; }
 
+  /// Options::cosx_grid_schedule: the builder of the coarse grid (K only). While set_low_precision(true) holds, the K of
+  /// build() / build_occ() comes from it (J and the non-symmetric and response builds stay on this grid).
+  void set_coarse(std::unique_ptr<CosxBuilder> coarse) { coarse_ = std::move(coarse); }
+  bool set_low_precision(bool on) override { return coarse_on_ = on && coarse_ != nullptr; }
+  const CosxBuilder* coarse() const { return coarse_.get(); }
+  /// Screening threshold of the K contraction (bite's |A| |F| bound per pair and point).
+  void set_k_threshold(double t) { exec_.screening.threshold = t; }
+  std::shared_ptr<const bite::PointPotentialPlan> plan() const { return plan_; }
+
   std::size_t npoints() const { return w_.size(); }
+  /// Whether K uses the overlap fit, and the smallest and largest eigenvalue of the grid's overlap relative to S (0
+  /// without the fit).
+  bool fitted() const { return fit_; }
+  const double* fit_eigen() const { return fit_eig_; }
   /// The point-potential plan: bytes held, shell pairs, pairs with kept data (the rest is rebuilt per call).
-  std::size_t plan_bytes() const { return plan_.memory_bytes(); }
-  std::size_t plan_pairs() const { return plan_.num_pairs(); }
-  std::size_t plan_cached_pairs() const { return plan_.cached_pairs(); }
+  std::size_t plan_bytes() const { return plan_->memory_bytes(); }
+  std::size_t plan_pairs() const { return plan_->num_pairs(); }
+  std::size_t plan_cached_pairs() const { return plan_->cached_pairs(); }
 
  private:
   /// Kt[i] = X^T (A . (W X Dl[i])) for every left factor Dl[i] (nbf x nbf, already multiplied by P).
@@ -53,14 +68,18 @@ class CosxBuilder final : public JKBuilder {
   std::size_t batch_;
   bool fit_;
   bool response_ = false;
+  bool coarse_on_ = false;
+  double fit_eig_[2] = {0, 0};
   Matrix P_;
-  bite::PointPotentialPlan plan_;
+  std::shared_ptr<const bite::PointPotentialPlan> plan_;
   std::unique_ptr<JKBuilder> j_;
+  std::unique_ptr<CosxBuilder> coarse_;
 };
 
 /// The COSX builder of Options::jk = COSX: the DFT grid of Options::cosx_grid_level (dft::make_grid) and, for omega == 0,
 /// a J builder: RI-J with `aux`, else the four-index builder JKMethod::Auto gives without an auxiliary basis.
-/// For omega != 0 no J builder (FockModel asks only for the short-range K).
+/// For omega != 0 no J builder (FockModel asks only for the short-range K). With Options::cosx_grid_schedule (omega == 0
+/// only) also the coarse builder (CosxBuilder::set_coarse; docs/cosx.md, "Grid schedule").
 std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
                                      const Options& opt, double omega);
 

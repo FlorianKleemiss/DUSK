@@ -14,6 +14,7 @@
 #include "cosx/cosx.hpp"
 #include "dusk/mp2.hpp"
 #include "dusk/tddft.hpp"
+#include "dft/grid.hpp"
 #include "integrals/jk.hpp"
 
 using namespace dusk;
@@ -305,4 +306,78 @@ TEST_CASE("cosx: response products are self-adjoint; TDDFT Davidson and Z-vector
 
 TEST_CASE("slow-cosx: TDDFT Davidson and Z-vector with COSX products, water def2-SVP B3LYP") {
   tddft_against_exact("b3lyp", true);
+}
+
+TEST_CASE("cosx: grid schedule ends on the final grid (energy and TDA roots of level 1 alone); coarse K only on request") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = tight();
+  o.jk = JKMethod::COSX;  // cosx_grid_schedule on by default
+  Options off = o;
+  off.cosx_grid_schedule = false;
+  // the builder: K of the coarse grid while set_low_precision(true) holds, for build() only
+  const auto cx = make_jk(basis, nullptr, o, 0.0, &mol);
+  const auto* c = dynamic_cast<const CosxBuilder*>(cx.get());
+  REQUIRE(c);
+  REQUIRE(c->coarse());
+  CHECK(c->coarse()->npoints() < c->npoints());
+  MESSAGE("points: level 1 ", c->npoints(), ", coarse ", c->coarse()->npoints(), "; grid overlap eigenvalues relative to S ",
+          c->fit_eigen()[0], " .. ", c->fit_eigen()[1]);
+  CHECK(c->fit_eigen()[0] > 0.9);
+  CHECK(c->fit_eigen()[1] < 1.1);
+  std::mt19937 rng(5);
+  const Matrix D = random_matrix(basis.nbf(), rng, true);
+  std::vector<Matrix> K0, Kc, Kn, K1;
+  cx->build({D}, nullptr, &K0);
+  CHECK(cx->set_low_precision(true));
+  cx->build({D}, nullptr, &Kc);
+  cx->build_nonsymmetric({D}, nullptr, &Kn);
+  CHECK_FALSE(cx->set_low_precision(false));
+  cx->build({D}, nullptr, &K1);
+  MESSAGE("random density: max |K(coarse) - K(level 1)| ", max_diff(Kc[0], K0[0]), ", max |K| ", la::maxabs(K0[0]));
+  CHECK(max_diff(Kc[0], K0[0]) > 0);
+  CHECK(max_diff(Kc[0], K0[0]) <= 1e-2 * la::maxabs(K0[0]));
+  CHECK(max_diff(Kn[0], K0[0]) <= 1e-13 * la::maxabs(K0[0]));
+  CHECK(max_diff(K1[0], K0[0]) == 0.0);
+  CHECK_FALSE(make_jk(basis, nullptr, off, 0.0, &mol)->set_low_precision(true));
+
+  // the SCF: first iterations on the coarse grid, converged on level 1
+  SCF son(mol, basis, o), soff(mol, basis, off);
+  std::vector<double> eon, eoff;
+  son.set_iteration_callback([&](const IterationInfo& i) { eon.push_back(i.energy); });
+  soff.set_iteration_callback([&](const IterationInfo& i) { eoff.push_back(i.energy); });
+  const Result ron = son.run(), roff = soff.run();
+  REQUIRE(ron.converged);
+  REQUIRE(roff.converged);
+  MESSAGE("schedule: ", ron.iterations, " iterations (", roff.iterations, " without), E - E(level 1 alone) ",
+          ron.energy - roff.energy, ", first iteration ", eon[0] - eoff[0]);
+  CHECK(std::abs(eon[0] - eoff[0]) > 1e-6);  // the coarse grid was used
+  CHECK(std::abs(ron.energy - roff.energy) <= 1e-8);
+  TDOptions t;
+  t.nroots = 3;
+  t.kind = TDKind::TDA;
+  t.solver = TDSolver::Davidson;
+  const TDResult ton = tddft(son, ron, t), toff = tddft(soff, roff, t);
+  REQUIRE(ton.states.size() == 3);
+  REQUIRE(toff.states.size() == 3);
+  for (int k = 0; k < 3; ++k) {
+    MESSAGE("TDA root ", k, ": schedule - level 1 alone ", ton.states[k].energy - toff.states[k].energy);
+    CHECK(std::abs(ton.states[k].energy - toff.states[k].energy) <= 1e-7);
+  }
+}
+
+TEST_CASE("cosx: overlap fit refuses an ill-conditioned grid overlap, water def2-SVP") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = tight();
+  const dft::Grid g = dft::make_grid(mol, 1);
+  // fewer points than functions: S_n has rank <= npts (an LU in floating point need not meet a zero pivot)
+  std::vector<double> xyz, w;
+  for (std::size_t p = 0; p < g.w.size() && w.size() < basis.nbf() - 4; p += g.w.size() / (basis.nbf() - 4)) {
+    xyz.insert(xyz.end(), {g.xyz[3 * p], g.xyz[3 * p + 1], g.xyz[3 * p + 2]});
+    w.push_back(g.w[p]);
+  }
+  CHECK_THROWS_AS(CosxBuilder(basis, xyz, w, o, 0.0, nullptr), std::runtime_error);
+  o.cosx_overlap_fit = false;
+  CHECK_NOTHROW(CosxBuilder(basis, xyz, w, o, 0.0, nullptr));
 }
