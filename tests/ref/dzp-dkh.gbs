@@ -1,10 +1,10 @@
 !----------------------------------------------------------------------
-! Basis set: DZP-DKH (all-electron, for Douglas-Kroll-Hess and X2C Hamiltonians), H, Br, Ag, I
+! Basis set: DZP-DKH (all-electron, for Douglas-Kroll-Hess and X2C Hamiltonians), H, Br, Ag, I, C
 ! Source: the basis library of PySCF 2.15.1 (https://github.com/pyscf/pyscf, Apache License 2.0,
 ! Copyright The PySCF Developers, file dzp-dkh.dat), converted to Gaussian94 format by
 ! tools/gen_x2c_refs.py gbs: general contractions split into one shell per coefficient column, zero
 ! coefficients dropped.
-! References (as in pyscf's file): H, Br: F. E. Jorge, A. Canal Neto, G. G. Camiletti, S. F. Machado,
+! References (as in pyscf's file): H, C, Br: F. E. Jorge, A. Canal Neto, G. G. Camiletti, S. F. Machado,
 ! J. Chem. Phys. 130, 064108 (2009). Ag, I: C. L. Barros, P. J. P. de Oliveira, F. E. Jorge, A. Canal Neto,
 ! M. Campos, Mol. Phys. 108, 1965 (2010).
 !----------------------------------------------------------------------
@@ -196,4 +196,28 @@ D    1   1.00
   0.72024616  1.0
 F    1   1.00
   2.20029999  1.0
+****
+C      0
+S    5   1.00
+  4949.46032594  0.0021254
+  758.82582124  0.0138797
+  172.62336223  0.0699682
+  47.77742113  0.2630053
+  15.15140603  0.6510212
+S    2   1.00
+  5.39400345  0.730008
+  2.11083628  0.2699919
+S    1   1.00
+  0.52460137  1.0
+S    1   1.00
+  0.15964728  1.0
+P    4   1.00
+  18.97219923  0.0156205
+  4.18721595  0.0966388
+  1.21388239  0.3264242
+  0.38698643  0.5613164
+P    1   1.00
+  0.12406489  1.0
+D    1   1.00
+  0.61467289  1.0
 ****
