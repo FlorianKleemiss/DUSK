@@ -245,6 +245,12 @@ namespace {
 // (level 1: 30 for H-He, 40 for Li-Ne)
 constexpr double kPrune = 100, kKScreen = 10, kCoarseScreen = 1000;
 constexpr int kCoarseRadial = 20;
+// kPrune and kKScreen are divided by the grid's size relative to level 1: their energy error is a sum over the points
+// (dropped points, screened point-pair terms), so it grows with the grid. With level 1's values on all levels, water
+// def2-SVP HF at level 5 (637k points, level 1 6.5k) was 3.9e-9 Eh off (exact-K error of the grid 1.0e-10, test
+// slow-cosx); scaled, -9.9e-11. Grid size relative to level 1, levels 2-5: water 2.6, 4.9, 10.3, 98; alanine 2.5, 4.7,
+// 9.8, 93
+constexpr double kLevelPoints[5] = {1, 2.5, 5, 10, 100};
 
 // Drops the points whose terms in K~ are all small: |w_g| max_u chi_u(r_g)^2 < eps (a term of K~_uv is
 // X_gu sum_t A_g[v][t] w_g (X P D)_gt). Returns the number dropped.
@@ -281,12 +287,11 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
                                      const Options& opt, double omega) {
   const int level = opt.cosx_grid_level;
   if (level < 1 || level > 5) throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(level));
-  const double prune = kPrune * opt.integral_threshold;
   std::size_t dropped = 0;
   auto grid = [&](int lev, int radial) {
     Timer tm("cosx_grid");
     dft::Grid g = dft::make_grid(mol, lev, opt.threads, radial);
-    dropped += prune_points(basis, g.xyz, g.w, prune, opt);
+    dropped += prune_points(basis, g.xyz, g.w, kPrune * opt.integral_threshold / kLevelPoints[lev - 1], opt);
     return g;
   };
   dft::Grid g = grid(level, 0);
@@ -311,7 +316,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     fo.cosx_overlap_fit = false;
     cx = build();
   }
-  cx->set_k_threshold(kKScreen * opt.integral_threshold);
+  cx->set_k_threshold(kKScreen * opt.integral_threshold / kLevelPoints[level - 1]);
   std::size_t ncoarse = 0;
   // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
   if (opt.cosx_grid_schedule && omega == 0) {
