@@ -859,11 +859,10 @@ TEST_CASE("slow-gradient: UHF and RHF finite differences, more directions and mo
 }
 
 // RI-JK with a memory_mb the fitted tensor does not fit (water def2-SVP, 0.01 MB: one column of Z per pass). Tolerances
-// fixed before the run. spill Always: B on disk, K stays RI-K (jk test "many passes stay RI"), and the gradient streams B
-// (RIBuilder::fitted_pairs): equal to the in-core one within 1e-9. spill Never: K comes from the exact builder (jk test
-// "more than two passes gives the exact K"), so the gradient takes the four-index exchange gradient: against the finite
-// difference of that energy within 5e-8 (the RI-JK tolerance above).
-TEST_CASE("gradient: RI-JK with the fitted tensor not in memory: B on disk, or the exact K, each with its own gradient") {
+// fixed before the run. K stays RI-K (jk test "more than two passes and one pass both give the in-core RI-K") and the
+// gradient streams B (RIBuilder::fitted_pairs), from disk (spill Always) or recomputed (spill Never): equal to the
+// in-core one within 1e-9 either way (spill Never used to take the exact K and its four-index gradient).
+TEST_CASE("gradient: RI-JK with the fitted tensor not in memory: B on disk or recomputed, the in-core gradient") {
   const Job core{water_d(), "def2-svp", gopt(), false, kAux};
   const Matrix g0 = gradient(core);
   Job disk = core;
@@ -874,13 +873,13 @@ TEST_CASE("gradient: RI-JK with the fitted tensor not in memory: B on disk, or t
   for (std::size_t k = 0; k < g0.a.size(); ++k) dev = std::max(dev, std::abs(g0.a[k] - g1.a[k]));
   MESSAGE("RI-JK gradient, B in core - B on disk: ", dev);
   CHECK(dev < 1e-9);
-  Job exact = disk;
-  exact.opt.spill = Spill::Never;
-  const Matrix g2 = gradient(exact);
-  CHECK(std::abs(fd_check("RI-J + exact K (B not in memory)", exact, g2, 3)) < 5e-8);
+  Job never = disk;
+  never.opt.spill = Spill::Never;
+  const Matrix g2 = gradient(never);
   double dk = 0;
   for (std::size_t k = 0; k < g0.a.size(); ++k) dk = std::max(dk, std::abs(g0.a[k] - g2.a[k]));
-  CHECK(dk > 1e-7);  // a different energy than RI-K: the exact-K route was really taken
+  MESSAGE("RI-JK gradient, B in core - B recomputed (spill Never): ", dk);
+  CHECK(dk < 1e-9);
 }
 
 // ---- external electric field and point charges (SCF::gradient, SCF::source_gradient) ----

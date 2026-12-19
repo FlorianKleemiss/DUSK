@@ -83,25 +83,24 @@ class SpilledJK final : public JKBuilder {
 /// pairs, see kept_pairs()). In core when 8 (4 with single precision) * rows * naux bytes fit 3/4 of
 /// Options::memory_mb; otherwise integral-direct RI: B is recomputed every build in batches of shell pairs (J by the
 /// fitter's J-engine, K from the batches), K work as in core plus the B computation once per block of columns of Z
-/// that fits half the budget; when that needs more than two passes over the integrals, K comes from `exact` (an
-/// integral-direct builder for the same omega) if one was given. B on disk (Options::spill, scratch_dir): on the direct
+/// that fits half the budget, however many passes that takes: K is RI-K whatever memory_mb and spill are, so neither
+/// changes the result (to rounding; there used to be an exact-K substitution beyond two passes, which moved alanine
+/// def2-SVP HF by 3.7e-4 Eh at memory_mb 20 with spill Never). B on disk (Options::spill, scratch_dir): on the direct
 /// path the first pass writes the batches to a scratch file and later passes read them back, as long as reading is
-/// measured cheaper than computing (keep_on_disk), else recomputed. With a usable disk K stays RI-K however many passes
-/// (the spill choice never changes the result); the exact K takes over only without one (spill Never, no room, a failed
-/// write or read), decided by memory as before. One line at verbosity 1 for every drop.
+/// measured cheaper than computing (keep_on_disk), else recomputed. One line at verbosity 1 for every drop.
 /// K for factors W of D (orbitals: D = C C^T; any symmetric D: eigenvectors V sqrt|lam|, split by sign):
 /// Z[mu][i][Q] = sum_nu W[nu][i] B[mu nu][Q] (one small dgemm per mu on its gathered rows, OpenMP over mu, sequential
 /// MKL), then K += +-Z Z^T (sequential dsyrk per column slice into per-thread K); cost 2 rank naux (B rows, both
 /// triangles) + rank naux nbf^2 flops; temporaries: Z of at most min(memory_mb / 4, 256 MB) in core, nthreads x nbf^2
 /// doubles per density. K is exactly symmetric, J and K are linear in D.
 /// build_nonsymmetric: the antisymmetric part of K from the whole fitted tensor (2 nbf^2 naux doubles, refused above
-/// the budget); exact when the symmetric part was (exact_instead).
+/// the budget).
 /// omega != 0 selects the range-separated operator (one fitter per omega), the same for metric and integrals.
 class RIBuilder final : public JKBuilder {
  public:
   /// single: B stored as float (K and J still accumulate in double).
   RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
-            std::unique_ptr<JKBuilder> exact = nullptr, bool single = false);
+            bool single = false);
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_occ(const std::vector<Matrix>& C, const std::vector<Matrix>& D, std::vector<Matrix>* J,
@@ -173,7 +172,6 @@ class RIBuilder final : public JKBuilder {
   void exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                 const Matrix* Wo = nullptr);
   std::size_t direct_columns(std::size_t rank) const;  ///< columns of W per pass of direct K
-  bool exact_instead(const std::vector<Matrix>& D, std::size_t rank, std::vector<Matrix>& K);
 
   const bite::Basis& basis_;
   int threads_;
@@ -182,7 +180,6 @@ class RIBuilder final : public JKBuilder {
   double budget_;  ///< bytes for B (in core) or for the batches and Z (direct): 3/4 of memory_mb less thread_bytes_
   std::size_t temp_bytes_, kept_ = 0;
   bite::DensityFitter fitter_;
-  std::unique_ptr<JKBuilder> exact_;
   std::vector<Batch> batches_;  ///< one batch in core
   std::vector<double> B_;
   std::vector<float> B32_;
@@ -198,19 +195,14 @@ class RIBuilder final : public JKBuilder {
   // B on disk (direct path, Options::spill): the first pass over the batches writes them, later passes read them back
   // while keep_on_disk holds; a drop is for good (no flapping). Seconds are per full pass over all batches.
   void load_batch(std::size_t i, double& read_seconds, std::size_t& read_batches);
-  void drop_disk(const std::string& why, bool failure = false);  ///< failure: no room or I/O, not a timing decision
+  void drop_disk(const std::string& why);
   bool open_disk();  ///< creates the scratch file if wanted and not there yet; false (and dropped) if it cannot
   std::string scratch_dir_;
   SpillMeter meter_;  ///< compute: one pass over all batches; read: the last build's reads, per pass
   std::unique_ptr<ScratchFile> disk_;
   std::vector<std::size_t> offset_;  ///< per batch written, in doubles
-  bool last_exact_ = false;
-  bool disk_failed_ = false;  ///< the disk could not be used (no room, I/O): the exact K may take over, as without spill
 
  public:
-  /// The K of the last build came from the exact builder (more than two passes over B), not from density fitting: its
-  /// gradient is the four-index one (src/scf/gradient.cpp).
-  bool exchange_was_exact() const { return last_exact_; }
   /// All batches of B are on disk (direct path only); for tests.
   bool on_disk() const { return disk_ && offset_.size() == batches_.size(); }
   /// The scratch file holding B, empty when there is none; for tests.
