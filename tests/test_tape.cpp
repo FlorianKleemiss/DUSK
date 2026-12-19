@@ -418,3 +418,62 @@ TEST_CASE("cc: amplitudes without recording equal the recorded iterations (energ
     CHECK(std::abs(e.e_triples - b.e_triples) <= 1e-12);
   }
 }
+
+// Buffer take-over in a pass (V2 review): a sum takes over a term's buffer only at that term's last read in the pass.
+// A term read by two sums, by a sum and a later contraction, twice in one sum, or kept for a backward step keeps its
+// value for every read: Forward and Lean passes equal recording bit for bit (values and gradients). A value a backward
+// step reads that the plan did not keep (here: nograd of w switched off after the pass) makes backward throw instead of
+// reading an empty buffer, also when a sum took that value's buffer over.
+TEST_CASE("cc: a tape pass takes over a sum term's buffer only at its last read; backward refuses a taken-over value") {
+  unsigned sd = 4242u;
+  tn::Tape T;
+  const int x = T.leaf(random_tensor("ia", sd)), y = T.leaf(random_tensor("iiaa", sd)), w = T.leaf(random_tensor("iiaa", sd), false);
+  const std::size_t base = T.v.size();
+  int s5 = -1;
+  auto chain = [&] {
+    const int a = T.ein("ia,jb->ijab", x, x);
+    const int s1 = T.add({{a, 1}, {y, 0.5}});            // a is read again by s2: copied, not taken over
+    const int s2 = T.add({{a, 2}, {s1, 0.25}});          // a's last read: taken over; s1 is read again by b
+    const int b = T.ein("ijab,jb->ia", s1, x);           // s1's last read is a contraction
+    const int c = T.perm("ijab->jiba", y, 0.5);
+    const int s3 = T.add({{c, 1}, {c, -0.5}});           // c twice in one sum: its first term is not its last read
+    const int e = T.ein("ia,jb->ijab", b, x);
+    const int s4 = T.add({{e, 0.5}, {s3, 4}});           // e read again below; s3's last read, powers of two: its buffer
+    s5 = T.add({{e, 0.3}, {s4, 1}, {e, 0.7}});           // e twice; s4's last read, 0.3 not a power of two: copied
+    const int d1 = T.ein("ijab,ijab->", s2, w);          // w has no gradient: s2 is not kept for a backward step
+    const int s6 = T.add({{s2, 1}, {s5, -1}});           // s2's last read: taken over; s5 is read again (and kept)
+    return T.add({{d1, 1}, {T.ein("ijab,ijab->", s6, s6), 0.5}, {T.ein("ijab,ijab->", s5, y), 1}});
+  };
+  const int f = chain();
+  const double f0 = T.v[f].d[0];
+  const tn::Tensor v5 = T.v[s5];
+  T.backward(f);
+  const tn::Tensor gx = T.g[x], gy = T.g[y];
+  T.reset(base);
+  T.begin_plan();
+  const int fp = chain();
+  T.end_plan({fp});
+  for (const tn::Tape::Pass mode : {tn::Tape::Pass::Forward, tn::Tape::Pass::Lean}) {
+    CAPTURE(int(mode));
+    T.reset(base);
+    T.begin_pass(mode);
+    CHECK(chain() == fp);
+    T.end_pass();
+    CHECK(T.v[fp].d[0] == f0);
+    CHECK(T.planned_peak_bytes(mode) >= T.pass_peak_bytes());
+  }
+  // Lean: the kept values and the gradients are those of recording
+  CHECK(max_diff(T.v[s5], v5) == 0.0);
+  T.backward(fp);
+  CHECK(max_diff(T.g[x], gx) == 0.0);
+  CHECK(max_diff(T.g[y], gy) == 0.0);
+  // a backward step that reads a value the plan gave back (s2: its buffer went to s6) throws
+  T.reset(base);
+  T.begin_pass(tn::Tape::Pass::Lean);
+  chain();
+  T.end_pass();
+  T.nograd[w] = 0;
+  CHECK_THROWS_AS(T.backward(fp), std::logic_error);
+  T.nograd[w] = 1;
+  T.reset(base);
+}
