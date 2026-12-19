@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- More feature-combination tests (U7, tests only, no code change): X2C with RI-JK, wB97X-V, an electric field and COSX, C-PCM
+  with COSX and with VV10, a double hybrid with COSX in the SCF part (supported), opt and finite-difference Hessian with VV10
+  and with `ri_mixed_precision`, a finite-difference Hessian in a field, and the TDDFT polarisability with laplacian
+  meta-GGAs, all against pyscf 2.15.1 or finite differences (<= 2.8e-7 Eh/bohr^2 for Hessians, <= 1e-10 Eh for energies;
+  grids matched including DUSK's weight cut-off, tools/gen_combo_refs.py `vv|x2cx|cosx`). Tests: the "combo" cases
+  at the end of tests/test_combo.cpp ("x2c: RI-JK, wB97X-V ...", "x2c: COSX ...", "pcm: C-PCM with COSX ...", "pcm: C-PCM
+  with VV10 ...", "dh: B2PLYP with COSX ...", "opt: ri_mixed_precision ...", "opt: VV10 ...", "hessian: ... with VV10 ...",
+  "hessian: ... in a uniform electric field ...", "tddft: z_vector polarisability with laplacian meta-GGAs ..."); matrix
+  cells in docs/user-guide.md section 3. [u7-combo-tests-2]
 - Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
   8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
   with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their
