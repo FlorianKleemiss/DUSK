@@ -313,13 +313,13 @@ differences of analytic gradients (`hessian_fd`), - = refused with a message tha
 | X2C | Y | Y (X2C term by differences) | F (analytic refused) | Y | MP2, CCSD |
 | ECP | Y | Y | Y analytic, F | Y | MP2 (frozen core), others untested |
 | PCM (C-PCM, IEF-PCM, COSMO) | Y | Y | F (analytic refused) | Y | MP2, CCSD without reaction-field relaxation |
-| fields, point charges | Y | Y | F (library only) | Y | MP2, CC |
+| fields, point charges | Y | Y | F for a uniform field (library only; point charges not yet tested) | Y | MP2, CC |
 | ROHF (experimental) | Y | - | - | - | MP2 (energy), CI |
 | host J/K builder (`set_jk_builder`) | Y | - | - | Y | MP2, CCSD |
 
 C interface: energies, gradient, `dusk_optimize`, `dusk_frequencies` (finite differences only), the options of the table
 at the end of this section; TDDFT and post-HF are C++ and `dusk_cli` only. Planned or in review and not yet documented here: the analytic
-meta-GGA Hessian, COSX frequencies, Hessians with point charges, local CC memory.
+meta-GGA Hessian, COSX frequencies, Hessians with point charges (finite differences are tested for a uniform field only), local CC memory.
 
 ### What combines with what (2026-12-19)
 
