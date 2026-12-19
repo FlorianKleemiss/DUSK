@@ -1002,6 +1002,7 @@ TEST_CASE("jk: direct RI-K: more than two passes and one pass both give the in-c
   Built b1, b2;
   many.build_occ(C, D, &b1.J, &b1.K);
   many.build({Dfull}, &b2.J, &b2.K);
+  CHECK(many.last_passes() > 2);  // B recomputed several times per build (the one-time note at verbosity 1)
   MESSAGE("many passes: K - in-core RI K ", max_diff(b1.K, ri_occ.K), " (orbitals), ", max_diff(b2.K, ri_full.K),
           " (rank n); RI - exact K ", max_diff(ri_occ.K, exact.K), ", ", max_diff(ri_full.K, exact_full.K));
   CHECK(max_diff(b1.K, ri_occ.K) < 1e-10);
@@ -1009,13 +1010,14 @@ TEST_CASE("jk: direct RI-K: more than two passes and one pass both give the in-c
   CHECK(max_diff(ri_occ.K, exact.K) > 1e-6);  // the exact K is a different number: the check above can tell them apart
   CHECK(max_diff(b1.J, ri_occ.J) < 1e-10);    // J is the fitter's RI-J in both
 
-  // budget of six columns of Z (z = 8 nbf naux bytes per column): B does not fit, rank 5 needs one pass
+  // budget of six columns of Z (z = 8 nbf naux bytes per column): B does not fit, Z gets half (three columns), rank 5 in two passes
   Options oone = o;
   oone.memory_mb = (6.0 * 8.0 * n * na + RIBuilder::thread_buffer_bytes(n, na, 1, oone.threads)) / 0.75 / 1048576.0;  // plus the thread buffers
   RIBuilder one(basis, aux, oone, 0.0);
   REQUIRE_FALSE(one.in_core());
   Built b3;
   one.build_occ(C, D, &b3.J, &b3.K);
+  CHECK(one.last_passes() == 2);  // half the budget holds Z: three columns, rank 5 in two passes (at most two: no note)
   MESSAGE("one pass: K - in-core RI K ", max_diff(b3.K, ri_occ.K), ", K - exact K ", max_diff(b3.K, exact.K));
   CHECK(max_diff(b3.K, ri_occ.K) < 1e-10);
   CHECK(max_diff(b3.K, exact.K) > 1e-6);
