@@ -300,19 +300,27 @@ Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron) {
 // conjugate-gradient steps on the Hessian without its two-electron part, whose products cost a perturbation response instead of a J/K build. That part is what the
 // diagonal misses: a term like XCW's chi^2 is stiff along few directions. Davidson takes the exact product of
 // whatever comes back, so this only decides how many J/K builds a step costs.
+// With an XC functional and no perturbation response the refinement would rest on the memory alone, and there it costs
+// products: the XC kernel depends on the density, so the memory carried from earlier references is stale. Solver
+// response builds with it / with the diagonal (second_order = On from SAD, RI): alanine def2-SVP r2SCAN 41/24, PBE 50/27,
+// B3LYP 27/24, def2-TZVP r2SCAN 40/26, gly3 r2SCAN 19/12; small molecules lose a few (water 7/9-10, benzene 9/10)
+// where the memory spans much of the rotation space (docs/performance.md, U10). HF keeps it (J/K do not depend on the
+// density; alanine 11 against 13).
 Vec Trah::precondition(const Vec& r, double shift, bool refine) {
   constexpr double kPcgTol = 1e-2;
   Vec d(r.size()), x(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), x[i] = r[i] / d[i];
-  if (!refine || refine_steps_ == 0 || (!model_terms_ && Q_.empty())) return x;
+  // model_terms_ is known after the first model product at a reference (set_reference assumes terms)
+  const bool memory_only = !model_terms_ && (Q_.empty() || model_.xc());
+  if (!refine || refine_steps_ == 0 || memory_only) return x;
   Timer tm("trah_precondition");
   const std::size_t m = Q_.size();
   Matrix QW(m, m);
   for (std::size_t k = 0; k < m; ++k)
     for (std::size_t l = 0; l <= k; ++l) QW(k, l) = QW(l, k) = 0.5 * (dot(Q_[k], W_[l]) + dot(Q_[l], W_[k]));
   Vec Ax = model_product(x, QW);
-  // no response and no memory: the model Hessian is the orbital part the diagonal holds
-  if (!model_terms_ && Q_.empty()) return x;
+  // no response and no memory (or, with XC, a stale one): the diagonal, as above
+  if (!model_terms_ && (Q_.empty() || model_.xc())) return x;
   Vec res(r.size()), z(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) res[i] = r[i] - (Ax[i] - shift * x[i]), z[i] = res[i] / d[i];
   Vec p = z;

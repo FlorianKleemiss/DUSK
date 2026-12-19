@@ -1113,3 +1113,56 @@ TEST_CASE("solver: options the second-order solver ignored are reported in Resul
   o.level_shift = o.damping = 0;
   CHECK(run(water(), "sto-3g", o).ignored_options.empty());  // defaults are not reported
 }
+// U10: with an XC functional and no perturbation response the second-order preconditioner is the diagonal (the memory
+// of earlier J/K + XC products is stale where the kernel depends on the density): the default takes exactly the path of
+// trah_refine_steps = 0 and reaches the DIIS energy. Water is small enough for the memory to span much of the rotation
+// space (there it saved 2-3 products); the alanine case below is where it cost them.
+TEST_CASE("solver: second-order DFT without perturbations takes the diagonal preconditioner and reaches the DIIS energy") {
+  for (const char* m : {"r2scan", "pbe"}) {
+    CAPTURE(m);
+    Options o = tight();
+    o.method = m;
+    o.second_order = SecondOrder::Off;
+    const Result diis = run(water(), "def2-svp", o);
+    o.second_order = SecondOrder::On;
+    const Result on = run(water(), "def2-svp", o);
+    o.trah_refine_steps = 0;
+    const Result diag = run(water(), "def2-svp", o);
+    MESSAGE(std::string(m), " water def2-SVP: DIIS ", diis.iterations, " iterations; second order ", on.iterations,
+            " iterations, ", on.response_builds, " response builds, E - E_DIIS = ", fmt(on.energy - diis.energy));
+    REQUIRE(diis.converged);
+    REQUIRE(on.converged);
+    CHECK(std::abs(on.energy - diis.energy) < 1e-8);
+    CHECK(on.response_builds == diag.response_builds);
+    CHECK(on.energy == diag.energy);
+  }
+}
+
+TEST_CASE("slow-solver: second-order meta-GGA and GGA on alanine reach the DIIS energy with fewer response products") {
+  // the solver's response builds before U10 (memory refinement with an XC kernel): 41 (r2SCAN) and 50 (PBE) on the
+  // benchmark's alanine, 24 and 27 after; Result::response_builds also counts the lowest-eigenvalue check after the run
+  // (60 products here in both versions), so the bound is on the sum. Counts, no timings.
+  const Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom" / "alanine.xyz");
+  const auto basis = load_basis(mol, "def2-svp");
+  const auto aux = load_basis(mol, "def2-universal-jkfit");
+  for (const char* m : {"r2scan", "pbe"}) {
+    CAPTURE(m);
+    Options o;
+    o.method = m;
+    o.jk = JKMethod::RI;
+    o.verbosity = 0;
+    Result r[2];
+    for (int k = 0; k < 2; ++k) {
+      o.second_order = k ? SecondOrder::On : SecondOrder::Off;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      r[k] = scf.run();
+    }
+    MESSAGE(std::string(m), " alanine def2-SVP RI: DIIS ", r[0].iterations, " iterations; second order ", r[1].iterations,
+            " iterations, ", r[1].response_builds, " response builds, E - E_DIIS = ", fmt(r[1].energy - r[0].energy));
+    REQUIRE(r[0].converged);
+    REQUIRE(r[1].converged);
+    CHECK(std::abs(r[1].energy - r[0].energy) < 1e-6);  // default criteria (energy 1e-7)
+    CHECK(r[1].response_builds <= 95);
+  }
+}
