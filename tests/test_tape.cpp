@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <future>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -140,6 +141,32 @@ TEST_CASE("cc: backward keeps only the leaves' gradients, and they match finite 
   double an = 0;
   for (std::size_t m = 0; m < dir.d.size(); ++m) an += gx.d[m] * dir.d[m];
   CHECK(std::abs(fd - an) < 1e-6 * std::max(1.0, std::abs(an)));
+}
+
+TEST_CASE("cc: release_unread_values keeps the gradients and stops recording") {
+  unsigned sd = 777u;
+  tn::Tape T;
+  const int x = T.leaf(random_tensor("ia", sd)), y = T.leaf(random_tensor("iiaa", sd)), w = T.leaf(random_tensor("aaaa", sd), false);
+  const int tau = T.add({{y, 1}, {T.ein("ia,jb->ijab", x, x), 0.5}});
+  const int z = T.add({{T.ein("abcd,ijcd->ijab", w, tau), 0.5}, {T.perm("ijab->jiba", tau), -2}, {y, 0.25}});
+  const int f = T.add({{T.ein("ijab,ijab->", z, tau), 1}, {T.ein("ia,ia->", T.ein("ijab,jb->ia", z, x), x), 3}});
+  T.backward(f);
+  const tn::Tensor gx = T.g[x], gy = T.g[y];
+  const double held = T.bytes();
+  const double freed = T.release_unread_values();
+  CHECK(freed > 0);  // e.g. x (x) x, w (x) tau and the permuted tau: read by no backward step
+  CHECK(T.bytes() == doctest::Approx(held - freed));
+  CHECK_FALSE(T.v[tau].d.empty());  // read: the other operand of z . tau
+  CHECK_FALSE(T.v[w].d.empty());    // a leaf
+  T.backward(f);
+  CHECK(max_diff(T.g[x], gx) == 0.0);
+  CHECK(max_diff(T.g[y], gy) == 0.0);
+  CHECK_THROWS_AS(T.ein("ia,ia->", x, x), std::logic_error);  // no recording on the released tape
+  T.nograd[w] = 0;  // its gradient would need values given back
+  CHECK_THROWS_AS(T.backward(f), std::logic_error);
+  T.nograd[w] = 1;
+  T.reset(3);  // records again after reset
+  CHECK(T.v[T.ein("ia,ia->", x, x)].d.size() == 1);
 }
 
 TEST_CASE("cc: the tensor kernels reproduce their first versions, OH UHF with a frozen core") {
