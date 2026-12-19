@@ -51,10 +51,10 @@ point (lowest Hessian eigenvalue -0.026); `stability_check` follows it 2.6e-4 Eh
     integral-direct (one line at verbosity 1). Never an error.
   - `RI`: density fitting in the Coulomb metric with the auxiliary basis from `SCF::set_aux_basis` (throws without one). B is held in
     core when 8 * rows * naux bytes fit 3/4 of `memory_mb`, else integral-direct RI: B in batches, written to a scratch file by the
-    first build and read back by later ones while that is measured cheaper (`spill`, below), otherwise recomputed every build. K falls
-    back to exact four-centre K if recomputing would need more than two passes over the integrals, but only without a usable disk
-    (`spill = Never`, no room, an I/O failure); with one, K stays RI-K however many passes, so the spill choice never changes the
-    energy.
+    first build and read back by later ones while that is measured cheaper (`spill`, below), otherwise recomputed every build, as
+    many passes over the integrals as the budget needs. K is RI-K whatever `memory_mb` and `spill` are, so neither changes the
+    energy (until 2026-12-19 K switched to the exact four-centre K beyond two passes without a usable disk: alanine def2-SVP HF
+    -3.7e-4 Eh at `memory_mb` 20, `spill = Never`).
   - `Auto` (default): RI if an auxiliary basis was set, else Stored in memory if `bite::StoredJK::bytes_needed` fits
     `memory_mb`, else on disk as for `Stored` (Direct with `spill = Never`). Note: setting an auxiliary basis therefore
     switches an "exact" run to RI.
@@ -227,7 +227,7 @@ old "RI budget" too: the benchmarks' `memory_mb = 100000` is the same option. Wh
 
 | part | share of `memory_mb` | when it does not fit |
 |---|---|---|
-| RI tensor B and the per-thread RI-K buffers | 3/4 (buffers first) | B on disk or recomputed per build (`spill`); exact K beyond two passes |
+| RI tensor B and the per-thread RI-K buffers | 3/4 (buffers first) | B on disk or recomputed per build (`spill`), however many passes; always RI-K |
 | stored four-centre integrals (`Stored`, `Auto`) | all; when on disk 3/4 as read buffer | on disk, read back every build (`spill`); `Never` or a failure: Direct |
 | XC AO values on the grid | 1/4 | recomputed per build |
 | RI gradient (Y: nocc nbf naux, d(P\|Q)) | not checked (always held) | B not in core: streamed from its batches (disk or recomputed) for (ij\|P); when the energy's K came from the exact builder, the four-index exchange gradient |
@@ -248,7 +248,7 @@ directory; on a cluster point it at node-local disk, e.g. `$TMP_JOBDIR`). Files 
 goes. `Auto` (default) writes the data once while computing it, times the computation, times each read pass, and keeps the file
 while a read pass costs at most 0.8 of the computation (`keep_on_disk`, `SpillMeter` in `src/core/scratch.hpp`, re-checked after
 every read); the first time it does not, the data is recomputed for the rest of the builder's life. The choice never changes
-the result: RI-K stays RI-K with a usable disk however many passes (the exact-K fallback only without one, by memory). `Never` always recomputes, `Always` keeps the file however slow the disk (tests,
+the result: RI-K stays RI-K however many passes, with or without a usable disk. `Never` always recomputes, `Always` keeps the file however slow the disk (tests,
 benchmarks). Less than size + 10 % free, a directory that does not exist, or a failed write or read: recomputed, one line at
 verbosity 1, never an error. A read served from the OS page cache counts as fast, which is what it costs.
 Users: RI-K's B (written by the first build, timed against its own computation) and the stored four-centre integrals

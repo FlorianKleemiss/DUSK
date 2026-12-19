@@ -52,7 +52,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   plan_.total = opt.memory_mb * kMB;
   const double jk_share = 0.75 * plan_.total;
   // a range-separated hybrid with RI: both tensors in core if they fit the J/K share together, else half of it each
-  // (the K(1/r) builder alone in core would leave the other too little for integral-direct RI: the exact K instead)
+  // (the K(1/r) builder alone in core would leave the other too little: many passes of integral-direct RI)
   bool split = false;
   if (bx_ != 0 && aux && !hooked && resolve_jk_method(basis, true, opt, 0.0) == JKMethod::RI) {
     Timer tm("jk_setup");
