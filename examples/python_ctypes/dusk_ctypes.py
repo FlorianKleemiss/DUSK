@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover
     np = None
 
 __all__ = ["load", "Lib", "Scf", "Options", "Result", "OptOptions", "OptResult", "FreqOptions", "FreqResult",
-           "DuskError", "WATER_Z", "WATER_XYZ"]
+           "DuskError", "check_layout", "WATER_Z", "WATER_XYZ"]
 
 ANGSTROM = 1.8897261246  # as examples/c_api_demo.c
 WATER_Z = [8, 1, 1]
@@ -125,6 +125,54 @@ class FreqResult(C.Structure):
         ("u", C.c_double), ("h", C.c_double), ("s", C.c_double), ("g", C.c_double),
         ("rotational_constants", C.c_double * 3), ("symmetry_number", C.c_int), ("symmetry_detected", C.c_int),
     ]
+
+
+_C_TYPES = {"size_t": (C.c_size_t, "size_t"), "int": (C.c_int, "int"), "double": (C.c_double, "double"),
+            "const char*": (C.c_char_p, "ptr")}
+
+
+def check_layout(header=None):
+    """Compares every struct mirror above with its typedef in dusk.h: field names, order, offsets and total size (natural
+    alignment of the C compiler on this platform). Raises DuskError on the first difference; returns the number of fields
+    checked. Run by ctest python, so a header change that is not mirrored here fails the test."""
+    import re
+    header = header or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "include", "dusk", "dusk.h")
+    text = re.sub(r"/\*.*?\*/", "", open(header).read(), flags=re.S)
+    mirrors = {"dusk_options": Options, "dusk_result": Result, "dusk_opt_options": OptOptions,
+               "dusk_opt_result": OptResult, "dusk_freq_options": FreqOptions, "dusk_freq_result": FreqResult}
+    n = 0
+    for cname, cls in mirrors.items():
+        m = re.search(r"typedef struct %s \{(.*?)\} %s;" % (cname, cname), text, flags=re.S)
+        if not m:
+            raise DuskError("check_layout: %s not found in %s" % (cname, header))
+        fields = []  # (name, ctype, count)
+        for decl in m.group(1).split(";"):
+            decl = " ".join(decl.split())
+            if not decl:
+                continue
+            tm = re.match(r"(const char ?\*|size_t|int|double) ?(.*)$", decl)
+            if not tm:
+                raise DuskError("check_layout: cannot parse '%s' in %s" % (decl, cname))
+            tname = "const char*" if tm.group(1).startswith("const char") else tm.group(1)
+            for item in tm.group(2).split(","):
+                item = item.strip().lstrip("*").strip()
+                am = re.match(r"(\w+)\[(\d+)\]$", item)
+                fields.append((am.group(1), tname, int(am.group(2))) if am else (item, tname, 1))
+        off, maxal, expect = 0, 1, []
+        for name, tname, cnt in fields:
+            size = C.sizeof(_C_TYPES[tname][0])
+            off = (off + size - 1) // size * size
+            expect.append((name, off, size * cnt))
+            off += size * cnt
+            maxal = max(maxal, size)
+        total = (off + maxal - 1) // maxal * maxal
+        got = [(f[0], getattr(cls, f[0]).offset, getattr(cls, f[0]).size) for f in cls._fields_]
+        if got != expect or C.sizeof(cls) != total:
+            bad = next((g for g, e in zip(got + [None], expect + [None]) if g != e), None)
+            raise DuskError("check_layout: %s mirror differs from dusk.h (first difference at %s; sizeof %d vs %d)"
+                            % (cname, bad, C.sizeof(cls), total))
+        n += len(fields)
+    return n
 
 
 _dp = C.POINTER(C.c_double)
