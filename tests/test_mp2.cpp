@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -15,6 +16,7 @@
 
 #include "common.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/df_corr.hpp"
 #include "dusk/ecp.hpp"
@@ -23,6 +25,7 @@
 
 using namespace dusk;
 using namespace testing_dusk;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -419,6 +422,62 @@ TEST_CASE("mp2: batched amplitudes equal stored ones at a small memory_mb") {
       CHECK(max_diff(a.D_relaxed[s], b.D_relaxed[s]) < kTol);
     }
   }
+}
+
+// Scratch files of the MP2 integral blocks (MOBlock::on_disk, several blocks per pass): made in scratch_dir and nowhere
+// else, removed when the blocks go, also when MP2 throws while some blocks of a group are still waiting on disk (fault
+// injected into the amplitude loop of the first block of UHF MP2 with the density: its partner block is on disk then); a
+// missing scratch_dir or spill = Never holds the blocks in memory with the same energy. Tolerance fixed before the run:
+// 1e-10 in the energy (route differences are rounding).
+TEST_CASE("mp2: scratch files only in scratch_dir and removed after the run and after an exception") {
+  const fs::path dir = temp_dir() / "mp2_scratch";
+  fs::create_directories(dir);
+  auto files = [](const fs::path& d) {
+    std::size_t k = 0;
+    for (const auto& e : fs::directory_iterator(d)) k += e.path().filename().string().rfind("dusk-", 0) == 0;
+    return k;
+  };
+  const std::size_t cwd0 = files(fs::current_path());
+  const Molecule mol = oh();
+  SCF scf(mol, load_basis(mol, "def2-svp"), conv(true));
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  const MP2Result ref = mp2(scf, hf);
+  scf.options().memory_mb = 0.05;
+  scf.options().scratch_dir = dir.string();
+  {  // two blocks of one integral pass on disk in dir while they live
+    const Wavefunction& w = hf.wfn;
+    const Matrix& C = w.C[0];
+    const std::size_t nbf = C.rows, n = C.cols, no = static_cast<std::size_t>(w.nalpha);
+    Matrix Co(nbf, no), Cv(nbf, n - no);
+    for (std::size_t r = 0; r < nbf; ++r)
+      for (std::size_t c = 0; c < n; ++c) (c < no ? Co(r, c) : Cv(r, c - no)) = C(r, c);
+    std::vector<MOBlock> v = MOBlock::on_disk(scf.basis(), scf.options(), 0.0, {{&w.C[0], &w.C[0]}, {&w.C[1], &w.C[1]}}, Co, Cv,
+                                              MOBlock::Rows::Third);
+    REQUIRE(v.size() == 2);
+    CHECK(v[0].on_disk());
+    CHECK(v[1].on_disk());
+    CHECK(files(dir) == 2);
+  }
+  CHECK(files(dir) == 0);
+  const MP2Result disk = mp2(scf, hf);
+  CHECK(std::abs(disk.e_corr - ref.e_corr) < 1e-10);
+  CHECK(files(dir) == 0);
+  omp_fault_site = 8;
+  CHECK_THROWS_WITH_AS(mp2(scf, hf), "injected OpenMP fault", std::runtime_error);
+  omp_fault_site = 0;
+  CHECK(files(dir) == 0);
+  for (const bool never : {false, true}) {
+    CAPTURE(never);
+    if (never) scf.options().spill = Spill::Never;
+    else scf.options().scratch_dir = (dir / "no" / "such" / "directory").string();
+    MP2Result r;
+    REQUIRE_NOTHROW(r = mp2(scf, hf));
+    CHECK(std::abs(r.e_corr - ref.e_corr) < 1e-10);
+    CHECK(max_diff(r.D_relaxed[0], ref.D_relaxed[0]) < 1e-10);
+  }
+  CHECK(files(dir) == 0);
+  CHECK(files(fs::current_path()) == cwd0);
 }
 
 // The CPHF products come from AO J/K builds whose screening is absolute (|D| x integral bound < integral_threshold):
