@@ -34,6 +34,8 @@ class StoredJK final : public JKBuilder {
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   std::size_t bytes() const;
+  /// The integrals in memory, or the read buffer when streaming.
+  std::size_t memory_bytes(std::size_t = 0) const override;
 
  private:
   struct Impl;
@@ -58,6 +60,8 @@ class SpilledJK final : public JKBuilder {
   ~SpilledJK() override;
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
+  /// The read buffer while the integrals are on disk; 0 once dropped (integral-direct).
+  std::size_t memory_bytes(std::size_t = 0) const override { return stored_ ? stored_->memory_bytes() : 0; }
   /// The integrals are read from disk (not dropped); for tests.
   bool on_disk() const { return stored_ != nullptr; }
   /// The file the integrals are in, empty when dropped; for tests.
@@ -127,6 +131,12 @@ class RIBuilder final : public JKBuilder {
   /// Bytes the builder holds at most during a build: B (in core) or the largest batch plus half the budget for Z (direct),
   /// Z in core, and thread_bytes(). Within Options::memory_mb unless even the smallest batch and one column of Z do not fit.
   std::size_t estimated_bytes() const;
+  /// estimated_bytes(), plus B Co of build_response() for response_columns occupied orbitals when B is in core and
+  /// it fits the budget next to B (as build_response decides).
+  std::size_t memory_bytes(std::size_t response_columns = 0) const override;
+  /// In core: the budget becomes at most bytes - thread_bytes() (it only decides build_response's B Co then).
+  /// Direct: unchanged (the batches and Z were sized for it).
+  void limit_memory(std::size_t bytes) override;
 
   // For the nuclear gradient (src/scf/gradient.cpp)
   /// The fitter: metric, its factorisation and the operator (options().exec.omega) the builder was made for.

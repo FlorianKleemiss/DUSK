@@ -216,6 +216,20 @@ std::size_t RIBuilder::estimated_bytes() const {
   return rows * fitter_.naux() * sizeof(double) + static_cast<std::size_t>(budget_ / 2) + thread_bytes_;
 }
 
+std::size_t RIBuilder::memory_bytes(std::size_t response_columns) const {
+  const std::size_t base = estimated_bytes();
+  if (!in_core() || response_columns == 0) return base;
+  // as build_response decides (B Co next to B within the budget); what zo_ holds already is in estimated_bytes()
+  const double held = 8.0 * (double)B_.size() + 4.0 * (double)B32_.size() + (double)temp_bytes_;
+  const double zo = 8.0 * (double)basis_.nbf() * (double)response_columns * (double)(fitter_.naux() - fitter_.info().ndropped);
+  if (held + zo > budget_) return base;
+  return base + static_cast<std::size_t>(std::max(0.0, zo - 8.0 * (double)zo_.capacity()));
+}
+
+void RIBuilder::limit_memory(std::size_t bytes) {
+  if (in_core()) budget_ = std::min(budget_, std::max(0.0, static_cast<double>(bytes) - static_cast<double>(thread_bytes_)));
+}
+
 double RIBuilder::b(std::size_t mu, std::size_t nu, std::size_t q) const {
   const Rows& r = batches_.at(0).rows;
   for (std::size_t j = r.ptr[mu]; j < r.ptr[mu + 1]; ++j)

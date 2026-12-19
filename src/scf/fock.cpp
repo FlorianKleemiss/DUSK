@@ -4,11 +4,25 @@
 #include "core/timer.hpp"
 #include "integrals/jk_builders.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 
 namespace dusk {
+
+namespace {
+constexpr double kMB = 1048576.0;
+// Options for a builder that may hold `bytes` of the J/K share: the builders size themselves from 3/4 of
+// Options::memory_mb (RI tensor or batches and Z, integral-direct buffers, COSX plan and batches within it), so they
+// get the memory_mb whose 3/4 is their share (none left: 0, i.e. the smallest batches and buffers they allow)
+Options with_jk_share(const Options& opt, double bytes) {
+  Options o = opt;
+  o.memory_mb = std::max(bytes, 0.0) / 0.75 / kMB;
+  return o;
+}
+}  // namespace
 
 FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
                      const Matrix& H, const std::vector<Term>& terms, bool unrestricted, JKCallback external_jk,
@@ -20,6 +34,23 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   if (opt.hessian_df && hessian_aux && (hooked || resolve_jk_method(basis, aux != nullptr, opt, 0.0) != JKMethod::RI))
     haux_ = hessian_aux;
   opt_.jk = JKMethod::RI;
+  // Kohn-Sham: exact exchange ax K(1/r) + bx K(erfc(omega r)/r), plus Vxc; HF is ax = 1
+  std::string method_lc = opt.method;
+  for (char& c : method_lc) c = (char)std::tolower((unsigned char)c);
+  const bool ks = method_lc != "hf";
+  dft::Functional fun;
+  if (ks) {
+    fun = dft::parse_functional(opt.method);
+    ax_ = fun.alpha, bx_ = fun.beta;
+    if (bx_ != 0 && hooked)
+      throw std::invalid_argument("set_jk_builder: method '" + opt.method +
+                                  "' has range-separated exact exchange, which needs a long-range K the external builder cannot give");
+  }
+  // One budget for the SCF stage (MemoryPlan): the J/K builders within 3/4 of memory_mb - the K(1/r) builder first, as
+  // it always was, the K(erfc) builder of a range-separated hybrid from what it leaves -, the XC object what is left
+  // of memory_mb after them and the SCF's own matrices
+  plan_.total = opt.memory_mb * kMB;
+  const double jk_share = 0.75 * plan_.total;
   {
     Timer tm("jk_setup");
     if (hooked) {  // SCF::set_jk_builder replaces every builder; what it cannot express is refused
@@ -32,28 +63,39 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       jk_ = make_jk(basis, aux, opt, 0.0, &mol);
     }
   }
-  // Kohn-Sham: exact exchange ax K(1/r) + bx K(erfc(omega r)/r), plus Vxc; HF is ax = 1
-  std::string method_lc = opt.method;
-  for (char& c : method_lc) c = (char)std::tolower((unsigned char)c);
-  if (method_lc != "hf") {
-    {
-      Timer tm("xc_setup");  // grid_build is timed inside
-      // shortcut: the AO cache gets a fixed quarter of memory_mb (RI-JK keeps B within the other three quarters, stored
-      // integrals do not leave room for it); a budget shared with the J/K builder once both compete for memory
-      xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, opt.memory_mb / 4,
-                                         opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock);
-    }
-    const dft::Functional& f = xc_->functional();
-    ax_ = f.alpha, bx_ = f.beta;
-    if (bx_ != 0 && hooked)
-      throw std::invalid_argument("set_jk_builder: method '" + opt.method +
-                                  "' has range-separated exact exchange, which needs a long-range K the external builder cannot give");
-    if (bx_ != 0) {
-      Timer tm("jk_setup");
-      jk_sr_ = make_jk(basis, aux, opt, -f.omega, &mol);
-      omega_ = -f.omega;
-    }
+  plan_.jk = (double)jk_->memory_bytes();
+  if (bx_ != 0) {
+    Timer tm("jk_setup");
+    omega_ = -fun.omega;
+    jk_sr_ = make_jk(basis, aux, with_jk_share(opt, jk_share - plan_.jk), omega_, &mol);
+    plan_.jk_sr = (double)jk_sr_->memory_bytes();
   }
+  // build_response's B Co (second-order steps; RI-K in core): only within what the builders leave of the J/K share
+  if (ax_ != 0) {
+    // the occupied columns of build_response's factors: both spins, or the alpha orbitals of a restricted reference
+    const int ne = std::max(0, mol.nelectrons());
+    const std::size_t r = (std::size_t)(unrestricted ? ne : std::max(0, (ne + mol.multiplicity - 1) / 2));
+    const double with = (double)jk_->memory_bytes(r);
+    if (with > plan_.jk && with + plan_.jk_sr <= jk_share) plan_.response = with - plan_.jk;
+  }
+  jk_->limit_memory((std::size_t)std::max(0.0, jk_share - plan_.jk_sr));
+  if (haux_) plan_.reserved = std::max(0.0, jk_share - plan_.jk - plan_.jk_sr - plan_.response);
+  // DIIS pairs, the accumulated J, K, K(erfc), Vxc and the built density, orbitals, overlap and orthogonaliser (estimate)
+  const double n = (double)basis.nbf(), nd = unrestricted ? 2.0 : 1.0;
+  plan_.scf = 8.0 * n * n * (nd * (2.0 * std::max(opt.diis_size, 0) + 5.0) + 10.0);
+  if (ks) {
+    plan_.xc = std::max(0.0, plan_.total - plan_.jk - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf);
+    Timer tm("xc_setup");  // grid_build is timed inside
+    xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, plan_.xc / kMB,
+                                       opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock);
+  }
+  if (opt.verbosity >= 2)
+    std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, XC %.0f (AO cache %.0f, "
+                "buffers %.0f)\n",
+                opt.memory_mb, plan_.jk / kMB,
+                jk_sr_ ? (" + K(erfc) " + std::to_string((long long)(plan_.jk_sr / kMB)) + " MB").c_str() : "",
+                plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.xc / kMB,
+                xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0);
 }
 
 double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,
@@ -153,8 +195,9 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   const bool df = haux_ && !exact;
   if (df && !hjk_) {
     Timer tm("jk_setup");
-    hjk_ = make_jk(*basis_, haux_, opt_);
-    if (jk_sr_) hjk_sr_ = make_jk(*basis_, haux_, opt_, omega_);
+    // within what the Fock builders left of the J/K share (MemoryPlan::reserved)
+    hjk_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved));
+    if (jk_sr_) hjk_sr_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes()), omega_);
   }
   {
     Timer tm("jk_build");
