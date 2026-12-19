@@ -37,6 +37,15 @@ covers it. Commits and branches in brackets.
   threads"; RI, C-PCM and bent-CH3I coverage in tests "x2c: gradient with RI and with C-PCM ...", "x2c: the gradient's
   X2C term is reproducible ...", "slow-x2c: gradient of bent CH3I ..." (docs/x2c.md, "Review"). [v6-x2c-gradient review]
 
+- Tests only (V4, no code change): the remaining "U" cells of the combination table in user-guide s.3 are now tests or
+  documented decisions. TDDFT with an electric field and point charges (water HF and PBE, TDA and RPA) agrees with pyscf
+  (field and charges in hcore) to 1.9e-10 Eh; TDDFT with `ri_mixed_precision` equals the double-precision excitation energies
+  to 9e-11 Eh; MP2 and CCSD on a `set_jk_builder` reference equal the run without it (a host K scaled by 0.9 changes them by
+  0.89 Eh, so the hook is in effect); COSX with VV10 (wB97X-V) shows the exact-K VV10 term and a COSX error as without VV10
+  (1.5e-8 against 1.2e-8 Eh at level 2); `dusk_cli` with an ECP (`ecp = auto`) and with VV10 equals the C++ API in energy
+  and gradient. Tests "tddft: field and point charges ...", "tddft: ri_mixed_precision ...", "mp2: MP2 and CCSD on a
+  reference made with set_jk_builder ...", "cosx: wB97X-V (VV10) with COSX exchange ..." (tests/test_combo.cpp), "cli: an ECP ...
+  and VV10 ..." (tests/test_cli.cpp); references tools/gen_combo_refs.py tdf -> tests/ref/combo_v4_td.inc. [v4-combo-tests-3]
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
   the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in
