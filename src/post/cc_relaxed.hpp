@@ -33,6 +33,10 @@ struct Input {
   bool canonical = false;
 };
 
+/// Bytes relaxed_density holds at once for its chunks of the two-particle derivative and of <tq||rs> (nso active spin
+/// orbitals, ng = nso + 2 frozen core): as many q indices (8 (nso + ng) nso^2 bytes each) as fit 256 MB, at least one.
+double relaxed_slice_bytes(std::size_t nso, std::size_t ng);
+
 /// AO spin densities D with Tr(D V) = dL/dx for H + x V in the SCF (HF part included, symmetric).
 /// Throws std::runtime_error (degenerate orbitals with `canonical` that are not harmless, Z-vector not converged).
 std::array<Matrix, 2> relaxed_density(const Input& in);
