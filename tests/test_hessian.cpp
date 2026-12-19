@@ -596,6 +596,21 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
   dusk::Options solv = o;
   solv.solvent.name = "water";
   CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", solv), std::invalid_argument);
+  for (int c = 0; c < 4; ++c) {  // unrestricted references refuse the same: VV10, C-PCM, COSX, fitted short-range exchange
+    dusk::Options k = o;
+    k.reference = dusk::Reference::Unrestricted;
+    k.grid_level = 1;
+    if (c == 0) k.method = "wb97x-v";
+    if (c == 1) k.solvent.name = "water";
+    if (c == 2) k.jk = dusk::JKMethod::COSX;
+    if (c == 3) k.method = "wb97x";
+    CAPTURE(c);
+    dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), k);
+    if (c == 3) scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
+    const dusk::Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
+  }
 }
 
 TEST_CASE("hessian: methods without gradients throw at the reference geometry") {
