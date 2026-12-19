@@ -22,15 +22,15 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   in-memory blocks still make one pass per block (`MOSource`; UHF propane at memory_mb 900: 3.5 x of in memory
   before P4, mostly those passes); local and DF correlation not checked. BITE has what
   the rest needs since f3438fc (`mo_eri`, `mo_eri_half`; BITE #36 / DUSK #45, BITE #37 / DUSK #44).
-- Closed-shell CC peak RSS over memory_mb (U4 review; Lambda part fixed in U12, 2026-12-19): `Tape::backward` now gives
-  back intermediate gradients once used and Lambda drops the forward values no backward step reads, so the peak moved to
-  the CCSD iterations (a run without density peaks within 5 MB of one with): benzene def2-SVP 2.84 GB at memory_mb 1600,
-  alanine 2.20 GB at 1600 and 3.65 GB at 3000. Left: (a) the amplitude iterations record every intermediate of the
-  residual on the tape and keep it until the next reset, though only the last iteration's record is differentiated;
-  freeing values after their last forward use (use counts from the first recording) would lower it; the tape's live
-  values are still outside the pool cap, and the plan's 30 o^2 v^2 working set is below what the iterations hold;
-  (b) glibc keeps freed o^2 v^2 buffers (below its 32 MB dynamic mmap threshold): MALLOC_MMAP_THRESHOLD_=1 MB now
-  gives benzene 1600 2.50 GB instead of 2.84 but 62 % more wall time, alanine 3000 no change; malloc_trim not tried.
+- Closed-shell CC peak RSS over memory_mb (U4 review; Lambda part fixed in U12, iterations in V2, 2026-12-19): the CCSD
+  amplitude iterations are tape passes that give each intermediate back after its last read (recorded, keeping what
+  backward reads, only when Lambda follows), and the pool cap counts the residual's intermediates held at once
+  (`Tape::planned_peak_bytes`). Peak with density now: benzene def2-SVP 2.48 GB at memory_mb 1600 (2.07 GB without
+  density), alanine 1.68 GB at 1600 and 3.17 GB at 3000. Left: (a) with density the peak is the Lambda / density phase
+  (kept forward values plus gradients; the "half" of the pool rule for them is a guess); at the default memory_mb the
+  pool's free buffers (1.1-1.9 GB, under its cap) dominate; the spin-orbital route (cc.cpp) still records every
+  iteration; (b) glibc keeps freed o^2 v^2 buffers (below its 32 MB dynamic mmap threshold): MALLOC_MMAP_THRESHOLD_=1 MB
+  gave benzene 1600 2.50 GB instead of 2.84 (before V2) but 62 % more wall time; malloc_trim not tried.
 - RI gradient (2026-12-03): no throw; B streamed for (ij|P) (the exact-K gradient branch went with the exact-K substitution, 2026-12-19).
   Its Y (nocc nbf naux) is always held.
 - A same-sitting cluster A/B of `spill` Never vs Always on gly15 HF RI with a small `memory_mb` and `scratch_dir` on

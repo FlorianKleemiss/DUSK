@@ -662,16 +662,16 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
             t2[k].d[m] /= D2[k][m];
           }
   }
+  double held = 0;
   {  // the tape's buffer pool gets half of what memory_mb leaves after the blocks, (T) blocks, amplitudes, denominators
-    double held = T.bytes() + read_buffers;
+    held = T.bytes() + read_buffers;
     for (const auto* a : {&tb.t2, &tb.vovv, &tb.ovoo, &tb.oovv})
       for (const Tensor& x : *a) held += 8.0 * double(x.d.size());
     for (const Tensor& x : t1) held += 8.0 * double(x.d.size());
     for (const Tensor& x : t2) held += 8.0 * double(x.d.size());
     for (const Vec& x : D1) held += 8.0 * double(x.size());
     for (const Vec& x : D2) held += 8.0 * double(x.size());
-    tn::pool_budget(scf.options().memory_mb * 1048576.0, held);
-  }
+  }  // (pool_budget below, with the residual's intermediates)
   // the five blocks as one vector for DIIS, and x += r / D on it
   auto flat = [](const std::array<Tensor, 2>& a, const std::array<Tensor, 3>& b) {
     Vec x;
@@ -704,8 +704,8 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
     if (ovvv_disk) diis.disk_dir = scf.options().scratch_dir;  // memory this tight: the history on disk too
     double eprev = 0;
     bool ok = false;
-    for (int it = 1; it <= opt.max_iter && !ok; ++it) {
-      T.reset(base);
+    // one residual: the amplitude leaves, the spin blocks of the residual and its outputs
+    auto residual_blocks = [&] {
       LeafDef d1, d2;
       d1.rank = 2, d2.rank = 4, d2.asym = {{0, 1}, {2, 3}};
       for (int s = 0; s < 2; ++s) d1.block[kSpin1[s]] = a1[s] = T.leaf(t1[s]);
@@ -717,6 +717,20 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
       vE = B.get(out.E, "");
       for (int s = 0; s < 2; ++s) vO1[s] = B.get(out.Om1, kSpin1[s]);
       for (int k = 0; k < 3; ++k) vO2[k] = B.get(out.Om2, kSpin2[k]);
+    };
+    // its structure once, nothing computed; then every iteration a pass that gives each intermediate back after its
+    // last read, recorded (keeping what a backward step reads) when Lambda follows
+    T.reset(base);
+    T.begin_plan();
+    residual_blocks();
+    T.end_plan({vE, vO1[0], vO1[1], vO2[0], vO2[1], vO2[2]});
+    const Tape::Pass mode = opt.density ? Tape::Pass::Lean : Tape::Pass::Forward;
+    tn::pool_budget(scf.options().memory_mb * 1048576.0, held + T.planned_peak_bytes(mode));
+    for (int it = 1; it <= opt.max_iter && !ok; ++it) {
+      T.reset(base);
+      T.begin_pass(mode);
+      residual_blocks();
+      T.end_pass();
       const double e = T.v[vE].d[0];
       double rmax = 0;
       for (int s = 0; s < 2; ++s) rmax = std::max(rmax, max_abs(T.v[vO1[s]]));
