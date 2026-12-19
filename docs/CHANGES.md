@@ -49,6 +49,31 @@ covers it. Commits and branches in brackets.
   auxiliary basis ("hessian: analytic Hessian, what is refused and the options"). Analytic frequencies hold the grid
   fixed: alanine wB97X differs from `hessian_fd` by 4.8 / 5.7 / 0.14 cm^-1 at grid 3 / 4 / 5 (RI and exact integrals
   alike), so `dusk_cli`'s advice for analytic frequencies is now grid 5 (was 4 or 5). [v8-hessian-rsh-ri]
+- Orbital-relaxed CC density (`CCOptions::relaxed_density`, NoSpherA2 `ccsd_density = "relaxed"`) (Y1): no more dense
+  (2 nmo)^4 arrays in the relaxed part (the symmetrised two-particle derivative and <tq||rs> are built a few indices at
+  a time), and a job whose memory estimate exceeds twice `memory_mb` throws `std::runtime_error` before any integral, naming the
+  `memory_mb` it needs, instead of ending in bad_alloc / an OOM kill after the whole CC run; between once and twice
+  `memory_mb` it runs with a note (NoSpherA2 passes half of the available memory, so it refuses only estimates above the
+  whole memory, which the old route, peak 1.2-1.7 times the new one, could not run either). The tape pool takes only what
+  `memory_mb` leaves above the estimate. Estimate against peak RSS at memory_mb = estimate / half of it (MB, def2-SVP,
+  core frozen, 16 threads): water CCSD 169: 315 / 324, CCSD(T) 186: 338 / 327; CH3CHO CCSD 4255: 4534 / 4529, CCSD(T)
+  4912: 5172 / 4692; allyl UHF CCSD 5782: 6130 / 6127, CCSD(T) 6609: 6834 / 6414; benzene CCSD 43518: 43217; alanine CCSD 55462:
+  54217, so the peak stays within the estimate plus the ~0.33 GB process overhead (before: CH3CHO CCSD(T) 406 MB, allyl 642 MB
+  over it, the (T) buffers were not counted; benzene 5.5 GB over, the pool). At half the estimate the (T) part runs on one
+  thread (CH3CHO 272 s instead of 96 s), and at memory_mb = estimate the pool is off: alanine 1174 s (730 s with the 9.6
+  GB pool of the earlier rule at memory_mb 55500, 1173 s before Y1), benzene 504 s (428 s); above the estimate the pool
+  gets half the difference (NoSpherA2 on a 171 GB AKL node: memory_mb about 85 GB, 15 GB of pool for alanine). D_relaxed against the code before Y1: <= 2.2e-16 for CH3CHO CCSD and CCSD(T), allyl
+  UHF CCSD and CCSD(T) with and without frozen core, water CCSD(T); 1 against 16 threads differs by <= 3.2e-16, as before Y1
+  (also the unrelaxed density). Earlier measurement, peak RSS, def2-SVP, chemical
+  core frozen, 16 threads (`dusk_post ... cc <nfc> new r`, flag new in Y1): CH3CHO CCSD 7.8 -> 5.0 GB, CCSD(T) 8.5 -> 6.9
+  GB; benzene CCSD 74.0 -> 45.2 GB (memory_mb 40000; estimate 43.5 GB), alanine CCSD 90.6 -> 57.4 GB (memory_mb 55500 =
+  the estimate; 32000: refused after the SCF, naming 55462); water unchanged
+  (0.34 GB, process overhead). Wall the same or lower (CH3CHO 30.7 -> 27.7 s, interleaved on one node; alanine 1173 -> 730 s on
+  one node; benzene density step 111 -> 43 s). Measured before the V2 merge. D_relaxed unchanged (<= 2.2e-16, water and CH3CHO, CCSD and CCSD(T)). Still the spin-orbital equations:
+  benzene needs about 44 GB; the closed-shell route is planned in docs/TODO.md. Tests "cc: relaxed density that exceeds
+  memory_mb is refused before the CC iterations" (both sides of the threshold) and "cc: relaxed density built one q at a
+  time equals the one-chunk build" (tests/test_cc_relaxed.cpp); the relaxed field-derivative tests (also slow-cc) cover
+  the density; NoSpherA2's CcsdDensity.LocalAndRelaxedCcsdDensities runs the relaxed path. [y1-relaxed-cc-density]
 - Config B (GCC + OpenBLAS, BITE built with `BITE_BLAS=NONE`): RI-JK setup no longer runs BITE's scalar fallback for the
   metric product of the B tensor. `RIBuilder` takes the three-index integrals and the Cholesky/eigen choice from BITE
   and forms X = L^-T (LAPACK dpotrf + dtrtri, sequential) and B = (mu nu|P) X (sequential dtrmm, or dgemm on the eigen

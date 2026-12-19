@@ -34,59 +34,121 @@ using Vec = std::vector<double>;
 
 constexpr double kDegenerate = 1e-6;   // Eh: orbital-energy difference below which a rotation cannot be resolved
 constexpr double kStationary = 1e-7;   // largest gradient of L for the rotation of such a pair that still counts as zero
+// o^2 v^2 tensors cc() holds beside the integrals at the peak of the relaxed density: amplitudes and multipliers (4),
+// denominators (1), the Lambda DIIS history (up to 18), its work vectors (4), the residual's intermediates on the tape (about
+// 25) and the derivatives in flight; checked against the measured peaks (Y1, docs/CHANGES.md)
+constexpr double kTapeOOVV = 56;
 
 }  // namespace
+
+namespace {
+// q indices per chunk of relaxed_density: as many as fit relaxed_chunk_cap (256 MB), at least one, at most all
+std::size_t relaxed_chunk(std::size_t nso, std::size_t ng) {
+  const double per_q = 8.0 * double((nso + ng) * nso * nso), fit = std::floor(relaxed_chunk_cap() / per_q);
+  return std::max<std::size_t>(1, fit >= double(nso) ? nso : static_cast<std::size_t>(fit));
+}
+}  // namespace
+
+double relaxed_slice_bytes(std::size_t nso, std::size_t ng) {
+  return 8.0 * double(relaxed_chunk(nso, ng) * (nso + ng) * nso * nso);
+}
+
+double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::size_t v, std::size_t nfc, bool triples_density) {
+  const double O = double(o), V = double(v), N = double(nmo);
+  const double blocks = V * V * V * V + 3 * O * V * V * V + 3 * O * O * V * V + 3 * O * O * O * V + O * O * O * O;
+  double d = (unrestricted ? 3.0 : 1.0) * N * N * N * N + 2 * blocks + kTapeOOVV * O * O * V * V;
+  // the (T) derivatives (vovv, ovoo, oovv, t2) and triples_energy's own buffers on the first thread (slices, the rows
+  // of the oo pass: 3 o v^3 + o^2 v^2 + o^3 v + o^3); further threads and the kept triples only from what memory_mb leaves
+  if (triples_density) d += 4 * O * V * V * V + 2 * O * O * O * V + 4 * O * O * V * V + O * O * O;
+  return 8.0 * d + relaxed_slice_bytes(o + v, o + v + 2 * nfc);
+}
 
 std::array<Matrix, 2> relaxed_density(const Input& in) {
   const Wavefunction& w = *in.w;
   const MOIntegrals& mo = *in.mo;
   const std::size_t n = w.nmo, nso = in.spin.size(), no = in.no, nfc = static_cast<std::size_t>(in.nfc);
   const std::size_t nocc[2] = {static_cast<std::size_t>(w.nalpha), static_cast<std::size_t>(w.nbeta)};
-  const std::size_t n3 = nso * nso * nso;
   auto eps = [&](int s, std::size_t p) { return w.eps[w.unrestricted ? s : 0][p]; };
 
-  // ---- Gs: the two-particle derivative with the four index positions brought to the first one ----
-  // shortcut: Gs and the integrals with one general index are dense (2 nmo)^4 arrays next to the tape of cc(), upgrade together with the spin blocking of cc.cpp
-  Matrix Gs(nso, n3);
-  for (const auto& [types, t] : in.gamma2) {
-    if (t->d.empty()) continue;
-    std::size_t off[4], dim[4];
-    for (int k = 0; k < 4; ++k) off[k] = types[k] == 'o' ? 0 : no, dim[k] = types[k] == 'o' ? no : nso - no;
-    if (t->d.size() != dim[0] * dim[1] * dim[2] * dim[3]) throw std::logic_error("ccrelax: block size mismatch");
-    std::size_t idx = 0;
-    for (std::size_t a = 0; a < dim[0]; ++a)
-      for (std::size_t b = 0; b < dim[1]; ++b)
-        for (std::size_t c = 0; c < dim[2]; ++c)
-          for (std::size_t d = 0; d < dim[3]; ++d) {
-            const double x = t->d[idx++];
-            const std::size_t p = off[0] + a, q = off[1] + b, r = off[2] + c, s = off[3] + d;
-            Gs.a[((p * nso + q) * nso + r) * nso + s] += x;
-            Gs.a[((q * nso + p) * nso + s) * nso + r] += x;
-            Gs.a[((r * nso + s) * nso + p) * nso + q] += x;
-            Gs.a[((s * nso + r) * nso + q) * nso + p] += x;
-          }
-  }
-
   // ---- W_tp = sum_qrs <tq||rs> Gs_pqrs; t: the active spin orbitals, then the frozen core (alpha, beta) ----
+  // Gs_pqrs = Gamma_pqrs + Gamma_qpsr + Gamma_rspq + Gamma_srqp (the four index positions brought to the first one) and
+  // <tq||rs> are built for a few q at a time, never as (2 nmo)^4 arrays: W = sum over the q chunks of G1_q Gs_q^T, with
+  // relaxed_slice_bytes for both chunks.
   std::vector<int> gspin = in.spin, gorb = in.orb;
   for (int s = 0; s < 2; ++s)
     for (std::size_t c = 0; c < nfc; ++c) gspin.push_back(s), gorb.push_back(static_cast<int>(c));
-  const std::size_t ng = gspin.size();
-  Matrix W;
-  {
-    Matrix G1(ng, n3);
-    for (std::size_t t = 0; t < ng; ++t)
-      for (std::size_t q = 0; q < nso; ++q)
+  const std::size_t ng = gspin.size(), n2 = nso * nso;
+  struct Block {
+    std::size_t off[4], dim[4];
+    const double* x;
+  };
+  std::vector<Block> blocks;
+  for (const auto& [types, t] : in.gamma2) {
+    if (t->d.empty()) continue;
+    Block b;
+    for (int k = 0; k < 4; ++k) b.off[k] = types[k] == 'o' ? 0 : no, b.dim[k] = types[k] == 'o' ? no : nso - no;
+    if (t->d.size() != b.dim[0] * b.dim[1] * b.dim[2] * b.dim[3]) throw std::logic_error("ccrelax: block size mismatch");
+    b.x = t->d.data();
+    blocks.push_back(b);
+  }
+  const std::size_t chunk = relaxed_chunk(nso, ng);
+  Matrix W(ng, nso);
+  for (std::size_t q0 = 0; q0 < nso; q0 += chunk) {
+    const std::size_t nq = std::min(chunk, nso - q0), ld = nq * n2;  // row length of this chunk: (q, r, s)
+    Matrix Gq(nso, ld), G1(ng, ld);
+    // an element x of a block at (i, j, k, l) goes to Gs at (i, j, k, l), (j, i, l, k), (k, l, i, j) and (l, k, j, i):
+    // `pos` picks one, the block index that lands on q is qk; each parallel loop runs over the rows of Gs it writes
+    auto at = [&](std::size_t p, std::size_t q, std::size_t r, std::size_t s) -> double& { return Gq.a[p * ld + ((q - q0) * nso + r) * nso + s]; };
+    for (const Block& b : blocks) {
+      const std::size_t d0 = b.dim[0], d1 = b.dim[1], d2 = b.dim[2], d3 = b.dim[3];
+      const std::size_t *o = b.off;
+      auto x = [&](std::size_t i, std::size_t j, std::size_t k, std::size_t l) { return b.x[((i * d1 + j) * d2 + k) * d3 + l]; };
+      for (int pos = 0; pos < 4; ++pos) {
+        const int qk = pos == 0 ? 1 : pos == 1 ? 0 : pos == 2 ? 3 : 2;
+        const std::size_t lo = std::max(q0, o[qk]), hi = std::min(q0 + nq, o[qk] + b.dim[qk]);
+        for (std::size_t q = lo; q < hi; ++q) {
+          const std::size_t m = q - o[qk];
+          if (pos == 0) {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t i = 0; i < (std::ptrdiff_t)d0; ++i)
+              for (std::size_t k = 0; k < d2; ++k)
+                for (std::size_t l = 0; l < d3; ++l) at(o[0] + (std::size_t)i, q, o[2] + k, o[3] + l) += x((std::size_t)i, m, k, l);
+          } else if (pos == 1) {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t j = 0; j < (std::ptrdiff_t)d1; ++j)
+              for (std::size_t l = 0; l < d3; ++l)
+                for (std::size_t k = 0; k < d2; ++k) at(o[1] + (std::size_t)j, q, o[3] + l, o[2] + k) += x(m, (std::size_t)j, k, l);
+          } else if (pos == 2) {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t k = 0; k < (std::ptrdiff_t)d2; ++k)
+              for (std::size_t i = 0; i < d0; ++i)
+                for (std::size_t j = 0; j < d1; ++j) at(o[2] + (std::size_t)k, q, o[0] + i, o[1] + j) += x(i, j, (std::size_t)k, m);
+          } else {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t l = 0; l < (std::ptrdiff_t)d3; ++l)
+              for (std::size_t j = 0; j < d1; ++j)
+                for (std::size_t i = 0; i < d0; ++i) at(o[3] + (std::size_t)l, q, o[1] + j, o[0] + i) += x(i, j, m, (std::size_t)l);
+          }
+        }
+      }
+    }
+    // G1_tqrs = <tq||rs> for the same q
+#pragma omp parallel for schedule(static)
+    for (std::ptrdiff_t tt = 0; tt < (std::ptrdiff_t)ng; ++tt) {
+      const std::size_t t = (std::size_t)tt;
+      double* row = G1.a.data() + t * ld;
+      for (std::size_t q = q0; q < q0 + nq; ++q)
         for (std::size_t r = 0; r < nso; ++r)
           for (std::size_t s = 0; s < nso; ++s) {
-            double x = 0;
-            if (gspin[t] == in.spin[r] && in.spin[q] == in.spin[s]) x += mo(gspin[t], in.spin[q], gorb[t], in.orb[r], in.orb[q], in.orb[s]);
-            if (gspin[t] == in.spin[s] && in.spin[q] == in.spin[r]) x -= mo(gspin[t], in.spin[q], gorb[t], in.orb[s], in.orb[q], in.orb[r]);
-            G1.a[((t * nso + q) * nso + r) * nso + s] = x;
+            double v = 0;
+            if (gspin[t] == in.spin[r] && in.spin[q] == in.spin[s]) v += mo(gspin[t], in.spin[q], gorb[t], in.orb[r], in.orb[q], in.orb[s]);
+            if (gspin[t] == in.spin[s] && in.spin[q] == in.spin[r]) v -= mo(gspin[t], in.spin[q], gorb[t], in.orb[s], in.orb[q], in.orb[r]);
+            *row++ = v;
           }
-    W = la::gemm(G1, false, Gs, true);  // [t][p]
+    }
+    const Matrix Wq = la::gemm(G1, false, Gq, true);  // [t][p]
+    for (std::size_t m = 0; m < W.a.size(); ++m) W.a[m] += Wq.a[m];
   }
-  Gs = Matrix();
 
   // per spin, MO indices: Wm(t, p), gs = gamma + gamma^T
   std::array<Matrix, 2> Wm, B;

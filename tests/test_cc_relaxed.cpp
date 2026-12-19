@@ -18,6 +18,7 @@
 #include "core/linalg.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/perturbation.hpp"
+#include "post/cc_relaxed.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -196,6 +197,83 @@ TEST_CASE("cc: relaxed-density options that do not fit are refused") {
   CHECK_THROWS_AS(cc(scf, r, {.frozen_orbital_perturbation = &V, .relaxed_density = true}), std::invalid_argument);
   // without the option nothing is built
   CHECK(cc(scf, r, {}).D_relaxed[0].a.empty());
+}
+
+// The relaxed density runs the spin-orbital equations: integral blocks of (2 nmo)^4 size and their derivatives. One whose
+// estimate exceeds kRelaxedOverMemory (2) times memory_mb is refused with the memory it needs before the integrals and
+// the CC iterations (with max_iter = 1 the iterations would end in "did not converge"); from half the estimate on it
+// runs (over memory_mb, with a note), as NoSpherA2 passes half of the available memory as memory_mb.
+TEST_CASE("cc: relaxed density that exceeds memory_mb is refused before the CC iterations") {
+  const Molecule mol = water_mol();
+  const auto basis = load_basis(mol, "sto-3g");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const CCOptions o{.max_iter = 1, .triples_density = true, .relaxed_density = true};
+  auto message = [&] {
+    try {
+      cc(scf, r, o);
+    } catch (const std::runtime_error& e) {
+      return std::string(e.what());
+    }
+    return std::string("no exception");
+  };
+  scf.options().memory_mb = 0.25;
+  const std::string refused = message();
+  INFO(refused);
+  const std::string over = "it runs with memory_mb >= ", within = "within memory_mb >= ";
+  const std::size_t at = refused.find(over), at2 = refused.find(within);
+  REQUIRE(at != std::string::npos);
+  REQUIRE(at2 != std::string::npos);
+  CHECK(refused.find("orbital-relaxed density needs about ") != std::string::npos);
+  const double half = std::stod(refused.substr(at + over.size())), need = std::stod(refused.substr(at2 + within.size()));
+  CHECK(need >= 2);
+  CHECK(need < 100);  // water STO-3G: 14 spin orbitals, the 256 MB chunk cap is not reached
+  CHECK(half == std::ceil(need / ccrelax::kRelaxedOverMemory));
+  const std::string ran = "cc: the CCSD amplitude equations did not converge";
+  scf.options().memory_mb = need;
+  CHECK(message() == ran);
+  scf.options().memory_mb = half;  // over memory_mb: runs with a note
+  CHECK(message() == ran);
+  scf.options().memory_mb = 0.98 * (need - 1) / ccrelax::kRelaxedOverMemory;  // need is rounded up to whole MB
+  CHECK(message().find("orbital-relaxed density needs about ") != std::string::npos);
+}
+
+// relaxed_density builds the symmetrised two-particle derivative and <tq||rs> a few q at a time (relaxed_chunk_cap, 256
+// MB); these molecules fit one chunk. One q per chunk must give the same density up to rounding (the sum over q is split
+// into other gemm calls): UHF with frozen core and the (T) part, and RHF.
+TEST_CASE("cc: relaxed density built one q at a time equals the one-chunk build") {
+  constexpr double kTol = 1e-13;  // rounding of the split sum, densities of order 1
+  struct Case {
+    const char* name;
+    Molecule mol;
+    const char* basis;
+    bool uhf;
+    int nfc;
+    bool triples;
+  };
+  for (const Case& cs : {Case{"oh", oh(), "def2-svp", true, 1, true}, Case{"water", water_mol(), "sto-3g", false, 0, false}}) {
+    const auto basis = load_basis(cs.mol, cs.basis);
+    SCF scf(cs.mol, basis, conv(cs.uhf));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const CCOptions o{.frozen_core = cs.nfc, .conv_energy = 1e-13, .conv_residual = 1e-11, .triples = cs.triples,
+                      .triples_density = cs.triples, .relaxed_density = true};
+    const CCResult one = cc(scf, r, o);
+    const double cap = ccrelax::relaxed_chunk_cap();
+    ccrelax::relaxed_chunk_cap() = 1;  // one q index per chunk
+    CCResult many;
+    try {
+      many = cc(scf, r, o);
+    } catch (...) {
+      ccrelax::relaxed_chunk_cap() = cap;
+      throw;
+    }
+    ccrelax::relaxed_chunk_cap() = cap;
+    const double d = std::max(max_diff(one.D_relaxed[0], many.D_relaxed[0]), max_diff(one.D_relaxed[1], many.D_relaxed[1]));
+    std::printf("cc PRINT relaxed %s %s: largest |D_relaxed(one q per chunk) - D_relaxed(one chunk)| %.2e\n", cs.name, cs.basis, d);
+    CHECK(d < kTol);
+  }
 }
 
 TEST_CASE("slow-cc: relaxed-density water RHF is the field derivative of the CCSD and CCSD(T) energies") {
