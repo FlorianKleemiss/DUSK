@@ -213,6 +213,7 @@ void relaxed_check(const Molecule& mol, const char* method, bool uhf, TDKind kin
   Options o = conv(uhf);
   o.method = method;
   o.grid_level = 3;
+  o.convergence.commutator = o.convergence.gradient = 1e-11;
   SCF scf(mol, basis, o);
   const std::size_t p = scf.add_perturbation(electric_field(scf, {0, 0, 1}), 0.0);
   TDOptions t;

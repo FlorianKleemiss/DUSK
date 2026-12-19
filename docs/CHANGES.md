@@ -5,6 +5,20 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Second-order SCF (TRAH) with DFT: fewer response builds, and a correct `Result::lowest_hessian_eigenvalue` (U10).
+  (1) With an XC functional and no perturbation response the preconditioner is the diagonal: the CG refinement on the
+  memory of earlier J/K + XC products (stale, the kernel depends on the density) cost Davidson products. (2) The
+  saddle check after a converged second-order run started its Davidson from 1e-2 noise per rotation (norm 0.48 on
+  alanine) and stopped unconverged at 60 products, reporting e.g. 4.0 where stability_check finds 0.40 (PBE alanine);
+  now noise of norm 1e-2 as in the stability analysis, converged in ~11-15 products to the same value. (3) Meta-GGA
+  Hessian products form the density change on the grid from the trial vector's orbital factors (`XC::response(...,
+  Co, Y)`, 4 np x nb x 2 nocc instead of x nb). Alanine def2-SVP RI `second_order=on` from SAD, all response builds of
+  the run: r2SCAN 101 -> 35, PBE 110 -> 39; energies within 1e-10 of before (path changes only). HF, DIIS runs and runs
+  with a perturbation response (NoSpherA2 XCW) keep their path. Tests "solver: second-order DFT without perturbations
+  takes the diagonal preconditioner and reaches the DIIS energy", "slow-solver: second-order meta-GGA and GGA on alanine
+  reach the DIIS energy with fewer response products" (eigenvalue against stability_check), "dft: meta-GGA XC response
+  from orbital factors equals the response of their density change"; the finite-field SCFs of the relaxed-dipole tddft
+  checks are converged to 1e-11 (they sat at the 1e-7 tolerance through SCF noise). [u10-trah-dft-cost]
 - Analytic Hessian frees the SCF's XC AO cache while it runs when the cache crowds `memory_mb` (U9 review): when
   what the SCF object keeps, cache included, leaves less than 1/4 of `memory_mb`, `hessian_analytic` switches the cache
   off (`dft::XC::suspend_ao_cache`; the response products evaluate the AO values per call, the next SCF call fills it
