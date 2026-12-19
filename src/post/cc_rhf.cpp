@@ -123,34 +123,77 @@ void unflat(const Vec& v, Tensor& a, Tensor& b) {
   std::copy(v.begin() + a.d.size(), v.end(), b.d.begin());
 }
 
-// W_abc of the occupied triple (i, j, k) into W (v^3; A, B scratch of v^3): six pairs of dgemm (v^2 x v x v and
-// v x v^2 x o) straight from slices of the stored tensors. ooov [i][j][a][m] = (ia|jm).
-void triples_w(std::size_t i, std::size_t j, std::size_t k, const Tensor& t2, const double* const* ovvv, const Tensor& ooov,
-               std::size_t o, std::size_t v, Vec& A, Vec& B, Vec& W) {
-  const std::size_t vv = v * v;
-  const std::size_t ijk[3] = {i, j, k};
-  std::fill(W.begin(), W.end(), 0.0);
-  static const int perm[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
-  for (const auto& p : perm) {
-    // (x, y, z) and (p, q, r) are the same permutation of (i, j, k) and (a, b, c)
-    const std::size_t x = ijk[p[0]], y = ijk[p[1]], z = ijk[p[2]];
-    // A[p][q][r] = sum_f (xp|qf) t2[y][z][f][r]
-    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)vv, (int)v, (int)v, 1.0, ovvv[x], (int)v,
-                &t2.d[(y * o + z) * vv], (int)v, 0.0, A.data(), (int)v);
-    // B[p][r][q] = sum_m (xp|ym) t2[z][m][r][q]
-    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)v, (int)vv, (int)o, 1.0, &ooov.d[(x * o + y) * v * o],
-                (int)o, &t2.d[z * o * vv], (int)vv, 0.0, B.data(), (int)vv);
-    std::size_t sa[3], sb[3];  // strides of a, b, c in A and in B
-    sa[p[0]] = vv, sa[p[1]] = v, sa[p[2]] = 1;
-    sb[p[0]] = vv, sb[p[2]] = v, sb[p[1]] = 1;
-    for (std::size_t a = 0; a < v; ++a)
-      for (std::size_t b = 0; b < v; ++b) {
-        const double* pa = &A[a * sa[0] + b * sa[1]];
-        const double* pb = &B[a * sb[0] + b * sb[1]];
-        double* w = &W[(a * v + b) * v];
-        for (std::size_t c = 0; c < v; ++c) w[c] += pa[c * sa[2]] - pb[c * sb[2]];
+// Loops over (a, b, c) that read or write v^3 arrays in permuted orders run in tiles of kTile^3: inside a tile every
+// cache line touched is used whole and the tiles of the six orders stay in cache (untiled, five of the six orders read
+// one element per cache line of a v^3 array that does not fit in L2). f(a, b, c0, c1) does the c of one (a, b) row.
+constexpr std::size_t kTile = 16;
+template <class F>
+inline void for_abc_tiled(std::size_t v, F&& f) {
+  for (std::size_t a0 = 0; a0 < v; a0 += kTile)
+    for (std::size_t b0 = 0; b0 < v; b0 += kTile)
+      for (std::size_t c0 = 0; c0 < v; c0 += kTile) {
+        const std::size_t a1 = std::min(v, a0 + kTile), b1 = std::min(v, b0 + kTile), c1 = std::min(v, c0 + kTile);
+        for (std::size_t a = a0; a < a1; ++a)
+          for (std::size_t b = b0; b < b1; ++b) f(a, b, c0, c1);
       }
+}
+
+// W_abc of the occupied triple (i, j, k) into W (v^3; S scratch of v^3): six terms, each two dgemm (v^2 x v x v and
+// v x v^2 x o) straight from slices of the stored tensors. ooov [i][j][a][m] = (ia|jm).
+// For the permutation (x, y, z) of (i, j, k) and the same permutation (p, q, r) of (a, b, c) a term is
+//   sum_f (xp|qf) t2[y][z][f][r]  -  sum_m (xp|ym) t2[m][z][q][r]      (t2[z][m][r][q] = t2[m][z][q][r]),
+// the first product written with its axes as (p, q, r) or (r, p, q), the second as (p, q, r) or (q, r, p) (transposed
+// operands). With the choices kFirstT / kSecondT the twelve products land in four orders of (a, b, c): abc, acb, bac,
+// bca; the products of one order accumulate in one buffer (beta = 1), abc in W itself, each other order in S and then
+// added to W in tiles. No product is added back with a strided inner loop.
+void triples_w(std::size_t i, std::size_t j, std::size_t k, const Tensor& t2, const double* const* ovvv, const Tensor& ooov,
+               std::size_t o, std::size_t v, Vec& S, Vec& W) {
+  const std::size_t vv = v * v, ovv = o * vv;
+  const std::size_t ijk[3] = {i, j, k};
+  using Order = std::array<int, 3>;  // the letters (0 = a, 1 = b, 2 = c) on the axes of a v^3 buffer, slowest first
+  static const Order perm[6] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+  static const bool kFirstT[6] = {false, false, false, true, true, true}, kSecondT[6] = {false, false, true, false, true, true};
+  static const Order orders[4] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}};
+  int placed = 0;
+  for (const Order& L : orders) {
+    double* dst = L == orders[0] ? W.data() : S.data();
+    double beta = 0.0;  // the first product into a buffer overwrites it
+    for (int n = 0; n < 6; ++n) {
+      const Order& p = perm[n];
+      const std::size_t x = ijk[p[0]], y = ijk[p[1]], z = ijk[p[2]];
+      const Order of = kFirstT[n] ? Order{p[2], p[0], p[1]} : p, os = kSecondT[n] ? Order{p[1], p[2], p[0]} : p;
+      if (of == L) {
+        const double* tyz = &t2.d[(y * o + z) * vv];  // [f][r]
+        if (!kFirstT[n])  // [p q][r] = sum_f (xp|qf) t2[y][z][f][r]
+          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)vv, (int)v, (int)v, 1.0, ovvv[x], (int)v, tyz, (int)v,
+                      beta, dst, (int)v);
+        else  // [r][p q]
+          cblas_dgemm(CblasRowMajor, CblasTrans, CblasTrans, (int)v, (int)vv, (int)v, 1.0, tyz, (int)v, ovvv[x], (int)v, beta,
+                      dst, (int)vv);
+        beta = 1.0, ++placed;
+      }
+      if (os == L) {
+        const double* xy = &ooov.d[(x * o + y) * v * o];  // [p][m]
+        const double* tz = &t2.d[z * vv];                 // row m: t2[m][z][q][r], leading dimension o v^2
+        if (!kSecondT[n])  // [p][q r] -= sum_m (xp|ym) t2[m][z][q][r]
+          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)v, (int)vv, (int)o, -1.0, xy, (int)o, tz, (int)ovv, beta,
+                      dst, (int)vv);
+        else  // [q r][p]
+          cblas_dgemm(CblasRowMajor, CblasTrans, CblasTrans, (int)vv, (int)v, (int)o, -1.0, tz, (int)ovv, xy, (int)o, beta, dst,
+                      (int)v);
+        beta = 1.0, ++placed;
+      }
+    }
+    if (dst == W.data()) continue;
+    std::size_t s[3];  // strides of a, b, c in S
+    s[L[0]] = vv, s[L[1]] = v, s[L[2]] = 1;
+    for_abc_tiled(v, [&](std::size_t a, std::size_t b, std::size_t c0, std::size_t c1) {
+      const double* src = &S[a * s[0] + b * s[1]];
+      double* w = &W[(a * v + b) * v];
+      for (std::size_t c = c0; c < c1; ++c) w[c] += src[c * s[2]];
+    });
   }
+  if (placed != 12) throw std::logic_error("triples_w: product orders do not cover all terms");
 }
 
 // (T) with the first occupied index turned to the orbital sum_i c_i |i> (issue #10, local correlation):
@@ -175,8 +218,8 @@ double triples_central(const Tensor& t1, const Tensor& t2, const Tensor& ovvv, c
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);
-    Vec A, B, W, Rt, Yt;
-    ex.run([&] { A.resize(vvv), B.resize(vvv), W.resize(vvv), Rt.resize(vvv), Yt.resize(vvv); });
+    Vec S, W, Rt, Yt;
+    ex.run([&] { S.resize(vvv), W.resize(vvv), Rt.resize(vvv), Yt.resize(vvv); });
 #pragma omp for schedule(dynamic, 1)
     for (std::ptrdiff_t n = 0; n < (std::ptrdiff_t)jk.size(); ++n)
       ex.run([&] {
@@ -187,20 +230,19 @@ double triples_central(const Tensor& t1, const Tensor& t2, const Tensor& ovvv, c
         for (std::size_t i = 0; i < o; ++i) {
           const double ci = coef[i];
           if (ci == 0.0) continue;
-          triples_w(i, j, k, t2, sl.data(), ooov, o, v, A, B, W);
+          triples_w(i, j, k, t2, sl.data(), ooov, o, v, S, W);
           const double dijk = eo[i] + eo[j] + eo[k];
-          for (std::size_t a = 0; a < v; ++a)
-            for (std::size_t b = 0; b < v; ++b) {
-              const double gab = g(i, a, j, b), tjb = t1.d[j * v + b], tia = t1.d[i * v + a];
-              for (std::size_t c = 0; c < v; ++c) {
-                const double wabc = W[(a * v + b) * v + c];
-                const double V = wabc + gab * t1.d[k * v + c] + g(i, a, k, c) * tjb + g(j, b, k, c) * tia;
-                const double R = 4 * wabc + W[(b * v + c) * v + a] + W[(c * v + a) * v + b] -
-                                 2 * (W[(a * v + c) * v + b] + W[(c * v + b) * v + a] + W[(b * v + a) * v + c]);
-                Rt[(a * v + b) * v + c] += ci * R;
-                Yt[(a * v + b) * v + c] += ci * V / (dijk - ev[a] - ev[b] - ev[c]);
-              }
+          for_abc_tiled(v, [&](std::size_t a, std::size_t b, std::size_t c0, std::size_t c1) {
+            const double gab = g(i, a, j, b), tjb = t1.d[j * v + b], tia = t1.d[i * v + a];
+            for (std::size_t c = c0; c < c1; ++c) {
+              const double wabc = W[(a * v + b) * v + c];
+              const double V = wabc + gab * t1.d[k * v + c] + g(i, a, k, c) * tjb + g(j, b, k, c) * tia;
+              const double R = 4 * wabc + W[(b * v + c) * v + a] + W[(c * v + a) * v + b] -
+                               2 * (W[(a * v + c) * v + b] + W[(c * v + b) * v + a] + W[(b * v + a) * v + c]);
+              Rt[(a * v + b) * v + c] += ci * R;
+              Yt[(a * v + b) * v + c] += ci * V / (dijk - ev[a] - ev[b] - ev[c]);
             }
+          });
         }
         double e = 0;
         for (std::size_t m = 0; m < vvv; ++m) e += Rt[m] * Yt[m];
@@ -239,27 +281,26 @@ double triples(const Tensor& t1, const Tensor& t2, const OvvvRows& ovvv, const T
 #pragma omp parallel num_threads(nt)
     {
       const int saved = blas::set_num_threads_local(1);  // sequential BLAS inside our own parallel region
-      Vec A, B, W;
-      ex.run([&] { A.resize(vvv), B.resize(vvv), W.resize(vvv); });
+      Vec S, W;
+      ex.run([&] { S.resize(vvv), W.resize(vvv); });
 #pragma omp for schedule(dynamic, 1)
       for (std::ptrdiff_t n = 0; n < (std::ptrdiff_t)tr.size(); ++n)
         ex.run([&] {
           const std::size_t i = tr[n].i, j = tr[n].j, k = tr[n].k;
-          triples_w(i, j, k, t2, sl, ooov, o, v, A, B, W);
+          triples_w(i, j, k, t2, sl, ooov, o, v, S, W);
           const double dijk = eo[i] + eo[j] + eo[k];
           auto g = [&](std::size_t p, std::size_t a, std::size_t q, std::size_t b) { return ovov.d[((p * v + a) * o + q) * v + b]; };
           double e = 0;
-          for (std::size_t a = 0; a < v; ++a)
-            for (std::size_t b = 0; b < v; ++b) {
-              const double gab = g(i, a, j, b), tjb = t1.d[j * v + b], tia = t1.d[i * v + a];
-              for (std::size_t c = 0; c < v; ++c) {
-                const double wabc = W[(a * v + b) * v + c];
-                const double V = wabc + gab * t1.d[k * v + c] + g(i, a, k, c) * tjb + g(j, b, k, c) * tia;
-                const double R = 4 * wabc + W[(b * v + c) * v + a] + W[(c * v + a) * v + b] -
-                                 2 * (W[(a * v + c) * v + b] + W[(c * v + b) * v + a] + W[(b * v + a) * v + c]);
-                e += R * V / (dijk - ev[a] - ev[b] - ev[c]);
-              }
+          for_abc_tiled(v, [&](std::size_t a, std::size_t b, std::size_t c0, std::size_t c1) {
+            const double gab = g(i, a, j, b), tjb = t1.d[j * v + b], tia = t1.d[i * v + a];
+            for (std::size_t c = c0; c < c1; ++c) {
+              const double wabc = W[(a * v + b) * v + c];
+              const double V = wabc + gab * t1.d[k * v + c] + g(i, a, k, c) * tjb + g(j, b, k, c) * tia;
+              const double R = 4 * wabc + W[(b * v + c) * v + a] + W[(c * v + a) * v + b] -
+                               2 * (W[(a * v + c) * v + b] + W[(c * v + b) * v + a] + W[(b * v + a) * v + c]);
+              e += R * V / (dijk - ev[a] - ev[b] - ev[c]);
             }
+          });
           et[n] = (i == k ? 1.0 : (i == j || j == k) ? 3.0 : 6.0) * e;  // number of distinct orderings of (i, j, k)
         });
       blas::set_num_threads_local(saved);
