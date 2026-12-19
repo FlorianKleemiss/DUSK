@@ -95,14 +95,15 @@ class XC {
   /// distances in its kernel. false: weights and points held fixed (pyscf's default, grid_response = False); the error
   /// and the sum over atoms go to zero with the grid.
   std::vector<double> gradient(const Molecule& mol, const std::vector<Matrix>& D, bool grid_response);
-  /// Second derivatives of E_xc for the analytic Hessian (docs/hessian-analytic.md), closed shell, LDA and GGA, with
+  /// Second derivatives of E_xc for the analytic Hessian (docs/hessian-analytic.md), closed shell, LDA, GGA and
+  /// meta-GGA without the laplacian (tau terms: the same third AO derivatives as GGA), with
   /// the grid held fixed (weights and points do not move: SCF::gradient(r, false) is the matching first derivative,
   /// pyscf's Hessian the same). D: the alpha density as for evaluate. Added to H (3 natom x 3 natom, row-major,
   /// index 3 * atom + xyz): d2 E_xc / dR dR' at fixed density matrix; added to Vx[3 * atom + xyz] (nbf x nbf): the
-  /// derivative of Vxc (as evaluate returns it) at fixed density matrix. AO values up to second (LDA) and third (GGA)
-  /// derivatives, libxc's fxc. Per thread 3 natom + 3 matrices of nbf^2 doubles; the thread count is reduced to fit
+  /// derivative of Vxc (as evaluate returns it) at fixed density matrix. AO values up to second (LDA) and third (GGA,
+  /// meta-GGA) derivatives, libxc's fxc. Per thread 3 natom + 3 matrices of nbf^2 doubles; the thread count is reduced to fit
   /// budget_bytes, so the sums are not bit-identical between thread counts (rounding only). Throws
-  /// std::invalid_argument for meta-GGAs, VV10, a functional without fxc in libxc, shells without atom indices, sizes
+  /// std::invalid_argument for laplacian meta-GGAs, VV10, a functional without fxc in libxc, shells without atom indices, sizes
   /// that do not match, and when one thread's matrices exceed budget_bytes.
   void hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std::vector<double>& H, std::vector<Matrix>& Vx);
   /// hessian() for an unrestricted (spin-polarised) density: Da, Db the spin densities, Vxa / Vxb the derivatives of the

@@ -9,7 +9,7 @@ covers it. Commits and branches in brackets.
   `mgga_x_br89` and the other functionals of the density laplacian (RKS and UKS, with and without the grid response).
   The Pulay term gains vlapl [d_x chi lap chi + lap(d_x chi) chi + 2 grad d_x chi . grad chi] from bite's AO third
   derivatives (order 3, evaluated per block, not cached); `optimize` and `hessian_fd` take these functionals now, the
-  analytic Hessian still refuses them (meta-GGA). pyscf 2.15.1 runs no laplacian functional (libxc `_eval_xc`:
+  analytic Hessian still refuses them. pyscf 2.15.1 runs no laplacian functional (libxc `_eval_xc`:
   NotImplementedError), so the references are five-point differences of DUSK's energies: def2-SVP, grids 3 and 5,
   water, NH3, CH3 and CH2 triplet (UKS): r2SCAN-L <= 1.9e-8 Eh/bohr, BR89 2.7e-10, SCAN-L <= 2.4e-7. At a fixed density
   SCAN-L and r2SCAN-L keep a rest of 1-3e-8 Eh/bohr independent of the step (2e-3 ... 1.25e-4) and of the grid (BR89:
@@ -23,6 +23,41 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Unrelaxed DF-CCSD density (Z4): `DFCorrelationOptions::density` (with `ccsd`, not with `triples`) gives
+  `DFCorrelationResult::D` (AO alpha/beta, HF occupations and frozen core as `CCResult::D`) and `iterations_lambda`: the
+  Lambda equations and dL/df on the fitted integrals, RHF (spin-adapted solver) and, with `open_shell`, UHF (spin-orbital
+  solver, whose Lambda/density pass is now shared with `cc()`'s instead of copied). Energies are unchanged (bit-identical
+  with and without the density). Against pyscf 2.15.1 `dfccsd.RCCSD` / `dfuccsd.UCCSD` `make_rdm1` with
+  data/basis/def2-svp-rifit.gbs (water nfc 0/1, NH3, UHF NH3+ def2-SVP): natural occupations <= 1.3e-12, dipole
+  <= 2.2e-11, Tr(D h) <= 8.3e-10, |gamma_MO| (water) <= 3.9e-11, energies <= 4.7e-12. No (T), MP2 or orbital-relaxed
+  fitted density (refused with a message). Memory: the n^4 fitted (pq|rs) is still built, so no saving over `cc` (see
+  user guide s.8), and there is no disk route: an up-front estimate (alanine def2-TZVP 42.7 GB, 45.1 GB measured) is
+  refused above twice `memory_mb` with the memory_mb it needs (the relaxed-CC rule, Y1), a note between once and twice
+  (test "cc: fitted CCSD density refused above twice memory_mb, runs between once and twice (RHF water, UHF water+)";
+  at the default 8000 MB the alanine TZVP case is refused). `dusk_post` variant `df`. Tests: "cc: fitted CCSD unrelaxed density equals pyscf's dfccsd make_rdm1
+  (RHF water, frozen core 0 and 1; NH3)", "cc: fitted CCSD unrelaxed density of a UHF reference equals pyscf's dfuccsd
+  make_rdm1 (NH3+)", "cc: fitted CCSD density refusals" (tests/test_df_cc_density.cpp, refs tools/gen_df_ccsd_density_refs.py).
+  NoSpherA2 needs a patch to use it (`ccsd_backend = "df"` / `df-ccsd`; series in the run's logs/z4). [z4-df-ccsd-density]
+- `hessian_analytic` (and `dusk_cli freq_method=analytic`) now covers meta-GGAs of tau (tested: TPSS, r2SCAN, M06-L,
+  and with RI-JK the range-separated M11; SCAN and others by the same code), restricted and unrestricted; they were
+  refused before (V9). The XC second
+  derivatives at fixed density (`dft::XC::hessian` / `hessian_unrestricted`) gain the tau terms (libxc's
+  v2rhotau, v2sigmatau, v2tau2 and the AO derivatives GGA already uses); the grid stays fixed as for GGA. Against
+  pyscf 2.15.1 `hessian.rks` / `uks` on DUSK's grid of level 5: water, NH3 TPSS and r2SCAN, water M06-L, CH2 triplet
+  UKS TPSS, r2SCAN, M06-L <= 1.9e-9 hartree/bohr^2, M11 with RI-JK (`df.hessian`, DUSK's short-range fit) water
+  and CH2 triplet <= 3.7e-9; grid 3 <= 3.2e-10. Against 5-point differences of DUSK's own
+  gradients (grid response, grid 5): frequencies within 0.014 cm^-1 (TPSS) and 0.28 cm^-1 (r2SCAN, grid-sensitive).
+  Alanine/def2-SVP TPSS with RI-J, grid 5, 16 threads: RKS 496 s against 1452 s for `hessian_fd` (frequencies within
+  0.17 cm^-1; 85 % of it the coupled-perturbed equations, one meta-GGA kernel pass per trial), UKS cation 1147 s against 2916 s (0.36 cm^-1). Laplacian meta-GGAs (SCAN-L, r2SCAN-L) stay refused. M11 with an auxiliary basis, refused in V8 (entry below), is now covered: it left the refusal list of "hessian: analytic Hessian, what is refused and the options" (wB97X-V and COSX stay). Review: finite differences of pyscf's gradients on a grid frozen in space match the references at element level (<= 3.9e-7: TPSS UKS, M11 RI-JK, r2SCAN; `tools/check_hessian_frozen_grid.py`), so pyscf's meta-GGA Hessian is complete and not an approximation shared with DUSK. Tests "hessian: analytic meta-GGA Hessian against pyscf
+  (TPSS, r2SCAN)", "hessian: analytic UKS meta-GGA Hessian against pyscf (CH2 triplet: TPSS, r2SCAN)", "slow-hessian:
+  analytic meta-GGA Hessians against pyscf at grid level 5 (TPSS, r2SCAN, M06-L; water, NH3, CH2 triplet) and finite
+  differences", "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11;
+  restricted, unrestricted)", TPSS in "hessian: unrestricted analytic Hessian of a closed shell equals the restricted
+  one" (2.9e-13), the laplacian refusals in "hessian: analytic Hessian, what is refused and the options". Finding: the
+  fixed-grid error of analytic frequencies comes from the pruned angular grids near the nuclei (levels 1-4 use the
+  same 50- and 110-point rules there, so level 4 is no better than 3; CH2 triplet TPSS/STO-3G 16.4 / 17.2 / 0.002
+  cm^-1 from `fd` at levels 3 / 4 / 5, 0.6 / 0.6 with pruning switched off; docs/hessian-analytic.md stage 10).
+  [v9-hessian-meta-gga]
 - A background `save_eri` write whose builder is destroyed before `SCF::run` collects it (FockModel reset, exception path, direct
   `StoredJK` use) no longer loses its error (Z5): the destructor collects its own entry, never throws, removes the target and its
   `.tmp` (no truncated file stays behind) and prints "dusk: warning: integral file ... not written: ..." on stderr (verbosity >= 0);
