@@ -204,7 +204,9 @@ Matrix x2c_core_gradient(const bite::Basis& basis, std::span<const bite::PointCh
   };
   // the 6 natom displaced builds are independent: one per thread (sequential bite and BLAS inside), as many at once as
   // half of memory_mb holds (about 26 np^2 doubles each: the 2np x 2np eigenproblem, its vectors and the np x np
-  // matrices); with one worker the build itself is threaded
+  // matrices); with one worker the build itself is threaded, BLAS included, with opt.threads (> 0; 0: BLAS as it is).
+  // BLAS follows opt.threads there: with the global count (OMP_NUM_THREADS) a threads = 1 run threaded LAPACK above
+  // kSerialDim (iodobenzene's 2 np) and differed from the one-build-per-thread result by 9e-10
   const std::size_t np = decontract(basis).prim.nbf();
   const int nt = opt.threads > 0 ? opt.threads : omp_get_max_threads();
   const double fit = 0.5 * opt.memory_mb * 1048576.0 / (26.0 * 8.0 * static_cast<double>(np * np));
@@ -213,7 +215,7 @@ Matrix x2c_core_gradient(const bite::Basis& basis, std::span<const bite::PointCh
   if (workers > 1) inner.threads = 1;
   std::vector<double> val(6 * na);
   OmpExceptions ex;
-  const blas::ThreadScope serial(workers > 1 ? 1 : 0);
+  const blas::ThreadScope serial(workers > 1 ? 1 : opt.threads);
 #pragma omp parallel for num_threads(workers) schedule(dynamic, 1) if (workers > 1)
   for (std::ptrdiff_t k = 0; k < static_cast<std::ptrdiff_t>(6 * na); ++k) ex.run([&] {
     const blas::ThreadScope one(workers > 1 ? 1 : 0);

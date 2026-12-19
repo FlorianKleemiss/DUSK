@@ -362,3 +362,35 @@ TEST_CASE("slow-x2c: finite-difference Hessian at pyscf's minimum (HBr HF/def2-S
   CHECK(std::abs(h.hessian(2, 5) + kHBrMinK) < 1e-4);  // Br z / H z
   CHECK_THROWS_AS(hessian_analytic(m, basis, grad_options(c)), std::invalid_argument);
 }
+
+// ---- review of V6 (2026-12-19): the threading of x2c_core_gradient
+namespace {
+
+bite::Basis dzp_dkh(const Molecule& m) { return load_basis(m, ref_path("dzp-dkh.gbs")); }
+
+}  // namespace
+
+TEST_CASE("slow-x2c: the gradient's X2C term of iodobenzene (DZP-DKH) is the same bits for 1 and 16 threads") {
+  // 2 np is above kSerialDim here (CH3I's is not): with 1 thread the one build at a time must not run threaded LAPACK
+  const Molecule mol = read_xyz(ref_path("geom/iodobenzene.xyz"));
+  const bite::Basis basis = dzp_dkh(mol);
+  Options o;
+  o.relativity = Relativity::X2C;
+  o.verbosity = 0;
+  SCF scf(mol, basis, o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix D = r.wfn.total_density();
+  std::vector<bite::PointCharge> nuclei;
+  for (std::size_t i = 0; i < mol.atoms.size(); ++i) nuclei.push_back({mol.z_eff(i), mol.atoms[i].position});
+  const auto term = [&](int threads) {
+    Options t = o;
+    t.threads = threads;
+    return x2c_core_gradient(basis, nuclei, D, t, kX2CGradientStep);
+  };
+  const Matrix a = term(1), b = term(16);
+  double d = 0;
+  for (std::size_t k = 0; k < a.a.size(); ++k) d = std::max(d, std::abs(a.a[k] - b.a[k]));
+  MESSAGE("iodobenzene: max |term(1 thread) - term(16 threads)| = " << d);
+  CHECK(d == 0);
+}
