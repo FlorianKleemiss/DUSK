@@ -57,7 +57,9 @@ double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::siz
   const double O = double(o), V = double(v), N = double(nmo);
   const double blocks = V * V * V * V + 3 * O * V * V * V + 3 * O * O * V * V + 3 * O * O * O * V + O * O * O * O;
   double d = (unrestricted ? 3.0 : 1.0) * N * N * N * N + 2 * blocks + kTapeOOVV * O * O * V * V;
-  if (triples_density) d += O * V * V * V + O * O * O * V + 3 * O * O * V * V;  // the (T) derivatives (vovv, ovoo, oovv, t1, t2)
+  // the (T) derivatives (vovv, ovoo, oovv, t2) and triples_energy's own buffers on the first thread (slices, the rows
+  // of the oo pass: 3 o v^3 + o^2 v^2 + o^3 v + o^3); further threads and the kept triples only from what memory_mb leaves
+  if (triples_density) d += 4 * O * V * V * V + 2 * O * O * O * V + 4 * O * O * V * V + O * O * O;
   return 8.0 * d + relaxed_slice_bytes(o + v, o + v + 2 * nfc);
 }
 

@@ -48,8 +48,8 @@ double relaxed_slice_bytes(std::size_t nso, std::size_t ng);
 /// occupied and v virtual spin orbitals, nfc frozen core orbitals per spin, nmo orbitals per spin): the MO integrals
 /// (nmo^4, three spin pairs when unrestricted), the antisymmetrised integral blocks and, from the reverse pass with the
 /// integrals on, their derivatives (2 (v^4 + 3 o v^3 + 3 o^2 v^2 + 3 o^3 v + o^4)), the amplitudes, multipliers,
-/// denominators and intermediates (kTapeOOVV o^2 v^2), with triples_density the (T) derivatives (o v^3 + o^3 v + 3 o^2 v^2),
-/// and relaxed_slice_bytes. Not counted: what the SCF object holds (stored AO integrals) and the AO tensor of the MO
+/// denominators and intermediates (kTapeOOVV o^2 v^2), with triples_density the (T) derivatives and the first thread's
+/// buffers (4 o v^3 + 2 o^3 v + 4 o^2 v^2 + o^3), and relaxed_slice_bytes. Not counted: what the SCF object holds (stored AO integrals) and the AO tensor of the MO
 /// transformation (mo_integrals takes that route only when it fits memory_mb).
 double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::size_t v, std::size_t nfc, bool triples_density);
 
