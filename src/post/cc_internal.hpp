@@ -71,6 +71,21 @@ ClosedShellAmplitudes ccsd_closed_shell_amplitudes(const std::vector<double>& g,
                                                    const Matrix& foo, const Matrix& fvv, const CCOptions& opt,
                                                    const std::vector<double>* central = nullptr, bool want_density = false,
                                                    const PoolBudget& budget = {});
+/// The same with g given up: freed once the constants are cut from it, before the amplitude iterations (the same
+/// numbers; budget.held_bytes then need not count it).
+ClosedShellAmplitudes ccsd_closed_shell_amplitudes(std::vector<double>&& g, std::size_t no, std::size_t nv,
+                                                   const Matrix& foo, const Matrix& fvv, const CCOptions& opt,
+                                                   const std::vector<double>* central = nullptr, bool want_density = false,
+                                                   const PoolBudget& budget = {});
+/// The same without all (pq|rs) in memory (V3, local CCSD of a cluster that does not fit memory_mb): the occupied and
+/// virtual orbitals are the columns of Co and Cv over `basis`, and their integral blocks come by cc()'s per-block route
+/// (cc_closed_shell): the blocks in memory from `source` (its AO tensor or bite::mo_eri), (ac|bd) and (ia|bc) on disk in
+/// block_opt.scratch_dir when they do not fit block_opt.memory_mb (which should be what the caller leaves), the DIIS
+/// history then on disk too. Same equations; the integrals agree with the dense route to rounding.
+ClosedShellAmplitudes ccsd_closed_shell_amplitudes_blocks(const bite::Basis& basis, const Options& block_opt, const MOSource& source,
+                                                          const Matrix& Co, const Matrix& Cv, const Matrix& foo, const Matrix& fvv,
+                                                          const CCOptions& opt, const std::vector<double>* central = nullptr,
+                                                          bool want_density = false, const PoolBudget& budget = {});
 
 /// Bytes of memory_mb that closed-shell CCSD leaves for (ac|bd) (v^4 doubles) after an estimate of everything else it
 /// holds: the other integral blocks and about 30 o^2 v^2 of amplitudes, intermediates, DIIS history and the tape.
