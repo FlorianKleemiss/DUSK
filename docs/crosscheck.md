@@ -666,3 +666,85 @@ references use ExtremeSCF; and its default guess stops OH on a higher ROHF solut
 singles -0.0248 Eh), so OH starts from ORCA's UHF orbitals. O2 is the ROHF solution all three programs reach from their
 default guess (a saddle point of the ROHF energy, see the solver tests); DUSK's stability analysis would go on to a
 lower one. A closed shell on the ROHF path gives RHF-MP2 (water, 9.9e-14 Eh). Not covered: densities (refused).
+
+## DUSK vs pyscf matrix C7b: the four groups above tolerance (2026-12-19, X1)
+
+The C7b matrix (5 molecules x def2-SVP/TZVP, DUSK `grid=5` against pyscf 2.15.1 on (150, 974) unpruned, tolerances
+fixed before the run: E 1e-6, gradient 1e-6, dipole 1e-5, TD roots 1e-6) left four groups above tolerance. Re-run on
+claude/integration 5cc4c9b (analytic meta-GGA kernel C5a, heavy-element grid F8a): every miss is unchanged to two
+digits. Drivers and per-cell JSON: `$D/scratch/x1/` (`x1.py` = the C7b driver with the pyscf grid as a switch; `b_grid.py`,
+`hi_grid.py`, `d_grid.py`, `d_lda.py`, `d_vwn5.py`, `xcmod.py` = libxc 6.2.2 or 7.1.2 through ctypes as pyscf's XC).
+**No DUSK error was found; no tolerance was loosened, no DUSK source changed.**
+
+**(a) wB97X-D (`hyb_gga_xc_wb97x_d`, no D2 term in either program) gradients 1.0e-6 .. 2.8e-6: pyscf's grid.**
+libxc 6.2.2 (source `hyb_gga_xc_wb97.c`) and 7.1.2 (read back through `xc_func_info_get_ext_params_*`) have the same 18
+parameters (c_x, c_ss, c_ab, alpha 1, beta -0.777964, omega 0.2), so not the libxc version. The B97 enhancement
+polynomials make the integrand grid-hungry: pyscf's own water/def2-SVP energy moves 2.8e-7 from (150, 974) to
+(250, 1202) (B3LYP: 3e-9). Same cells, pyscf on (400, 1454), DUSK unchanged at `grid=5`, max |DUSK - pyscf|:
+
+| cell (exact JK) | E (150,974) -> (400,1454) | gradient (150,974) -> (400,1454) |
+|---|---|---|
+| water SVP / TZVP | 2.2e-7 / 2.5e-7 -> 2.5e-10 / 2.8e-10 | 1.8e-6 / 2.6e-6 -> 5.8e-10 / 8.3e-10 |
+| ch2o SVP / TZVP | 2.8e-8 / 8.2e-8 -> 1.4e-8 / 8.2e-9 | 2.8e-6 / 2.4e-6 -> 6.8e-7 / 4.2e-7 |
+| CH3 SVP / TZVP | 2.4e-8 / 4.3e-8 -> 7.3e-11 / 1.0e-10 | 1.0e-6 / 2.0e-6 -> 1.4e-9 / 8.0e-10 |
+| HI SVP / TZVP | 3.2e-7 / 1.1e-7 -> 7.8e-8 / 1.1e-7 | 1.5e-8 / 2.1e-8 -> 1.4e-8 / 1.9e-9 |
+| AgH SVP / TZVP | 7.6e-7 / 6.5e-7 -> 2.2e-10 / 2.4e-10 | 2.5e-6 / 1.6e-6 -> 9.2e-9 / 4.0e-9 |
+
+Water/def2-SVP, pyscf gradient minus DUSK by pyscf grid: (150, 974) 1.8e-6, (250, 1202) 1.9e-6 (other sign),
+(400, 1454) 5.8e-10. DUSK's level 5 is the converged one here; the RI cells behave alike (RI-K error cancels). The -D2
+dispersion was not part of the comparison (libxc's `wb97x_d` has none and neither program added it), so there was
+nothing to separate.
+
+**(b) r2SCAN TDDFT roots 1.8e-6 (ch2o) .. 2.6e-5 (CH3): grid, mostly pyscf's.** C5a's analytic kernel did not move
+them (CH3 SVP TDA 2.2e-5 before and after), so not the central difference. TDA, 5 roots, def2-SVP:
+
+| program, grid | CH3 (UKS) roots 1-5 (Eh) |
+|---|---|
+| DUSK grid=5 (150 radial) | 0.286738722 0.286752582 0.296366401 0.362243165 0.362243326 |
+| DUSK grid=5, 300 / 500 radial | ... 0.286750331 0.296365022 ... / 0.286738286 0.286750096 0.296364969 0.362243040 0.362243124 |
+| pyscf (150, 974) | 0.286722237 0.286774773 0.296366165 0.362243800 0.362244339 |
+| pyscf (300, 1454) / (500, 1454) | 0.286737885 0.286749962 ... / 0.286738119 0.286750008 0.296364983 0.362243059 0.362243138 |
+
+At 500 radial points DUSK and pyscf agree to 1.7e-7 (CH3) and at 300 to 2.4e-8 (ch2o: DUSK 0.160592036 0.310994744
+0.350368672 0.369197697 0.385637613, pyscf (300, 1454) 0.160592012 0.310994756 0.350368684 0.369197708 0.385637606).
+The roots 1-2 and 4-5 of CH3 are an exactly degenerate e'' pair in D3h; the grid splits it by 5.3e-5 in pyscf (150, 974),
+1.4e-5 in DUSK level 5 and 1.2e-5 .. 8e-5 on the converged grids (none of the grids is D3h-symmetric), so the 2e-5 miss
+is mostly pyscf's coarser angular grid acting on the r2SCAN kernel. DUSK level 5 itself is 2.5e-6 (CH3 root 2) and
+1.2e-7 (ch2o) from its 500-radial value: use `radial_points=300` for r2SCAN excitation energies below 1e-6.
+
+**(c) HI r2SCAN energy 3.2e-6 / 3.3e-6: pyscf's grid.** Level 5 already gives iodine 200 radial points (H 150) and
+1454 angular, pyscf's (150, 974) has 150 for both. HI/def2-SVP (ECP), r2SCAN, Eh:
+
+| program, grid | E |
+|---|---|
+| DUSK grid=5 / radial 300 / 500 / 800 | -298.4091586444 / -298.4091584342 / -298.4091584550 / -298.4091584596 |
+| pyscf (150, 974) / (200, 1454) / (300, 1454) | -298.4091554568 / -298.4091589292 / -298.4091584635 |
+| pyscf (500, 1454) / (800, 1454) / (500, 2030) | -298.4091584512 / -298.4091584573 / -298.4091584513 |
+
+Converged: -298.40915846 (DUSK 800 vs pyscf 800 radial: 2.3e-9). pyscf (150, 974) is 3.0e-6 above it, DUSK level 5
+1.8e-7 below; no change to the default.
+
+**(d) CH3 TZVP UKS "LDA" TDDFT roots 8.5e-3, RI dipole 8.2e-5, pyscf SVP not converging: a pole of VWN3.** DUSK's and
+the matrix's `lda` is Slater + `lda_c_vwn_3`. libxc's VWN3 (`maple/lda_exc/lda_c_vwn_3.mpl`) contains
+DMC(rs)/DRPA(rs) * ..., and DRPA (ferro minus para RPA fit) crosses zero at rs = 296.9 (rho = 9.118e-9): there
+eps_c reaches 5.3 Eh per electron and f_bb 1.5e18 (PW92, VWN5, VWN-RPA at the same densities: |eps_c| <= 0.0045,
+|f_bb| <= 2.3e6), identical in libxc 6.2.2 and 7.1.2. The pole term carries f(zeta)(1 - zeta^4): it vanishes for
+closed shells (energy and singlet kernel; water/ch2o LDA pass) but not for open shells, so in UKS every grid point that
+happens to fall near rho = 9.1e-9 adds a large, placement-dependent term. Evidence:
+- The SCF states agree (E 1.4e-9, both stable: pyscf `stability()` internal stable, DUSK `stability_check=true`
+  stays put, <S^2> 0.75241); the TDA roots do not converge with the grid in either program: DUSK level 5 0.23395871
+  0.23403326 0.23778218 0.29459181 0.29484456, DUSK 300 radial 0.23351629 0.23449944 0.23990950 0.29482479 0.31391154,
+  pyscf (150, 974) 0.23397629 0.23461689 0.24131254 0.29786676 0.30338124, pyscf (300, 1454) 0.23400193 0.23401082
+  0.23783437 0.29436161 0.29594057 (the e'' pair should be degenerate).
+- Not the libxc version: pyscf with libxc 6.2.2 as its XC (ctypes) gives the same roots as with 7.1.2 to 1e-8.
+- Slater alone and Slater + PW92 are grid-stable in both programs (300 radial changes nothing at 1e-8) and DUSK - pyscf
+  is 1e-8 in the roots; Slater + VWN5 (`svwn5`) and Slater + VWN-RPA, CH3 SVP and TZVP, same matrix settings: E
+  2e-10, gradient 1.3e-8, dipole 8e-10, TDA roots 1.8e-8, and pyscf converges the SVP SCF that it does not converge
+  with VWN3 (its orbital gradient jumps to 9e-3 after a density change of 2e-5: the pole in v_b).
+So the CH3 VWN3 numbers are not comparable between any two grids; it is not a DUSK error and it is not fixable in
+DUSK without changing the functional. Open-shell LDA work should use `svwn5` (VWN5) or Slater + PW92; the `lda`/`svwn`
+alias keeps VWN3 (Gaussian's SVWN, and every existing reference uses it).
+
+Ruled out on the way: different UKS solutions (d), libxc parameter or version differences (a, b, d), the meta-GGA
+kernel's finite difference (b). Not re-measured: the ch2o SVP r2SCAN gradient 1.0e-6 (borderline, the same grid
+family as b and c).
