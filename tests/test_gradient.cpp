@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "common.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/perturbation.hpp"
+#include "dft/grid.hpp"
 #include "dft/xc.hpp"
 #include "integrals/jk_builders.hpp"
 
@@ -508,6 +510,81 @@ TEST_CASE("gradient: VV10 functionals against pyscf and finite differences") {
     const double fs = force_sum(g);
     MESSAGE(std::string(c.what), ": |sum of forces| with grid response ", fs);
     CHECK(fs < 1e-8);
+  }
+}
+
+namespace {
+// f on the grid: an LDA-exchange-like energy density -0.7386 rho^(4/3) of a promolecule rho = sum_a Z_a e^(-r_a) / (8 pi)
+// (slow decay: far points, where the screened cells are, keep a weight)
+std::vector<double> promolecular_exchange(const Molecule& mol, const dft::Grid& G) {
+  std::vector<double> f(G.size());
+  for (std::size_t k = 0; k < G.size(); ++k) {
+    double rho = 0;
+    for (const auto& a : mol.atoms)
+      rho += a.Z * std::exp(-std::hypot(G.xyz[3 * k] - a.position[0], G.xyz[3 * k + 1] - a.position[1],
+                                        G.xyz[3 * k + 2] - a.position[2])) / (8 * 3.141592653589793);
+    f[k] = -0.7386 * std::pow(rho, 4.0 / 3);
+  }
+  return f;
+}
+}  // namespace
+
+TEST_CASE("gradient: screened Becke weight gradient equals the full product (alanine PBE, grids 3 and 5) to 1e-12") {
+  // becke_weight_gradient drops the cells below 1e-30 (nearest atoms first, as make_grid); screen = 0 forms every cell
+  // product in full. f: an exchange-like energy density, so the result is of the size of a PBE grid-response term
+  const Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR).parent_path() / "bench" / "geom" / "alanine.xyz");
+  const std::size_t na = mol.atoms.size();
+  for (int level : {3, 5}) {
+    const dft::Grid G = dft::make_grid(mol, level, 0);
+    const std::vector<double> f = promolecular_exchange(mol, G);
+    std::vector<double> screened(3 * na, 0.0), full(3 * na, 0.0);
+    dft::becke_weight_gradient(mol, G, f, 0, screened.data());
+    dft::becke_weight_gradient(mol, G, f, 0, full.data(), 0.0);
+    double dmax = 0, gmax = 0, sum[3] = {0, 0, 0};
+    for (std::size_t i = 0; i < 3 * na; ++i)
+      dmax = std::max(dmax, std::abs(screened[i] - full[i])), gmax = std::max(gmax, std::abs(full[i])), sum[i % 3] += screened[i];
+    MESSAGE("alanine grid ", level, ": max |screened - full| ", dmax, " of max |g| ", gmax);
+    CHECK(gmax > 1e-6);  // a weight gradient of real size, not a vanishing one
+    CHECK(dmax < 1e-12);
+    for (double s : sum) CHECK(std::abs(s) < 1e-12 * gmax * na);  // translational invariance kept
+  }
+  std::vector<double> out(3 * na);
+  const dft::Grid G = dft::make_grid(mol, 1, 0);
+  CHECK_THROWS_AS(dft::becke_weight_gradient(mol, G, std::vector<double>(G.size(), 1.0), 0, out.data(), -1.0),
+                  std::invalid_argument);
+}
+
+TEST_CASE("gradient: screened Becke weight gradient on very different radii and a compact cluster equals the full product to 1e-12") {
+  // HI, a heavy-element mix (F8a radii: Cs, I, Au, U beside H, clamped size adjustments) and (H2O)6 at short distances
+  std::vector<std::pair<std::string, Molecule>> cases;
+  cases.emplace_back("HI", hi_d());
+  cases.emplace_back("CsI-AuH-UH", make_mol({{55, {0, 0, 0}}, {53, {0.2, 0, 3.3}}, {79, {2.5, 1.0, 5.5}}, {1, {2.6, 1.1, 7.1}},
+                                              {92, {-2.0, 0.5, 6.0}}, {1, {-2.1, 0.4, 7.9}}}));
+  std::vector<std::pair<int, std::array<double, 3>>> w6;
+  const double c[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  for (int m = 0; m < 6; ++m) {
+    const double r = 1.9;  // O at 1.9 A from the centre: O...O 2.7 A
+    std::array<double, 3> o = {r * c[m][0], r * c[m][1], r * c[m][2]};
+    w6.push_back({8, o});
+    w6.push_back({1, {o[0] * 0.8 + 0.5, o[1] * 0.8 + 0.4 * (m % 2 ? 1 : -1), o[2] * 0.8 - 0.3}});
+    w6.push_back({1, {o[0] * 0.8 - 0.4, o[1] * 0.8 + 0.5, o[2] * 0.8 + 0.45 * (m % 2 ? 1 : -1)}});
+  }
+  cases.emplace_back("(H2O)6", make_mol(w6));
+  for (const auto& [name, mol] : cases) {
+    const std::size_t na = mol.atoms.size();
+    for (int level : {1, 3}) {
+      const dft::Grid G = dft::make_grid(mol, level, 0);
+      const std::vector<double> f = promolecular_exchange(mol, G);
+      std::vector<double> screened(3 * na, 0.0), full(3 * na, 0.0);
+      dft::becke_weight_gradient(mol, G, f, 0, screened.data());
+      dft::becke_weight_gradient(mol, G, f, 0, full.data(), 0.0);
+      double dmax = 0, gmax = 0;
+      for (std::size_t i = 0; i < 3 * na; ++i)
+        dmax = std::max(dmax, std::abs(screened[i] - full[i])), gmax = std::max(gmax, std::abs(full[i]));
+      MESSAGE(name, " grid ", level, ": max |screened - full| ", dmax, " of max |g| ", gmax);
+      CHECK(gmax > 1e-8);
+      CHECK(dmax < 1e-12 * std::max(1.0, gmax));
+    }
   }
 }
 

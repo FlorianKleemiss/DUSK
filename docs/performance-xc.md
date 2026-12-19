@@ -295,6 +295,28 @@ every chunk's two barriers left half the threads idle; def2-SVP blocks are small
 fixed quarter; sucrose's B is 1.6 GB of the 6 GB it may use) - it changes how much of `memory_mb` DFT may take
 alongside the response and Hessian builders, so it needs its own review. Raw data: `bench/20261218-*-p1-*` on AKL007.
 
+## S2 Becke weight gradient (2026-12-19, branch claude/s2-becke-grad-screen)
+
+`becke_weight_gradient` (grid.cpp) formed every cell product P_i and its derivative in full, O(natom^2) per point; the
+sucrose PBE gradient profile (gperftools, 4 threads, whole run) had it at 18 % (becke_weight_gradient 11.9 + becke_s
+6.1). Now, as in make_grid, the factors are formed nearest atom first and a cell i other than the point's own is left
+out of the derivative once its (partial) product is below `screen` = 1e-30; the partial product still enters the sum.
+Bound: a dropped term is P_i dln s_j/dmu dmu/dR; with s ~ 8.5 (1 - nu)^8 near nu = 1 and P_i <= s_j,
+|P_i dln s_j/dmu| <= 16 * 8.5^(1/8) P_i^(7/8) ~ 1e-25, times |dmu/dR| <= 2 / R_ij. The owner's cell is formed in full
+(its term is dln P_A/dR). s and ds/dnu share one pass. After: 8.7 % (becke_weight_gradient 5.1 + becke_s_ds 3.6).
+
+Weight gradient alone (synthetic exchange-like f, 16 threads, screen 0 -> 1e-30): alanine grid 3 0.052 -> 0.049 s,
+grid 5 0.97 -> 0.91 s; sucrose grid 3 1.82 -> 0.95 s, grid 5 30.3 -> 15.1 s; gly15 grid 3 13.2 -> 4.1 s. The screened
+result equals screen = 0 bit for bit in all five. screen = 1e-20 would cut another 25 % (sucrose 0.71 s, gly15
+3.2 s; deviation <= 3e-17) and 1e-15 40 % (deviation 1.3e-14); kept at 1e-30 for the rigorous bound at any size.
+
+A/B dusk_cli PBE RI def2-SVP gradient (def2-universal-jkfit, 8 threads, n = 5, shared 16-cpu node, whole-run wall;
+`ab.sh` has no cli bench, so a copy of its runner wrote the same result files and `ab.sh --summary` read them; old =
+claude/integration 0eca963, which differs from the base 3f09cb5 in tests/docs only): alanine 0.997 [0.987, 1.006],
+sucrose 0.919 [0.914, 0.925], gly15 0.758 [0.752, 0.763]. Energies bit-identical; gradients old/new within 2.2e-16
+(alanine), 2.4e-16 (sucrose), 4.4e-16 (gly15) Eh/bohr. Raw data: `bench/20261219-020304-s2-abgrad`,
+`bench/20261219-021{037,229}-prof-*-p-sucrose-grad-pbe` on AKL007.
+
 ## Needed from bite
 
 - (2026-12-04: not needed any more for incremental XC, see (C): the a posteriori maxima over the block's own points

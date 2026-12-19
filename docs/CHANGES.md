@@ -13,6 +13,36 @@ covers it. Commits and branches in brackets.
   896 MB, every cluster within its cap); at 16000 MB 4575 -> 4572 and 6326 -> 5382 MB. c6-local time 1.000
   [0.979, 1.023] (n = 5). `verbosity` >= 2 prints the pool line per call (per cluster). Test "local: the tape pool of
   local and DF CCSD stays within memory_mb" (tests/test_local.cpp). [s1-cc-pool-cap]
+- Faster DFT gradients with the grid response (same results; gradients within 4.4e-16 Eh/bohr of before): the Becke
+  weight gradient skips the cells of atoms far from a grid point, nearest atoms first, as the grid build already did
+  (cells below 1e-30 leave the derivative; the point's own cell is always formed in full). PBE RI gradient, def2-SVP,
+  8 threads, wall of the whole run: sucrose 0.919 [0.914, 0.925], gly15 0.758 [0.752, 0.763], alanine no difference.
+  `dft::becke_weight_gradient` takes an optional `screen` (default 1e-30, 0 = full products). Test "gradient: screened
+  Becke weight gradient equals the full product (alanine PBE, grids 3 and 5) to 1e-12" and the `gradient` suite's
+  pyscf and finite-difference cases. Numbers: docs/performance-xc.md, "S2 Becke weight gradient". [s2-becke-grad-screen]
+- Hessian by central differences of the analytic gradients, harmonic frequencies and RRHO thermochemistry, new header
+  `dusk/hessian.hpp`: `hessian_fd(molecule, basis, Options)`, `hessian_fd(Input)`, `hessian_fd_scf(molecule, SCFFactory,
+  HessianOptions, add)`, `hessian_fd(molecule, energy-and-gradient function)`; `frequencies(molecule, H, masses)`
+  (mass-weighted, translations and rotations projected out, linear molecules, imaginary modes negative);
+  `thermo(molecule, frequencies, E0, T, p, symmetry number)` (ZPE, U, H, S, G as pyscf.hessian.thermo, CODATA 2018);
+  `atomic_mass(Z)`. Step 1e-3 bohr from a step study (docs/hessian.md); displaced SCFs start from the reference orbitals
+  and run serially (threaded SCF); X2C, COSX, ROHF throw at the reference geometry. Against pyscf 2.15.1 analytic
+  Hessians at geomeTRIC minima (def2-SVP; `tools/gen_hessian_refs.py`, `tests/ref/hessian_pyscf.inc`): water, NH3,
+  CO2 HF and water, NH3 PBE (grid 5): Hessian within 5.4e-7 (CO2 4.8e-6) Eh/bohr^2, frequencies 0.0032 cm^-1, ZPE
+  1.1e-8 Eh, G 1.6e-8 Eh. Tests "hessian: frequencies and thermochemistry of pyscf's Hessians against
+  pyscf.hessian.thermo", "hessian: finite differences of a model energy, and the input checks", "hessian: water
+  HF/def2-SVP finite-difference Hessian and frequencies against pyscf", "hessian: methods without gradients throw at
+  the reference geometry", "slow-hessian: NH3 HF, CO2 HF (linear), water and NH3 PBE (grid 5) against pyscf",
+  "slow-hessian: step study, water HF and PBE/def2-SVP, two SCF convergences" (new suite `hessian`, fast part 0.4 s).
+  docs/hessian.md, user-guide section 12. [f6-fd-hessian]
+- `dusk_cli task=freq` and `task=opt+freq`: Hessian, frequencies and thermochemistry at the (optimised) geometry, keys
+  `freq_step`, `freq_temperature`, `freq_pressure`, `freq_symmetry`, `freq_hessian`, JSON `frequencies` (with
+  `thermo`); without convergence keys the SCF is converged tightly (tight, commutator 1e-9); D3 included; D4, double
+  hybrids, field and point charges refused (before: `task=freq` and every `freq_` key were errors); imaginary
+  frequencies (left out of the thermochemistry) print a warning on stderr. Test "cli: task=freq and task=opt+freq give
+  dusk::hessian_fd's frequencies and thermochemistry" (planar NH3 for the warning). [f6-fd-hessian]
+- `OptOptions::hessian`: an initial Cartesian Hessian for `optimize` (e.g. from `hessian_fd`) instead of the Lindh
+  model. Test "opt: an initial Hessian from dusk::hessian_fd (internal and Cartesian coordinates)". [f6-fd-hessian]
 
 ## 2026-12-18
 
@@ -58,6 +88,16 @@ covers it. Commits and branches in brackets.
   the energies of those iterations are off by up to 3e-5 Eh (FeCl4-), which the iteration callback and the energy-rise
   checks of the DIIS ladder see; without the option nothing changes. Tests "jk: RI-K in single precision against double: ..." and
   "jk: Options::ri_mixed_precision ends at the double-precision energy: ..." (tests/test_jk.cpp). [p2-rik-dgemm]
+- `Options::ri_mixed_precision` (still opt-in): the single-precision Fock matrices leave the DIIS subspace once a
+  double-precision iteration lowers the commutator by less than a fifth (damped water and stretched water RHF: 18
+  iterations as without the option, before 20); the energy-rise test of the DIIS ladder allows 5e-5 Eh for each
+  single-precision energy it compares; new `IterationInfo::low_precision` flags those iterations (` sp` in the
+  printout; the C API callback is unchanged). Hard cases (tight, def2-SVP, RI, iterations
+  off/on): ferrocene HF 16/16, B3LYP 14/14, core guess 17/17; FeCl4- UHF HF 16/15, B3LYP 14/15; N2 1.9 A RHF 9/11,
+  UHF triplet 18/14; stretched water UHF triplet 15/15, RHF damped 18/18; water damped 18/18; allyl 13/13; sucrose HF
+  damped 15/15, B3LYP core guess 27/27 (scratch/p2b/final.out). Still off by
+  default: stretched N2 RHF and FeCl4- UHF B3LYP need more iterations than without the option. Test "jk:
+  Options::ri_mixed_precision ends at the double-precision energy: ..." (now also checks the flag). [p2b-rik-float-diis]
 
 - Implicit solvent in linear response: `response_products` adds the reaction field's response to the total density
   change to its J products (equilibrium solvation, pyscf's `equilibrium_solvation=True`; none for triplets), so

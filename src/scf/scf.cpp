@@ -71,7 +71,10 @@ constexpr int kFloorIterations = 4;
 constexpr double kFloorFactor = 10;
 // Options::ri_mixed_precision: single-precision K while the last commutator is above max(kMixedComm, kMixedFactor x its
 // threshold). The K error (relative ~1e-6, a commutator error of ~1e-6 on sucrose) is then two orders below the commutator.
-constexpr double kMixedComm = 1e-4, kMixedFactor = 100;
+// kMixedEnergy: the allowance for the error of the energy of such a build in the kQuadraticRise test; kMixedStall: the
+// single-precision Fock matrices leave the DIIS subspace after a double-precision iteration with commutator above
+// kMixedStall x the previous one
+constexpr double kMixedComm = 1e-4, kMixedFactor = 100, kMixedEnergy = 5e-5, kMixedStall = 0.8;
 
 // Result::run_stamp: a process-wide counter, so that no two run() calls of any SCF objects share a stamp
 std::uint64_t next_run_stamp() {
@@ -468,6 +471,7 @@ Result SCF::Impl::run() {
   // the density the perturbations last saw when it is not D (after a confirmation iteration): Perturbation::response()
   // is promised it, so it is the reference density of every Hessian taken afterwards
   std::vector<Matrix> Deval;
+  bool best_low = false;    // bestE is the energy of a single-precision K build (Options::ri_mixed_precision)
   bool diis_ran = false;    // an iteration took the DIIS branch: level_shift, damping and the DIIS options were used
   bool newton_ran = false;  // an iteration took a second-order or SOSCF step
   bool qn_gave_up = false;  // SOSCF gave up: the next DIIS iteration does not hand back to it (NoSpherA2)
@@ -612,6 +616,7 @@ Result SCF::Impl::run() {
       fvec.insert(fvec.end(), Fs.a.begin(), Fs.a.end());
       dvec.insert(dvec.end(), D[s].a.begin(), D[s].a.end());
     }
+    const double comm_prev = comm_last;
     comm_last = comm;
     // density change: under DIIS and SOSCF from the previous iteration, under second order the step still to come
     // (NoSpherA2: the last rotation says nothing about how far the density is from converged)
@@ -623,8 +628,9 @@ Result SCF::Impl::run() {
     } else if (!Dprev.empty())
       density_change(D, Dprev, drms, dmax, &dD);
     const double dE = E - Eprev;
-    if (opt.verbosity >= 1) std::printf("%4d %18.10f %12.3e %12.3e%s\n", it, E, dE, comm, second ? "  2nd" : soscf_on ? "  qn" : "");
-    if (on_iteration) on_iteration({it, E, dE, comm, second, model.term_energies, grad, soscf_on, false});
+    if (opt.verbosity >= 1)
+      std::printf("%4d %18.10f %12.3e %12.3e%s\n", it, E, dE, comm, second ? "  2nd" : soscf_on ? "  qn" : built_low ? "  sp" : "");
+    if (on_iteration) on_iteration({it, E, dE, comm, second, model.term_energies, grad, soscf_on, false, built_low});
 
     r.criteria = {std::abs(dE), comm, grad, drms, dmax};
     bool converged = it > 1 && !built_low && passes(r.criteria, E);
@@ -785,7 +791,7 @@ Result SCF::Impl::run() {
     };
     auto soscf_step = [&]() {
       newton_ran = true;
-      if (E < bestE) bestE = E, bestC = C, bestD = D;  // the accepted SOSCF steps, for the hand-over below
+      if (E < bestE) bestE = E, bestC = C, bestD = D, best_low = false;  // the accepted SOSCF steps, for the hand-over below
       std::optional<Timer> tqn(std::in_place, "soscf");
       const Soscf::Outcome o = qn.step(E, it, C, F);
       tqn.reset();
@@ -830,7 +836,7 @@ Result SCF::Impl::run() {
           d01 += dD[s].a[k] * dDprev[s].a[k], n0 += dDprev[s].a[k] * dDprev[s].a[k], n1 += dD[s].a[k] * dD[s].a[k];
       oscillating = d01 < 0 && n1 >= n0;
     }
-    if (E < bestE) bestE = E, bestC = C, bestD = D;
+    if (E < bestE) bestE = E, bestC = C, bestD = D, best_low = built_low;
     min_comm = std::min(min_comm, comm);
     if (comm < 0.5 * patience_comm) patience_comm = comm, patience_it = it;
     // NoSpherA2's rescue of a lost cold start: back to the lowest point of the run with DIIS cleared, a stronger level
@@ -855,7 +861,10 @@ Result SCF::Impl::run() {
     }
     if (to_second || opt.soscf) {
       const bool stuck = it - patience_it >= kPatience;
-      const bool lost = E > bestE + kLostRise || (min_comm < kQuadraticRegion && E > bestE + kQuadraticRise);
+      // a single-precision K energy (Options::ri_mixed_precision) is off by up to ~3e-5 Eh (FeCl4-): kMixedEnergy more
+      // rise for each of E and bestE that is one
+      const double rise = kQuadraticRise + kMixedEnergy * (int(built_low) + int(best_low));
+      const bool lost = E > bestE + kLostRise || (min_comm < kQuadraticRegion && E > bestE + rise);
       const bool can_qn = opt.soscf && soscf_entries < kSoscfEntries && !std::exchange(qn_gave_up, false);
       const double so_start = std::max(opt.second_order_start, opt.check_hessian ? kCheckHessianStart : 0.0);
       // the ladder DIIS < SOSCF < TRAH: stuck or lost goes to second order (SOSCF without it); otherwise SOSCF once the
@@ -928,7 +937,12 @@ Result SCF::Impl::run() {
     dDprev = dD;
 
     std::optional<Timer> tdiis(std::in_place, "diis");
-    diis.push(std::move(fvec), std::move(dvec), std::move(evec));
+    // Options::ri_mixed_precision: the single-precision Fock matrices leave the subspace once a double-precision
+    // iteration does not lower the commutator by a fifth (kMixedStall): their errors then dominate the extrapolation.
+    // Kept, they held the commutator at ~5e-7 (water, damped: 20 iterations instead of 18); dropped at the first double
+    // iteration, the restarted subspace cost 1-2 iterations where they did no harm (ferrocene B3LYP: 16 instead of 14)
+    if (!built_low && diis.has_rough() && comm > kMixedStall * comm_prev) diis.drop_rough();
+    diis.push(std::move(fvec), std::move(dvec), std::move(evec), built_low);
     // ROHF: CDIIS alone, ADIIS's energy model takes F as dE/dD
     const std::vector<double> fx = opt.adiis && !rohf && comm > opt.adiis_threshold ? diis.adiis() : diis.cdiis();
     tdiis.reset();

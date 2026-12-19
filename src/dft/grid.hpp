@@ -26,9 +26,11 @@ Grid make_grid(const Molecule& mol, int level, int threads = 0, int radial_point
 /// with respect to the atom positions, every point moving rigidly with its own atom (Grid::atom). f: one value per grid
 /// point (e.g. the XC energy density), out: 3 * natom. The radial x angular weights do not depend on the geometry; the
 /// points make_grid dropped (weight below 1e-15, 1e-15 / Z^3 beyond Ne) are taken as absent.
-/// shortcut: O(natom^2) per point with f != 0 (the full cell products); screen far atoms as make_grid does when
-/// gradients of large molecules are needed.
-void becke_weight_gradient(const Molecule& mol, const Grid& G, const std::vector<double>& f, int threads, double* out);
+/// screen: the cell products of atoms other than the point's own are formed nearest atom first and dropped from the
+/// derivative once below screen (as make_grid; the default 1e-30 changes the result by < 1e-12, test "gradient: screened
+/// Becke weight gradient ..."); 0 = every cell in full, O(natom^2) per point with f != 0. Throws for screen < 0.
+void becke_weight_gradient(const Molecule& mol, const Grid& G, const std::vector<double>& f, int threads, double* out,
+                           double screen = 1e-30);
 
 /// Lebedev rule with n points (50, 110, 194, 302, 434, 1454): 4 doubles per point (x y z w), sum w = 1.
 std::vector<double> lebedev(int n);

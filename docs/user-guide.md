@@ -97,7 +97,7 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
-| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices stay in the DIIS subspace (damped or slowly converging runs: 1-2 more iterations) and the energies of those iterations (iteration callback) carry errors up to ~3e-5 Eh |
+| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
@@ -1234,6 +1234,39 @@ E_min of a DFT case is DUSK's energy of the reference structure superimposed ont
 not invariant to rotations of the molecule, and the same structure in pyscf's orientation differs by up to 2e-6 Eh
 (ethanol PBE, grid level 3). For HF it is pyscf's energy.
 
+### Hessian, frequencies, thermochemistry (2026-12-19)
+
+`include/dusk/hessian.hpp`: the Hessian by central differences of the analytic gradients (6N gradients), harmonic
+frequencies and rigid rotor - harmonic oscillator thermochemistry, as `pyscf.hessian.thermo` computes them (same
+isotope-averaged masses, projection and formulas). docs/hessian.md has the method, the step study and the tests.
+
+```cpp
+#include <dusk/hessian.hpp>
+
+dusk::Options o;
+o.convergence = dusk::Convergence::tight();       // needed: the differences amplify the gradient's SCF noise
+o.convergence.commutator = 1e-9;                   // 10x less noise (docs/hessian.md, step study)
+dusk::HessianResult h = dusk::hessian_fd(mol, "def2-svp", o);       // at a minimum (dusk::optimize first)
+h.hessian;                                         // 3N x 3N, hartree/bohr^2; h.asymmetry: a noise estimate
+dusk::Frequencies f = dusk::frequencies(h.molecule, h.hessian);    // cm^-1, imaginary ones negative
+f.frequencies; f.modes; f.reduced_masses; f.linear;
+dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, 298.15, 101325.0, 2);   // T (K), p (Pa), symmetry number
+t.zpe; t.u; t.h; t.s; t.g;                         // hartree, hartree/K
+```
+
+Overloads as for the optimiser: `hessian_fd(mol, basis name, Options)`, `hessian_fd(Input)`,
+`hessian_fd_scf(mol, factory, HessianOptions, add)` (any SCF set-up, plus an added energy such as D3) and
+`hessian_fd(mol, energy-and-gradient function)`. Every displaced geometry gets a new `SCF` object whose `run()` starts
+from the reference geometry's orbitals (Loewdin-orthonormalised); the displacements run one after the other, each SCF
+with `Options::threads`. What the gradient refuses (ROHF, X2C, COSX, a J/K callback) throws at the reference geometry,
+before any displacement. `HessianOptions::step` (1e-3 bohr) is the central-difference step; `grid_response` (true) is
+passed to `SCF::gradient`. The symmetry number (2 for water, 3 for ammonia, 12 for methane) is an input: DUSK does not
+detect point groups. Thermochemistry uses CODATA 2018 constants; quasi-RRHO corrections are not implemented.
+
+`OptOptions::hessian` (dusk/opt.hpp) takes such a Hessian (3N x 3N Cartesian) as the optimiser's initial Hessian instead
+of the Lindh model: `oo.hessian = dusk::hessian_fd(start, "def2-svp", o).hessian;` (useful for difficult starts; the
+internal-coordinate Hessian is its image through the generalised inverse of the Wilson B matrix).
+
 ## 13. Command-line driver
 
 `dusk_cli` (`examples/dusk_cli.cpp`, built next to `run_scf`) runs any calculation of the sections above without
@@ -1291,7 +1324,7 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 
 | key | values (default) | |
 |---|---|---|
-| `task` | `energy` \| `opt` (`energy`) | `opt`: optimise first (`optimize_scf`), then everything else of the run (properties, `gradient`, `post`, `td`, `molden`) at the final geometry; every other `opt_` key needs it |
+| `task` | `energy` \| `opt` \| `freq` \| `opt+freq` (`energy`) | `opt`: optimise first (`optimize_scf`), then everything else of the run (properties, `gradient`, `post`, `td`, `molden`) at the final geometry; every other `opt_` key needs `opt` or `opt+freq`. `freq`: the finite-difference Hessian, frequencies and thermochemistry at the (final) geometry; every `freq_` key needs `freq` or `opt+freq` |
 | `opt_convergence` | `normal` \| `tight` \| `loose` (`normal`) | geomeTRIC's GAU, GAU_TIGHT, GAU_LOOSE (`OptConvergence`) |
 | `opt_energy`, `opt_grms`, `opt_gmax`, `opt_drms`, `opt_dmax` | numbers (of the preset) | override one criterion; hartree, hartree/bohr, bohr |
 | `opt_coordinates` | `redundant` \| `cartesian` (`redundant`) | `OptCoordinates` |
@@ -1301,6 +1334,19 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 
 With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into the optimised energy; `dispersion=d4`
 (no gradient) and double hybrids are refused; `grid_response` and `verbosity` (one line per step) apply.
+
+**Frequencies** (section 12, "Hessian, frequencies, thermochemistry"; docs/hessian.md)
+
+| key | values (default) | |
+|---|---|---|
+| `freq_step` | bohr (0.001) | `HessianOptions::step` |
+| `freq_temperature`, `freq_pressure` | K (298.15), Pa (101325) | of the thermochemistry |
+| `freq_symmetry` | integer (1) | rotational symmetry number (2 for water, 3 for ammonia) |
+| `freq_hessian` | true/false (false) | write the Hessian (3N x 3N, hartree/bohr^2) into the JSON |
+
+`task=freq` sets `convergence=tight` with `conv_commutator=1e-9`, `conv_gradient=1e-8`, `conv_density_rms=1e-10`,
+`conv_density_max=1e-9` unless `convergence` or a `conv_` key is given (docs/hessian.md: the step study). D3 enters the Hessian and the
+thermochemistry's energy as with `task=opt`; `dispersion=d4`, double hybrids, `field` and point charges are refused.
 
 **Terms, properties, output**
 
@@ -1373,6 +1419,11 @@ A UHF reference sets `open_shell` of the DF and local methods.
 - `optimization` (`task=opt`): `converged`, `message`, `evaluations`, `rejected_steps`, `cartesian`, `energy` (the
   optimised energy, D3 included), `energies`, `grms`, `gmax` (one per evaluation) and `final_geometry` (angstrom);
   every other entry belongs to the final geometry;
+- `frequencies` (`task=freq`, `opt+freq`): `step`, `evaluations`, `asymmetry` (largest |H_ij - H_ji| / 2 of the
+  differences), `energy` (the reference energy, D3 included), `linear`, `imaginary` (count), `frequencies` (cm^-1,
+  imaginary ones negative; any imaginary one also prints a warning on stderr), `reduced_masses`, `masses` (amu), `thermo` (`temperature`, `pressure`, `symmetry_number`,
+  `rotational_constants` (GHz), `energy`, `zpe`, `e_trans`, `e_rot`, `e_vib`, `s_elec`, `s_trans`, `s_rot`, `s_vib`,
+  `cv`, `u`, `h`, `s`, `g`; hartree and hartree/K), and with `freq_hessian=true` `hessian`;
 - `excited_states`: `kind`, `spin` (`singlet`, `triplet` or `unrestricted`), `solver` (`dense` or `davidson`), `pairs`,
   `iterations`, `products`, and `states`, one object per root: `energy`, `energy_ev`, `oscillator_strength`,
   `transition_dipole`; with `td_density`, `difference_densities.unrelaxed` / `.relaxed` hold the changes of `dipole`

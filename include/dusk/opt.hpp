@@ -55,6 +55,10 @@ struct OptOptions {
   /// The smallest trust radius: an energy rise is not rejected below it (noise of the energy), the step is taken
   double trust_min = 1e-3;
   bool grid_response = true;  ///< SCF overloads: SCF::gradient(r, grid_response)
+  /// Initial Hessian, 3N x 3N Cartesian, hartree/bohr^2 (e.g. dusk::hessian_fd's at the start, dusk/hessian.hpp);
+  /// empty: the Lindh model. In internal coordinates it is transformed with the generalised inverse of the Wilson B
+  /// matrix (the gradient term dropped); a later rebuild of the internals starts from the model again.
+  Matrix hessian;
   int verbosity = 0;          ///< 1: one line per evaluation on stdout
   std::function<void(const OptStep&)> on_step;  ///< called after every evaluation (progress, a trajectory file)
 };
@@ -100,8 +104,8 @@ using SCFFactory = std::function<SCF(const Molecule&)>;
 /// Minimises f from `start`. Any energy works (an SCF plus dispersion, a solvent model, a force field); f must be
 /// deterministic and its gradient consistent with its energy. Exceptions of f propagate unchanged (on_step has seen every
 /// step before). Throws std::invalid_argument for no atoms, options out of range (max_steps < 1, trust <= 0,
-/// trust_min > trust_max, a negative criterion), and for an energy that is not finite or a gradient that is not
-/// natom x 3 and finite.
+/// trust_min > trust_max, a negative criterion, a non-empty hessian that is not 3N x 3N and finite), and for an energy
+/// that is not finite or a gradient that is not natom x 3 and finite.
 OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const OptOptions& oo = {});
 /// The SCF energy: one SCF object per geometry from `make`, its run() started from the previous geometry's orbitals
 /// (Loewdin-orthonormalised in the new overlap metric, SCF::set_guess), then SCF::gradient(r, oo.grid_response).
