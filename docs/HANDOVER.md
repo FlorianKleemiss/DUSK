@@ -947,7 +947,7 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    The Becke partition is still O(N_atom^2) per point; the AO cache budget is a fixed `memory_mb / 4`.
 2. **RI-K**: dgemm/dsyrk are 69 % of density-fitted HF on sucrose (`src/integrals/ri_jk.cpp`). BITE has two
    requests in its `docs/optimization-backlog.md` (a half-transform over shell pairs; a Q range for the tensor).
-   The second-order solver's response builds still use the density path, not occupied orbitals.
+   The second-order solver's response builds use occupied-orbital factors (`JKBuilder::build_response`, #29).
    Both requests were delivered in BITE 808ff6a (2026-11-29). `half_transform_pairs` in the direct path was
    about 6 times slower than the present code and is not used (`docs/performance-cluster.md`, section 4, local
    branch `rik-pairs`); Lukas asked BITE on 2026-11-29 to delete that function, so the branch is dead. The Q

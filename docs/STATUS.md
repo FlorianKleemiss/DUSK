@@ -113,7 +113,7 @@ write-up (lab-notes skill), delete the hourly cron when done, open items in docs
 STATE AT 19:15 (superseded where it differs): XCW follow-ups DONE and committed (DUSK main 429c81c, f0370e1, 0bfd2bd;
 D:\nos_xcw `dusk-xcw` 8252b016, now on the renamed library at D:\Claude_SCF main): builders/grid kept across
 run(), `Perturbation::strength_changed`, `SCF::set_iteration_callback`, `set_guess_basis`,
-`Options::eri_file`, `warm_start_second_order` (default false), `Result::fock_builds/response_builds`.
+`Options::eri_file`, `warm_start_second_order` (default false then; true now, `options.hpp`), `Result::fock_builds/response_builds`.
 P1 very_tight scan: dusk 103 it / 367 J/K builds vs occ 53 / 102; wall 7.1 s vs 6.4 s (indicative; was
 15.4 vs 8.9). NoSpherA2 ctest 1513/1513, DUSK -Test -Slow 12/12. `build\wt-idle` and `extern\gtoint` are
 DELETED (nothing refers to them). `build\wt-bench` was re-checked-out at main 0bfd2bd and rebuilt (fast
