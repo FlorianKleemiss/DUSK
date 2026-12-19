@@ -234,7 +234,7 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 | RI-JK | Y E4 | Y G3 | Y O5 | Y Q4 | Y D3 | R R5 (P9; DF-MP2/CC need an exact reference) | Y S4 |
 | `ri_mixed_precision` (RI-K only) | Y E5 | Y G13 | Y O7 | Y Q5 | U | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
 | COSX | Y E6 | Y G14 (`cosx_overlap_fit = false`); with the fit R R6 (G4) | Y O9 (no fit); with the fit R R6 (O6) | R R6 (Q3) | Y D4 | MP2: R R5 (P4); CC, DF, local: R R5 (P9) | Y S5 |
-| X2C | Y E7 | R R7 (G5) | R R7 (O3) | R R7 (Q3) | Y D9 | Y P11 (MP2, CCSD) | Y S9 |
+| X2C | Y E7 | Y G5 (X2C term by finite differences, docs/x2c.md) | Y O10 | Y Q8 (analytic: R R7) | Y D9 | Y P11 (MP2, CCSD) | Y S9 |
 | ECP | Y E8 | Y G6 | Y O5 | Y Q4 | Y D7, D8 | MP2 (frozen core): Y P5; others U | Y S9 |
 | PCM (`Options::solvent`) | Y E9 | Y G7 | Y O5 | Y Q4 | Y D5 | MP2, CCSD: Y P12 (no reaction-field relaxation, docs/pcm.md); CI: R R8 | Y S6 |
 | VV10 | Y E10 | Y G8 | Y O8 | Y Q6 | Y D8 (against the finite field: pyscf has no VV10 kernel) | R R9 (P9) | Y S9 |
@@ -271,7 +271,7 @@ C interface (`dusk.h`) and `dusk_cli` reach a subset:
 | double hybrid | Y C6 (result fields) | energy U; `post`, gradient, `task=opt`, `task=freq` with a double hybrid: R R21 (test_cli) |
 | fields, point charges | Y C7 (energy and gradient) | U; `task=freq` with either: R R14 (test_cli) |
 | gradient | Y C8 | Y L3 |
-| optimise, frequencies, thermochemistry | Y C9 (HF/STO-3G); a handle with perturbations is refused (`capi.cpp:130`, U); X2C and the other no-gradient cases refused, tested | Y L4, Y L5 |
+| optimise, frequencies, thermochemistry | Y C9 (HF/STO-3G); a handle with perturbations is refused (`capi.cpp:130`, U); the no-gradient cases (ROHF, COSX with the overlap fit) refused, tested | Y L4, Y L5 |
 | TDDFT, post-HF, external J/K builder | not in `dusk.h` (n/a) | TDDFT: U in ctest; post-HF: see above; external J/K builder n/a |
 
 Tests (file: case name, shortened):
@@ -288,15 +288,15 @@ Tests (file: case name, shortened):
 - E16 test_combo "x2c: RI-JK, wB97X-V and an electric field on the sfX2C-1e reference (HBr, DZP-DKH) against pyscf" (<= 7.3e-11 Eh; VV10 on DUSK's grids level 3 / VV10 level 1 with the weight cut-off reproduced in pyscf; the relativistic shift of 39.6 Eh is checked to be in effect). E17 "x2c: COSX (HBr HF, DZP-DKH) ..." (DUSK's COSX builder on pyscf's sgX grid through `set_jk_builder`: 9.5e-11 Eh; with `jk = COSX` the relativistic shift equals the exact-K one within 2e-4). E18 "pcm: C-PCM with COSX (water HF) ..." (sgX grid: E 3.8e-13, E_solvent 9e-13 Eh; with `jk = COSX` the solvation shift is the exact-K one within 2e-9). E19 "pcm: C-PCM with VV10 (wB97X-V water) against pyscf" (1.1e-12 Eh). E20 "dh: B2PLYP with COSX exchange in the SCF part ..." (sgX grid: E_scf 7e-13, 0.27 MP2 1.1e-12 Eh; `jk = COSX` runs and its MP2 part differs from the exact-K one by 2.5e-7 Eh at COSX level 1).
   O7 "opt: ri_mixed_precision ends at the double-precision minimum ..." (energy 7e-14 Eh, distances 3e-14 bohr; single-precision K iterations counted: 12). O8 "opt: VV10 (wB97X-V water) reaches pyscf + geomeTRIC's minimum on the same grids" (9e-12 Eh, 2.8e-6 bohr). Q5 the O7 case (Hessian 1e-10 Eh/bohr^2). Q6 "hessian: finite-difference Hessian with VV10 (wB97X-V water) against central differences of pyscf's analytic nlc gradients" (2.8e-7 Eh/bohr^2). Q7 "hessian: ... in a uniform electric field (library) equals second differences of the energy (water HF)" (2.7e-7 Eh/bohr^2; the field changes the Hessian by 8e-3). D11 "tddft: z_vector polarisability with laplacian meta-GGAs (SCAN-L, r2SCAN-L water) against the finite field" (2.2e-6 and 3.7e-7 au).
 - G1 test_gradient: "RHF against pyscf". G2 "UHF methyl against pyscf and finite differences". G3 "RI-JK (water RHF, methyl UHF) against pyscf and finite differences". G4 test_cosx: the `scf.gradient(r)` throw with the default overlap fit (test_cosx.cpp:223; message: test_cosx_gradient "cosx: refusals of the gradient: overlap fit (default), Hessians").
-  G5 test_x2c: "refusals (ECP atoms, gradient, light_speed)". G6 test_gradient: "ECP (HI, def2-SVP)". G7 test_pcm: "gradient against pyscf and finite differences". G8 "VV10 functionals against pyscf and finite differences".
+  G5 test_x2c: "gradient against pyscf and finite differences of the energy (HBr HF, def2-SVP)", "slow-x2c: gradient against pyscf and finite differences (HBr PBE, HI HF and PBE, HI+ UHF, CH3I HF and PBE)" (<= 1e-6 Eh/bohr against pyscf sfx2c1e and four-point differences of the X2C energy), "slow-x2c: gradient step study ...". G6 test_gradient: "ECP (HI, def2-SVP)". G7 test_pcm: "gradient against pyscf and finite differences". G8 "VV10 functionals against pyscf and finite differences".
   G9 test_gradient: "unsupported combinations throw" (scan-l block). G10 test_dh: "total, scalings and refusals" (`scf.gradient(r)`). G11 test_gradient: "electric field and point charges, water RHF", "field and point charges with DFT", "... with density fitting", "CH3 UHF and HI with ECP".
   G12 test_gradient: "unsupported combinations throw" (host J/K builder block). "ROHF" block of the same case: R1.
   G13 test_combo "gradient: ri_mixed_precision gives the double-precision gradient (RHF, B3LYP, UHF; RI-JK)" (<= 4.6e-10 Eh/bohr, energies 2e-13).
   G14 test_cosx_gradient: "cosx: gradient against finite differences (water HF and B3LYP, CH3 UHF)" (<= 1e-6 Eh/bohr against five-point differences of the COSX energy), "cosx: exchange gradient at a fixed density against finite differences, frozen and moving grid ..." (grid response off and on), "slow-cosx: gradient against finite differences (HI with ECP HF and B3LYP, CH3 UKS-B3LYP, wB97X, RI-J)".
-- O1 test_opt: "water HF and PBE/def2-SVP reach pyscf's minimum". O2 "CH3 and NH2 UHF reach pyscf's minimum". O3 "methods without gradients throw from the optimiser" (X2C, ROHF cation). O4 "water in an electric field: Cartesian coordinates".
-  O5 test_combo "opt: RI-JK, ECP and C-PCM (HF) reach pyscf + geomeTRIC's minimum" (energy at pyscf's minimum 1e-8 Eh; RI and ECP end points 3e-11 Eh and 3e-7 bohr in distances; PCM end point 2.8e-6 Eh above pyscf's, an orientation effect of the Lebedev surface as for DFT grids in test_opt, tolerance 1e-5 there). O6 "opt: COSX, ROHF, laplacian meta-GGA, double hybrid and a host J/K builder are refused by optimize and hessian_fd" (also the Hessian refusals of those cells; COSX there with its default overlap fit). O9 test_cosx_gradient "cosx: opt reaches the exact-K minimum within the COSX error, water HF def2-SVP".
-- Q1 test_hessian: "water HF/def2-SVP finite-difference Hessian and frequencies against pyscf" (slow: NH3, CO2, PBE). Q2 "UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf" (slow: UKS-PBE). Q3 "methods without gradients throw at the reference geometry" (X2C, COSX); COSX without the fit: test_cosx_gradient "cosx: refusals of the gradient ..." (`hessian_fd`, `hessian_analytic`).
-  Q4 test_combo "hessian: finite-difference Hessians with RI-JK, ECP and C-PCM (HF) against pyscf's analytic Hessians" (<= 2.9e-7 Eh/bohr^2).
+- O1 test_opt: "water HF and PBE/def2-SVP reach pyscf's minimum". O2 "CH3 and NH2 UHF reach pyscf's minimum". O3 "methods without gradients throw from the optimiser" (ROHF cation). O4 "water in an electric field: Cartesian coordinates".
+  O5 test_combo "opt: RI-JK, ECP and C-PCM (HF) reach pyscf + geomeTRIC's minimum" (energy at pyscf's minimum 1e-8 Eh; RI and ECP end points 3e-11 Eh and 3e-7 bohr in distances; PCM end point 2.8e-6 Eh above pyscf's, an orientation effect of the Lebedev surface as for DFT grids in test_opt, tolerance 1e-5 there). O6 "opt: COSX, ROHF, laplacian meta-GGA, double hybrid and a host J/K builder are refused by optimize and hessian_fd" (also the Hessian refusals of those cells; COSX there with its default overlap fit). O9 test_cosx_gradient "cosx: opt reaches the exact-K minimum within the COSX error, water HF def2-SVP". O10 test_x2c "x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)".
+- Q1 test_hessian: "water HF/def2-SVP finite-difference Hessian and frequencies against pyscf" (slow: NH3, CO2, PBE). Q2 "UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf" (slow: UKS-PBE). Q3 "methods without gradients throw at the reference geometry" (COSX); COSX without the fit: test_cosx_gradient "cosx: refusals of the gradient ..." (`hessian_fd`, `hessian_analytic`).
+  Q4 test_combo "hessian: finite-difference Hessians with RI-JK, ECP and C-PCM (HF) against pyscf's analytic Hessians" (<= 2.9e-7 Eh/bohr^2). Q8 test_x2c "slow-x2c: finite-difference Hessian at pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused".
   Q5 test_hessian "analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)" (<= 1.0e-9), "analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B3LYP: CH2 triplet)" (<= 7e-10, fixed grid), "analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)"; ROHF stays refused (R R1).
 - D1 test_tddft: "CIS and TDHF against pyscf, water singlets and triplets", "TDA and TDDFT against pyscf, water PBE" (B3LYP, TPSS, meta-GGA in the slow cases). D2 "methyl radical UHF" (same case), "slow-tddft: ... methyl radical UKS PBE".
   D3 test_response: "RI with many trials equals one trial at a time", "slow-response: ... RI, meta-GGA, open-shell DFT". D4 test_cosx: "response products are self-adjoint; TDDFT Davidson and Z-vector converge". D5 test_pcm: "excitation energies with equilibrium solvation against pyscf" and "response products are the derivative of the Fock matrix". D6 test_response: "host J/K builder, refusals".
@@ -317,7 +317,7 @@ Refusals (`std::invalid_argument` unless noted; "test" names the case that check
 - R1 `src/scf/scf.cpp:1181` "ROHF / ROKS gradients are not implemented ..." (test_gradient "unsupported combinations throw"). R2 `scf.cpp:1233` `response_products`: "Reference::RestrictedOpen is not covered" (D10).
   R3 `src/post/cc.cpp:555`, `:662` "restricted open-shell references are not supported" (P10). R4 `src/post/local_corr.cpp:695` "open_shell needs an unrestricted (UHF) reference" (P10).
 - R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws). R6 `scf.cpp` (check_derivative) "COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient ...; set cosx_overlap_fit = false" (test_cosx.cpp:223, test_cosx_gradient); `hessian.cpp` (hessian_fd_scf) and `scf.cpp` (analytic_hessian_context) refuse COSX for Hessians with or without the fit.
-- R7 `scf.cpp:1160-1162` "Relativity::X2C has no analytic gradient" (test_x2c). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
+- R7 `scf.cpp` (check_derivative) "Relativity::X2C has no analytic Hessian" (test_x2c "refusals (ECP atoms, analytic Hessian, light_speed)", Q8; test_hessian "analytic Hessian, what is refused and the options"). The gradient exists since 2026-12-19 (G5). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
 - R9 `mp2.cpp:49`, `cc.cpp:553`, `:660`, `df_corr.cpp:93`, `local_corr.cpp:687` "the reference must be Hartree-Fock" (test_dh.cpp:159 checks `mp2` on a B3LYP reference; the CC, DF and local throws have no test).
 - R10 `src/dft/xc.cpp:868` "functionals of the density laplacian have no gradient" (test_gradient "unsupported combinations throw", scan-l).
 - R11 `scf.cpp:1184-1185` "double hybrids (...) have no gradient" (test_dh). R12 `scf.cpp:1235-1236` "double hybrids ... are not covered: the MP2 part has no response here" (test_dh). R13 `df_corr.cpp:94` "a double-hybrid reference takes MP2 only" (test_dh.cpp:148); plain `cc` on a double hybrid hits R9. `mp2.cpp:52` refuses its relaxed density (test_dh.cpp:142).
@@ -588,7 +588,12 @@ dusk::Result r = scf.run();   // HI DZP-DKH HF: -7107.69563336 Eh (non-relativis
   is refused (`std::invalid_argument`, in either order of `set_ecp` and the option).
 - Agreement with pyscf 2.15.1 `sfx2c1e()` (same basis file, HBr, AgH, HI; HF, PBE on matched converged grids, HI+ UHF):
   at most 3.4e-10 Eh. Tests "x2c: ..." (`tests/test_x2c.cpp`).
-- Not covered: `SCF::gradient` throws (BITE has no derivative of `pnucp`), no picture-change correction of properties
+- Gradient, `optimize`, `hessian_fd` (2026-12-19): the X2C correction h_X2C - T - V is differentiated by central
+  differences (step 1e-2 bohr, 6 natom rebuilds of the decoupling run in parallel; BITE has no derivative of `pnucp`),
+  everything else analytically: <= 1.5e-8 Eh/bohr from pyscf's analytic sfx2c1e gradient (HBr, HI, CH3I; step study
+  in docs/x2c.md). Cost: iodobenzene DZP-DKH (12 atoms) 0.7 s for the X2C term at 16 threads, against an SCF of 1.0 s.
+  `hessian_analytic` refuses X2C.
+- Not covered: no picture-change correction of properties
   (dipoles, densities on grids and Molden files are those of the transformed orbitals), external point charges and
   fields stay non-relativistic, the C API struct has no field for it.
 - Cost: a dense eigenproblem of twice the number of decontracted functions, once per SCF object and change of geometry (HI in DZP-DKH: 53 contracted, 118 decontracted functions, a 236 x 236 eigenproblem).
@@ -1421,7 +1426,7 @@ Overloads: `optimize(mol, basis name, Options)` (ECP of the basis applied as `du
 `optimize(Input)` (`make_scf` at every geometry; model terms are refused, build them in an `SCFFactory`),
 `optimize_scf(mol, factory, OptOptions, add)` and `optimize(mol, energy-and-gradient function, OptOptions)`. Every
 geometry gets a new `SCF` object whose `run()` starts from the previous geometry's orbitals (Loewdin-orthonormalised in
-the new overlap). A method whose gradient throws (ROHF, X2C, COSX with the overlap fit, laplacian functionals, a J/K callback, an
+the new overlap). A method whose gradient throws (ROHF, COSX with the overlap fit, laplacian functionals, a J/K callback, an
 unconverged SCF) throws from the optimiser; a solvent model with a gradient works through `optimize_scf` once it exists.
 
 Coordinates: redundant internals (bonds, angles, dihedrals, out-of-plane) with a Lindh model Hessian, BFGS updates and
@@ -1474,7 +1479,7 @@ Overloads as for the optimiser: `hessian_fd(mol, basis name, Options)`, `hessian
 `hessian_fd_scf(mol, factory, HessianOptions, add)` (any SCF set-up, plus an added energy such as D3) and
 `hessian_fd(mol, energy-and-gradient function)`. Every displaced geometry gets a new `SCF` object whose `run()` starts
 from the reference geometry's orbitals (Loewdin-orthonormalised); the displacements run one after the other, each SCF
-with `Options::threads`. What the gradient refuses (ROHF, X2C, COSX with the overlap fit, a J/K callback; COSX at all for Hessians) throws at the reference geometry,
+with `Options::threads`. What the gradient refuses (ROHF, COSX with the overlap fit, a J/K callback; COSX at all for Hessians) throws at the reference geometry,
 before any displacement. `HessianOptions::step` (1e-3 bohr) is the central-difference step; `grid_response` (true) is
 passed to `SCF::gradient`. The rotational symmetry number is detected from the geometry by default (`symmetry_number`
 0; the number of proper rotations that map the molecule onto itself within `ThermoOptions::symmetry_tolerance`, 1e-2

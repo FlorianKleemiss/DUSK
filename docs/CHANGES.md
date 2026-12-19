@@ -20,6 +20,23 @@ covers it. Commits and branches in brackets.
   spin-orbital route is unchanged. Tests "cc: amplitudes without recording equal the recorded iterations (energy,
   density; closed and open shell)" and "cc: a tape pass gives intermediates back after their last read and computes
   what recording computes" (tests/test_tape.cpp). [v2-cc-iteration-tape]
+- X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
+  `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
+  differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest
+  analytically, since BITE has no `pnucp` derivative. Against pyscf's analytic sfx2c1e gradient <= 1.5e-8 Eh/bohr (HF
+  and PBE: HBr def2-SVP, HI DZP-DKH, CH3I DZP-DKH; HI+ UHF), against four-point differences of the X2C energy
+  <= 1.7e-7; HBr optimisation ends 8e-6 bohr / 4e-11 Eh from pyscf's minimum, its FD force constant within 3.2e-6
+  Eh/bohr^2 of pyscf's. Step study and cost in docs/x2c.md (iodobenzene: the X2C term 0.7 s at 16 threads against an SCF
+  of 1.0 s). `hessian_analytic` still refuses X2C. Tests "x2c: gradient against pyscf and finite differences of the
+  energy (HBr HF, def2-SVP)", "x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)", "slow-x2c: gradient against
+  pyscf and finite differences (...)", "slow-x2c: gradient step study ...", "slow-x2c: finite-difference Hessian at
+  pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused" (tests/test_x2c.cpp). [v6-x2c-gradient]
+- X2C gradient term with `Options::threads` = 1 (or a memory_mb that fits one build): BLAS now follows the thread
+  count there; it used the global count before, so a 1-thread run differed from the multi-thread one by 9e-10 Eh/bohr
+  on iodobenzene. Test "slow-x2c: the gradient's X2C term of iodobenzene (DZP-DKH) is the same bits for 1 and 16
+  threads"; RI, C-PCM and bent-CH3I coverage in tests "x2c: gradient with RI and with C-PCM ...", "x2c: the gradient's
+  X2C term is reproducible ...", "slow-x2c: gradient of bent CH3I ..." (docs/x2c.md, "Review"). [v6-x2c-gradient review]
+
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
   the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in

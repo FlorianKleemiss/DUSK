@@ -23,4 +23,17 @@ namespace dusk {
 /// at c ~ 1e5 and above the result is noise, as in pyscf).
 Matrix x2c_core_hamiltonian(const bite::Basis& basis, std::span<const bite::PointCharge> nuclei, const Options& opt);
 
+/// d/dR Tr(D (h_X2C - T - V)), natom x 3 (natom = nuclei.size(); nucleus k sits on atom k, every shell belongs to an
+/// atom), by central differences with `step` (bohr): the shells and the nucleus of one atom are moved together and the
+/// X2C correction is rebuilt (6 natom calls of the decoupling above). The non-relativistic T + V part is not in here: the
+/// caller adds its analytic derivative, so the differences act on the smooth, small correction only. Error: O(step^2)
+/// truncation plus the rounding of h (about 1e-16 * 2c^2 per element) divided by step (docs/x2c.md, step study).
+Matrix x2c_core_gradient(const bite::Basis& basis, std::span<const bite::PointCharge> nuclei, const Matrix& D,
+                         const Options& opt, double step);
+
+/// The step of SCF::gradient's X2C term (bohr), from the step study in docs/x2c.md: at 1e-2 the error against pyscf's
+/// analytic X2C gradient is <= 1.5e-8 Eh/bohr (HBr, HI, CH3I); rounding of h (~1e-10 Eh in Tr(D h) / 2 step) dominates
+/// below (1.6e-7 at 1e-3), truncation above (7e-8 at 5e-2).
+inline constexpr double kX2CGradientStep = 1e-2;
+
 }  // namespace dusk
