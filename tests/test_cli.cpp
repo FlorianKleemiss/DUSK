@@ -272,4 +272,30 @@ TEST_CASE("cli: error paths give exit code 2 and an error message") {
   }
 }
 
+TEST_CASE("cli: task=freq with a field or point charges, and a double hybrid with post, gradient, opt or freq, are refused (R14, R21)") {
+  struct Case {
+    const char* what;
+    std::vector<std::string> extra;
+    const char* method;
+    const char* message;
+  };
+  const std::vector<Case> cases = {
+      {"freq with a field", {"task=freq", "field=0,0,0.001"}, "hf", "no field or point charges"},
+      {"freq with point charges", {"task=freq", "point_charges=2,0.5,3.0,1.0"}, "hf", "no field or point charges"},
+      {"double hybrid with post", {"post=mp2"}, "b2plyp", "a double hybrid takes no post methods"},
+      {"double hybrid with gradient", {"gradient=true"}, "b2plyp", "a double hybrid takes no post methods"},
+      {"double hybrid with opt", {"task=opt"}, "b2plyp", "a double hybrid takes no post methods"},
+      {"double hybrid with freq", {"task=freq"}, "b2plyp", "a double hybrid takes no post methods"},
+  };
+  int n = 0;
+  for (const Case& c : cases) {
+    CAPTURE(std::string(c.what));
+    auto args = base(c.method, "sto-3g");
+    args.insert(args.end(), c.extra.begin(), c.extra.end());
+    const Run r = cli(args, "refuse" + std::to_string(n++));
+    CHECK(r.exit == 2);
+    CHECK(r.json.find(c.message) != std::string::npos);
+  }
+}
+
 #endif  // DUSK_CLI_EXE

@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Tests only (T1): the untested cells of the feature table (user-guide section 3) now have tests or refusal tests, in
+  `tests/test_combo.cpp` (new cases under the prefixes pcm, opt, hessian, tddft, x2c, solver, mp2, cc, response, gradient, jk),
+  `tests/test_tddft.cpp` (polarisability with ECP and VV10) and `tests/test_cli.cpp`. References: `tools/gen_combo_refs.py`
+  (pyscf 2.15.1, geomeTRIC 1.1.1) -> `tests/ref/combo_{pcm,opt,hess,td,x2c}.inc`: PCM with RI-JK, ECP and X2C (energies and
+  MP2/CCSD, <= 7e-11 Eh), optimisation and finite-difference Hessians with RI-JK, ECP and PCM, TDA/RPA with an ECP, MP2, CCSD and
+  TDA/RPA on an X2C reference, second order with X2C, ECP, VV10, laplacian functionals and double hybrids. No library change.
 - Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
   proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
   number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:
