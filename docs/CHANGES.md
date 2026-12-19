@@ -5,6 +5,20 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Local correlation without a fitting basis (NoSpherA2's `-occ` LNO-CCSD density) no longer recomputes the whole AO
+  tensor (nbf^4) for every localised orbital, and no longer holds it whatever `memory_mb` says: the closed-shell canonical
+  (ia|jb) step and the clusters without domains share one AO tensor while three of it and the blocks fit `memory_mb`
+  (kept across the clusters), else every block comes from BITE's mo_eri without it; with domains each cluster basis
+  follows mo_eri's rule; the open-shell path likewise. Same results: default `memory_mb` bit-identical energies and
+  densities (water dimer, alanine def2-SVP, frozen core, LNO 1e-6), the mo_eri route within 4.4e-16 Eh / 1.4e-14 in the
+  density. Alanine (8 threads, n = 5, new/old [95 %]): 0.969 [0.886, 1.058], post_ao_eri 12.6 -> 0.65 s, but each
+  cluster now copies the kept tensor into transform_eri (about the same time) and the peak RSS grows 4849 -> 6236 MB
+  (the kept tensor, within `memory_mb` 8000); at `memory_mb` 1000 1.004 [0.949, 1.062], peak 5068 -> 3282 MB (the
+  cluster's own nc^4 block and CCSD intermediates, not the AO tensor; MP2 only: 2208 -> 359 MB). gly3 (237 functions,
+  AO tensor 25 GB, default `memory_mb`), LMP2 + density: peak 29508 -> 2936 MB, wall 31.9 -> 32.1 s, |dE| 1.3e-15 (its
+  LNO-CCSD, about 37 clusters of up to ~140 orbitals, was not timed: hours). The per-cluster transform (nbf^4 nc, 8 % of
+  the alanine run) stays. Test "local: cluster integrals without the AO tensor equal the
+  in-memory route (small memory_mb), closed and open shell" (tests/test_local.cpp). [u1-local-corr-integrals]
 - Tests only (T1): the untested cells of the feature table (user-guide section 3) now have tests or refusal tests, in
   `tests/test_combo.cpp` (new cases under the prefixes pcm, opt, hessian, tddft, x2c, solver, mp2, cc, response, gradient, jk),
   `tests/test_tddft.cpp` (polarisability with ECP and VV10) and `tests/test_cli.cpp`. References: `tools/gen_combo_refs.py`
