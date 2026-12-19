@@ -6,6 +6,8 @@
 //            so = cc with the equations on full spin-orbital tensors (CCOptions::spin_adapted = false), not the
 //                 closed-shell (restricted) or spin-blocked (unrestricted) ones
 //            old = so, and the tensor kernels of cc as first written (tn::reference_kernels)
+//            df = cc through df_correlation (every correlation integral fitted, aux <basis>-rifit, or BENCH_AUX); flags t, d
+//                 as for cc (the DF-CCSD density; no T or r)
 //   wall     seconds of the mp2() / cc() call, SCF excluded;  t_<name>  exclusive seconds of the sections inside;
 //            s_cc_<stage>  inclusive seconds of the stages of cc(): integrals (AO integrals, MO transformation, blocks),
 //            amplitudes, triples, lambda, density (assembly of the AO density from the last Lambda pass)
@@ -16,6 +18,7 @@
 // a density writes D (alpha, then beta, row-major) there, one element per line with %.17g (old/new comparisons).
 #include "proc.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +30,7 @@
 
 #include "core/timer.hpp"
 #include "dusk/cc.hpp"
+#include "dusk/df_corr.hpp"
 #include "dusk/mp2.hpp"
 #include "dusk/mpn.hpp"
 #include "dusk/scf.hpp"
@@ -41,7 +45,7 @@ int main(int argc, char** argv) {
   try {
     const std::string xyz = argv[1], bas = argv[2], ref = argv[3], method = argv[5], variant = argv[7], flags = argv[8];
     const int mult = std::atoi(argv[4]), nfc = std::atoi(argv[6]);
-    if (variant != "new" && variant != "so" && variant != "old") throw std::runtime_error("unknown variant " + variant);
+    if (variant != "new" && variant != "so" && variant != "old" && variant != "df") throw std::runtime_error("unknown variant " + variant);
     auto has = [&](char c) { return flags.find(c) != std::string::npos; };
     Options o;
     o.convergence = Convergence::tight();
@@ -63,6 +67,31 @@ int main(int argc, char** argv) {
     if (const char* e = std::getenv("BENCH_SCRATCH")) scf.options().scratch_dir = e;
     TimerTable tab;
     double wall = 0;
+    // what a density is checked by: electron count Tr(D S) - N and the dipole moment (origin 0) of `chk` (default: D);
+    // BENCH_DENSITY_OUT gets D
+    auto check_density = [&](const std::array<Matrix, 2>& D, const std::array<Matrix, 2>* chk = nullptr) {
+      const std::array<Matrix, 2>& C = chk ? *chk : D;
+      const std::size_t n = basis.nbf();
+      double tr = -(hf.wfn.nalpha + hf.wfn.nbeta);
+      for (int s = 0; s < 2; ++s)
+        for (std::size_t i = 0; i < n * n; ++i) tr += C[s].a[i] * scf.overlap().a[i];
+      const auto m = bite::multipole(basis, {0, 0, 0}, 1);
+      double mu[3];
+      for (int x = 0; x < 3; ++x) {
+        mu[x] = 0;
+        for (const auto& a : mol.atoms) mu[x] += a.Z * a.position[x];
+        for (int s = 0; s < 2; ++s)
+          for (std::size_t i = 0; i < n * n; ++i) mu[x] -= C[s].a[i] * m[x * n * n + i];
+      }
+      std::printf(" trace_err=%.2e dipole=%.10f,%.10f,%.10f", tr, mu[0], mu[1], mu[2]);
+      if (const char* e = std::getenv("BENCH_DENSITY_OUT")) {
+        std::FILE* f = std::fopen(e, "w");
+        if (!f) throw std::runtime_error(std::string("cannot write ") + e);
+        for (int s = 0; s < 2; ++s)
+          for (double x : D[s].a) std::fprintf(f, "%.17g\n", x);
+        std::fclose(f);
+      }
+    };
     std::printf("%s %s %s %s nfc=%d %s flags=%s nbf=%zu", xyz.c_str(), bas.c_str(), ref.c_str(), method.c_str(), nfc, variant.c_str(),
                 flags.c_str(), basis.nbf());
     if (method == "mp2") {
@@ -94,6 +123,23 @@ int main(int argc, char** argv) {
       for (int s = 0; s < 2; ++s)
         for (double x : r.D[s].a) dsum += x * x;
       std::printf(" e_hf=%.13f e2=%.14f e3=%.14f e4sdq=%.14f e4t=%.14f dsum=%.12f", r.e_hf, r.e2, r.e3, r.e4_sdq, r.e4_t, dsum);
+    } else if (variant == "df") {
+      const char* auxname = std::getenv("BENCH_AUX");
+      const bite::Basis aux = load_basis(mol, auxname ? std::string(auxname) : bas + "-rifit");
+      DFCorrelationOptions fo{.aux_basis = &aux, .frozen_core = nfc, .ccsd = true, .triples = has('t'), .open_shell = ref == "uhf", .density = has('d')};
+      const auto t0 = std::chrono::steady_clock::now();
+      DFCorrelationResult r;
+      {
+        TimerScope scope(tab);
+        r = df_correlation(scf, hf, fo);
+      }
+      wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      double dsum = 0;
+      for (int s = 0; s < 2; ++s)
+        for (double x : r.D[s].a) dsum += x * x;
+      std::printf(" naux=%d e_hf=%.13f e_ccsd=%.14f e_t=%.14f dsum=%.12f it=%d itl=%d", r.naux, r.e_hf, r.e_ccsd, r.e_triples, dsum, r.iterations,
+                  r.iterations_lambda);
+      if (fo.density) check_density(r.D);
     } else {
       CCOptions co{.frozen_core = nfc, .triples = has('t') || has('T'), .density = has('d') || has('T') || has('r'), .triples_density = has('T'),
                    .relaxed_density = has('r')};
@@ -110,28 +156,7 @@ int main(int argc, char** argv) {
         for (double x : r.D[s].a) dsum += x * x;
       std::printf(" e_hf=%.13f e_ccsd=%.14f e_t=%.14f dsum=%.12f it=%d itl=%d", r.e_hf, r.e_ccsd_corr, r.e_triples, dsum, r.iterations,
                   r.iterations_lambda);
-      if (co.density) {  // what the density is checked by: electron count Tr(D S) - N and the dipole moment (origin 0)
-        const std::size_t n = basis.nbf();
-        double tr = -(hf.wfn.nalpha + hf.wfn.nbeta);
-        for (int s = 0; s < 2; ++s)
-          for (std::size_t i = 0; i < n * n; ++i) tr += r.D[s].a[i] * scf.overlap().a[i];
-        const auto m = bite::multipole(basis, {0, 0, 0}, 1);
-        double mu[3];
-        for (int x = 0; x < 3; ++x) {
-          mu[x] = 0;
-          for (const auto& a : mol.atoms) mu[x] += a.Z * a.position[x];
-          for (int s = 0; s < 2; ++s)
-            for (std::size_t i = 0; i < n * n; ++i) mu[x] -= r.D[s].a[i] * m[x * n * n + i];
-        }
-        std::printf(" trace_err=%.2e dipole=%.10f,%.10f,%.10f", tr, mu[0], mu[1], mu[2]);
-        if (const char* e = std::getenv("BENCH_DENSITY_OUT")) {
-          std::FILE* f = std::fopen(e, "w");
-          if (!f) throw std::runtime_error(std::string("cannot write ") + e);
-          for (int s = 0; s < 2; ++s)
-            for (double x : (co.relaxed_density ? r.D_relaxed : r.D)[s].a) std::fprintf(f, "%.17g\n", x);
-          std::fclose(f);
-        }
-      }
+      if (co.density) check_density(co.relaxed_density ? r.D_relaxed : r.D, &r.D);
     }
     double ws = 0, commit = 0;
     proc_peak_mb(ws, commit);
