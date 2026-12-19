@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common.hpp"
+#include "dusk/ecp.hpp"
 #include "dusk/hessian.hpp"
 
 namespace {
@@ -335,6 +336,36 @@ TEST_CASE("hessian: analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B
   for (const char* id : {"ch2_g3_svp_upbe", "nh2_g3_svp_upbe", "ch2_g3_svp_ub3lyp"}) {
     const dusk::HessianResult h = check_analytic(id, 1e-6, scf_options(ref(id)));
     check_analysis(ref(id), h.hessian, h.energy, 0.05, 1e-7, 1e-9);
+  }
+}
+
+TEST_CASE("hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP, wB97X; RI; ECP)") {
+  // the unrestricted code paths (two spin densities in the K terms, the CPHF of both spins, XC::hessian_unrestricted,
+  // the short-range exchange of a range-separated hybrid, ECPs, density fitting) against the restricted ones
+  struct Case {
+    const char* method;
+    bool ri;
+    bool hi;
+  };
+  for (const Case c : {Case{"hf", false, false}, Case{"pbe", false, false}, Case{"b3lyp", false, false}, Case{"wb97x", false, false},
+                       Case{"hf", true, false}, Case{"hf", false, true}}) {
+    const dusk::Molecule m = c.hi ? testing_dusk::make_mol({{53, {0, 0, 0}}, {1, {0.02, -0.03, 1.62}}}) : testing_dusk::water();
+    dusk::HessianResult h[2];
+    for (int u = 0; u < 2; ++u) {
+      dusk::Options o = testing_dusk::tight();
+      o.method = c.method;
+      o.grid_level = 2;
+      if (u) o.reference = dusk::Reference::Unrestricted;
+      dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), o);
+      if (c.hi) scf.set_ecp(dusk::load_ecp(m, "def2-svp"));
+      if (c.ri) scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
+      const dusk::Result r = scf.run();
+      h[u] = dusk::hessian_analytic(scf, r);
+    }
+    const double d = max_diff(h[0].hessian, h[1].hessian);
+    MESSAGE(std::string(c.method) + (c.ri ? " RI" : "") + (c.hi ? " HI (ECP)" : " water") << ": max |H_UHF/UKS - H_RHF/RKS| = " << d
+                                  << ", CPHF iterations " << h[0].cphf_iterations << " / " << h[1].cphf_iterations);
+    CHECK(d < 1e-8);
   }
 }
 
