@@ -173,6 +173,14 @@ status line below would need.
   (dense three-index derivative tensors, one `coulomb_3c_hessian` call per occupied pair for the exchange) and 5.4 s
   in the coupled-perturbed equations: requests 2 and 3 of "Requests to BITE" are what would change that.
 
+Memory (review, 2026-12-19): `memory_mb` bounds each large work array of the Hessian on its own (the per-thread
+derivative Fock and XC accumulators, the density-fitting tensors: 3/4 of `memory_mb` each), on top of what the SCF
+object keeps (J/K builder, grid cache); the response products of the 3N CPHF trials (all at once; the exact
+builders hold nthreads x 2 nbf^2 doubles per trial) are not counted. Alanine def2-TZVP HF (228 functions), 16
+threads, `memory_mb` 1000: peak RSS of the SCF alone 0.86 GB, with the analytic Hessian 2.0 GB (1.48 GB with
+`MALLOC_ARENA_MAX=1`: glibc's per-thread arenas hold the rest), 1.3 GB at 4 threads; PBE 2.1 GB. RI-HF at
+`memory_mb` 3500 1.96 GB; at 1500 refused after the SCF (tensors 1645 MB). Plan about twice `memory_mb`.
+
 Not done (what remains): unrestricted references (UHF / UKS); meta-GGA and VV10 functionals; grid response of the
 Kohn-Sham Hessian (weight derivatives); RI-K for range-separated hybrids; COSX; solvent and external-field terms;
 an RI path that scales to large molecules (now dense in the three-index derivatives); analytic D3 second derivatives.
