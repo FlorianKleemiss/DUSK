@@ -71,7 +71,8 @@ struct HessianResult {
 HessianResult hessian_fd(const Molecule& m, const EnergyGradientFunction& f, const HessianOptions& ho = {});
 /// The SCF energy: make(m) for the reference and for every displaced geometry, each displaced run() started from the
 /// reference orbitals, then SCF::gradient(r, ho.grid_response). Every case SCF::gradient refuses (ROHF, COSX with the overlap
-/// fit, a J/K callback, an unconverged SCF, ...) and COSX (no tested Hessian) throw from the reference geometry, before any displacement. `add`, if given, is
+/// fit, a J/K callback, an unconverged SCF, ...) throw from the reference geometry, before any displacement; COSX without
+/// the fit is differenced like any other gradient (docs/cosx.md "Frequencies": use cosx_grid_level >= 2). `add`, if given, is
 /// added to the energy and gradient (a dispersion correction); HessianResult::scf->energy does not include it.
 HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const HessianOptions& ho = {},
                              const EnergyGradientFunction& add = {});

@@ -46,7 +46,7 @@ cell-by-cell matrix with test names is in [docs/user-guide.md](docs/user-guide.m
 | VV10 functionals | Y | Y | F | TDDFT |
 | laplacian meta-GGA | Y | - | - | TDDFT |
 | double hybrids | Y | - | - | MP2 part only |
-| COSX exchange | Y | Y (`cosx_overlap_fit = false`) | - | TDDFT |
+| COSX exchange | Y | Y (`cosx_overlap_fit = false`) | F (`cosx_overlap_fit = false`) | TDDFT |
 | X2C (all-electron bases) | Y | Y (X2C term by differences) | F | MP2, CCSD, TDDFT |
 | ECP | Y | Y | Y | TDDFT, MP2 |
 | C-PCM, IEF-PCM, COSMO | Y | Y | F | TDDFT, MP2/CCSD without reaction-field relaxation |
