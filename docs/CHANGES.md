@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- RI with `Options::ri_single_precision` (float B tensor) is bit-reproducible run to run at any thread count (Y6): J
+  merged per-thread partial sums under `omp critical` in arrival order (alanine HF, 16 threads: 10 distinct energies in
+  10 runs); now fixed row blocks summed in a fixed order, so J is also the same for every thread count. Opt-in
+  `ri_mixed_precision` (single-precision K) was already reproducible for a fixed thread count; 20 runs at 16 threads of
+  RI-HF, RI-PBE0, UKS, TDA and the float-B cases give one result each in configs A and B (docs/performance-rijk.md).
+  Different thread counts still differ in the last bits of K (double and float, as before). Double path unchanged.
+  `dusk_cli` accepts `ri_mixed_precision`. Test "jk: RI with single-precision B / mixed-precision K is bit-identical
+  over repeated builds at several threads". [y6-ri-float-determinism]
+
 - `Options::eri_file` (NoSpherA2 `save_eri`): stored integrals computed by an SCF are written to the file on a
   background thread while the SCF iterates, instead of before its first iteration (Y2). The file is byte for byte the
   one written before (bite's `<path>.tmp` + rename), complete when `SCF::run` returns, and a write error still leaves
