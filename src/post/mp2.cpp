@@ -116,16 +116,45 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
   std::vector<std::array<int, 2>> blocks{{0, 0}};  // {o, s}
   if (w.unrestricted) {
     blocks = {{0, 0}, {1, 1}, {1, 0}};
-    if (opt.density) blocks.push_back({0, 1});
+    if (opt.density) blocks = {{0, 0}, {0, 1}, {1, 1}, {1, 0}};
   }
+  auto empty = [&](std::size_t k) {
+    const Spin &S = sp[blocks[k][1]], &O = sp[blocks[k][0]];
+    return S.nact == 0 || S.nv == 0 || O.nact == 0 || O.nv == 0;
+  };
+  auto c12 = [&](std::size_t k) {
+    const int s = blocks[k][1];
+    return std::array<const Matrix*, 2>{full ? sp[s].C : &Co[s], full ? sp[s].C : &Cv[s]};
+  };
+  auto bytes = [&](std::size_t k) {
+    const int o = blocks[k][0];
+    return 8.0 * double(Co[o].cols) * double(Cv[o].cols) * double(c12(k)[0]->cols) * double(c12(k)[1]->cols);
+  };
+  // the block of k: in memory when it fits, else on disk; the blocks of one o that go to disk share C3 C4 and come from
+  // one integral pass (MOBlock::on_disk), made when the first of them is swept
+  std::vector<std::unique_ptr<MOBlock>> made(blocks.size());
+  auto make = [&](std::size_t k) {
+    const int o = blocks[k][0];
+    if (made[k]) return std::move(made[k]);
+    if (MOBlock::fits(bytes(k), budget, scf.options()))
+      return std::make_unique<MOBlock>(scf.basis(), scf.options(), budget, *c12(k)[0], *c12(k)[1], Co[o], Cv[o], MOBlock::Rows::Third);
+    std::vector<std::size_t> group;
+    std::vector<std::array<const Matrix*, 2>> c;
+    for (std::size_t x = k; x < blocks.size(); ++x)
+      if (blocks[x][0] == o && !empty(x) && !MOBlock::fits(bytes(x), budget, scf.options())) group.push_back(x), c.push_back(c12(x));
+    std::vector<MOBlock> v = MOBlock::on_disk(scf.basis(), scf.options(), budget, c, Co[o], Cv[o], MOBlock::Rows::Third);
+    for (std::size_t g = 0; g < group.size(); ++g) made[group[g]] = std::make_unique<MOBlock>(std::move(v[g]));
+    return std::move(made[k]);
+  };
   std::optional<Timer> tm;  // the stages of mp2(), for bench/bench_post.cpp
-  for (const auto& os_ : blocks) {
-    const int o = os_[0], s = os_[1];  // not a structured binding: OpenMP cannot capture those
+  for (std::size_t k = 0; k < blocks.size(); ++k) {
+    const int o = blocks[k][0], s = blocks[k][1];  // not a structured binding: OpenMP cannot capture those
     const Spin &S = sp[s], &O = sp[o];
     const int ni = S.nact, va = S.nv, nj = O.nact, vb = O.nv;
-    if (ni == 0 || va == 0 || nj == 0 || vb == 0) continue;
+    if (empty(k)) continue;
     tm.reset();
-    MOBlock B(scf.basis(), scf.options(), budget, full ? *S.C : Co[s], full ? *S.C : Cv[s], Co[o], Cv[o], MOBlock::Rows::Third);
+    const std::unique_ptr<MOBlock> Bp = make(k);
+    MOBlock& B = *Bp;
     tm.emplace("mp2_amplitudes");
     const bool rhf = !w.unrestricted, same = o == s;
     const bool ss = same, os = !same || rhf;          // pair types made from this block
