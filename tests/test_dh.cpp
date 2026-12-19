@@ -27,6 +27,8 @@ namespace {
 // with 400 radial points, pyscf (400, 1454) unpruned), SCF part 1e-6 Eh, unscaled MP2 parts 1e-8 Eh. ORCA: its own
 // grid (DefGrid3, AngularGrid 7, IntAcc 8), total 2e-5 Eh as in docs/crosscheck.md, scaled MP2 part 1e-6 Eh, D4 1e-7 Eh.
 constexpr double kPyscfScf = 1e-6, kPyscfMp2 = 1e-8;
+// light-core rows (B2PLYP and DSD-PBEP86): the reference uses DUSK's radial scheme (Mura-Knowles), see tools/gen_chemcore_refs.py
+constexpr double kLightScf = 1e-8;
 constexpr double kOrcaTotal = 2e-5, kOrcaPt2 = 1e-6, kOrcaDisp = 1e-7;
 
 struct DHRef {
@@ -270,7 +272,7 @@ void light_core(bool slow) {
                 x.frozen_core, c.frozen, x.e_scf - c.scf, x.e_mp2_os - c.os, x.e_mp2_ss - c.ss);
     CHECK(x.frozen_core == c.frozen);
     CHECK(x.frozen_core == chemical_core(scf.molecule()));
-    CHECK(std::abs(x.e_scf - c.scf) < kPyscfScf);
+    CHECK(std::abs(x.e_scf - c.scf) < kLightScf);
     CHECK(std::abs(x.e_mp2_os - c.os) < kPyscfMp2);
     CHECK(std::abs(x.e_mp2_ss - c.ss) < kPyscfMp2);
   }
@@ -280,7 +282,9 @@ void light_core(bool slow) {
 TEST_CASE("dh: automatic frozen core of Li-Mg compounds against pyscf (LiH, NaH)") {
   // tools/gen_chemcore_refs.py -> tests/ref/dh_lightcore.inc (pyscf 2.15.1, 2026-12-19, AKL007): B2PLYP and DSD-PBEP86 (P86
   // on PZ81 as DUSK), def2-SVP; the automatic frozen core of N1 (830901f: Li/Be 0, Na/Mg 1) must equal chemcore(mol).
-  // Grids and tolerances as the HBr/HI case above. BeH2, MgH2 and LiF: "slow-dh" below.
+  // Grid (400, 1454) unpruned as the HBr/HI case, but pyscf with DUSK's Mura-Knowles radial points: with pyscf's own
+  // Treutler-Ahlrichs points the P86 rows differed by 4e-8 (LiH) to 4e-7 Eh (MgH2, LiF), the grid noise of P86's density
+  // tail, while B2PLYP agreed to 1e-10. Now SCF part <= 5e-10 (tolerance 1e-8), MP2 parts <= 4e-9 (1e-8). BeH2, MgH2 and LiF: "slow-dh" below.
   light_core(false);
 }
 

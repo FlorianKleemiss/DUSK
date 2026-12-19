@@ -62,6 +62,7 @@ def counts():
 
 
 def dh(xyz, threads, f="b2plyp"):
+    import numpy
     from pyscf import dft, gto, lib, mp
     from pyscf.data import elements
     lib.num_threads(threads)
@@ -75,6 +76,22 @@ def dh(xyz, threads, f="b2plyp"):
         " + ".join(f"{w!r}*{n}" for n, w, _ in comps if "_C_" in n)
     mf.grids.atom_grid, mf.grids.prune, mf.grids.cutoff, mf.small_rho_cutoff = (400, 1454), None, 1e-300, 0
     mf.conv_tol, mf.conv_tol_grad, mf.direct_scf_tol, mf.max_cycle = 1e-12, 1e-8, 1e-14, 200
+    # DUSK's radial grid is Mura-Knowles (alpha 5, 7 for Li, Be, Na, Mg, ...; pyscf's mura_knowles has 5.2), pyscf's default is
+    # Treutler-Ahlrichs. Both are
+    # converged at 400 points for B2PLYP (agree to 1e-10 Eh), but P86 is grid-noisy in the density tail: 4e-8 Eh on LiH,
+    # 4e-7 on MgH2 and LiF between the two radial schemes. So pyscf gets DUSK's radial scheme here, and DUSK's weight cutoff
+    # (Becke weight < 1e-15, < 1e-15/Z^3 beyond Ne, src/dft/grid.cpp; worth only 1e-9 Eh)
+
+    def mura_knowles(n, charge=None, *args, **kwargs):
+        far = 7.0 if charge in (3, 4, 11, 12, 19, 20) else 5.0
+        x = (numpy.arange(n) + 0.5) / n
+        return -far * numpy.log(1 - x**3), far * 3 * x * x / ((1 - x**3) * n)
+    mf.grids.radi_method = mura_knowles
+    g = mf.grids.build()
+    zs = numpy.array([gto.charge(mol.atom_symbol(i)) for i in range(mol.natm)])
+    cut = numpy.where(zs > 10, 1e-15 / zs**3, 1e-15)
+    keep = (g.atm_idx >= 0) & (g.weights >= cut[numpy.maximum(g.atm_idx, 0)])
+    g._select_grids(numpy.where(keep)[0])
     e_scf = mf.kernel()
     if not mf.converged:
         return None, "SCF not converged"
