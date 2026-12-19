@@ -1024,14 +1024,20 @@ struct Tape {
   void backward_step(const Op& op) {
     const Tensor& go = g[op.out];
     if (!op.terms.empty()) {
-      for (const auto& [var, coef] : op.terms) {
+      // g[op.out] is given back after this step: the last term that starts its g[var] takes it over instead of a copy
+      std::size_t last = op.terms.size();
+      for (std::size_t n = 0; n < op.terms.size(); ++n)
+        if (!nograd[op.terms[n].first] && live[op.terms[n].first]) last = n;
+      for (std::size_t n = 0; n < op.terms.size(); ++n) {
+        const auto& [var, coef] = op.terms[n];
         if (reference_kernels) {
           Tensor t = go;
           for (double& x : t.d) x *= coef;
           acc(var, std::move(t));
         } else if (!nograd[var] && live[var]) {  // no temporary: the scaled gradient goes straight into g[var]
-          if (g[var].d.empty()) g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
-          else axpy(coef, go.d, g[var].d);
+          if (!g[var].d.empty()) axpy(coef, go.d, g[var].d);
+          else if (n == last) g[var].dim = go.dim, g[var].d = std::move(g[op.out].d), scale(g[var].d, coef);
+          else g[var].dim = go.dim, g[var].d = copy_of(go.d), scale(g[var].d, coef);
         }
       }
       return;
