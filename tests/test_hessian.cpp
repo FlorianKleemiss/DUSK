@@ -385,7 +385,7 @@ TEST_CASE("slow-hessian: analytic (fixed grid) and finite-difference (grid respo
   }
 }
 
-TEST_CASE("hessian: analytic CPHF converges with integral-direct J/K at a loose threshold") {
+TEST_CASE("hessian: analytic CPHF converges with integral-direct J/K at a loose threshold; same bits every run") {
   // the J/K builders screen with an absolute threshold on |D| x bound: the response products of the small late CG
   // directions are computed on unit-scaled trials (src/hessian/analytic.cpp, mo_response). Before that, water
   // def2-SVP HF with jk = Direct stalled at integral_threshold 1e-10 and 1e-8 (60 iterations, std::runtime_error),
@@ -403,6 +403,13 @@ TEST_CASE("hessian: analytic CPHF converges with integral-direct J/K at a loose 
     CHECK(h.cphf_iterations <= ref.cphf_iterations + 3);
     CHECK(max_diff(h.hessian, ref.hessian) < 1e-5);
   }
+  // per-thread sums over a fixed block / shell-pair -> thread map: two runs give the same bits (PBE: XC and exact J)
+  dusk::Options k = testing_dusk::tight();
+  k.method = "pbe";
+  dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), k);
+  const dusk::Result r = scf.run();
+  const dusk::HessianResult a = dusk::hessian_analytic(scf, r), b = dusk::hessian_analytic(scf, r);
+  CHECK(a.hessian.a == b.hessian.a);
 }
 
 TEST_CASE("hessian: analytic Hessian, what is refused and the options") {

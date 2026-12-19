@@ -987,7 +987,7 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
     std::vector<int> slots;
     ex.run([&] { accV[tid].assign(n3 * nn, 0.0), accY[tid].assign(3 * nn, 0.0), accH[tid].assign(n3 * n3, 0.0); });
     double* const Hl = accH[tid].data();
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static, 1)  // fixed block -> thread map: per-thread sums, same bits every run
     for (std::ptrdiff_t kk = 0; kk < static_cast<std::ptrdiff_t>(nblk); ++kk)
       ex.run([&] {
         const std::size_t k = static_cast<std::size_t>(kk), p0 = G.block[k], np = G.block[k + 1] - p0, nb = I.bfs[k].size();

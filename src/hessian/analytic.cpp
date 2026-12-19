@@ -115,7 +115,7 @@ void add_jk_deriv_exact(const bite::Basis& basis, const Matrix& P, double cj, do
       A.assign(n3 * n * n, 0.0);
       eng.emplace(basis.angular());
     });
-#pragma omp for schedule(dynamic, 1)
+#pragma omp for schedule(static, 1)  // fixed pair -> thread map: same bits every run (dynamic: 3e-14 run to run)
     for (std::ptrdiff_t ib = static_cast<std::ptrdiff_t>(kept.size()) - 1; ib >= 0; --ib) ex.run([&] {
       const std::size_t kb = kept[ib];
       const bite::ShellView sa = basis.shell(all[kb].i), sb = basis.shell(all[kb].j);
