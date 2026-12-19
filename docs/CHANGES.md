@@ -62,6 +62,26 @@ covers it. Commits and branches in brackets.
   with VV10 ...", "dh: B2PLYP with COSX ...", "opt: ri_mixed_precision ...", "opt: VV10 ...", "hessian: ... with VV10 ...",
   "hessian: ... in a uniform electric field ...", "tddft: z_vector polarisability with laplacian meta-GGAs ..."); matrix
   cells in docs/user-guide.md section 3. [u7-combo-tests-2]
+- COSX gradient (U8): `SCF::gradient` with `jk = COSX` and `cosx_overlap_fit = false` (RHF/UHF, HF, hybrids,
+  range-separated hybrids, RI-J or four-index J, ECPs; grid response on or off), so `optimize` runs COSX; the gradient
+  is that of the final grid of the schedule. With the overlap fit (still the default) `SCF::gradient` throws with a
+  hint (the fitted K is not self-adjoint; its gradient needs a Z-vector term, not implemented). `hessian_fd` and
+  `hessian_analytic` refuse COSX (no tested Hessian). The gradient is the derivative of the COSX energy to 4e-9 Eh/bohr (five-point
+  differences, water, CH3, HI, alanine; exchange term alone 3e-11); its distance to the exact-K gradient is the COSX
+  error of the grid without the fit (alanine HF level 1 / 2 / 3: 1.6e-3 / 2.2e-4 / 8.2e-5 Eh/bohr, B3LYP 3.1e-4 /
+  4.5e-5 / 1.6e-5). Water HF opt: minimum 3.9e-6 Eh below the exact-K one, distances within 7e-4 bohr. Sucrose
+  def2-SVP HF, 16 threads: gradient 45 s (RI-J + COSX) against 22 s four-index and 4.8 s RI-JK; 79 % of it in bite's
+  unscreened `contract_point_potential_gradient` (BITE request 3 in docs/cosx.md). Tests "cosx: gradient against finite differences
+  (water HF and B3LYP, CH3 UHF)", "cosx: exchange gradient at a fixed density against finite differences, frozen and
+  moving grid ...", "slow-cosx: gradient against finite differences (HI with ECP ...)", "cosx: opt reaches the exact-K
+  minimum ...", "cosx: refusals of the gradient ..." (tests/test_cosx_gradient.cpp). docs/cosx.md "Gradient".
+  Use `cosx_grid_level = 2` or higher for gradients and optimisations: alanine HF opt at level 1 ends on a different
+  structure (distances up to 0.96 angstrom from the exact-K minimum), level 2 within 8e-3 angstrom (review, not a test).
+  [u8-cosx-gradient]
+- `dusk_cli` refuses `jk=cosx` with `gradient=true` or `task=opt` while `cosx_overlap_fit` is on, and `jk=cosx` with
+  `task=freq`, before the SCF (exit code 2, no molden, density or trajectory file written; they used to fail after
+  the SCF with those files written). Test "cli: jk=cosx refuses gradient and task=opt with the overlap fit, and
+  task=freq, before the SCF (no output files)". [u8-cosx-gradient review]
 - Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
   8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
   with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their

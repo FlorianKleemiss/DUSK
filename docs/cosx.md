@@ -1,7 +1,8 @@
 # Semi-numerical exchange (COSX / sgX)
 
-Status: energy (HF, global and range-separated hybrids, RHF/UHF) since 2026-12-18. No analytic gradient yet:
-`SCF::gradient` throws for `jk = COSX`.
+Status: energy (HF, global and range-separated hybrids, RHF/UHF) since 2026-12-18. Analytic gradient (and so
+geometry optimisation) since 2026-12-19 without the overlap fit only (`cosx_overlap_fit = false`; with the fit, the
+default, `SCF::gradient` throws), section "Gradient". No Hessian: `hessian_fd` and `hessian_analytic` refuse COSX.
 
 ## What it computes
 
@@ -78,13 +79,15 @@ exact integrals) get the four-index builder `Auto` would give without an auxilia
 molecule, so the SCF, its second-order steps, stability analysis and the response/TDDFT products all use COSX K.
 
 Refusals: `SCF::set_jk_builder` with `jk = COSX` (std::invalid_argument at run(), as for RI: the host's builder
-would replace COSX); `SCF::gradient` with `jk = COSX` (std::invalid_argument, "... has no gradient yet"); the correlated
+would replace COSX); `SCF::gradient` with `jk = COSX` and the overlap fit on (std::invalid_argument, "... set
+cosx_overlap_fit = false"); `hessian_fd` and `hessian_analytic` with `jk = COSX`; the correlated
 methods that refuse an RI reference (mp2, cc, df_correlation, local_correlation) refuse a COSX reference the same way
 (their exact integrals do not match a COSX Fock operator).
 
 ## Grid schedule (2026-12-19)
 
-Gradients: `SCF::gradient` throws for COSX, so no gradient ever sees the coarse grid. An overlap fit that the final grid cannot carry
+Gradients use the points of the final builder (`CosxBuilder::gradient` of the `cosx_grid_level` grid), never the
+coarse one, so they belong to the converged energy. An overlap fit that the final grid cannot carry
 (ill-conditioned or singular grid overlap) is dropped with a printed warning; the coarse grid then drops the schedule or the fit likewise.
 
 ORCA's idea: the early SCF iterations do not need the final grid. With `cosx_grid_schedule` (default on) and a cold
@@ -122,6 +125,100 @@ of Y^T S_n Y with Y^T S Y = 1 (1 for an exact quadrature). The constructor throw
 only an exactly zero LU pivot, so a grid with fewer points than functions passed with a meaningless P). Measured
 lambda_min: 0.99 water and alanine def2-SVP level 1, 0.98 water aug-cc-pVTZ level 1, 0.89 its coarse grid.
 
+## Gradient (2026-12-19)
+
+Without the overlap fit (P = 1) the exchange energy is a quadratic form on the grid,
+
+    T = sum_s Tr(D_s K[D_s]) = sum_s sum_g w_g L_g^T A_g L_g,   L = X D_s (row g: sum_u chi_u(r_g) D_uv)
+
+and K[D] is its exact half-derivative in D (self-adjoint), so the SCF energy is stationary in the orbitals and the
+usual gradient (Hellmann-Feynman, Pulay via the energy-weighted density) holds with dT/dR at fixed D. Four parts
+(`CosxBuilder::gradient`, src/cosx/cosx.cpp), per batch of points and density:
+
+1. the AO centres in A_g: `bite::contract_point_potential_gradient` with left = f w L, right = L (its basis part), on a
+   `PointPotentialPlan` with derivative data built per gradient call (within `memory_mb / 4`);
+2. the AO values in L: 2 sum_g sum_u dX_gu (W H D)_gu with H = A L (`contract_point_potential`, screened as the energy),
+   dX_gu/dR = -grad chi_u(r_g) on the atom of u (`bite::ao_values` deriv 1);
+3. grid response, points: every point moves with its atom (dft::Grid::atom): +grad chi_u(r_g) of part 2 and bite's
+   point part of 1 go to the point's atom;
+4. grid response, weights: sum_g dw_g/dR L_g^T A_g L_g by `dft::becke_weight_gradient` on the grid of make_cosx,
+   rebuilt at gradient time (pruned points enter with 0; `set_grid_origin` keeps the kept indices).
+
+`SCF::gradient(r, grid_response)` adds f = -ax/4 (restricted, total density) or -ax/2 per spin, and the same with bx for the
+short-range builder of a range-separated hybrid (its own grid, operator erfc). J is differentiated as the COSX builder
+computed it: RI-J (with an auxiliary basis) or four-index. `grid_response = false` gives parts 1 and 2 only: the
+derivative of the energy with the COSX points and weights frozen in space (and the XC grid's likewise). A builder of
+given points (no `set_grid_origin`) has no grid response (std::logic_error).
+
+Not done (stage 2): the overlap fit. With P = S_n^-1 S the energy Tr(D K~[P D]) is not the one the Fock matrix
+K[D] = sym(K~[P D]) minimises (the fitted K is not self-adjoint, see above), so its gradient needs a Z-vector solve for
+that mismatch plus dP/dR (S_n and S derivatives); pyscf's sgx gradient warns that it neglects that term. Refused
+rather than approximated. The point pruning (`kPrune`) and the K screening (`kKScreen`) of make_cosx, both divided by the
+level's size, are decided anew at every geometry; the gradient differentiates the energy with the kept points held fixed (the
+screening enters only its value contraction H = A L, the derivative contraction is unscreened), so a point or term
+crossing its threshold is a small step in the energy that the gradient does not see (measured below, "Review"). No Hessian: finite differences of these gradients are not tested (`hessian_fd` refuses COSX).
+
+Checks (tests/test_cosx_gradient.cpp): the exchange term at a fixed density against five-point differences, frozen
+and moving grid (water, CH3 UHF); the SCF gradient against five-point differences (h = 5e-3 bohr) of DUSK's own COSX
+energy (default grid settings, schedule on, pruning on) for water HF and B3LYP, CH3 UHF (fast) and HI with its ECP HF
+and B3LYP, CH3 UKS-B3LYP, water wB97X and RI-J + COSX (slow); optimisation of water HF against exact K.
+Measured 2026-12-19 (def2-SVP, level 1, schedule on, four-index J unless noted; "FD" = five-point difference along one
+random direction, h = 5e-3 bohr; config A):
+
+| system | analytic - FD (Eh/bohr) | max abs(g(COSX) - g(exact K)) | E(COSX) - E(exact K) | grid response: max change |
+|---|---|---|---|---|
+| exchange term at fixed D, water / CH3, frozen and moving grid (h = 1e-3) | <= 3e-11 | | | |
+| water HF / B3LYP | -3.9e-9 / -4.0e-10 | 1.4e-4 / 2.8e-5 | -1.2e-6 / -2.0e-7 | 1.1e-4 / 1.4e-5 |
+| CH3 UHF / UKS-B3LYP | 1.5e-9 / 2.5e-10 | 6.7e-5 / 1.3e-5 | 7.5e-6 / 8.2e-7 | 2.1e-4 / 3.9e-5 |
+| HI (ECP) HF / B3LYP | -8.7e-10 / 2.2e-10 | 1.2e-4 / 2.4e-5 | -3.1e-5 / -6.3e-6 | 1.5e-4 / 2.8e-5 |
+| water wB97X | -9.5e-10 | 3.3e-5 | -1.5e-5 | 5.5e-5 |
+| water HF, RI-J + COSX (vs RI-JK) | -3.9e-9 | 1.3e-4 | -8.6e-5 | 1.1e-4 |
+| alanine HF / B3LYP (16 threads, not a test) | 1.3e-9 / -2.4e-11 | 1.6e-3 / 3.1e-4 | -4.1e-5 / -1.1e-5 | |
+| sucrose HF (not a test) | | 2.5e-3 | 9.2e-4 | |
+
+The analytic gradient is the derivative of the COSX energy (1e-9 and below, the FD noise); the sum over atoms is
+1e-14 (translational invariance with grid response). Its distance to the exact-K gradient is the COSX error of the
+grid, which without the overlap fit is larger than the fitted energies of the "Accuracy" numbers (sucrose HF: 9e-4 Eh
+without, 1.2e-4 with the fit). By grid level (alanine, max / rms abs(g(COSX) - g(exact K)), grid response
+on; off in brackets): HF level 1 1.6e-3 / 4.4e-4 (5.7e-4 / 1.8e-4), level 2 2.2e-4 / 8.6e-5 (3.3e-4 / 9.1e-5), level 3
+8.2e-5 / 2.7e-5 (6.3e-5 / 1.6e-5); B3LYP 3.1e-4 / 8.5e-5 (1.6e-4 / 4.6e-5), 4.5e-5 / 1.7e-5 (6.8e-5 / 3.0e-5), 1.6e-5 /
+5.5e-6 (6.0e-5 / 2.5e-5). The error falls with the grid as the energy's does; on level 1 the grid response is the
+larger part of it (as for coarse DFT grids), but only with it is the gradient the derivative of the energy the
+optimiser sees. Optimisation (water HF): the COSX minimum lies 3.9e-6 Eh below
+the exact-K one, distances within 7e-4 bohr, 5 evaluations as with exact K.
+
+Review (2026-12-19, dusk_cli of the branch, config A, 16 threads, five-point differences of the user's energy along one
+random direction, HF def2-SVP, schedule on):
+
+- Default `integral_threshold` (1e-12; the tests use 1e-14): water level 1 analytic - FD -8.9e-9 / 7e-11 (h = 5e-3 /
+  1e-3), alanine level 1 4.7e-9 / 4.0e-9 (5e-3 / 2e-3), alanine B3LYP -3.2e-8 (5e-3); water level 3 4e-9; water level 2 -7.6e-8,
+  2.5e-7, 9.6e-8 at h = 5e-3, 1e-2, 2e-3 (no trend with h: steps of about 1e-10 Eh from the pruning / screening
+  thresholds crossing), 1.4e-9 at 1e-14. So the threshold steps are invisible at the tests' threshold and stay below
+  3e-7 Eh/bohr at the default, three orders below the COSX error and the optimiser's criteria.
+- Thread determinism (alanine level 1 gradient): three runs at 16 threads bit-identical; 8 against 16 threads 5.4e-15.
+- Is 1.6e-3 Eh/bohr the expected level-1 error? Yes, it is the grid's quadrature error, not a defect: the gradient
+  matches the COSX energy to 5e-9 while that energy is 4.1e-5 Eh off exact K (no fit; the fit's level-1 error is
+  1.2e-4 Eh for sucrose), and the error falls with the level as above. But at level 1 it exceeds the optimiser's
+  default criteria (gmax 4.5e-4, grms 3e-4 Eh/bohr), and that matters. Alanine HF def2-SVP `task=opt` from
+  bench/geom/alanine.xyz: exact K (`jk=direct`) 36 evaluations; COSX level 1 93 evaluations and a different structure
+  (interatomic distances up to 0.96 angstrom away, rms 0.28; energy 2.5e-4 Eh above the exact-K minimum); COSX level 2
+  86 evaluations, distances within 7.9e-3 angstrom (rms 2.3e-3), energy 6.3e-5 Eh below. More evaluations than exact K
+  at both levels (the gridless HF surface against a grid's), but only level 2 reaches the same minimum.
+
+Recommendation: for gradients and optimisations use `cosx_grid_level = 2` or higher (and `cosx_overlap_fit = false`).
+The level is not raised automatically: the gradient must stay the derivative of the energy the run reports, and a
+silent switch would change that energy; the level-1 default is kept for energies (the "Accuracy" numbers). A warning in
+`optimize` / `dusk_cli task=opt` for COSX at level 1 is a possible follow-up (not done).
+
+Cost (sucrose def2-SVP HF, 45 atoms, 16 threads, shared node, one run each): RI-J + COSX SCF 52.3 s (12 iterations),
+gradient 45.0 s; RI-JK 8.7 s / 4.8 s; four-index 79.7 s / 22.2 s; four-index J + COSX 125.8 s / 65.2 s. The COSX
+gradient costs about two four-index gradients. Where the time goes (sucrose HF, 89898 points, another node: gradient 33.6 s,
+one K build 5.4 s): bite's `contract_point_potential_gradient` 26.4 s (79 %), the value contraction H = A L 6.5 s, AO
+values, dgemms, Becke weights and the plan below 0.6 s together. The derivative call evaluates every shell pair at
+every point (it has no |left| |right| screening, unlike the value contraction).
+
+BITE request 3 under "Cost and memory" asks for that screening.
+
 ## Cost and memory
 
 Per build and density: AO values on the grid (X, recomputed each build), F = W X P D and K~ = X^T G as dgemms
@@ -151,9 +248,16 @@ BITE requests (written here only, bite is not changed by DUSK):
    nd times.
 2. Block screening: the floor above suggests the per-(pair, point) bound evaluation dominates small-|F| builds; a bound
    per point block (bounding sphere of the block, max |F| over it) could skip a pair for the whole block.
+3. Screening for `contract_point_potential_gradient` (2026-12-19, U8): skip (pair, point) when a bound of the pair's
+   derivative envelope times max |left| max |right| over the pair's functions is below the threshold, as the value
+   contraction does with |A| |F|. Today it evaluates every pair at every point: 79 % of the COSX gradient (sucrose
+   def2-SVP HF: 26.4 of 33.6 s, five times a K build).
 
 ## Tests
 
+tests/test_cosx_gradient.cpp: "cosx: exchange gradient at a fixed density against finite differences ...", "cosx:
+gradient against finite differences (water HF and B3LYP, CH3 UHF)", "cosx: refusals of the gradient ...", "cosx: opt
+reaches the exact-K minimum ..." (fast), "slow-cosx: gradient against finite differences (HI with ECP ...)" (slow).
 "cosx: HF and B3LYP energies against pyscf sgx on its grid ...", "cosx: builder is linear ...", "cosx: range-separated
 exchange ...", "cosx: response products are self-adjoint; TDDFT ...", "cosx: grid schedule ends on the final grid ...", "cosx: overlap fit
 refuses an ill-conditioned grid overlap ..." (fast, `ctest -R cosx`); "slow-cosx: error against

@@ -364,4 +364,30 @@ TEST_CASE("cli: task=freq with a field or point charges, and a double hybrid wit
   }
 }
 
+TEST_CASE("cli: jk=cosx refuses gradient and task=opt with the overlap fit, and task=freq, before the SCF (no output files)") {
+  struct Case {
+    const char* what;
+    std::vector<std::string> extra;
+    const char* message;
+  };
+  const std::string traj = (temp_dir() / "cosx_refused_traj.xyz").string(), mold = (temp_dir() / "cosx_refused.molden").string();
+  const std::vector<Case> cases = {
+      {"gradient with the fit", {"jk=cosx", "gradient=true", "molden=" + mold}, "gradient=true with jk=cosx needs cosx_overlap_fit=false"},
+      {"opt with the fit", {"jk=cosx", "task=opt", "opt_trajectory=" + traj}, "task=opt with jk=cosx needs cosx_overlap_fit=false"},
+      {"freq without the fit", {"jk=cosx", "cosx_overlap_fit=false", "task=freq", "molden=" + mold}, "COSX exchange (jk=cosx) has no Hessian"},
+  };
+  int n = 0;
+  for (const Case& c : cases) {
+    CAPTURE(std::string(c.what));
+    std::filesystem::remove(traj), std::filesystem::remove(mold);
+    auto args = base("hf", "sto-3g");
+    args.insert(args.end(), c.extra.begin(), c.extra.end());
+    const Run r = cli(args, "cosxrefuse" + std::to_string(n++));
+    CHECK(r.exit == 2);
+    CHECK(r.json.find(c.message) != std::string::npos);
+    CHECK(!std::filesystem::exists(traj));
+    CHECK(!std::filesystem::exists(mold));
+  }
+}
+
 #endif  // DUSK_CLI_EXE

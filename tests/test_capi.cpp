@@ -1326,7 +1326,7 @@ TEST_CASE("capi: dusk_optimize and dusk_frequencies check their arguments and re
   freq_refused([](dusk_freq_options& q) { q.qrrho_bav = -1e-44; });
   freq_refused([](dusk_freq_options& q) { q.symmetry_tolerance = 0; });
   CHECK(x[0] == 7.0);  // nothing written by any refusal
-  // COSX has no gradient: DUSK_ERR_FAILED with SCF::gradient's message, nothing written
+  // COSX with the default overlap fit has no gradient: DUSK_ERR_FAILED with SCF::gradient's message, nothing written
   {
     dusk_options c = o;
     c.jk = DUSK_JK_COSX;
