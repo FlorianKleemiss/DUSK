@@ -255,6 +255,7 @@ Matrix sad_density(const Molecule& mol, const bite::Basis& basis, const Options&
   // at a small memory_mb (over its share an atom only runs integral-direct, same density)
   atom_opt.memory_mb = opt.memory_mb / 16 / workers;
   OmpExceptions ex;
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel for schedule(dynamic, 1) num_threads(workers)
   for (std::ptrdiff_t t = 0; t < (std::ptrdiff_t)small.size(); ++t)
     ex.run([&] {

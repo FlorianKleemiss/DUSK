@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <new>
 #include <vector>
 
@@ -25,13 +26,121 @@ inline void set_num_threads(int) {}
 #include <lapack.h>
 #define DUSK_LAPACK(name) LAPACK_##name  // lapack.h's macros append the hidden string lengths
 #include <omp.h>
+#if defined(DUSK_OPENBLAS_THREADS)  // configure check: openblas_get_num_threads links (any OpenBLAS)
 namespace dusk::blas {
-// OpenBLAS's setter is neither per-thread nor thread-safe (heap corruption when a team calls it at once), and inside
-// a parallel region its OpenMP build runs sequentially anyway: a no-op there, and for the 0 such a call returned.
-inline int set_num_threads_local(int n) { return (n <= 0 || omp_in_parallel()) ? 0 : openblas_set_num_threads_local(n); }
+// OpenBLAS's count is one global (openblas_set_num_threads_local, 0.3.27+, is no more local), and the setter is not
+// thread-safe (heap corruption when a team calls it at once); inside a parallel region OpenBLAS runs on the calling thread
+// anyway (both builds check omp_in_parallel): a no-op there, and for the 0 such a call returned.
+inline int set_num_threads_local(int n) {
+  if (n <= 0 || omp_in_parallel()) return 0;
+  const int old = openblas_get_num_threads();
+  if (old != n) openblas_set_num_threads(n);
+  return old;
+}
 inline void set_num_threads(int n) { openblas_set_num_threads(n); }
 }  // namespace dusk::blas
+#else  // a cblas without OpenBLAS's thread functions: its threads are left alone
+namespace dusk::blas {
+inline int set_num_threads_local(int) { return 0; }
+inline void set_num_threads(int) {}
+}  // namespace dusk::blas
 #endif
+#if defined(DUSK_OPENBLAS_CALLBACK)  // configure check: openblas_set_threads_callback_function (OpenBLAS 0.3.27+)
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+namespace dusk::blas::detail {
+// The pthreads build of OpenBLAS keeps its own pool next to libgomp's. Each side's idle threads spin after their work
+// (libgomp ~ms, OpenBLAS with sched_yield), so a threaded BLAS call between two of DUSK's OpenMP regions waits for cpus
+// held by spinning OpenMP threads and the other way round: 16 threads on 16 cpus, 300 rounds of a small region plus a
+// 300^3 dgemm took 19-25 s, 0.12 s with this (docs/performance.md, 2026-12-19). This hands OpenBLAS's jobs to libgomp's
+// team instead, as MKL shares Intel OpenMP's. The jobs of one call wait on each other, so each needs its own thread:
+// from inside a parallel region (OpenBLAS 0.3.34's pthreads build threads there too) or with a smaller team (OMP_DYNAMIC,
+// OMP_THREAD_LIMIT) they run on std::threads. One call at a time: job i of every call runs OpenBLAS's exec_threads(i),
+// which uses the process-global blas_thread_buffer[i] and thread_status[i] (driver/others/blas_server.c, 0.3.34), so two
+// calls at once would share packing buffers (unserialised, alanine PBE on 2 threads did not converge before the region
+// guards below existed). DUSK's own regions set the count to 1 first (blas::ThreadScope), so none of DUSK's calls comes
+// here concurrently; the mutex makes a host program's concurrent calls safe (one after the other).
+inline void openblas_jobs_on_openmp(int /*sync*/, openblas_dojob_callback dojob, int numjobs, std::size_t size, void* jobs,
+                                    int data) {
+  const auto job = [&](int i) { dojob(i, static_cast<char*>(jobs) + static_cast<std::size_t>(i) * size, data); };
+  if (numjobs <= 1) {
+    if (numjobs == 1) job(0);
+    return;
+  }
+  static std::mutex one_call;
+  const std::lock_guard<std::mutex> lock(one_call);
+  bool done = false;
+  if (!omp_in_parallel()) {
+#pragma omp parallel num_threads(numjobs)
+    if (omp_get_num_threads() == numjobs) {
+      job(omp_get_thread_num());
+      if (omp_get_thread_num() == 0) done = true;
+    }
+  }
+  if (done) return;
+  std::vector<std::thread> pool;
+  pool.reserve(static_cast<std::size_t>(numjobs) - 1);
+  for (int i = 1; i < numjobs; ++i) pool.emplace_back(job, i);
+  job(0);
+  for (auto& t : pool) t.join();
+}
+// pthreads build only (openblas_get_parallel: 0 sequential, 1 pthreads, 2 OpenMP); DUSK_OPENBLAS_POOL=1 keeps OpenBLAS's
+// own pool (e.g. for a host program that installs its own callback).
+inline bool install_openblas_on_openmp() {
+  if (openblas_get_parallel() != 1) return false;
+  const char* keep = std::getenv("DUSK_OPENBLAS_POOL");
+  if (keep && *keep && *keep != '0') return false;
+  openblas_set_threads_callback_function(&openblas_jobs_on_openmp);
+  return true;
+}
+}  // namespace dusk::blas::detail
+#endif
+#endif
+
+namespace dusk::blas {
+/// Runs the parallel jobs of a pthreads OpenBLAS (0.3.27+) on OpenMP threads instead of OpenBLAS's own pool, which
+/// otherwise competes for the cpus with libgomp's spinning threads (config B: alanine PBE RI 3x, CCSD(T) 20x faster,
+/// docs/performance.md). Process-wide and for good (OpenBLAS cannot hand back a host's callback), so the library never
+/// does it by itself: DUSK's own programs and tests call it at start-up (src/core/program_init.cpp), a host program
+/// opts in by calling it or with DUSK_OPENBLAS_OPENMP=1 in the environment. Once, thread-safe; true when installed;
+/// false for MKL, Accelerate, OpenBLAS's OpenMP or sequential build, an OpenBLAS < 0.3.27 and DUSK_OPENBLAS_POOL=1.
+inline bool openblas_on_openmp() {
+#if defined(DUSK_OPENBLAS_CALLBACK)
+  static const bool on = detail::install_openblas_on_openmp();
+  return on;
+#else
+  return false;
+#endif
+}
+namespace detail {
+inline bool env_opt_in(const char* name) {
+  const char* v = std::getenv(name);
+  return v && *v && *v != '0';
+}
+inline const bool openblas_on_openmp_by_env = env_opt_in("DUSK_OPENBLAS_OPENMP") && openblas_on_openmp();
+}  // namespace detail
+}  // namespace dusk::blas
+
+namespace dusk::blas {
+/// BLAS thread count n for the scope (n <= 0: left alone), the old one restored at its end; the one guard for every
+/// BLAS. MKL: the calling thread's own count (mkl_set_num_threads_local), so also per thread inside a parallel region
+/// (`ThreadScope one(1);` there keeps MKL sequential). OpenBLAS: its one global count, from serial code only (inside a
+/// parallel region a no-op; OpenBLAS is sequential there by itself). Accelerate and other BLAS: no-op.
+class ThreadScope {
+ public:
+  explicit ThreadScope(int n) : set_(n > 0), old_(set_ ? set_num_threads_local(n) : 0) {}
+  ~ThreadScope() {
+    if (set_) set_num_threads_local(old_);
+  }
+  ThreadScope(const ThreadScope&) = delete;
+  ThreadScope& operator=(const ThreadScope&) = delete;
+
+ private:
+  bool set_;
+  int old_;
+};
+}  // namespace dusk::blas
 
 // LAPACK by its Fortran symbols, the one interface MKL, OpenBLAS and Accelerate share (Accelerate has no LAPACKE).
 // Matrices are row-major like the rest of DUSK; every function returns LAPACK's info (0 = success).

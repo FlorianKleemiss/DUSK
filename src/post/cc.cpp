@@ -392,6 +392,7 @@ double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, c
   }
   Vec et(ntri, 0.0);
   OmpExceptions ex;
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);  // sequential BLAS inside our own parallel region
@@ -515,6 +516,7 @@ double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, c
           std::fill_n(Zr.a.begin() + r * vvv, vvv, 0.0);
         }
         OmpExceptions ex2;
+        blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel for schedule(static, 1) num_threads(nt)
         for (std::ptrdiff_t ii = 0; ii < (std::ptrdiff_t)o; ++ii)
           ex2.run([&] {

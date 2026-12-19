@@ -63,6 +63,13 @@ use `total_density()` when you want the total.
 `run()` can be called again: it restarts from the previous orbitals and reuses integrals and grids unless an
 option they depend on changed.
 
+**Threads with a pthreads OpenBLAS** (not MKL). OpenBLAS's own thread pool and the OpenMP threads of DUSK compete for
+the cpus between DUSK's parallel regions (alanine PBE RI 3x, CCSD(T) 20x slower on 16 threads, docs/performance.md).
+DUSK's own programs and tests therefore run OpenBLAS's parallel jobs on OpenMP threads. This hook is process-wide and
+permanent, so a program that links DUSK gets it only when it asks: call `dusk::blas::openblas_on_openmp()` (header
+`core/blas.hpp`) once, or set `DUSK_OPENBLAS_OPENMP=1`. `DUSK_OPENBLAS_POOL=1` keeps OpenBLAS's own pool everywhere.
+Without the hook, `OMP_WAIT_POLICY=passive` in the environment removes most of the competition.
+
 ## 3. Options
 
 ```cpp

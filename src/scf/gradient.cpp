@@ -95,6 +95,7 @@ void ri_exchange_gradient(const bite::Basis& basis, RIBuilder& ri, const std::ve
   const bite::Coulomb3cDerivBounds bnd = tau > 0 ? bite::coulomb_3c_deriv_bounds(basis, pairs, aux, ef) : bite::Coulomb3cDerivBounds{};
   std::vector<std::vector<double>> gt(nt, std::vector<double>(3 * nat, 0.0));
   OmpExceptions ex;
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int old = blas::set_num_threads_local(1);

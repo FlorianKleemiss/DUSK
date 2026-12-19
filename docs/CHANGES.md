@@ -12,6 +12,17 @@ covers it. Commits and branches in brackets.
   `dft::becke_weight_gradient` takes an optional `screen` (default 1e-30, 0 = full products). Test "gradient: screened
   Becke weight gradient equals the full product (alanine PBE, grids 3 and 5) to 1e-12" and the `gradient` suite's
   pyscf and finite-difference cases. Numbers: docs/performance-xc.md, "S2 Becke weight gradient". [s2-becke-grad-screen]
+- OpenBLAS (pthreads build, 0.3.27+): DUSK hands OpenBLAS's parallel jobs to OpenMP threads (a threads callback set once
+  at start-up), so threaded BLAS calls between DUSK's OpenMP regions no longer fight libgomp's spinning threads for the
+  cpus; config B on a normal node, 16 threads: alanine PBE RI 3.0 -> 0.93 s, acetaldehyde CCSD(T) 38 -> 1.9 s (the
+  slow config B suites on the GPU nodes are libgomp's active waiting instead: `OMP_WAIT_POLICY=passive`, see
+  docs/performance.md). The callback is process-wide and permanent, so only DUSK's own programs and tests install it
+  (at start-up); a program linking DUSK keeps its OpenBLAS as it is unless it calls `dusk::blas::openblas_on_openmp()`
+  or sets `DUSK_OPENBLAS_OPENMP=1`; `DUSK_OPENBLAS_POOL=1` vetoes it everywhere. DUSK's 14 BLAS-calling OpenMP regions run OpenBLAS sequentially. New RAII guard `blas::ThreadScope` (MKL, OpenBLAS, no-op for other
+  BLAS); a cblas without OpenBLAS's thread functions now builds (configure check). MKL builds unchanged. Tests "unit:
+  blas::ThreadScope restores the count; threaded gemm between OpenMP regions gives the same result", "unit: OpenBLAS
+  jobs on OpenMP threads run concurrently, also from inside a parallel region" and the whole fast suite in config B.
+  (`claude/p7-blas-threads`, docs/performance.md)
 - Hessian by central differences of the analytic gradients, harmonic frequencies and RRHO thermochemistry, new header
   `dusk/hessian.hpp`: `hessian_fd(molecule, basis, Options)`, `hessian_fd(Input)`, `hessian_fd_scf(molecule, SCFFactory,
   HessianOptions, add)`, `hessian_fd(molecule, energy-and-gradient function)`; `frequencies(molecule, H, masses)`
