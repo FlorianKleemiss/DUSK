@@ -333,8 +333,9 @@ struct XC::Impl {
     // per thread, the largest block's scratch of evaluate() and response() (both thread_local sets stay allocated):
     // two AO value arrays and the incremental pass's kept columns (ncomp np nb each), the density matrix block and
     // its copy (nb^2 each), the X and Z products (rows nb, twice each) and the per-point arrays (64 np, both spins);
-    // the VV10 blocks' four AO components and Z. Alanine def2-TZVP PBE, 16 threads: 6.3 MB a thread by this count,
-    // 6.2 MB in a heap profile (docs/user-guide.md, "Memory of the SCF")
+    // the VV10 blocks' four AO components and Z; times 1.5, as vector::resize grows a capacity up to twice the largest
+    // request. Alanine def2-TZVP PBE, 16 threads: 6.2 MB a thread by this count and in a heap profile (docs/user-guide.md,
+    // "Memory of the SCF")
     double per_thread = 0;
     for (std::size_t k = 0; k < grid.nblocks(); ++k) {
       const double np = double(grid.block[k + 1] - grid.block[k]), nb = (double)bfs[k].size(), rows = (f.family == 2 ? 4 : 1) * np;
@@ -344,7 +345,7 @@ struct XC::Impl {
       const double np = double(nl_grid.block[k + 1] - nl_grid.block[k]), nb = (double)nl_bfs[k].size();
       per_thread = std::max(per_thread, 8.0 * (5.0 * np * nb + 16.0 * np));
     }
-    work_bytes = per_thread * (threads > 0 ? threads : omp_get_max_threads());
+    work_bytes = 1.5 * per_thread * (threads > 0 ? threads : omp_get_max_threads());
     // response()'s kernel per point (grad, vsigma, v2rr, v2rs, v2ss, meta-GGA v2rt, v2st, v2tt): 7 / 24 doubles
     // unpolarised / polarised, 10 / 37 for a meta-GGA; never built with the laplacian (finite differences instead)
     if (!lapl) work_bytes += 8.0 * (double)grid.size() * (polarized ? (f.family == 2 ? 37 : 24) : (f.family == 2 ? 10 : 7));
