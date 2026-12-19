@@ -2,6 +2,65 @@
 
 The first section is the newest measurement (small-molecule fixed costs at high thread counts, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
 
+## Local CCSD density profile (2026-12-19, backlog U5, branch `claude/u5-local-ccsd-profile`)
+
+Question: where does NoSpherA2's `-occ` local CCSD density (LNO-CCSD, `density = true`, default LNO 1e-6, frozen core,
+no fitting basis; `dusk_local ... local 1e-6 0 0 D`) spend its time after U1 and U4? Config A, 8 threads,
+`OMP_PLACES=cores OMP_PROC_BIND=close`, default `memory_mb` 8000 (NoSpherA2 passes half of the free memory; at 8000
+alanine keeps its AO tensor, the C6 alkane takes BITE's mo_eri per cluster). gly3 (237 functions, ~37 clusters of up to
+~140 orbitals) takes hours, so the C6H14 alkane (154 functions, 19 clusters, LNOs 57-91) is the larger proxy. With
+`aux_basis` the density is not implemented (local_correlation refuses it), so only the exact-integral route is profiled.
+Profile: gperftools (prof.sh, main thread; libc samples attributed to their callers with a small script,
+`$D/work_u5/prof_callers.py`), `$D/bench/20261219-140015-prof-u5-local-ccsd-profile-u1-ala-dens` and
+`...-140019-...-u5-c6-dens`.
+
+### Where the time went (base 7d80b7d)
+
+| main-thread share | alanine (155 s) | C6H14 (340 s) |
+|---|---|---|
+| MKL dgemm (tape einsums, transform) | 37 % | 37 % |
+| libc memset / memcpy | 33 %: tape backward 9.5, Tape::sum 4.0, transform_eri 6.4, DIIS / flat copies ~3 | 22 % |
+| `ccdetail::Diis::next` (serial overlaps and combination) | 9.3 % | 6.1 % |
+| tape permute / axpy kernels | 11 % | 10 % |
+| BITE mo_eri (per cluster, not the AO route) | - | 26 % (t_post_mo_eri 88 s) |
+
+By timer (exclusive s, alanine): tn_gemm 48, tn_permute 23, tn_backward 19, cc_amplitudes 15, post_transform 15,
+cc_lambda 13, cc_vvvv 10, tn_add 9. Three costs had a serial cause outside the tape: (1) the CC solvers' own loops
+(cc_amplitudes + cc_lambda exclusive, 18 %): DIIS overlaps and extrapolation on one thread, copies of every vector
+into the history, the flat amplitude / Jacobi-step vectors, the Lambda residual's symmetrisation and max |r| on one
+thread in freshly zeroed vectors; (2) `transform_eri`'s quarter steps zero-filled their outputs (up to nbf^3 n doubles,
+about 2.7 GB per alanine cluster) on one thread before dgemm overwrote them; (3) the tape's own copies and zero fills
+(backward, `Tape::sum`, `take`), left alone here: U12 (tape backward memory) rewrites that code.
+
+### Changes (bit-identical: every sum keeps its serial order)
+
+- `ccdetail::Diis`: new overlaps one stored vector per thread, combination in element chunks, vectors moved into the
+  history (in memory; the disk history stays serial). Test "cc: DIIS steps of long vectors are the same on one thread,
+  on several and on disk".
+- `cc_rhf.cpp` amplitude and Lambda solvers: Jacobi step, symmetrisation, max |r| and copy-back threaded, buffers from
+  the tape pool.
+- `transform_eri`: intermediates in buffers that are not zero-filled (same dgemm calls).
+
+### Result (one run each on one shared node, AKL010, 8 threads; `$D/work_u5/phases-*`)
+
+| case | wall old -> new (s) | post_transform | cc_amplitudes | cc_lambda | peak RSS (MB) |
+|---|---|---|---|---|---|
+| water dimer | 2.39 -> 2.17 | 0.21 -> 0.10 | 0.17 -> 0.12 | 0.13 -> 0.09 | 246 -> 239 |
+| alanine | 181.0 -> 150.9 | 16.6 -> 8.2 | 17.8 -> 5.4 | 14.6 -> 4.1 | 5925 -> 5445 |
+| C6H14 | 232.4 -> 213.2 | (mo_eri route) | 18.3 -> 6.1 | 12.0 -> 3.6 | 4870 -> 4795 |
+
+A second run on a loaded node (AKL002G): alanine 211.9 -> 195.6 s, C6H14 286.0 -> 260.9 s, the same phase drops.
+Energies and the density fingerprints (`dn_`, `dw_`, %.17g) identical old/new in all runs. ab.sh n = 5 (shared
+AKL002G, load 16-31, new/old [95 %]): alanine 0.850 [0.769, 0.940], water dimer 0.929 [0.884, 0.976], alanine at
+`memory_mb` 1000 (mo_eri route) 0.961 [0.929, 0.995] (`$D/bench/20261219-144212-u5-ala-sh`, RESULT: 3 faster / 0
+slower / 0 no difference); C6H14 0.979 [0.918, 1.045], no difference within the interval on that node, whose 16
+allowed cpus were scattered hyperthreads of both sockets (`20261219-142656-u5-c6`).
+
+What is left (alanine after): tape einsum dgemm 61 s, tn_permute 25, tn_backward 21, cc_vvvv 13, tn_add 9, i.e. the
+tape (about 80 % of the run); its serial copies and zero fills (libc 13 % of the main thread before) are the next
+target once U12 has landed. At `memory_mb` 8000 the C6 alkane's clusters take BITE's mo_eri (26 % of its run);
+NoSpherA2's half of the free memory keeps the AO tensor on most machines.
+
 ## Small-molecule fixed costs at high thread counts (2026-12-19, backlog P3, branch `claude/p3-fixed-costs`)
 
 Question: after P1, P2, P7, S5 and F5b, where do alanine runs spend the time that does not shrink with threads?

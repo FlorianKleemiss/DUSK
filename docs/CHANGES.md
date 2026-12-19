@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Faster local CCSD density (NoSpherA2's `-occ`; U5 profile in docs/performance.md): the CC amplitude and Lambda
+  solvers' DIIS (overlaps, extrapolation) and their element loops run on the threads instead of one, the DIIS history
+  takes its vectors without a copy, and `transform_eri` no longer zero-fills its quarter-step intermediates. Results
+  bit-identical (every sum keeps its serial order; energies and densities %.17g equal for water dimer, alanine and
+  C6H14 def2-SVP). Alanine def2-SVP LNO-CCSD density, 8 threads: 181 -> 151 s (cc_amplitudes + cc_lambda 32 -> 9.5 s,
+  transform 16.6 -> 8.2 s), C6H14 232 -> 213 s; canonical CC and MP2 on the AO route get the same solver and transform
+  changes. Test "cc: DIIS steps of long vectors are the same on one thread, on several and on disk"
+  (tests/test_cc_closed_shell.cpp); slow-local and slow-cc pass. [u5-local-ccsd-profile]
 - Analytic Hessian frees the SCF's XC AO cache while it runs when the cache crowds `memory_mb` (U9 review): when
   what the SCF object keeps, cache included, leaves less than 1/4 of `memory_mb`, `hessian_analytic` switches the cache
   off (`dft::XC::suspend_ao_cache`; the response products evaluate the AO values per call, the next SCF call fills it
