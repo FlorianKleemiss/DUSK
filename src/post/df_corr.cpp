@@ -163,7 +163,7 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
   if (opt.density && !opt.ccsd) throw std::invalid_argument("df_correlation: density is the CCSD density and needs ccsd");
   if (opt.density && opt.triples)
     throw std::invalid_argument("df_correlation: no CCSD(T) density with fitted integrals (density with triples = false)");
-  if (opt.density) {
+  if (opt.density && !rohf) {  // (an ROHF reference has no fitted CCSD: refused below)
     if ((uhf ? std::min(w.nalpha, w.nbeta) : w.nalpha) < opt.frozen_core || opt.frozen_core < 0)
       throw std::invalid_argument("df_correlation: bad number of frozen core orbitals");
     check_density_memory(scf, density_bytes(w.nmo, static_cast<std::size_t>(w.nalpha), static_cast<std::size_t>(w.nbeta),
