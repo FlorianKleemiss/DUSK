@@ -123,7 +123,8 @@ Davidson products). Now `Options::trah_refine_steps` (default 10: every result u
 [0.76, 0.82]; all five pass. The energies move within the SCF threshold (F2 scan, lambda 0.01-0.05: |dE| <= 1.5e-6 Eh,
 target <= 1.3e-7 Eh; lambda 0 identical); so does 0 against 10. Whether to set 2 is NoSpherA2's choice (one line in
 `scf_options`, proposal `$D/logs/u3/nosphera2_patch_proposal.md`). Not changed: the XCW response itself (NoSpherA2 code;
-the proposal lists its hot functions and the serial share).
+the proposal lists its hot functions and the serial share). DUSK's own SCF benchmarks (no perturbation, 11 alanine cases, ab.sh n = 5,
+shared node): RESULT 0 faster / 0 slower / 11 no difference, energies identical (0.0e+00).
 
 ## Closed-shell (T) kernel: W without strided add-backs (2026-12-19, backlog S9, branch `claude/s9-cc-triples`)
 
