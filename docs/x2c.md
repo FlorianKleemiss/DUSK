@@ -128,6 +128,30 @@ against pyscf's 0.300522 Eh/bohr^2 (central difference of its analytic gradient)
 "X2C shift of g": max |g(X2C) - g(non-relativistic)| of pyscf, what the X2C term changes. FD(E) differences carry
 about 1e-7 of their own (SCF convergence over h); the gradient tests' tolerance is 1e-6.
 
+Review (2026-12-19):
+
+- What the differences cover: each displaced build re-runs everything inside X2C at the displaced geometry (decontraction,
+  S, T, V, W of the primitives, the metric, the decoupling, the renormalisation, the projection), so every R dependence
+  of h_X2C is in the term; the AO overlap of the energy-weighted density term is the non-relativistic one, as in pyscf.
+  Bent CH3I (every atom displaced, no symmetry), HF/DZP-DKH: all 15 components within 1.1e-7 of four-point differences
+  of the X2C energy (test "slow-x2c: gradient of bent CH3I ...").
+- Combinations: RI-J/K (`set_aux_basis`) and C-PCM (`solvent`) add their own gradient terms to the X2C one unchanged;
+  HBr HF/def2-SVP, X2C + RI and X2C + C-PCM water against four-point differences of the energy: <= 4.3e-8 (test "x2c:
+  gradient with RI and with C-PCM ..."). ECPs stay refused with X2C (above).
+- Threads: the term is the same bits for any thread count and on repetition (one build per thread, sequential BLAS);
+  with one worker (one thread, or `memory_mb` too small for two builds) BLAS follows `Options::threads`. Before that fix a
+  threads = 1 run used threaded LAPACK above kSerialDim and differed by 8.8e-10 on iodobenzene (tests "x2c: the
+  gradient's X2C term is reproducible ..." and "slow-x2c: the gradient's X2C term of iodobenzene ..."). A
+  memory-limited run with several threads inside one build differs from the per-thread result by rounding only (8.8e-10).
+- Memory: iodobenzene DZP-DKH, 16 builds at once raise the peak resident size by 0.53 GB (one threaded build 24 MB);
+  memory_mb = 200 runs 3 at a time (2.2 s instead of 1.3 s), as the estimate of 26 np^2 doubles per build and half of
+  memory_mb intends.
+- pyscf's PBE gradient references use its default grids.cutoff on the unpruned (400, 1454) grid: on HBr that keeps all
+  1163200 points, the same grid and energy as cutoff 1e-300, and the gradient without grid response differs by 1.2e-10.
+  With cutoff 1e-300 only pyscf's grid-response gradient is off (0.044 Eh/bohr): `grad/rks.py` passes `grids.cutoff`
+  to `eval_ao` as the AO screening threshold, a pyscf artefact, not a grid difference to DUSK (whose non-relativistic
+  PBE gradient matches the default-cutoff reference to 9.4e-11; the grid response itself is 1.3e-8 there).
+
 ## Validation (2026-12-18)
 
 `tools/gen_x2c_refs.py` (pyscf 2.15.1, cluster): RHF and PBE of HBr, AgH and HI and UHF of HI+ in the all-electron

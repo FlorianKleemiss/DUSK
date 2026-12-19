@@ -363,12 +363,93 @@ TEST_CASE("slow-x2c: finite-difference Hessian at pyscf's minimum (HBr HF/def2-S
   CHECK_THROWS_AS(hessian_analytic(m, basis, grad_options(c)), std::invalid_argument);
 }
 
-// ---- review of V6 (2026-12-19): the threading of x2c_core_gradient
+// ---- review of V6 (2026-12-19): the gradient on a molecule without symmetry, combined with RI and C-PCM, and the
+// threading of x2c_core_gradient
 namespace {
 
+// four-point central difference of f at 0 with step h (as check_fd)
+template <class F>
+double fd4(const F& f, double h) {
+  return (8 * (f(h) - f(-h)) - (f(2 * h) - f(-2 * h))) / (12 * h);
+}
+
+// CH3I of ch3i.xyz with every atom displaced (bohr) so that no gradient component vanishes by symmetry
+Molecule bent_ch3i() {
+  Molecule m = read_xyz(ref_path("geom/ch3i.xyz"));
+  const double d[5][3] = {{0.05, -0.03, 0.02}, {-0.08, 0.06, 0.04}, {0.10, 0.07, -0.05}, {-0.04, -0.09, 0.06}, {0.03, 0.05, 0.11}};
+  for (std::size_t a = 0; a < 5; ++a)
+    for (int x = 0; x < 3; ++x) m.atoms[a].position[x] += d[a][x];
+  return m;
+}
 bite::Basis dzp_dkh(const Molecule& m) { return load_basis(m, ref_path("dzp-dkh.gbs")); }
 
 }  // namespace
+
+TEST_CASE("x2c: gradient with RI and with C-PCM (water) against finite differences of the energy (HBr HF, def2-SVP)") {
+  // X2C changes the core Hamiltonian only: the RI J/K gradient and the PCM term add to it unchanged. Tolerance kGradTol.
+  const X2CGradRef& c = grad_ref("hbr_svp", "hf");
+  const Molecule mol = grad_mol(c);
+  for (const bool pcm : {false, true}) {
+    CAPTURE(pcm);
+    const auto run = [&](const Molecule& m, Matrix* g) {
+      Options o = grad_options(c);
+      if (pcm) o.solvent.name = "water";
+      SCF scf(m, grad_basis(m, c), o);
+      if (!pcm) scf.set_aux_basis(load_basis(m, "def2-universal-jkfit"));
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      if (g) *g = scf.gradient(r);
+      return r.energy;
+    };
+    Matrix g;
+    run(mol, &g);
+    for (const auto& [atom, x] : {std::pair<std::size_t, int>{1, 0}, {0, 2}}) {
+      const double fd = fd4([&](double d) {
+        Molecule m = mol;
+        m.atoms[atom].position[x] += d;
+        return run(m, nullptr);
+      }, 2e-3);
+      MESSAGE(std::string(pcm ? "X2C + C-PCM" : "X2C + RI") << " atom " << atom << " xyz " << x << ": |g - FD(E)| = " << std::abs(g(atom, x) - fd));
+      CHECK(std::abs(g(atom, x) - fd) < kGradTol);
+    }
+  }
+}
+
+TEST_CASE("x2c: the gradient's X2C term is reproducible bit for bit and independent of the thread count (bent CH3I)") {
+  // every displaced build runs on one thread with sequential BLAS whatever the team size, so the term is the same bits
+  // for 1, 3 and 8 threads and on repetition; memory_mb = 1 forces one build at a time, threaded inside (bite and BLAS
+  // rounding: below 1e-8, the term's own finite-difference error, docs/x2c.md)
+  const Molecule mol = bent_ch3i();
+  const bite::Basis basis = dzp_dkh(mol);
+  Options o = tight();
+  o.relativity = Relativity::X2C;
+  SCF scf(mol, basis, o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix D = r.wfn.total_density();
+  std::vector<bite::PointCharge> nuclei;
+  for (std::size_t i = 0; i < mol.atoms.size(); ++i) nuclei.push_back({mol.z_eff(i), mol.atoms[i].position});
+  const auto term = [&](int threads, double memory_mb) {
+    Options t = o;
+    t.threads = threads;
+    t.memory_mb = memory_mb;
+    return x2c_core_gradient(basis, nuclei, D, t, kX2CGradientStep);
+  };
+  const auto dev = [](const Matrix& a, const Matrix& b) {
+    double d = 0;
+    for (std::size_t k = 0; k < a.a.size(); ++k) d = std::max(d, std::abs(a.a[k] - b.a[k]));
+    return d;
+  };
+  const Matrix ref = term(1, o.memory_mb);
+  for (const int th : {1, 3, 8, 8, 8}) {
+    const double d = dev(term(th, o.memory_mb), ref);
+    MESSAGE(th << " threads: max |term - term(1 thread)| = " << d);
+    CHECK(d == 0);
+  }
+  const double d = dev(term(8, 1), ref);
+  MESSAGE("8 threads, one build at a time: max |term - term(1 thread)| = " << d);
+  CHECK(d < 1e-8);
+}
 
 TEST_CASE("slow-x2c: the gradient's X2C term of iodobenzene (DZP-DKH) is the same bits for 1 and 16 threads") {
   // 2 np is above kSerialDim here (CH3I's is not): with 1 thread the one build at a time must not run threaded LAPACK
@@ -393,4 +474,34 @@ TEST_CASE("slow-x2c: the gradient's X2C term of iodobenzene (DZP-DKH) is the sam
   for (std::size_t k = 0; k < a.a.size(); ++k) d = std::max(d, std::abs(a.a[k] - b.a[k]));
   MESSAGE("iodobenzene: max |term(1 thread) - term(16 threads)| = " << d);
   CHECK(d == 0);
+}
+
+TEST_CASE("slow-x2c: gradient of bent CH3I (HF, DZP-DKH) against finite differences of the energy, every coordinate") {
+  // no symmetry: every component of every atom against the four-point difference of the X2C energy (h = 2e-3 bohr,
+  // as check_fd); tolerance kGradTol
+  const Molecule mol = bent_ch3i();
+  Options o = tight();
+  o.relativity = Relativity::X2C;
+  const auto energy = [&](const Molecule& m) {
+    SCF scf(m, dzp_dkh(m), o);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    return r.energy;
+  };
+  SCF scf(mol, dzp_dkh(mol), o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix g = scf.gradient(r);
+  double worst = 0;
+  for (std::size_t a = 0; a < mol.atoms.size(); ++a)
+    for (int x = 0; x < 3; ++x) {
+      const double fd = fd4([&](double d) {
+        Molecule m = mol;
+        m.atoms[a].position[x] += d;
+        return energy(m);
+      }, 2e-3);
+      worst = std::max(worst, std::abs(g(a, x) - fd));
+      CHECK(std::abs(g(a, x) - fd) < kGradTol);
+    }
+  MESSAGE("bent CH3I X2C HF: max |g - FD(E)| over 15 components = " << worst);
 }

@@ -16,6 +16,11 @@ covers it. Commits and branches in brackets.
   energy (HBr HF, def2-SVP)", "x2c: optimisation reaches pyscf's minimum (HBr HF/def2-SVP)", "slow-x2c: gradient against
   pyscf and finite differences (...)", "slow-x2c: gradient step study ...", "slow-x2c: finite-difference Hessian at
   pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused" (tests/test_x2c.cpp). [v6-x2c-gradient]
+- X2C gradient term with `Options::threads` = 1 (or a memory_mb that fits one build): BLAS now follows the thread
+  count there; it used the global count before, so a 1-thread run differed from the multi-thread one by 9e-10 Eh/bohr
+  on iodobenzene. Test "slow-x2c: the gradient's X2C term of iodobenzene (DZP-DKH) is the same bits for 1 and 16
+  threads"; RI, C-PCM and bent-CH3I coverage in tests "x2c: gradient with RI and with C-PCM ...", "x2c: the gradient's
+  X2C term is reproducible ...", "slow-x2c: gradient of bent CH3I ..." (docs/x2c.md, "Review"). [v6-x2c-gradient review]
 
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
