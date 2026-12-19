@@ -1318,10 +1318,13 @@ AnalyticHessianContext analytic_hessian_context(SCF& scf, const Result& r) {
   SCF::Impl& I = *scf.impl_;
   const std::string who = "hessian_analytic";
   I.check_derivative(r, who);
-  for (const Term& t : I.model_terms)
-    if (t.strength != 0)
-      throw std::invalid_argument(who + ": perturbations and Options::solvent are not differentiated twice (hessian_fd, or strength 0)");
-  return {I.mol, I.basis, I.opt, I.ecp, *I.fock};
+  std::vector<Term> terms;
+  for (const Term& t : I.model_terms) {
+    if (t.strength == 0) continue;
+    if (t.solvent) throw std::invalid_argument(who + ": Options::solvent is not differentiated twice (hessian_fd, or strength 0)");
+    terms.push_back(t);
+  }
+  return {I.mol, I.basis, I.opt, I.ecp, *I.fock, std::move(terms)};
 }
 
 const TimerTable& scf_last_timers() { return last_timers(); }

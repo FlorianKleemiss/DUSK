@@ -79,6 +79,7 @@ kernel, so the CPHF matrix is consistent with the energy that is differentiated.
 | 1/2 Tr(P G^xy[P]) exact | `coulomb_4c_hessian`, one term Da = Db = P, cj = 1/2, ck = -ax/4; second call with omega for short-range K | |
 | S^x, T^x per atom | `overlap_deriv`, `kinetic_deriv` (ip1 form), rows of the atom + transpose | 3 n^2 each |
 | V^x per atom (functions and the nucleus) | `nuclear_deriv_atoms` (hessians.hpp) | batched over atoms |
+| point charges: Tr(P V_q^xy), V_q^x | `nuclear_hessian`, `nuclear_deriv_atoms` with every charge on atom -1 (fixed) | Y8, `Perturbation::nuclear_hessian` |
 | U_ecp^x per atom | `ecp_deriv_atoms` (ecp.hpp) | |
 | G^x[P] exact | `DerivEngine::coulomb(a, b, c, d)` (derivatives.hpp), own quartet loop | see below |
 | RI-J: c gamma^xy, c M^xy c | `coulomb_3c_hessian`, `coulomb_2c_hessian` | |
@@ -140,10 +141,24 @@ sum_uv f_uv u^x v^y, the gradient terms 2 f_saa gr_a^x . gr_a^y + f_sab (gr_a^x 
 2 f_sbb gr_b^x . gr_b^y, and per spin f_rs rho_s^xy + g_s . grad rho_s^xy with g_s = 2 f_sss grad rho_s + f_sab grad rho_t,
 the gradient weight of V_s); per thread 2 x 3N + 6 matrices of nbf^2 doubles.
 
+**Point charges (Y8).** A perturbation enters through `Perturbation::nuclear_hessian(D, H, hx)`: its second derivative
+at fixed density (added to stage (1), times its strength) and the derivative dF/dR of its Fock contribution (added to
+h^x, so the coupled-perturbed right-hand sides and the response part see it). That is all a term linear in D needs: the
+SCF's Fock matrix, hence W, the pseudo-canonical orbitals and the CPHF denominators, already carries strength * F.
+`point_charges` implements it with the charges held fixed in space (`charge_atom` = -1 for every charge in BITE's
+`nuclear_hessian` and `nuclear_deriv_atoms`: only the function centres move) plus the nucleus-charge pairs
+Z_a q_k (3 d d^T / r^5 - 1 / r^3) on the diagonal atom blocks. There are no derivatives with respect to the charge
+positions (the Hessian is over the 3N nuclear coordinates; `SCF::source_gradient` gives the first derivative), and the
+Hessian is not translationally invariant (the charges do not move with the molecule). `electric_field` returns false
+(its second derivative needs d^2<mu|r|nu>/dR dR, which BITE has not; request 4 below), as do one-electron, callback and
+constraint terms: refused. RHF / UHF / RKS / UKS, exact and RI alike (the terms are one-electron). Memory: H is asked for
+with the one-electron second derivatives (hx empty) and hx only where the derivative Fock matrices are built (H empty),
+so no 3N nbf^2 array is held through the two-electron stage; `point_charges` forms dV/dR in at most 8 batches of atoms.
+
 ## Refused (std::invalid_argument, before any work)
 
 Everything `SCF::gradient` refuses (ROHF, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
-and COSX without it (use `hessian_fd`, docs/cosx.md "Frequencies"), and in addition: X2C (its gradient term is a finite difference, docs/x2c.md); perturbations with a non-zero strength and `Options::solvent`, fractional
+and COSX without it (use `hessian_fd`, docs/cosx.md "Frequencies"), and in addition: X2C (its gradient term is a finite difference, docs/x2c.md); perturbations other than `point_charges` (`electric_field`, one-electron, callback, constraint: `Perturbation::nuclear_hessian` false) with a non-zero strength and `Options::solvent`, fractional
 occupation, meta-GGA and VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
 stage listed as missing in the status line below would need.
 
@@ -156,6 +171,9 @@ stage listed as missing in the status line below would need.
    triple; G[P][Q] as a matrix): the RI-K second-derivative term needs nocc (nocc + 1) / 2 calls today.
 3. Per-atom contracted three-index first derivatives (d(mn|P)/dR_A contracted with a density over mn, or with
    coefficient vectors over P), the 3c analogue of `nuclear_deriv_atoms`, instead of the dense 3 n^2 naux tensors.
+4. `multipole_hessian` (sum_mn D_mn d^2<mu|r - O|nu>/dR dR, 3N x 3N per component) and a per-atom
+   `multipole_deriv_atoms`: with them the uniform field (`electric_field`) would have its analytic Hessian like the
+   point charges (Y8). Until then it is refused (hessian_fd differentiates its gradient).
 
 ## Tests (suite `hessian`)
 
@@ -168,6 +186,12 @@ stage listed as missing in the status line below would need.
 * "slow-hessian: analytic RKS Hessians against pyscf (NH3 PBE, water PBE with RI-J, water wB97X)", 1e-6.
 * "slow-hessian: analytic (fixed grid) and finite-difference (grid response) PBE0 Hessians, grid levels 3 and 5".
 * "hessian: analytic Hessian, what is refused and the options".
+* "hessian: analytic Hessian with point charges against finite differences (RHF water, UHF CH2 triplet); fields
+  refused", 2e-6 against 3-point differences (Y8; measured 4.1e-7 / 5.2e-7), the field refused, strength 0 accepted.
+* "hessian: analytic Hessian with a point charge 0.5 Angstrom from an atom (water RHF; exact and RI-JK) against 5-point
+  differences", 5e-7 (Y8 review; measured 2.6e-7 at h = 1e-3, the charges change H by 0.58).
+* "slow-hessian: analytic Hessians in 2-20 point charges against 5-point differences of DUSK's gradients (water, NH3:
+  RHF, PBE; CH2 triplet UKS PBE; grid 5; step study)": 1e-7 at the better step, 3e-7 at both (Y8, table in Status).
 * "cli: freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)" (suite `cli`).
 * "hessian: analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)", 1e-7 (U9).
 * "hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP, wB97X; RI; ECP)",
@@ -338,6 +362,25 @@ stage listed as missing in the status line below would need.
   does (59.6, 48.6, 53.9), and at grid 5 the two agree to 0.14 cm^-1. Grid 4 is no better than grid 3 for the low
   modes, for PBE too (3.2 -> 3.7 cm^-1): analytic frequencies want grid 5 (or `freq_method=fd`).
 
+* Stage 9 (done, Y8): point charges (`point_charges`, held fixed; "Point charges (Y8)" above). pyscf 2.15.1 has no
+  QM/MM Hessian (`qmmm.itrf` stops at gradients), so the reference is DUSK's own gradient with the charges
+  (`SCF::gradient`, Q7; grid response), differenced. def2-SVP, charges of |q| 0.3-0.45 at 5.5-6.5 bohr from the
+  origin; five-point (4 H(h) - H(2h)) / 3 at h = 1e-3 / 2e-3 bohr, max |H_analytic - H_5point| (PBE grid 5: of the
+  charges' part dH = H(q) - H(no charges), in which the fixed-grid error cancels):
+
+  | case | charges | change of H by the charges | h = 1e-3 | h = 2e-3 | 3-point h = 1e-3 |
+  |---|---|---|---|---|---|
+  | water RHF | 2 | 3.3e-3 | 7.8e-8 | 4.8e-8 | 4.0e-7 |
+  | NH3 RHF | 20 | 8.0e-3 | 1.7e-7 | 4.0e-8 | 5.2e-7 |
+  | water PBE | 20 | 4.5e-3 | 5.6e-8 | 4.9e-8 | |
+  | NH3 PBE | 2 | 1.0e-2 | 3.0e-8 | 6.4e-8 | |
+  | CH2 triplet UKS PBE | 8 | 5.2e-3 | 1.5e-7 | 7.2e-8 | |
+
+  The whole PBE Hessians are 3.6e-7 - 5.0e-7 from the differences at grid 5, the fixed-grid error the Hessian has
+  without charges. 3-point differences at h = 1e-3 (fast test, water RHF and CH2 triplet UHF at strength 0.5 in 3
+  charges): 4.1e-7 / 5.2e-7, as without charges. Cost: the two BITE calls are one-electron (as for the nuclei).
+
 Not done (what remains): ROHF / ROKS; meta-GGA and VV10 functionals; grid response of the
-Kohn-Sham Hessian (weight derivatives); COSX; solvent and external-field terms;
+Kohn-Sham Hessian (weight derivatives); COSX; solvent and uniform-field terms (BITE request 4); derivatives with respect
+to the point-charge positions;
 an RI path that scales to large molecules (now dense in the three-index derivatives); analytic D3 second derivatives.

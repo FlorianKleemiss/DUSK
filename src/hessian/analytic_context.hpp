@@ -16,10 +16,11 @@ struct AnalyticHessianContext {
   const Options& opt;
   const std::vector<bite::EcpCenter>& ecp;
   FockModel& model;
+  std::vector<Term> terms;  ///< the user's terms with a non-zero strength (Perturbation::nuclear_hessian)
 };
 
-/// The checks of SCF::gradient (messages start with "hessian_analytic: "), then: std::invalid_argument for a
-/// perturbation or solvent with a non-zero strength.
+/// The checks of SCF::gradient (messages start with "hessian_analytic: "), then: std::invalid_argument for
+/// Options::solvent with a non-zero strength.
 AnalyticHessianContext analytic_hessian_context(SCF& scf, const Result& r);
 
 }  // namespace dusk
