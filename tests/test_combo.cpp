@@ -105,8 +105,13 @@ TEST_CASE("jk: ri_mixed_precision without jk = RI has no effect (exact J/K, same
   for (int mixed = 0; mixed < 2; ++mixed) {
     Options o = ref_opt("hf", JKMethod::Direct);
     o.ri_mixed_precision = mixed;
-    Run k(mol, "def2-svp", o);
-    e[mixed] = k.r.energy;
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    int low = 0;
+    scf.set_iteration_callback([&](const IterationInfo& i) { low += i.low_precision; });
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK(low == 0);  // no single-precision K iteration either
+    e[mixed] = r.energy;
   }
   say("ri_mixed_precision with exact J/K: energy difference ", e[1] - e[0], " Eh");
   CHECK(e[0] == e[1]);
@@ -128,6 +133,12 @@ TEST_CASE("response: ROHF reference is refused (R2), and so is a Result of anoth
   Matrix X(k.r.wfn.nbf, k.r.wfn.nbf);
   const std::vector<Matrix> trial{X};
   refuses([&] { response_products(k.scf, k.r, trial, ResponseSpin::Singlet); }, "RestrictedOpen is not covered");
+  // a Result of another SCF object (same molecule, basis and options) is refused too
+  Run a(m, "sto-3g", ref_opt("hf", JKMethod::Direct, Reference::Unrestricted));
+  Run b(m, "sto-3g", ref_opt("hf", JKMethod::Direct, Reference::Unrestricted));
+  const std::vector<Matrix> pair{X, X};
+  CHECK_NOTHROW(response_products(b.scf, b.r, pair, ResponseSpin::Unrestricted));
+  refuses([&] { response_products(b.scf, a.r, pair, ResponseSpin::Unrestricted); }, "is not the one this SCF object's last run() returned");
 }
 
 TEST_CASE("gradient: a projected-out linear dependence is refused (R20)") {
@@ -156,9 +167,15 @@ TEST_CASE("gradient: ri_mixed_precision gives the double-precision gradient (RHF
       o.jk = JKMethod::RI;
       o.convergence = {1e-10, 2e-9, 2e-8, 1e-9, 1e-8};
       o.ri_mixed_precision = mixed;
-      Run k(mol, "def2-svp", o, true);
-      e[mixed] = k.r.energy;
-      g[mixed] = k.scf.gradient(k.r);
+      SCF scf(mol, load_basis(mol, "def2-svp"), o);
+      scf.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
+      int low = 0;  // single-precision K iterations: without them the comparison would not test the option
+      scf.set_iteration_callback([&](const IterationInfo& i) { low += i.low_precision; });
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      CHECK(mixed ? low > 0 : low == 0);
+      e[mixed] = r.energy;
+      g[mixed] = scf.gradient(r);
     }
     double d = 0;
     for (std::size_t i = 0; i < g[0].a.size(); ++i) d = std::max(d, std::abs(g[1].a[i] - g[0].a[i]));
