@@ -988,6 +988,43 @@ DF-CCSD / DF-(T) (tests: within 3e-11 Eh). Energies only; DF-CCSD still builds a
 cluster is fitted with the auxiliary functions on its domain atoms only. Zero thresholds give `df_correlation`'s
 numbers. `DFCorrelationOptions::open_shell = true` accepts a UHF reference: fitted UMP2 and spin-orbital DF-CCSD /
 DF-(T) (against pyscf's dfump2 / dfuccsd with the same auxiliary basis: within 5.2e-11 Eh for OH and CH3).
+RI-MP2 with the relaxed density is `mp2` with `MP2Options::aux_basis` (next section).
+
+### RI-MP2 with the relaxed density (`MP2Options::aux_basis`, 2026-12-19)
+
+`mp2` with an auxiliary basis is RI-MP2: energy, unrelaxed and relaxed density of the fitted MP2 energy.
+
+```cpp
+bite::Basis ri = dusk::load_basis(mol, "def2-svp-rifit");     // an RI/C set (def2-tzvp-rifit, ...); kept alive during the call
+dusk::MP2Result m = dusk::mp2(scf, hf, {.frozen_core = 1, .aux_basis = &ri});
+m.e_corr; m.D_relaxed;                                         // RI-MP2 energy and its relaxed density
+```
+
+- Every (pq|rs) of the amplitudes and of the MP2 Lagrangian is fitted, sum_P B_pq^P B_rs^P with the Coulomb metric
+  (as `df_correlation`, whose MP2 energy it reproduces within 5e-14 Eh). The Z-vector (CPHF) equations and the Fock
+  response G[P] use the exact J/K of the SCF, which must be an exact-integral Hartree-Fock RHF or UHF as for exact MP2
+  (RI-JK and COSX references are refused, so the Z-vector always matches the SCF's stationarity). This is the
+  density of pyscf's `dfmp2_native` / `dfump2_native` `make_rdm1(relaxed=True)`: with the same basis files within
+  5e-9 per AO element and 1.5e-8 au in the dipole (water, NH3, alanine RHF, NH2 UHF, def2-SVP / def2-svp-rifit, with
+  and without frozen core), and its dipole is the field derivative of the RI-MP2 energy (water RHF, OH UHF: 2.2e-9 au
+  from a Richardson-extrapolated finite difference). Tests: test_mp2 "RI-MP2 relaxed density is the field derivative
+  of the RI-MP2 energy (RHF, UHF, frozen core)", "RI-MP2 relaxed density and energy equal pyscf's DF-MP2 (water and NH3
+  RHF, NH2 UHF, frozen core)", "slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) equals pyscf's DF-MP2".
+- Cost: B_ia per spin and Gamma_ia^P = sum_jb t_ij^ab B_jb^P (o v naux each) during the amplitude sweep, then B over all
+  orbitals (n^2 naux) for the Lagrangian, made from bite's (mu nu|P) (nbf^2 naux) once per spin. No n^2 o v integral
+  block and no disk. Memory estimate: 8 (naux^2 + naux (2 nbf^2 + 2 sum_s o_s v_s)) bytes plus the amplitudes of one
+  row; above `memory_mb` it runs over the limit with a verbosity-1 note, above 2 x `memory_mb` it is refused with
+  `std::runtime_error` naming the size (the rule of the relaxed CC density). There is no batching of B over the
+  first index yet: for molecules whose n^2 naux does not fit, use exact MP2 (its integral block goes to disk).
+- Measured (`dusk_post` with `BENCH_AUX_BASIS`, `BENCH_SCF_JK=direct`, 16 threads, cluster GPU node, process peak RSS):
+  alanine def2-TZVP (228 functions, def2-tzvp-rifit, frozen core 6), relaxed: exact 70.7 / 78.1 / 74.3 s, 3.5 GB;
+  RI 39.7 / 40.3 / 41.9 s, 0.60 GB (n = 3, interleaved). The fitted part takes about 1 s against 31-34 s for the exact
+  MO integrals; the rest of both is the Z-vector with integral-direct J/K (39-43 s). Alanine def2-SVP (n = 1): exact
+  4.8 s, 2.0 GB; RI 4.2 s, 0.17 GB. Logs: the run's `logs/z3/bench/`.
+- Refused with `std::invalid_argument`: an ROHF reference (ROHF-MP2 with fitting is `df_correlation`, energy only),
+  an auxiliary basis of another angular type (cartesian / spherical) than the orbital basis.
+- NoSpherA2 `-occ` with `method = "ri-mp2"` (or `df-mp2`) and a `df-basis` needs a NoSpherA2 change (it refuses
+  fitted correlation in `ccsd_density.cpp`): patch proposal in the run's logs (`logs/z3/nosphera2_patches/`).
 
 ### MP2 on an ROHF reference
 
