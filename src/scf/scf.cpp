@@ -1245,7 +1245,9 @@ void SCF::Impl::check_derivative(const Result& r, const std::string& who) {
     unsupported("double hybrids (" + I.opt.method + ") have no " + deriv + ": the MP2 part is not differentiated");
   // the gradient differentiates DUSK's exact integrals, not what the host's builder computed
   if (I.jk_hook) unsupported("a run with set_jk_builder has no " + deriv + " (the host's J/K are not differentiated)");
-  if (I.opt.jk == JKMethod::COSX && hess) unsupported("COSX exchange (jk = COSX) has no Hessian yet (use jk = RI or Direct)");
+  if (I.opt.jk == JKMethod::COSX && hess)
+    unsupported("COSX exchange (jk = COSX) has no analytic Hessian (use hessian_fd with cosx_overlap_fit = false, or jk = "
+                "RI or Direct)");
   // COSX gradient: K of the final grid is differentiated without the overlap fit only (the fitted K is not
   // self-adjoint, so the energy is not stationary in the orbitals: that gradient needs a Z-vector term, not implemented)
   if (I.opt.jk == JKMethod::COSX && I.fock)

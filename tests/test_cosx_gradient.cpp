@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numeric>
 #include <string>
+#include <vector>
 
 #include "doctest.h"
 
@@ -185,25 +186,142 @@ TEST_CASE("slow-cosx: gradient against finite differences (HI with ECP HF and B3
   check_scf({"water", water(), false, false}, "hf", true);
 }
 
-TEST_CASE("cosx: refusals of the gradient: overlap fit (default), Hessians") {
+TEST_CASE("cosx: refusals: gradient and finite-difference Hessian with the overlap fit (default), analytic Hessian") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "def2-svp");
   Options o = tight();
   o.jk = JKMethod::COSX;
+  const auto message = [](auto&& call) {
+    try {
+      call();
+    } catch (const std::invalid_argument& e) {
+      return std::string(e.what());
+    }
+    return std::string("no exception");
+  };
   SCF fit(mol, basis, o);
   const Result rf = fit.run();
-  try {
-    fit.gradient(rf);
-    FAIL("no throw");
-  } catch (const std::invalid_argument& e) {
-    CHECK(std::string(e.what()).find("cosx_overlap_fit = false") != std::string::npos);
-  }
+  CHECK(message([&] { fit.gradient(rf); }).find("cosx_overlap_fit = false") != std::string::npos);
+  int calls = 0;
+  HessianOptions ho;
+  ho.on_evaluation = [&](int, int) { ++calls; };
+  const std::string wfd = message([&] { hessian_fd(mol, "def2-svp", o, ho); });
+  CHECK(wfd.rfind("hessian_fd: COSX with the overlap fit", 0) == 0);
+  CHECK(wfd.find("cosx_overlap_fit = false") != std::string::npos);
+  CHECK(calls == 0);  // refused at the reference geometry, before any displacement
   o.cosx_overlap_fit = false;
   SCF nofit(mol, basis, o);
   const Result r = nofit.run();
   CHECK_NOTHROW(nofit.gradient(r));
-  CHECK_THROWS_AS(hessian_analytic(nofit, r), std::invalid_argument);
-  CHECK_THROWS_AS(hessian_fd(mol, "def2-svp", o), std::invalid_argument);
+  const std::string wan = message([&] { hessian_analytic(nofit, r); });
+  CHECK(wan.find("no analytic Hessian") != std::string::npos);
+  CHECK(wan.find("hessian_fd") != std::string::npos);
+}
+
+namespace {
+
+double max_freq_diff(const Frequencies& a, const Frequencies& b) {
+  REQUIRE(a.frequencies.size() == b.frequencies.size());
+  double d = 0;
+  for (std::size_t k = 0; k < a.frequencies.size(); ++k) d = std::max(d, std::abs(a.frequencies[k] - b.frequencies[k]));
+  return d;
+}
+
+// translational sum rule: sum over atoms b of H(i, 3b + c), largest over i and c (0 for a translation-invariant energy)
+double translation_sum(const Matrix& h) {
+  const std::size_t n3 = h.rows;
+  double m = 0;
+  for (std::size_t i = 0; i < n3; ++i)
+    for (std::size_t c = 0; c < 3; ++c) {
+      double s = 0;
+      for (std::size_t b = c; b < n3; b += 3) s += h(i, b);
+      m = std::max(m, std::abs(s));
+    }
+  return m;
+}
+
+// as dusk_cli task=freq converges the SCFs of finite differences (docs/hessian.md step study)
+Options fd_options(bool uhf, const std::string& method, int level) {
+  Options o = cosx_options(uhf, method);
+  o.cosx_grid_level = level;
+  o.convergence.commutator = 1e-9, o.convergence.gradient = 1e-8;
+  o.convergence.density_rms = 1e-10, o.convergence.density_max = 1e-9;
+  return o;
+}
+
+struct FreqCheck {
+  double dfreq, asym, tsum, dh;
+  std::vector<double> nu;  // the COSX frequencies, cm^-1
+};
+
+// COSX frequencies by central differences of its gradient (step h) against the exact-K Hessian at the same geometry
+// (analytic for restricted references, else DUSK's own differences of exact-K gradients)
+FreqCheck check_freq(const char* name, const Molecule& mol, bool uhf, const std::string& method, int level, double h,
+                     const HessianResult* exact = nullptr) {
+  const Options o = fd_options(uhf, method, level);
+  HessianOptions ho;
+  ho.step = h;
+  const HessianResult hc = hessian_fd(mol, "def2-svp", o, ho);
+  Options ox = o;
+  ox.jk = JKMethod::Direct;
+  HessianResult own;
+  if (!exact) own = uhf ? hessian_fd(mol, "def2-svp", ox, ho) : hessian_analytic(mol, "def2-svp", ox);
+  const HessianResult& hx = exact ? *exact : own;
+  const Frequencies fc = frequencies(hc.molecule, hc.hessian), fx = frequencies(hx.molecule, hx.hessian);
+  const FreqCheck r{max_freq_diff(fc, fx), hc.asymmetry, translation_sum(hc.hessian), max_abs_diff(hc.hessian, hx.hessian),
+                    fc.frequencies};
+  MESSAGE(std::string(name), " ", method, " level ", level, " step ", h, ": max |nu(COSX) - nu(exact K)| ", r.dfreq,
+          " cm^-1, max |H(COSX) - H(exact K)| ", r.dh, ", asymmetry ", r.asym, ", translational sum ", r.tsum);
+  return r;
+}
+
+}  // namespace
+
+// Tolerances written before the measurement (docs/cosx.md "Frequencies" has the numbers): the COSX gradient error at
+// level 2 is about 1e-4 hartree/bohr (water, alanine), so its Hessian error is of order 1e-4 .. 1e-3 hartree/bohr^2, a few
+// cm^-1; allowed: 10 cm^-1 at level 2. The FD asymmetry and the translational sum (grid response on: the energy is
+// translation invariant) measure the differences' own noise: 1e-5 hartree/bohr^2.
+TEST_CASE("cosx: finite-difference frequencies (fit off) agree with exact exchange within the COSX error") {
+  const FreqCheck r = check_freq("water", water(), false, "hf", 2, 1e-3);
+  CHECK(r.dfreq <= 10);
+  CHECK(r.asym <= 1e-5);
+  CHECK(r.tsum <= 1e-5);
+}
+
+// B3LYP (COSX and XC grid), an unrestricted reference, levels 2 and 3 and the step study (1e-3 .. 1e-2 bohr) of the
+// differences; tolerances written first: level 2 10 cm^-1, level 3 5 cm^-1, asymmetry and translational sum 1e-5
+// (1e-4 at the largest step, whose truncation error is h^2 larger); the step study's spread 2 cm^-1.
+TEST_CASE("slow-cosx: finite-difference frequencies, water B3LYP and CH3 UHF at levels 2 and 3, step study") {
+  const Molecule w = water();
+  Options ox = fd_options(false, "b3lyp", 2);
+  ox.jk = JKMethod::Direct;
+  const HessianResult hx = hessian_analytic(w, "def2-svp", ox);
+  std::vector<std::vector<double>> by_step;
+  for (double h : {1e-3, 2e-3, 5e-3, 1e-2}) {
+    CAPTURE(h);
+    const FreqCheck r = check_freq("water", w, false, "b3lyp", 2, h, &hx);
+    CHECK(r.dfreq <= 10);
+    CHECK(r.asym <= (h > 5e-3 ? 1e-4 : 1e-5));
+    CHECK(r.tsum <= (h > 5e-3 ? 1e-4 : 1e-5));
+    by_step.push_back(r.nu);
+  }
+  double spread = 0;
+  for (const auto& nu : by_step)
+    for (std::size_t k = 0; k < nu.size(); ++k) spread = std::max(spread, std::abs(nu[k] - by_step[0][k]));
+  MESSAGE("water B3LYP level 2: largest frequency change over the steps 1e-3 .. 1e-2 bohr ", spread, " cm^-1");
+  CHECK(spread <= 2);
+  {
+    const FreqCheck r = check_freq("water", w, false, "b3lyp", 3, 1e-3, &hx);
+    CHECK(r.dfreq <= 5);
+    CHECK(r.asym <= 1e-5);
+  }
+  for (int level : {2, 3}) {
+    CAPTURE(level);
+    const FreqCheck r = check_freq("CH3", methyl(), true, "hf", level, 1e-3);
+    CHECK(r.dfreq <= (level == 2 ? 10 : 5));
+    CHECK(r.asym <= 1e-5);
+    CHECK(r.tsum <= 1e-5);
+  }
 }
 
 TEST_CASE("cosx: opt reaches the exact-K minimum within the COSX error, water HF def2-SVP") {

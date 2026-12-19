@@ -491,6 +491,11 @@ OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptO
   };
   auto f = [&](const Molecule& m) {
     SCF scf = make(m);
+    // COSX level 1: its gradient error (1e-3 hartree/bohr, docs/cosx.md "Review") exceeds the default criteria and has led
+    // alanine to another structure; the level is not raised (that would change the energy the run reports)
+    if (!prev && oo.verbosity > 0 && scf.options().jk == JKMethod::COSX && scf.options().cosx_grid_level < 2)
+      std::printf("opt: warning: COSX grid level 1: its gradient error (1e-3 hartree/bohr) can lead the optimisation to "
+                  "another structure; use cosx_grid_level = 2 or higher (docs/cosx.md)\n");
     warm_start(scf);
     Result r = scf.run();
     Matrix g = scf.gradient(r, oo.grid_response);
