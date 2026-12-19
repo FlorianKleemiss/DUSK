@@ -112,6 +112,10 @@ class XC {
   /// Bytes the Vxc accumulation buffers can grow to (two spins); counted in cache_mb before the AO cache, at most half
   /// of it, except that a chunk may always hold about 64 MB.
   std::size_t buffer_bytes() const;
+  /// off = true frees the AO cache: every call evaluates the AO values of all blocks again and keeps none (ao_cache_bytes
+  /// is 0 meanwhile); off = false lets the blocks that fit cache_mb fill it again from the next call on. No result changes
+  /// (the same values, computed or kept). hessian_analytic frees it while it runs when the cache crowds Options::memory_mb.
+  void suspend_ao_cache(bool off);
 
  private:
   struct Impl;

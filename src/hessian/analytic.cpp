@@ -559,12 +559,29 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   // 114 s instead of 16 s for the derivative Fock matrices). A part is refused only when one thread's arrays exceed 3/4
   // of memory_mb (as before). The CPHF trials go in batches whose matrices fit 1/4 of memory_mb (the J/K builders'
   // buffers take the other 3/4).
+  // The XC object's AO cache is freed while the Hessian runs (XC::suspend_ao_cache; the response products then evaluate
+  // the AO values per call) when it leaves less than 1/4 of memory_mb to the rest: alanine def2-TZVP PBE kept 334 / 985
+  // MB of AO cache and buffers at memory_mb 300 / 1000 and missed memory_mb + 0.5 GB by 0.18 / 0.12 GB with it. The
+  // next SCF call of the object fills the cache again (CacheOff, also on an exception).
   const double mb = 1048576.0, limit = 0.75 * ctx.opt.memory_mb * mb;
-  double held = 0;
+  struct CacheOff {
+    dft::XC* xc = nullptr;
+    ~CacheOff() {
+      if (xc) xc->suspend_ao_cache(false);
+    }
+  } cache_off;
+  double held = 0, freed = 0;
   {
     const FockModel::MemoryPlan& plan = model.memory_plan();
     held = plan.jk + plan.jk_sr + plan.scf;
-    if (const dft::XC* xc = model.xc()) held += static_cast<double>(xc->ao_cache_bytes() + xc->buffer_bytes());
+    if (dft::XC* xc = model.xc()) {
+      const double cache = static_cast<double>(xc->ao_cache_bytes());
+      held += static_cast<double>(xc->buffer_bytes());
+      if (cache > 0 && ctx.opt.memory_mb * mb - held - cache < 0.25 * ctx.opt.memory_mb * mb)
+        xc->suspend_ao_cache(true), cache_off.xc = xc, freed = cache, trim_heap();
+      else
+        held += cache;
+    }
   }
   const double budget = 0.75 * std::max(0.25 * ctx.opt.memory_mb * mb, ctx.opt.memory_mb * mb - held);
   // per trial and spin: the trial and its scaled copy, J, K, fxc of response_products and their sum (doubles of nbf^2)
@@ -574,8 +591,9 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
           : std::max<std::size_t>(1, static_cast<std::size_t>(0.25 * ctx.opt.memory_mb * mb / (8.0 * 10.0 * static_cast<double>(ns * n * n))));
   e.buffer_bytes = static_cast<std::size_t>(std::max(budget, 64.0 * mb));
   if (ho.verbosity > 0)
-    std::printf("hessian_analytic: memory_mb %.0f, kept by the SCF %.0f MB, work arrays %.0f MB, CPHF batches of %zu of %zu\n",
-                ctx.opt.memory_mb, held / mb, budget / mb, cphf_batch, n3), std::fflush(stdout);
+    std::printf("hessian_analytic: memory_mb %.0f, kept by the SCF %.0f MB (XC AO cache of %.0f MB freed), "
+                "work arrays %.0f MB, CPHF batches of %zu of %zu\n",
+                ctx.opt.memory_mb, held / mb, freed / mb, budget / mb, cphf_batch, n3), std::fflush(stdout);
 
   // P the total density, Ps the spin densities (unrestricted), W = sum_s occ C_os eps_os C_os^T
   const Matrix P = r.wfn.total_density();

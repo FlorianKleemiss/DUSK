@@ -220,6 +220,7 @@ struct XC::Impl {
   // (in block order, each block whole or not at all)
   std::vector<char> keep;   // per block: its AO values are cached
   std::size_t cache_bytes = 0;
+  bool cache_off = false;   // XC::suspend_ao_cache: nothing is kept or read from ao while set
   std::vector<std::vector<double>> ao;
   std::vector<std::size_t> chunk_end;  // accumulation chunks: blocks [chunk_end[i-1], chunk_end[i])
   // the block triangles of one chunk stay allocated for the life of the XC object; buf_bytes (counted in cache_mb) is
@@ -353,8 +354,9 @@ struct XC::Impl {
   // AO values of block k: from the cache, or evaluated into buf (and kept when the cache is on)
   const double* ao_block(std::size_t k, std::vector<double>& buf) {
     const std::size_t p0 = grid.block[k], np = grid.block[k + 1] - p0, nb = bfs[k].size();
-    if (keep[k] && !ao[k].empty()) return ao[k].data();
-    std::vector<double>& out = keep[k] ? ao[k] : buf;  // each block is written by one thread per pass
+    const bool kept = keep[k] && !cache_off;
+    if (kept && !ao[k].empty()) return ao[k].data();
+    std::vector<double>& out = kept ? ao[k] : buf;  // each block is written by one thread per pass
     out.resize(ncomp * np * nb);
     if (!lapl) {
       bite::ao_values(basis, shells[k], np, &grid.xyz[3 * p0], deriv, out.data());
@@ -393,7 +395,12 @@ const Grid& XC::grid() const { return impl_->grid; }
 const Grid& XC::nl_grid() const { return impl_->nl_grid; }
 double XC::nl_energy() const { return impl_->e_nl; }
 double XC::electrons() const { return impl_->nelec; }
-std::size_t XC::ao_cache_bytes() const { return impl_->cache_bytes; }
+std::size_t XC::ao_cache_bytes() const { return impl_->cache_off ? 0 : impl_->cache_bytes; }
+void XC::suspend_ao_cache(bool off) {
+  impl_->cache_off = off;
+  if (off)
+    for (auto& v : impl_->ao) std::vector<double>().swap(v);
+}
 std::size_t XC::buffer_bytes() const { return (std::size_t)impl_->buf_bytes; }
 double XC::incremental_bound() const { return impl_->bound; }
 bool XC::analytic_kernel() const {
