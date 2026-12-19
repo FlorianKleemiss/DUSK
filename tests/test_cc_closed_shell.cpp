@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <vector>
 
 #include "doctest.h"
 
 #include "common.hpp"
+#include "core/timer.hpp"
 #include "dusk/cc.hpp"
 #include "post/cc_internal.hpp"
 
@@ -170,4 +172,55 @@ TEST_CASE("cc: closed-shell CCSD(T) and density with (ia|bc) and (ac|bd) on disk
   CHECK(std::abs(a.e_ccsd_corr - b.e_ccsd_corr) < kEnergyTol);
   CHECK(std::abs(a.e_triples - b.e_triples) < kEnergyTol);
   CHECK(dd < kDensityTol);
+}
+
+// The per-block route (all nmo^4 does not fit memory_mb) cuts the blocks from grouped integral passes: the same CCSD,
+// (T) and density as the all-MO route. Water def2-SVP: memory_mb 6 is below the all-MO route (9.6 MB, no AO tensor
+// asserted below) with (ac|bd) and (ia|bc) in memory (asserted); 4 puts (ac|bd) on disk, 2.8 (ia|bc) too (the two tests
+// above). Prints the bite integral passes of each run: mo_eri (post_mo_eri) and half transforms to disk
+// (post_mo_block_disk). Tolerances of this file, fixed before the run.
+TEST_CASE("cc: grouped integral passes equal the in-memory blocks (closed shell, small memory_mb)") {
+  const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/water.xyz", 0, 1);
+  Options o = tight(false);
+  o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+  SCF scf(mol, load_basis(mol, "def2-svp"), o);
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  const CCOptions co{.conv_energy = 1e-13, .conv_residual = 1e-12, .triples = true, .density = true};
+  const CCResult a = cc(scf, hf, co);
+  const std::size_t no = static_cast<std::size_t>(hf.wfn.nalpha), nv = hf.wfn.nmo - no;
+  struct Run {
+    double mb;
+    long mo_eri, disk, ao;
+  };
+  std::vector<Run> runs = {{6, 0, 0, 0}, {4, 0, 0, 0}, {2.8, 0, 0, 0}};
+  for (Run& r : runs) {
+    scf.options().memory_mb = r.mb;
+    if (r.mb == 6) {
+      REQUIRE(8.0 * nv * nv * nv * nv <= ccdetail::ccsd_vvvv_budget(no, nv, scf.options()));
+      REQUIRE_FALSE(ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()));
+    }
+    TimerTable tab;
+    CCResult b;
+    {
+      TimerScope scope(tab);
+      b = cc(scf, hf, co);
+    }
+    for (const TimerEntry& e : tab.entries()) {
+      if (!std::strcmp(e.name, "post_mo_eri")) r.mo_eri = e.calls;
+      if (!std::strcmp(e.name, "post_mo_block_disk")) r.disk = e.calls;
+      if (!std::strcmp(e.name, "post_ao_eri")) r.ao = e.calls;
+    }
+    double dd = 0;
+    for (int s = 0; s < 2; ++s)
+      for (std::size_t k = 0; k < a.D[s].a.size(); ++k) dd = std::max(dd, std::abs(a.D[s].a[k] - b.D[s].a[k]));
+    std::printf("cc PRINT grouped passes, memory_mb %g: bite passes mo_eri %ld, to disk %ld (AO tensor %ld); all-MO - "
+                "per-block route: CCSD %.2e, (T) %.2e, density %.2e\n",
+                r.mb, r.mo_eri, r.disk, r.ao, a.e_ccsd_corr - b.e_ccsd_corr, a.e_triples - b.e_triples, dd);
+    CHECK(r.ao == 0);  // the per-block route without the AO tensor
+    CHECK(std::abs(a.e_ccsd_corr - b.e_ccsd_corr) < kEnergyTol);
+    CHECK(std::abs(a.e_triples - b.e_triples) < kEnergyTol);
+    CHECK(dd < kDensityTol);
+  }
+  scf.options().memory_mb = o.memory_mb;
 }
