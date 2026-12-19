@@ -790,22 +790,30 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     return N;
   };
   // the clusters' (pq|rs) without aux_basis: with domains per cluster basis (mo_eri: its AO tensor when it fits
-  // memory_mb, else bite::mo_eri); without, over the whole basis from `src`: the AO tensor above is kept when it fits
-  // memory_mb together with the largest cluster block and what the loop holds (a first pass over the clusters sizes
-  // them), else a source by that rule (bite::mo_eri per cluster when the AO tensor does not fit), never the AO tensor
-  // once per cluster
+  // memory_mb, else bite::mo_eri); without, over the whole basis from `src`: the AO tensor is kept when it fits
+  // memory_mb together with what the largest cluster holds while its CCSD runs (a first pass over the clusters sizes
+  // them), else every cluster block comes from bite::mo_eri; never the AO tensor once per cluster. Counted: two AO
+  // tensors (the kept one and the first quarter transform, which reads it in place), three nc^4 (the cluster's (pq|rs),
+  // the blocks CCSD takes from it and the tape's live intermediates of that size), CCSD's amplitudes and intermediates
+  // (as ccsd_vvvv_budget: 37 o^2 v^2 + o^4 + 2 o^3 v), the molecule's LMP2 K, T, singles and the AO densities.
+  // shortcut: an estimate, the third nc^4 from a measurement (alanine def2-SVP: with two the peak was memory_mb +
+  // 0.6 GB just above the threshold; docs/CHANGES.md), the tape's live intermediates are not measured
   if (src && cluster_integrals && !domains) {
-    std::size_t nc_max = 0;
+    double cluster_max = 0;
     for (std::size_t i = 0; i < o; ++i) {
       const Idx S = strong_pairs(i);
       Vec occ;
       Idx keep;
       lnos(i, S, occ, keep);
-      if (!keep.empty()) nc_max = std::max(nc_max, S.size() + keep.size());
+      if (keep.empty()) continue;
+      const double no = static_cast<double>(S.size()), nv = static_cast<double>(keep.size()), nc = no + nv;
+      cluster_max = std::max(cluster_max, 3 * nc * nc * nc * nc + 37 * no * no * nv * nv + no * no * no * no + 2 * no * no * no * nv);
     }
-    const double nc4 = std::pow(static_cast<double>(nc_max), 4);
-    const double loop = 8.0 * (nc4 + double(full.K.size() + full.T.size() + singles.a.size()) + 3.0 * nbf * nbf);
-    if (!(src->ao_route() && ao_route(nbf, 3, loop, scf.options()))) {
+    const double loop = 8.0 * (cluster_max + double(full.K.size() + full.T.size() + singles.a.size()) + 3.0 * nbf * nbf);
+    if (!ao_route(nbf, 2, loop, scf.options())) {
+      src.reset();
+      src.emplace(scf.basis(), scf.options(), 0.0, false);  // bite::mo_eri per cluster
+    } else if (!src->ao_route()) {
       src.reset();
       src.emplace(scf.basis(), scf.options(), loop);
     }
@@ -926,11 +934,10 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     // the tape pool's budget: memory_mb less what is held while the cluster's CCSD runs, an estimate: the cluster's
     // (pq|rs), Kc and MP2 amplitudes, the molecule's LMP2 K and T, the AO densities, the singles and the metric (the
     // cluster's orbitals and Fock blocks left out). Each call's pool is freed when it ends (no scope spans clusters).
-    // An AO tensor kept in `src` is not counted, so the budget does not depend on the route: it is kept only where
-    // three of it fit next to these blocks, so the half of the rest that pool_budget leaves to the tape's live
-    // intermediates (at least 1.5 AO tensors) holds it.
-    const double held = 8.0 * double(g.size() + Kc.size() + tmp2.size() + full.K.size() + full.T.size() + Dmp2.a.size() +
-                                     Dccsd.a.size() + Dsingles.a.size() + singles.a.size() + Jm12.a.size());
+    // With them the AO tensor when `src` keeps it.
+    const double kept_ao = src && src->ao_route() ? 8.0 * std::pow(static_cast<double>(nbf), 4) : 0.0;
+    const double held = kept_ao + 8.0 * double(g.size() + Kc.size() + tmp2.size() + full.K.size() + full.T.size() + Dmp2.a.size() +
+                                               Dccsd.a.size() + Dsingles.a.size() + singles.a.size() + Jm12.a.size());
     const ccdetail::PoolBudget pb{scf.options().memory_mb * 1048576.0, held, scf.options().verbosity};
     const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, m, foo, fvv, co, &central, opt.density, pb);
     if (opt.density) add_share(Dccsd, Cc, cs.gamma, cfuncs);
