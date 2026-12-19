@@ -221,6 +221,10 @@ struct Options {
   /// JKMethod::COSX: overlap fit (Izsak and Neese 2011, ORCA's and pyscf's default): the density side of K uses
   /// P = S_n^-1 S, S_n the overlap summed on the grid; false: P = 1. docs/cosx.md.
   bool cosx_overlap_fit = true;
+  /// JKMethod::COSX: grid schedule (ORCA's): from a cold start the SCF builds K on a coarse grid (cosx_grid_level - 1;
+  /// below level 1: level 1 with 20 radial points per atom) until its commutator first falls below 1e-4, then on
+  /// cosx_grid_level to convergence. The converged energy is that of cosx_grid_level alone. docs/cosx.md.
+  bool cosx_grid_schedule = true;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };

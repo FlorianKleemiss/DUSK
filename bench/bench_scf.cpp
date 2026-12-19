@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
     if (argc > 10) o.memory_mb = std::atof(argv[10]);
     o.verbosity = std::getenv("BENCH_VERBOSITY") ? std::atoi(std::getenv("BENCH_VERBOSITY")) : 0;  // debugging only
     if (conv == "tight") o.convergence = Convergence::tight();
-    // BENCH_OPTS="jk=cosx cosx_grid=1 second_order=off incremental=0 mixed=0 guess=core adiis=0 uhf=1 mult=2 maxit=50 spill=always scratch=/dir"
+    // BENCH_OPTS="jk=cosx cosx_grid=1 cosx_schedule=0 second_order=off incremental=0 mixed=0 guess=core adiis=0 uhf=1 mult=2 maxit=50 spill=always scratch=/dir"
     int mult = 1;
     if (const char* e = std::getenv("BENCH_OPTS")) {
       std::string s = e;
@@ -92,6 +92,7 @@ int main(int argc, char** argv) {
           if (k == "spill") o.spill = v == "never" ? Spill::Never : v == "always" ? Spill::Always : Spill::Auto;
           if (k == "scratch") o.scratch_dir = v;
           if (k == "cosx_grid") o.cosx_grid_level = std::atoi(v.c_str());
+          if (k == "cosx_schedule") o.cosx_grid_schedule = v != "0";
         }
         p = q + 1;
       }
