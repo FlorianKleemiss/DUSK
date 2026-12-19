@@ -81,6 +81,50 @@ is the same at every thread count (serial code), 0.01-0.03 s per run here, more 
   intermediate Z (gamma = sum W Z), not done.
 - The guess (0.03 s TZVP, flat beyond 8 threads: one thread per element kind) and the grid build (0.04 s at 23 threads).
 
+## NoSpherA2 XCW: where the time goes, TRAH preconditioner steps (2026-12-19, backlog U3, branch `claude/u3-xcw-profile`)
+
+NoSpherA2 dusk-bite 9202b10 built by `gate.sh` against claude/integration c719572 (+ the timer sections of this branch),
+5 XCW tests run in-process from `NoSpherA2_Tests` as ctest does (P1 fixture, sto-3g, stored integrals read from the shared
+file), 8 threads (`OMP_NUM_THREADS`; NoSpherA2 passes threads 0 = OpenMP default and `memory_mb` = half the job's memory),
+one shared Slurm node (AKL002G, 16 cpus). gperftools 500 Hz (CPU samples; the release build has no frame pointers, so
+MKL and libc samples cannot be traced to their caller) and DUSK's verbosity-2 timer table (`-tune NOSPHERA2_DUSK_VERBOSE=2`).
+Scripts and raw data: `$D/logs/u3/` (mkjob.sh, sweep.sh, xcwprof.py).
+
+Walls (n = 3 unprofiled, mean): P1_test_XCW 5.0 s, P1_test_XCW_incremental 10.1 s, P1_F2_test_XCW 10.4 s,
+MethodSwitchesReachTheSameSteps 7.1 s, HessianVectorProductMatchesFiniteDifference 21.7 s (the 61-97 s of the scout's
+gate log were ctest -j6 runs, 4 threads each, on a shared node; the gate run of 08:28 had 11-34 s).
+
+Split of P1_test_XCW (one run, 4.9 s wall; timer table, wall seconds):
+
+| section | calls | s | share | owner |
+|---|---:|---:|---:|---|
+| `perturbation_response` (XCW response: grid density, structure factors, adjoint) | 362 | 3.10 | 64 % | NoSpherA2, asked by DUSK |
+|  of which from `trah_precondition` (conjugate-gradient refinement, 10 steps max) | ~306 | 2.63 incl. | 54 % | DUSK's choice |
+| `perturbation_eval` (criterion and its Fock term, once per Fock build) | 44 | 0.34 | 7 % | NoSpherA2 |
+| `stored_eri_setup` + `jk_setup` (read the integral file) | 1 | 0.34 | 7 % | DUSK/BITE |
+| `jk_build` (44 Fock + 36 response builds, stored integrals) | 80 | 0.26 | 5 % | DUSK/BITE |
+| TRAH algebra (`second_order` + `trah_precondition` exclusive) | | 0.25 | 5 % | DUSK |
+| diagonalisation, commutator, DIIS, SOSCF, guess | | 0.04 | 1 % | DUSK |
+| outside `SCF::run` (setup, grid, report) | | ~0.5 | 10 % | NoSpherA2 |
+
+P1_test_XCW_incremental and P1_F2_test_XCW show the same DUSK part (4.3-4.4 s, 362 / 378 responses) and another ~5 s
+outside `SCF::run` (NoSpherA2). CPU samples of P1_test_XCW: MKL 35 % (mostly sgemm/strmm of NoSpherA2's fp32 grid,
+small dgemm), NoSpherA2 functions 27 % (`xcw_fb::sum`, `structure_factors::grid_rho`, `grid_apply_V`, `xcw_fb::adjoint`),
+libc and `std::vector` fill 16 %, BITE 11 % (integral file, screening), DUSK's own code 1.6 %. CPU / wall = 2.6 of 8
+threads. The Hessian and MethodSwitches tests look the same, with more BITE (each of their SCFs reads the integrals).
+
+**The DUSK-side cost with a local cause** is the preconditioner: `Trah::precondition` refined the diagonal by up to 10
+conjugate-gradient steps, each one `Perturbation::response` (its premise: cheaper than a J/K build). Here a response is
+~8.5 ms against ~3 ms for a stored-integral J/K build. Sweep of the number of steps (env override in a scratch build,
+n = 2): 10 -> 80 J/K builds, 362 responses; 4 -> 80, 244; 2 -> 79, 180; 0 -> 130, 255 (diagonal only needs 60 % more
+Davidson products). Now `Options::trah_refine_steps` (default 10: every result unchanged, bit-identical). With 2
+(n = 5, ratio new/old, 95 % interval, same node, alternating): P1_test_XCW 0.61 [0.57, 0.66], P1_test_XCW_incremental
+0.66 [0.63, 0.71], P1_F2_test_XCW 0.64 [0.56, 0.72], MethodSwitches 0.88 [0.85, 0.92], HessianVectorProduct 0.79
+[0.76, 0.82]; all five pass. The energies move within the SCF threshold (F2 scan, lambda 0.01-0.05: |dE| <= 1.5e-6 Eh,
+target <= 1.3e-7 Eh; lambda 0 identical); so does 0 against 10. Whether to set 2 is NoSpherA2's choice (one line in
+`scf_options`, proposal `$D/logs/u3/nosphera2_patch_proposal.md`). Not changed: the XCW response itself (NoSpherA2 code;
+the proposal lists its hot functions and the serial share).
+
 ## Closed-shell (T) kernel: W without strided add-backs (2026-12-19, backlog S9, branch `claude/s9-cc-triples`)
 
 `triples_w` (src/post/cc_rhf.cpp) wrote each of its twelve dgemm products per (i, j, k) into scratch and added it to W

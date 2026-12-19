@@ -9,7 +9,7 @@ covers it. Commits and branches in brackets.
   steps refining the second-order (TRAH) preconditioner, each one `Perturbation::response` of every term and no J/K
   build; 0 = the diagonal alone. A profile of NoSpherA2's XCW tests (U3, docs/performance.md) found 85 % of their
   perturbation responses and 54 % of P1_test_XCW's wall time in this refinement, while 2 steps instead of 10 left the
-  J/K builds unchanged (80) and took 34-42 % off the TOML XCW tests; NoSpherA2 chooses (patch proposal in the U3
+  J/K builds unchanged (80) and took 34-39 % off the TOML XCW tests (n = 5); NoSpherA2 chooses (patch proposal in the U3
   report). Other settings change the path, not the minimum (energies agree to the convergence threshold). New timer
   sections `perturbation_response`, `trah_precondition` (verbosity 2). Test "convergence: trah_refine_steps changes the
   second-order path, not the minimum". [u3-xcw-profile]
