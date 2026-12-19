@@ -841,8 +841,16 @@ struct Tape {
     }
     const auto comma = op.spec.find(',');
     const std::string sa = op.spec.substr(0, comma), sb = op.spec.substr(comma + 1, arrow - comma - 1);
-    if (!nograd[op.a] && live[op.a]) acc(op.a, tn::einsum(sc + "," + sb + "->" + sa, go, &v[op.b], op.alpha));
-    if (!nograd[op.b] && live[op.b]) acc(op.b, tn::einsum(sa + "," + sc + "->" + sb, v[op.a], &go, op.alpha));
+    if (!nograd[op.a] && live[op.a]) acc(op.a, tn::einsum(sc + "," + sb + "->" + sa, go, &held(op.b), op.alpha));
+    if (!nograd[op.b] && live[op.b]) acc(op.b, tn::einsum(sa + "," + sc + "->" + sb, held(op.a), &go, op.alpha));
+  }
+  /// v[k] for a backward step; throws when it was given back (release_unread_values and this step disagree on what
+  /// backward reads: a missing value would otherwise be read as an empty buffer)
+  const Tensor& held(int k) const {
+    std::size_t n = 1;
+    for (std::size_t x : v[k].dim) n *= x;
+    if (v[k].d.size() != n) throw std::logic_error("tn::Tape::backward: reads a value given back by release_unread_values");
+    return v[k];
   }
 };
 

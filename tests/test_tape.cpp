@@ -165,6 +165,12 @@ TEST_CASE("cc: release_unread_values keeps the gradients and stops recording") {
   T.nograd[w] = 0;  // its gradient would need values given back
   CHECK_THROWS_AS(T.backward(f), std::logic_error);
   T.nograd[w] = 1;
+  {  // a value a backward step reads that is missing (as if released by mistake) is an error, not a silent read
+    tn::Tensor keep = T.v[tau];
+    T.v[tau].d = std::vector<double>();
+    CHECK_THROWS_AS(T.backward(f), std::logic_error);
+    T.v[tau] = std::move(keep);
+  }
   T.reset(3);  // records again after reset
   CHECK(T.v[T.ein("ia,ia->", x, x)].d.size() == 1);
 }
