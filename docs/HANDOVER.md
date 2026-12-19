@@ -14,8 +14,8 @@ For whoever continues the work. Everything here was true at commit `ca1dbdc` plu
   shared head node: no difference end to end; BITE measured the RI-K gradient part at 0.89-0.90 on an exclusive node);
   `MOBlock` counts mo_eri's working memory (max(out/2, 32 MiB)) before holding a block in memory; the iodobenzene
   ECP test checks all eight C-I distances instead of retrying.
-- Not taken: PointPotentialPlan (DUSK builds V once per SCF), the Hessian integrals (no analytic Hessian in DUSK; the
-  answer on BITE #17 parks `ri_jk_deriv`/`ri_jk_hessian` until one is started), AVX-512 dispatch (cluster only).
+- Not taken: PointPotentialPlan (DUSK builds V once per SCF), the Hessian integrals as a BITE-side fused kernel (DUSK has had analytic Hessians since 2026-12-19, docs/hessian-analytic.md, built on BITE's
+  second-derivative integrals; the answer on BITE #17 parked `ri_jk_deriv`/`ri_jk_hessian`), AVX-512 dispatch (cluster only).
 
 ## NEXT (2026-12-05): three rounds of improvements on main
 
@@ -968,16 +968,18 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    and the DIIS options are ignored silently; `electric_field`/`point_charges` created before `set_ecp` use Z
    instead of the effective charge.
 8. **Not implemented**, with what BITE already offers for it: nuclear gradients of ROHF, of a run with a
-   perturbation, of a linearly dependent orbital or auxiliary basis, and of density-fitted exchange whose tensor
+   perturbation other than a field or point charges, of a linearly dependent orbital or auxiliary basis, and of density-fitted exchange whose tensor
    is not in core (the exact four-index and the density-fitted RI-J / RI-K gradients exist: `SCF::gradient`,
    `dusk_nuclear_gradient`, `src/scf/gradient.cpp`, `XC::gradient`, user guide section 12; BITE calls
    `coulomb_4c_gradient`, `coulomb_3c_gradient`, `coulomb_2c_gradient`, `DerivEngine::coulomb` for (mu nu|P),
    `coulomb_2c_deriv`), gradients of laplacian functionals and of a run with `set_jk_builder` (both throw; VV10 gradients exist
    since 2026-12-18, `XC::Impl::nl_gradient`),
-   second derivatives, analytic X2C gradients (the sfX2C-1e energy exists since 2026-12-18, its gradient with a finite-difference X2C term since 2026-12-19: docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
-   double hybrids (not detected: they would run without the MP2 part), `nl_grid_level` in the C API (it uses the
-   default), a shared-library build (needed for Python ctypes), Fortran bindings, install rules
-   (`find_package(dusk)`).
+   (second derivatives: analytic Hessians exist since 2026-12-19 for RHF/RKS/UHF/UKS with exact or RI-JK integrals, also range-separated hybrids and (V9) meta-GGAs of tau; not for laplacian meta-GGAs, VV10, X2C, PCM, COSX), analytic X2C gradients (the sfX2C-1e energy exists since 2026-12-18, its gradient with a finite-difference X2C term since 2026-12-19: docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
+   double hybrids (energy only: no gradient, Hessian or response; they are detected and refused), Fortran bindings (`nl_grid_level` is in the C API options).
+   Stale parts of this item, corrected 2026-12-19 (Y4): gradients with fields and point charges, C-PCM, COSX without the overlap fit and
+   X2C (finite-difference term) exist; COSX exchange exists (opt-in `jk = COSX`); the shared-library build (`DUSK_SHARED`, python ctypes
+   example) and install rules with `find_package(dusk)` exist (docs/building.md); the current list is the table "What is supported" in
+   docs/user-guide.md, section 3.
 9. **Formerly not verified** (issue #17, checked 2026-12-01 in `tests/test_unverified.cpp` and
    `tests/test_convergence.cpp`, references in `tests/ref/pyscf_unverified.json` from pyscf 2.15.1):
    - def2-TZVP with ECP: HI, AgH, AuH RHF within 4e-12 Eh of pyscf (its own copy of the ECP), HI PBE 3e-8.

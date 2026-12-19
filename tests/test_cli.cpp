@@ -408,7 +408,7 @@ TEST_CASE("cli: task=freq with a field or point charges, and a double hybrid wit
   }
 }
 
-TEST_CASE("cli: jk=cosx refuses gradient and task=opt with the overlap fit, and task=freq, before the SCF (no output files)") {
+TEST_CASE("cli: jk=cosx refuses gradient, task=opt and task=freq with the overlap fit, and freq_method=analytic, before the SCF (no output files)") {
   struct Case {
     const char* what;
     std::vector<std::string> extra;
@@ -418,7 +418,9 @@ TEST_CASE("cli: jk=cosx refuses gradient and task=opt with the overlap fit, and 
   const std::vector<Case> cases = {
       {"gradient with the fit", {"jk=cosx", "gradient=true", "molden=" + mold}, "gradient=true with jk=cosx needs cosx_overlap_fit=false"},
       {"opt with the fit", {"jk=cosx", "task=opt", "opt_trajectory=" + traj}, "task=opt with jk=cosx needs cosx_overlap_fit=false"},
-      {"freq without the fit", {"jk=cosx", "cosx_overlap_fit=false", "task=freq", "molden=" + mold}, "COSX exchange (jk=cosx) has no Hessian"},
+      {"freq with the fit", {"jk=cosx", "task=freq", "molden=" + mold}, "task=freq with jk=cosx needs cosx_overlap_fit=false"},
+      {"analytic freq without the fit", {"jk=cosx", "cosx_overlap_fit=false", "task=freq", "freq_method=analytic", "molden=" + mold},
+       "COSX exchange (jk=cosx) has no analytic Hessian"},
   };
   int n = 0;
   for (const Case& c : cases) {
@@ -431,6 +433,32 @@ TEST_CASE("cli: jk=cosx refuses gradient and task=opt with the overlap fit, and 
     CHECK(r.json.find(c.message) != std::string::npos);
     CHECK(!std::filesystem::exists(traj));
     CHECK(!std::filesystem::exists(mold));
+  }
+}
+
+TEST_CASE("cli: jk=cosx task=freq without the overlap fit gives dusk::hessian_fd's frequencies; cosx_grid=1 warns") {
+  const Molecule w = read_xyz(geom_water());
+  for (int level : {1, 2}) {
+    CAPTURE(level);
+    Options o = tight();
+    o.threads = 1;
+    o.jk = JKMethod::COSX;
+    o.cosx_overlap_fit = false;
+    o.cosx_grid_level = level;  // convergence=tight as base() gives it (dusk_cli then does not tighten further)
+    const Frequencies f = [&] {
+      const HessianResult h = hessian_fd(w, "sto-3g", o);
+      return frequencies(h.molecule, h.hessian);
+    }();
+    auto args = base("hf", "sto-3g");
+    for (const std::string a : {"jk=cosx", "cosx_overlap_fit=false", "task=freq"}) args.push_back(a);
+    args.push_back("cosx_grid=" + std::to_string(level));
+    const Run c = cli(args, "cosxfreq");
+    CHECK(c.exit == 0);
+    const std::vector<double> nu = numbers(c.json, "\"imaginary\"", "frequencies", 3);
+    for (int k = 0; k < 3; ++k) CHECK(std::abs(nu[k] - f.frequencies[k]) < 1e-3);
+    std::ifstream in(temp_dir() / "stdout.txt");
+    const std::string out((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK((out.find("warning: jk=cosx with cosx_grid=1") != std::string::npos) == (level == 1));
   }
 }
 

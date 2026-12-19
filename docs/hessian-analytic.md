@@ -155,7 +155,7 @@ tau_b (libxc's v2rhotau, v2sigmatau, v2tau2), the tau terms per spin with P_s as
 ## Refused (std::invalid_argument, before any work)
 
 Everything `SCF::gradient` refuses (ROHF, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
-and COSX without it, and in addition: X2C (its gradient term is a finite difference, docs/x2c.md); perturbations with a non-zero strength and `Options::solvent`, fractional
+and COSX without it (use `hessian_fd`, docs/cosx.md "Frequencies"), and in addition: X2C (its gradient term is a finite difference, docs/x2c.md); perturbations with a non-zero strength and `Options::solvent`, fractional
 occupation, meta-GGAs of the laplacian and VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
 stage listed as missing in the status line below would need.
 
