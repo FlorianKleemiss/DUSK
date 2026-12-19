@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- RI-MP2 energy and relaxed density (Z3): `MP2Options::aux_basis` makes `mp2` fit every MP2 integral (amplitudes and
+  Lagrangian; Z-vector with the exact J/K of the exact-integral SCF), RHF and UHF, frozen core; ROHF refused; refused
+  above 2 x `memory_mb` of its estimate. Equals pyscf's dfmp2_native / dfump2_native relaxed density within 5e-9 per AO
+  element (water, NH3, NH2, alanine def2-SVP / def2-svp-rifit). User guide section 8, "RI-MP2 with the relaxed density".
+  For NoSpherA2 `ri-mp2` / `df-mp2` (it still refuses them; patch proposal in the run's logs). Tests: test_mp2 "mp2: RI-MP2
+  relaxed density is the field derivative of the RI-MP2 energy (RHF, UHF, frozen core)", "mp2: RI-MP2 relaxed density and
+  energy equal pyscf's DF-MP2 (water and NH3 RHF, NH2 UHF, frozen core)", "mp2: RI-MP2 refuses an ROHF reference and a
+  memory_mb far below its estimate", "slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) equals pyscf's
+  DF-MP2". [claude/z3-ri-mp2-relaxed]
 - Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
   "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,
   the NoSpherA2 solver options (`second_order_start`, `trah_refine_steps`, `warm_start_*`, `check_hessian`, `full_rebuild_drop`,
