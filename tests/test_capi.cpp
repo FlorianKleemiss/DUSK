@@ -565,7 +565,7 @@ TEST_CASE("capi: dusk_set_ecp, dusk_set_options and dusk_get_dims argument check
     const char* what;
   };
   const Bad bad[] = {{&dusk_options::reference, 3, "reference"}, {&dusk_options::reference, -1, "reference"},
-                     {&dusk_options::jk, 4, "jk"},               {&dusk_options::guess, 4, "guess"},
+                     {&dusk_options::jk, 5, "jk"} /* 4 is DUSK_JK_COSX */, {&dusk_options::guess, 4, "guess"},
                      {&dusk_options::second_order, 3, "second_order"}};
   for (const Bad& b : bad) {
     dusk_options o = tight_c(false);
