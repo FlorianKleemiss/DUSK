@@ -1326,6 +1326,53 @@ TEST_CASE("jk: J/K builders and the XC cache share memory_mb (wB97X RI, small me
   CHECK(std::abs(e0 - e1) < 1e-10);
 }
 
+TEST_CASE("jk: the SCF memory plan counts the XC work scratch and the integral-direct buffers; energies do not change") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  constexpr double MB = 1048576.0;
+  std::vector<Term> none;
+  for (const bool uhf : {false, true}) {
+    Options o = with(JKMethod::Direct, uhf);
+    o.method = "b3lyp";
+    o.threads = 2;
+    SCF scf(mol, basis, o);
+    const std::size_t n = basis.nbf();
+    // the builder reports the buffers of a two-density J and K build: 4 a thread (2 threads), within 3/4 of memory_mb
+    for (const double mb : {o.memory_mb, 2.0}) {
+      Options op = o;
+      op.memory_mb = mb;
+      FockModel m(mol, basis, nullptr, op, scf.core_hamiltonian(), none, uhf);
+      const FockModel::MemoryPlan& p = m.memory_plan();
+      CHECK(p.jk == double(m.jk()->memory_bytes()));
+      CHECK(p.jk == std::min(std::floor(0.75 * mb * MB), double(4 * 2 * 4 * n * n * sizeof(double))));
+      REQUIRE(m.xc());
+      const double work = double(m.xc()->work_bytes()), ao = double(m.xc()->ao_cache_bytes());
+      CHECK(work > 0);
+      // the work scratch comes out of the XC share first, the AO cache only from what it and the buffers leave
+      CHECK(ao <= std::max(0.0, p.xc - work - double(m.xc()->buffer_bytes())));
+      MESSAGE("memory_mb ", mb, (uhf ? " UKS" : " RKS"), ": jk ", p.jk, ", xc ", p.xc, " (work ", work, ", AO cache ", ao, ")");
+      if (mb == o.memory_mb) CHECK(p.jk + p.scf + work + double(m.xc()->buffer_bytes()) + ao <= p.total);
+    }
+  }
+  // the polarised response kernel is counted for UKS: 24 against 7 doubles a grid point
+  Options o = with(JKMethod::Direct);
+  o.method = "b3lyp";
+  o.threads = 2;
+  SCF scf(mol, basis, o);
+  FockModel r(mol, basis, nullptr, o, scf.core_hamiltonian(), none, false), u(mol, basis, nullptr, o, scf.core_hamiltonian(), none, true);
+  CHECK(double(u.xc()->work_bytes() - r.xc()->work_bytes()) == 8.0 * 17 * double(r.xc()->grid().size()));
+  // neither the window of the direct builder nor the smaller AO cache changes a bit of the energy
+  auto energy = [&](double mb) {
+    Options op = o;
+    op.memory_mb = mb;
+    SCF s(mol, basis, op);
+    const Result res = s.run();
+    REQUIRE(res.converged);
+    return res.energy;
+  };
+  CHECK(energy(o.memory_mb) == energy(2.0));
+}
+
 // ---- B on disk (Options::spill, scratch_dir): tolerances fixed before the first run, 1e-10 in K and in the energy ----
 TEST_CASE("jk: ScratchFile round trip, deleted with the object, no room and a missing directory throw; keep_on_disk") {
   std::filesystem::path where;
