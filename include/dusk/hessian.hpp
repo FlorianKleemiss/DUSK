@@ -1,4 +1,5 @@
-// dusk - Hessian by central differences of analytic gradients, harmonic frequencies, RRHO thermochemistry.
+// dusk - Hessian (analytic, or by central differences of analytic gradients), harmonic frequencies, RRHO
+// thermochemistry.
 //
 //   dusk::Options o;
 //   o.convergence = dusk::Convergence::tight();             // the Hessian is as exact as the gradients are
@@ -11,7 +12,14 @@
 //   f.frequencies;   // cm^-1, ascending, imaginary ones negative
 //   t.zpe; t.h; t.g; // hartree
 //
-// The Hessian: 6N displaced gradients (+-step on every Cartesian coordinate), symmetrised. With the SCF overloads one SCF
+// The analytic Hessian (closed-shell RHF and LDA / GGA / hybrid Kohn-Sham, exact integrals or density fitting;
+// docs/hessian-analytic.md) gives the same HessianResult from
+// one SCF:
+//   dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"), o);
+//   dusk::Result r = scf.run();
+//   dusk::HessianResult h = dusk::hessian_analytic(scf, r);
+//
+// The finite-difference Hessian: 6N displaced gradients (+-step on every Cartesian coordinate), symmetrised. With the SCF overloads one SCF
 // object per geometry (as dusk/opt.hpp), each run() started from the reference geometry's orbitals (Loewdin-
 // orthonormalised in the new overlap metric), the displacements run one after the other (each SCF uses
 // Options::threads). Frequencies and thermochemistry follow pyscf.hessian.thermo (isotope-averaged masses, translations
@@ -51,7 +59,8 @@ struct HessianResult {
   Matrix hessian;              ///< 3N x 3N, hartree/bohr^2, index 3 * atom + xyz, symmetrised
   /// Largest |H_ij - H_ji| / 2 of the differences before symmetrisation: a lower bound of their numerical error
   double asymmetry = 0;
-  int evaluations = 0;         ///< 6N + 1
+  int evaluations = 0;         ///< 6N + 1 (hessian_analytic: 1)
+  int cphf_iterations = 0;     ///< hessian_analytic: iterations of the coupled-perturbed equations (0 for hessian_fd)
   std::optional<Result> scf;   ///< SCF overloads: the SCF result at `molecule`
 };
 
@@ -73,6 +82,42 @@ HessianResult hessian_fd(const Molecule& m, const std::string& basis, const Opti
 /// hessian_fd_scf with make_scf(in) at every geometry (in.positions replaced); in.start, if set, starts the reference
 /// run. Model terms are refused (std::invalid_argument), as by optimize(Input).
 HessianResult hessian_fd(const Input& in, const HessianOptions& ho = {});
+
+struct HessianAnalyticOptions {
+  /// Largest element of the residual of the coupled-perturbed (CPHF / CPKS) equations, hartree, > 0; every one of the 3N
+  /// right-hand sides is iterated below it. The Hessian's error from it is of the same order (1e-9: < 1e-8 hartree/bohr^2).
+  double cphf_tolerance = 1e-9;
+  int cphf_max_iterations = 60;  ///< >= 1; std::runtime_error when reached
+  int verbosity = 0;             ///< 1: one line per CPHF iteration and the time of every part on stdout
+};
+
+/// Analytic Hessian of the closed-shell SCF energy of `r`, the Result of scf's last run(): the second derivative at
+/// fixed density, the derivative Fock matrices of the 3N coordinates and the coupled-perturbed equations solved with
+/// the response products of dusk/response.hpp (preconditioned conjugate gradients, all right-hand sides at once).
+/// docs/hessian-analytic.md has the formulas, the BITE functions and what is covered. The result is used like that of
+/// hessian_fd (frequencies(), thermo()): `hessian` symmetrised, `asymmetry` the largest |H_ij - H_ji| / 2 before that (a
+/// measure of the SCF and CPHF convergence), `gradient` = SCF::gradient(r, false), evaluations = 1.
+/// Covered: closed-shell RHF and Kohn-Sham (LDA, GGA, global hybrids; range-separated hybrids with exact integrals)
+/// with exact four-index integrals (JKMethod::Direct, Stored, or Auto without an auxiliary basis) or with
+/// density fitting (JKMethod::RI, or Auto with an auxiliary basis: J and K fitted, the exact second derivative of the
+/// fitted energy with the auxiliary functions moving, as SCF::gradient), with or without ECPs. Density fitting uses
+/// dense derivative tensors (6 nbf^2 naux doubles and 3N nocc^2 naux more) and nocc (nocc + 1) / 2 passes over the
+/// three-index second derivatives: small and medium molecules. Kohn-Sham: the grid is held fixed (weights and points
+/// do not move with the atoms, as pyscf's Hessian and SCF::gradient(r, false)), so the Hessian carries the grid's
+/// error of the second derivative and is not translationally invariant: water PBE0/def2-SVP against the finite
+/// differences of gradients with grid response 2.9e-4 hartree/bohr^2 and 0.09 cm^-1 at grid_level 3, 5e-7 and
+/// 0.003 cm^-1 at level 5 (frequencies() projects translations and rotations out). The error follows the SCF's residual: water HF/def2-SVP against pyscf 3e-7 hartree/bohr^2 with the
+/// default Convergence, 2e-9 with Convergence::tight() (finite differences need tight() and more for 4e-7).
+/// Throws std::invalid_argument for everything SCF::gradient refuses (same conditions, messages start with
+/// "hessian_analytic:"), an unrestricted reference, meta-GGA and VV10 functionals, fitted exchange of a range-separated
+/// hybrid, a perturbation or Options::solvent with a non-zero strength, a linearly dependent auxiliary basis, options out of range, and derivative Fock matrices (3N nbf^2
+/// doubles per thread, at least one thread) or the density-fitting tensors beyond 3/4 of Options::memory_mb; std::logic_error / std::runtime_error as SCF::gradient, and
+/// std::runtime_error when the coupled-perturbed equations do not converge or the orbital Hessian is not positive
+/// definite (an unstable reference).
+HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticOptions& ho = {});
+/// SCF(m, load_basis(m, basis), o) with load_ecp(m, basis), run(), then hessian_analytic(scf, r, ho).
+HessianResult hessian_analytic(const Molecule& m, const std::string& basis, const Options& o,
+                               const HessianAnalyticOptions& ho = {});
 
 /// Standard atomic weight of element Z (1 .. 118), amu: the isotope average of pyscf's data.elements.MASSES (IUPAC
 /// conventional values). Throws std::invalid_argument outside 1 .. 118.

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <bite/density_fitting.hpp>
@@ -181,8 +182,21 @@ class RIBuilder final : public JKBuilder {
   std::size_t temp_bytes_, kept_ = 0;
   bite::DensityFitter fitter_;
   std::vector<Batch> batches_;  ///< one batch in core
-  std::vector<double> B_;
-  std::vector<float> B32_;
+  /// leaves new elements uninitialised, so the threads that read B can touch its pages first (NUMA placement)
+  template <class T>
+  struct NoInit : std::allocator<T> {
+    template <class U>
+    struct rebind { using other = NoInit<U>; };
+    NoInit() = default;
+    template <class U>
+    NoInit(const NoInit<U>&) noexcept {}
+    template <class U>
+    void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
+    template <class U, class... A>
+    void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+  };
+  std::vector<double, NoInit<double>> B_;
+  std::vector<float, NoInit<float>> B32_;
   std::vector<double> z_, buf_, kpriv_;  ///< kept between builds
   std::vector<double> zo_;               ///< build_response: B Co, Q blocks of zo_nq_ as z_, for the factors zo_w_
   Matrix zo_w_;
@@ -201,8 +215,14 @@ class RIBuilder final : public JKBuilder {
   SpillMeter meter_;  ///< compute: one pass over all batches; read: the last build's reads, per pass
   std::unique_ptr<ScratchFile> disk_;
   std::vector<std::size_t> offset_;  ///< per batch written, in doubles
+  int verbosity_;
+  std::size_t last_passes_ = 0;
+  bool passes_noted_ = false;  ///< the note on many recomputations of B was printed (once per builder)
 
  public:
+  /// Passes over B (computations or reads of all batches) of the last K build: 0 in core, else one per block of columns
+  /// of Z (direct_columns); for tests.
+  std::size_t last_passes() const { return last_passes_; }
   /// All batches of B are on disk (direct path only); for tests.
   bool on_disk() const { return disk_ && offset_.size() == batches_.size(); }
   /// The scratch file holding B, empty when there is none; for tests.

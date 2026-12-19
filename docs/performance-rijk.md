@@ -19,7 +19,7 @@ re-measured on an idle machine (commands at the end).
 | densities | eigen-decomposition of D (also full densities), every density separately | occupied orbitals passed in for full builds (`JKBuilder::build_occ`); eigen-decomposition only for difference / response / damped densities; all spins and signs in one pass over B |
 | SCF driver, RI | incremental builds from D - D_prev (rank up to 2 nocc) | full build from C_occ every iteration (rank nocc) whenever D = C_occ C_occ^T (not after a damped step); integral-direct builders keep incremental Fock |
 | buffers | `Bf`, `Z` value-initialised in every call | Z, gather buffers and private K kept in the builder |
-| no room for B | J by the fitter, K exact integral-direct | J by the fitter; K by direct RI (B recomputed per build in shell-pair batches) when Z fits in at most 2 passes, else exact K |
+| no room for B | J by the fitter, K exact integral-direct | J by the fitter; K by direct RI (B recomputed per build in shell-pair batches), however many passes (until 2026-12-19: exact K beyond 2 passes without a usable disk) |
 | B in float | - | `Options::ri_single_precision` or `DUSK_RI_SINGLE=1` (environment), off |
 
 Flop count of K for rank r: 2 r naux sum_mu k_mu (half-transform, k_mu = kept partners of mu) + r naux nbf^2 (dsyrk). The
@@ -123,6 +123,13 @@ sucrose def2-SVP, 8 threads, "occ" (rank 91), K per build in s; before = the old
 Decision: direct RI-K when Z fits in at most two passes over the integrals, else the exact K (`RIBuilder::exact_instead`,
 marked shortcut: calibrated on this one system). The memory budget is respected (757 MB at memory_mb = 1000); the exact
 K needs less memory. J without B in core is the fitter's J-engine in both.
+
+Superseded 2026-12-19 (x3-spill-never, x3b-ri-passes): the exact K changed the method (and the energy, 1.5e-3 Eh for sucrose)
+with `memory_mb` and `spill`, so it is gone; K is RI-K however many passes. Cost, sucrose def2-SVP RI HF, 8 threads, `spill =
+Never`, whole SCF (10 iterations, one shared-node run each, Slurm 2684650): memory_mb 8000 (in core) 6.3 / 6.4 s, 1000 (2
+passes, RI-K in both) 35 / 39 s, 300 (7 passes) 82 s exact K / 122 s RI-K, 100 (46 passes) 92 s exact K / > 1200 s RI-K
+(killed at the limit). A one-line note at verbosity 1 names the passes and the `memory_mb` that avoids them; upgrade as
+before: Q-blocked B batches, so that one pass always suffices.
 
 ## Single-precision B (`DUSK_RI_SINGLE=1`, internal, OFF)
 
