@@ -9,7 +9,7 @@ covers it. Commits and branches in brackets.
   older (smaller) `dusk.h` that loads a newer shared library had its struct overrun; the same held for
   `dusk_opt_options_default` and `dusk_freq_options_default`. New `dusk_options_init(out, struct_size)`,
   `dusk_opt_options_init`, `dusk_freq_options_init`: the defaults of the first `struct_size` bytes (at most the
-  library's struct), `out->struct_size = struct_size`, nothing written beyond; `struct_size < sizeof(size_t)` or NULL is
+  library's struct), `out->struct_size = struct_size`, nothing written beyond; `struct_size < 2 * sizeof(size_t)` (also refused by dusk_set_options, dusk_optimize, dusk_frequencies) or NULL is
   `DUSK_ERR_INVALID_ARGUMENT`. Every C API function now writes or reads at most the caller's `struct_size`. MIGRATION:
   C/C++ source needs no change: `dusk_options_default(&o)` (and the opt/freq ones) are now macros in `dusk.h` for
   `*_init(&o, sizeof(...))` of the compiling header. The exported functions of those names (the ABI of existing binaries)

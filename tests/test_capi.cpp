@@ -1495,6 +1495,13 @@ TEST_CASE("capi: dusk_options_default never writes past an older caller's struct
   {
     Guarded<dusk_options> g;
     CHECK(dusk_options_init(&g.s, sizeof(size_t) - 1) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(dusk_options_init(&g.s, 2 * sizeof(size_t) - 1) == DUSK_ERR_INVALID_ARGUMENT);
+    {  // a reader refuses a struct_size below the minimum too (nothing beyond it is read as a member)
+      dusk_options small;
+      REQUIRE(dusk_options_init(&small, 2 * sizeof(size_t)) == 0);
+      small.struct_size = 2 * sizeof(size_t) - 1;
+      CHECK(dusk_set_options(h.p, &small) == DUSK_ERR_INVALID_ARGUMENT);
+    }
     CHECK(dusk_options_init(&g.s, 0) == DUSK_ERR_INVALID_ARGUMENT);
     CHECK(all_guard(&g.s, 0, sizeof g.s));
     CHECK(dusk_options_init(nullptr, sizeof g.s) == DUSK_ERR_INVALID_ARGUMENT);

@@ -149,10 +149,14 @@ void need_room(const double* out, size_t nout, size_t n, bool optional, const ch
 
 // *_options_init: the first `size` bytes of `full` (at most the library's sizeof(T)) into the caller's struct, which
 // may be smaller (older header) or larger (newer header) than T; struct_size = size. Nothing beyond `size` is written.
+// A struct_size below this (struct_size itself plus the first 8-byte member) is refused by the init and reading functions
+// (DUSK_ERR_INVALID_ARGUMENT): no caller ever had a smaller struct, and a cut through the first member would be read as garbage.
+constexpr size_t kMinStructSize = 2 * sizeof(size_t);
+
 template <class T>
 int init_sized(T* out, size_t size, const T& full) {
   if (!out) bad("null pointer argument");
-  if (size < sizeof(size_t)) bad("struct_size < sizeof(size_t)");
+  if (size < kMinStructSize) bad("struct_size too small (< 2 * sizeof(size_t))");
   std::memcpy(out, &full, std::min(size, sizeof(T)));
   std::memcpy(out, &size, sizeof size);  // struct_size is the first member; no member access into a smaller struct
   return 0;
@@ -296,7 +300,7 @@ int(dusk_options_default)(dusk_options* out) { return dusk_options_init(out, kOp
 int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
   return guard([&] {
     auto& o = need(opt);
-    if (o.struct_size < sizeof(size_t)) bad("dusk_options.struct_size not set (use dusk_options_default)");
+    if (o.struct_size < kMinStructSize) bad("dusk_options.struct_size not set (use dusk_options_default)");
     dusk_options c;
     dusk_options_default(&c);
     std::memcpy(&c, &o, std::min(o.struct_size, sizeof c));  // an older caller's tail keeps the defaults
@@ -516,7 +520,7 @@ int dusk_optimize(dusk_scf* scf, const dusk_opt_options* opt, dusk_opt_result* r
     dusk_opt_options c;
     dusk_opt_options_default(&c);
     if (opt) {
-      if (opt->struct_size < sizeof(size_t)) bad("dusk_opt_options.struct_size not set (use dusk_opt_options_default)");
+      if (opt->struct_size < kMinStructSize) bad("dusk_opt_options.struct_size not set (use dusk_opt_options_default)");
       std::memcpy(&c, opt, std::min(opt->struct_size, sizeof c));
     }
     dusk::OptOptions oo;
@@ -581,7 +585,7 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
     dusk_freq_options c;
     dusk_freq_options_default(&c);
     if (freq) {
-      if (freq->struct_size < sizeof(size_t)) bad("dusk_freq_options.struct_size not set (use dusk_freq_options_default)");
+      if (freq->struct_size < kMinStructSize) bad("dusk_freq_options.struct_size not set (use dusk_freq_options_default)");
       std::memcpy(&c, freq, std::min(freq->struct_size, sizeof c));
     }
     if (!finite_positive(c.step)) bad("invalid dusk_freq_options.step (finite and > 0)");

@@ -222,7 +222,7 @@ DUSK_API int dusk_set_ecp(dusk_scf* scf, const char* name_or_file);
 DUSK_API int dusk_set_hessian_aux_basis(dusk_scf* scf, const char* aux);
 
 /* Defaults of the first struct_size bytes of *out (at most sizeof(dusk_options) of the library), out->struct_size =
- * struct_size; nothing beyond is written. struct_size < sizeof(size_t) or out NULL: DUSK_ERR_INVALID_ARGUMENT. */
+ * struct_size; nothing beyond is written. struct_size < 2 * sizeof(size_t) or out NULL: DUSK_ERR_INVALID_ARGUMENT. */
 DUSK_API int dusk_options_init(dusk_options* out, size_t struct_size);
 /* ABI of callers compiled before dusk_options_init: writes the main-6567afa struct only (see VERSIONING). */
 DUSK_API int (dusk_options_default)(dusk_options* out);
