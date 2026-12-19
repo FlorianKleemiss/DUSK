@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- RI-K no longer switches to the exact four-centre K when B does not fit `memory_mb` and there is no usable disk
+  (`spill = Never`, no room, an I/O failure) and recomputing B would take more than two passes: it stays RI-K and
+  recomputes B as often as the budget needs (slower, same result). `memory_mb` and `spill` no longer change the
+  energy: alanine def2-SVP RI HF at `memory_mb` 20 with `spill = Never` gave -321.567012 Eh (RI-J + exact K) against
+  -321.566638 in memory, now -321.566638 (since ecb532c, in START). The RI gradient follows (no four-index exchange
+  gradient for RI runs). Test "jk: spill Never at a tiny memory_mb gives the in-memory result or refuses: RI energies
+  of water and methyl"; also "jk: direct RI-K: more than two passes and one pass both give the in-core RI-K" and
+  "gradient: RI-JK with the fitted tensor not in memory: B on disk or recomputed, the in-core gradient".
+  [x3-spill-never]
 - COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
   the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
   they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the

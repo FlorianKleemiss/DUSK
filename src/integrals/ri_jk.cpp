@@ -166,13 +166,13 @@ void coulomb_rows(const float* B, std::size_t nrow, std::size_t naux, const doub
 }  // namespace
 
 RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
-                     std::unique_ptr<JKBuilder> exact, bool single)
+                     bool single)
     : basis_(basis), threads_(opt.threads), nd_(opt.reference == Reference::Restricted ? 1 : 2),
       thread_bytes_(thread_buffer_bytes(basis.nbf(), aux.nbf(), nd_, opt.threads)),
       // the per-thread buffers come first; if they leave nothing, B is direct with one row per batch and one column of Z per pass
       budget_(std::max(0.0, 0.75 * opt.memory_mb * kMB - static_cast<double>(thread_bytes_))),
       temp_bytes_(static_cast<std::size_t>(std::min(opt.memory_mb / 4, 256.0) * kMB)), fitter_(make_fitter(aux, opt, omega)),
-      exact_(std::move(exact)), scratch_dir_(opt.scratch_dir), meter_(opt.spill, opt.verbosity, "RI-K tensor B") {
+      scratch_dir_(opt.scratch_dir), meter_(opt.spill, opt.verbosity, "RI-K tensor B") {
   Timer tm("ri_btensor");
   const auto pairs = bite::coulomb_3c_significant_pairs(basis, aux, fit_options(opt, omega).exec);
   std::size_t rows = 0;
@@ -490,7 +490,7 @@ void RIBuilder::load_batch(std::size_t i, double& read_seconds, std::size_t& rea
       ++read_batches;
       return;
     } catch (const std::runtime_error& e) {
-      drop_disk(e.what(), true);
+      drop_disk(e.what());
     }
   }
   const bool first = meter_.wanted() && i == offset_.size();  // computed for the first time: timed and written
@@ -505,7 +505,7 @@ void RIBuilder::load_batch(std::size_t i, double& read_seconds, std::size_t& rea
     Timer tm("ri_btensor_write");
     offset_.push_back(disk_->append(buf_.data(), buf_.size()));
   } catch (const std::runtime_error& e) {
-    drop_disk(e.what(), true);
+    drop_disk(e.what());
   }
 }
 
@@ -516,14 +516,13 @@ bool RIBuilder::open_disk() {
     for (const Batch& x : batches_) rows += x.nrow;
     disk_ = std::make_unique<ScratchFile>(scratch_dir_, rows * fitter_.naux() * sizeof(double));
   } catch (const std::runtime_error& e) {
-    drop_disk(e.what(), true);
+    drop_disk(e.what());
   }
   return disk_ != nullptr;
 }
 
-void RIBuilder::drop_disk(const std::string& why, bool failure) {
+void RIBuilder::drop_disk(const std::string& why) {
   if (!why.empty()) meter_.drop(why);  // empty: the meter dropped itself and said why
-  disk_failed_ = disk_failed_ || failure;
   disk_.reset();
   offset_.clear();
 }
@@ -531,24 +530,6 @@ void RIBuilder::drop_disk(const std::string& why, bool failure) {
 std::size_t RIBuilder::direct_columns(std::size_t r) const {
   const double z = 8.0 * basis_.nbf() * (fitter_.naux() - fitter_.info().ndropped);
   return std::clamp<std::size_t>(static_cast<std::size_t>(budget_ / 2 / z), 1, std::max<std::size_t>(r, 1));
-}
-
-bool RIBuilder::exact_instead(const std::vector<Matrix>& D, std::size_t rank, std::vector<Matrix>& K) {
-  // shortcut: direct RI-K with more than kMaxPasses computations of B per build loses to the exact K (sucrose
-  // def2-SVP, 8 threads, K wall: 2 passes 0.72x [0.46, 0.98], 5 passes 1.42x [1.19, 1.74] the exact K); the
-  // crossover is calibrated on that one system. Upgrade: Q-blocked B batches, so that one pass always suffices.
-  constexpr std::size_t kMaxPasses = 2;
-  const std::size_t passes = (rank + direct_columns(rank) - 1) / direct_columns(rank);
-  last_exact_ = false;
-  if (in_core() || !exact_ || passes <= kMaxPasses) return false;
-  // With a usable disk the method stays RI-K whatever the timing (spill never changes the result): B from disk, or
-  // recomputed once reading lost to computing (the meter dropped it). The exact K only without a usable disk (spill
-  // Never, no room, an I/O failure), decided by memory alone as before.
-  if (meter_.mode() != Spill::Never && !disk_failed_ && (meter_.dropped() || open_disk())) return false;
-  Timer tm("exact_k");
-  exact_->build(D, nullptr, &K);
-  last_exact_ = true;
-  return true;
 }
 
 void RIBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
@@ -596,7 +577,7 @@ void RIBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std:
   for (std::size_t c = 0; c < rtot; ++c)
     for (std::size_t m = 0; m < n; ++m) W(m, c) = cols[c][m];
   tfac.reset();
-  if (!exact_instead(D, rtot, *K)) exchange(W, seg, D.size(), *K);
+  exchange(W, seg, D.size(), *K);
 }
 
 void RIBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
@@ -621,7 +602,7 @@ void RIBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Mat
                                   "Options::memory_mb allows: raise memory_mb, or use JKMethod::Direct or Stored");
   };
   if (any && in_core()) check();  // before the symmetric build, so that a refusal costs nothing
-  // J and the K of the symmetric parts (build symmetrises), nd_ densities at a time so that last_exact_ belongs to them
+  // J and the K of the symmetric parts (build symmetrises), nd_ densities at a time
   if (J) J->clear();
   if (K) K->clear();
   bool fit = false;  // an antisymmetric part is left for the fitted tensor
@@ -632,10 +613,6 @@ void RIBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Mat
     build(part, J ? &j : nullptr, K ? &k : nullptr);
     if (J) J->insert(J->end(), j.begin(), j.end());
     if (!K) continue;
-    if (last_exact_) {  // the symmetric part came from the exact builder: so does the rest
-      exact_->build_nonsymmetric(part, nullptr, &k);
-      for (std::size_t s = i; s < e; ++s) anti[s] = false;
-    }
     for (std::size_t s = i; s < e; ++s) fit = fit || anti[s];
     K->insert(K->end(), k.begin(), k.end());
   }
@@ -687,7 +664,7 @@ void RIBuilder::build_occ(const std::vector<Matrix>& C, const std::vector<Matrix
   for (const Seg& g : seg)
     for (std::size_t m = 0; m < n; ++m)
       std::copy_n(C[g.spin].data() + m * C[g.spin].cols, g.c1 - g.c0, &W(m, g.c0));
-  if (!exact_instead(D, rtot, *K)) exchange(W, seg, C.size(), *K);
+  exchange(W, seg, C.size(), *K);
 }
 
 void RIBuilder::build_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD,

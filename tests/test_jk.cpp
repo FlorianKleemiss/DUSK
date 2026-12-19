@@ -416,21 +416,21 @@ TEST_CASE("jk: RI-K against exact K, symmetry, linearity, on SCF, difference and
       CHECK(exactly_symmetric(b.J[0]));
       if (std::string(label) != "random indefinite") CHECK(max_diff(a.K, b.K) < 5e-3);
     }
-    // B not in core: J of the fitter route and the batched direct RI-K equal the in-core results to rounding; with
-    // one column of Z per pass (memory_mb 0.01) make_jk takes the exact K instead
+    // B not in core: J of the fitter route and the batched direct RI-K equal the in-core results to rounding, also
+    // through make_jk with one column of Z per pass (memory_mb 0.01, spill Never: no exact-K substitution)
     const Built j1 = build(*ri, {Dscf[2]});
     Options small = with(JKMethod::RI);
     small.memory_mb = 0.01;
-    small.spill = Spill::Never;  // the exact-K fallback of make_jk below (B on disk: test "jk: RI B on disk")
+    small.spill = Spill::Never;  // B recomputed every build (B on disk: test "jk: RI B on disk")
     RIBuilder direct_ri(basis, aux, small, 0.0);
     CHECK_FALSE(direct_ri.in_core());
     const Built j2 = build(direct_ri, {Dscf[2]});
     const Built j3 = build(*make_jk(basis, &aux, small), {Dscf[2]});
     MESSAGE("J from B vs J from the fitter: ", max_diff(j1.J, j2.J), "; direct RI-K vs in-core: ", max_diff(j2.K, j1.K),
-            "; fallback K vs exact: ", max_diff(j3.K, build(*direct, {Dscf[2]}).K));
+            "; make_jk K (many passes) vs in-core: ", max_diff(j3.K, j1.K));
     CHECK(max_diff(j1.J, j2.J) < 1e-10);
     CHECK(max_diff(j2.K, j1.K) < 1e-10);
-    CHECK(max_diff(j3.K, build(*direct, {Dscf[2]}).K) < 1e-12);
+    CHECK(max_diff(j3.K, j1.K) < 1e-10);  // was the exact K (1e-12 from it) before x3-spill-never
 
     const Matrix R1 = random_symmetric(n, 21), R2 = random_symmetric(n, 22);
     Matrix Rs = R1;
@@ -772,7 +772,7 @@ TEST_CASE("jk: RI-K is bit-reproducible run to run for a fixed thread count, 1 a
   }
 }
 
-// ---- single-precision B, skipped pairs, empty densities, exact K instead of a long direct RI-K ----
+// ---- single-precision B, skipped pairs, empty densities, many passes of direct RI-K ----
 
 namespace {
 
@@ -817,7 +817,7 @@ TEST_CASE("jk: single-precision B against double, RI-J and RI-K, RHF water and U
     for (const auto& c : C) D.push_back(la::gemm(c, false, c, true));
 
     const Options o = with(JKMethod::RI, uhf);
-    RIBuilder rd(basis, aux, o, 0.0), rf(basis, aux, o, 0.0, nullptr, true);
+    RIBuilder rd(basis, aux, o, 0.0), rf(basis, aux, o, 0.0, true);
     REQUIRE(rd.in_core());
     REQUIRE(rf.in_core());
 
@@ -913,7 +913,7 @@ TEST_CASE("jk: RI with screened shell pairs: b = 0 for the far pair, kept pairs 
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
   const std::size_t n = basis.nbf(), na = aux.nbf();
   const Options o = with(JKMethod::RI);
-  RIBuilder rd(basis, aux, o, 0.0), rf(basis, aux, o, 0.0, nullptr, true);
+  RIBuilder rd(basis, aux, o, 0.0), rf(basis, aux, o, 0.0, true);
   REQUIRE(rd.in_core());
   REQUIRE(rf.in_core());
   CHECK(rd.kept_pairs() < n * (n + 1) / 2);  // the cross pairs (n / 2)^2 are gone
@@ -968,9 +968,9 @@ TEST_CASE("jk: RI with an empty density: zero rank gives K = 0, a spin without o
   CHECK(max_diff(orb.J, dens.J) < 1e-10);
 }
 
-// With an exact builder given, a direct RI-K that would need more than two passes over the integrals is replaced by
-// the exact K (a different number, RI differs from it by about 1e-3); with at most two passes it stays RI-K.
-TEST_CASE("jk: direct RI-K with an exact builder: more than two passes gives the exact K, one pass stays RI") {
+// Direct RI-K stays RI-K however many passes over the integrals it needs (it used to be replaced by the exact K beyond
+// two passes, a different number: RI differs from it by about 1e-3). Tolerance 1e-10, as for one pass.
+TEST_CASE("jk: direct RI-K: more than two passes and one pass both give the in-core RI-K") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
   const std::size_t n = basis.nbf(), na = aux.nbf();
@@ -996,23 +996,23 @@ TEST_CASE("jk: direct RI-K with an exact builder: more than two passes gives the
   // budget of 0.01 MB: one column of Z does not fit, rank 5 (orbitals) and rank 24 need far more than two passes
   Options osmall = o;
   osmall.memory_mb = 0.01;
-  osmall.spill = Spill::Never;  // B recomputed: the exact K takes over
-  RIBuilder many(basis, aux, osmall, 0.0, make_jk(basis, nullptr, with(JKMethod::Direct)));
+  osmall.spill = Spill::Never;  // B recomputed every pass
+  RIBuilder many(basis, aux, osmall, 0.0);
   REQUIRE_FALSE(many.in_core());
   Built b1, b2;
   many.build_occ(C, D, &b1.J, &b1.K);
   many.build({Dfull}, &b2.J, &b2.K);
-  MESSAGE("many passes: K - exact K ", max_diff(b1.K, exact.K), " (orbitals), ", max_diff(b2.K, exact_full.K),
-          " (rank n); RI - exact K ", max_diff(ri_occ.K, exact.K));
-  CHECK(max_diff(b1.K, exact.K) < 1e-10);
-  CHECK(max_diff(b2.K, exact_full.K) < 1e-10);
-  CHECK(max_diff(ri_occ.K, exact.K) > 1e-6);  // so the exact K really is a different number than RI-K
+  MESSAGE("many passes: K - in-core RI K ", max_diff(b1.K, ri_occ.K), " (orbitals), ", max_diff(b2.K, ri_full.K),
+          " (rank n); RI - exact K ", max_diff(ri_occ.K, exact.K), ", ", max_diff(ri_full.K, exact_full.K));
+  CHECK(max_diff(b1.K, ri_occ.K) < 1e-10);
+  CHECK(max_diff(b2.K, ri_full.K) < 1e-10);
+  CHECK(max_diff(ri_occ.K, exact.K) > 1e-6);  // the exact K is a different number: the check above can tell them apart
   CHECK(max_diff(b1.J, ri_occ.J) < 1e-10);    // J is the fitter's RI-J in both
 
   // budget of six columns of Z (z = 8 nbf naux bytes per column): B does not fit, rank 5 needs one pass
   Options oone = o;
   oone.memory_mb = (6.0 * 8.0 * n * na + RIBuilder::thread_buffer_bytes(n, na, 1, oone.threads)) / 0.75 / 1048576.0;  // plus the thread buffers
-  RIBuilder one(basis, aux, oone, 0.0, make_jk(basis, nullptr, with(JKMethod::Direct)));
+  RIBuilder one(basis, aux, oone, 0.0);
   REQUIRE_FALSE(one.in_core());
   Built b3;
   one.build_occ(C, D, &b3.J, &b3.K);
@@ -1303,7 +1303,6 @@ TEST_CASE("jk: RI B on disk gives the in-core K and energy; many passes stay RI;
   REQUIRE(core.in_core());
   Built ref;
   core.build_occ(C, D, &ref.J, &ref.K);
-  auto exact = [&] { return make_jk(basis, nullptr, with(JKMethod::Direct)); };
 
   // B does not fit, one pass (six columns of Z): the first build writes B, the second reads it back
   Options one = o;
@@ -1311,7 +1310,7 @@ TEST_CASE("jk: RI B on disk gives the in-core K and energy; many passes stay RI;
   one.spill = Spill::Always;
   std::filesystem::path file;
   {
-    RIBuilder disk(basis, aux, one, 0.0, exact());
+    RIBuilder disk(basis, aux, one, 0.0);
     REQUIRE_FALSE(disk.in_core());
     Built b1, b2;
     disk.build_occ(C, D, &b1.J, &b1.K);
@@ -1326,11 +1325,11 @@ TEST_CASE("jk: RI B on disk gives the in-core K and energy; many passes stay RI;
   }
   CHECK_FALSE(std::filesystem::exists(file));
 
-  // many passes (0.01 MB): with B on disk RI-K stays RI (the exact K would differ by about 1e-3)
+  // many passes (0.01 MB): B on disk, RI-K
   Options many = o;
   many.memory_mb = 0.01;
   many.spill = Spill::Always;
-  RIBuilder m(basis, aux, many, 0.0, exact());
+  RIBuilder m(basis, aux, many, 0.0);
   Built bm;
   m.build_occ(C, D, &bm.J, &bm.K);
   CHECK(m.on_disk());
@@ -1342,7 +1341,7 @@ TEST_CASE("jk: RI B on disk gives the in-core K and energy; many passes stay RI;
     Options x = one;
     if (missing) x.scratch_dir = "no/such/directory/dusk";
     else x.spill = Spill::Never;
-    RIBuilder rb(basis, aux, x, 0.0, exact());
+    RIBuilder rb(basis, aux, x, 0.0);
     Built b;
     rb.build_occ(C, D, &b.J, &b.K);
     rb.build_occ(C, D, &b.J, &b.K);
@@ -1455,10 +1454,10 @@ TEST_CASE("jk: stored integrals on disk: bit-identical to memory, eri_file kept 
   CHECK(std::abs(e0 - e1) < 1e-10);
 }
 
-// The spill choice never changes the result: with a usable disk K stays RI-K under Auto however many passes (B from disk,
-// or recomputed if reading loses), so the energy is the in-core RI energy; only without a usable disk (here a scratch
-// directory that does not exist) does the exact K take over, as without spill. Tolerance fixed before the run: 1e-10.
-TEST_CASE("jk: spill Auto keeps RI-K (the result does not depend on timing); exact K only without a usable disk") {
+// The spill choice never changes the result: K stays RI-K under Auto however many passes (B from disk, or recomputed if
+// reading loses), and also without a usable disk (here a scratch directory that does not exist), so the energy is the
+// in-core RI energy. Tolerance fixed before the run: 1e-10.
+TEST_CASE("jk: spill Auto keeps RI-K (the result does not depend on timing), also without a usable disk") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
   SCF hf(mol, basis, with(JKMethod::Direct));
@@ -1471,19 +1470,19 @@ TEST_CASE("jk: spill Auto keeps RI-K (the result does not depend on timing); exa
   core.build_occ(C, D, &ref.J, &ref.K);
   Options a = with(JKMethod::RI);
   a.memory_mb = 0.01;  // one column of Z per pass: many passes
-  RIBuilder rb(basis, aux, a, 0.0, make_jk(basis, nullptr, with(JKMethod::Direct)));
+  RIBuilder rb(basis, aux, a, 0.0);
   for (int build = 0; build < 3; ++build) {
     Built b;
     rb.build_occ(C, D, &b.J, &b.K);
-    CHECK_FALSE(rb.exchange_was_exact());
     CHECK(max_diff(b.K, ref.K) < 1e-10);
   }
   Options none = a;
   none.scratch_dir = "no/such/directory/dusk";
-  RIBuilder rn(basis, aux, none, 0.0, make_jk(basis, nullptr, with(JKMethod::Direct)));
+  RIBuilder rn(basis, aux, none, 0.0);
   Built bn;
   rn.build_occ(C, D, &bn.J, &bn.K);
-  CHECK(rn.exchange_was_exact());
+  CHECK_FALSE(rn.on_disk());
+  CHECK(max_diff(bn.K, ref.K) < 1e-10);
   auto energy = [&](const Options& o) {
     SCF scf(mol, basis, o);
     scf.set_aux_basis(aux);
@@ -1494,6 +1493,37 @@ TEST_CASE("jk: spill Auto keeps RI-K (the result does not depend on timing); exa
   const double e0 = energy(with(JKMethod::RI)), e1 = energy(a);
   MESSAGE("RI energy in core - spill Auto with many passes: ", e0 - e1);
   CHECK(std::abs(e0 - e1) < 1e-10);
+}
+
+// Finding of the W51 benchmark: alanine def2-SVP RI HF at memory_mb 20 with spill Never gave -321.567012 Eh against
+// -321.566638 in memory or with spill Always (RI-J + the exact K: the direct RI-K beyond two passes over B was replaced
+// by the exact K). memory_mb and spill must not change the result: RI-K stays RI-K, recomputed as often as the budget
+// needs. RHF and UHF HF, and a range-separated hybrid (both RI builders direct), at 0.01 MB (one column of Z per pass)
+// against the default memory_mb. Tolerance fixed before the run: 1e-10 Eh.
+TEST_CASE("jk: spill Never at a tiny memory_mb gives the in-memory result or refuses: RI energies of water and methyl") {
+  struct Run {
+    const char* label;
+    bool uhf;
+    const char* method;
+  };
+  for (const Run& c : {Run{"water RHF HF", false, "hf"}, Run{"methyl UHF HF", true, "hf"}, Run{"water wB97X", false, "wb97x"}}) {
+    const Molecule mol = c.uhf ? methyl() : water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    auto energy = [&](double memory_mb) {
+      Options o = with(JKMethod::RI, c.uhf);
+      o.method = c.method;
+      o.spill = Spill::Never;
+      if (memory_mb > 0) o.memory_mb = memory_mb;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      const Result res = scf.run();
+      REQUIRE(res.converged);
+      return res.energy;
+    };
+    const double e0 = energy(0), e1 = energy(0.01);
+    MESSAGE(std::string(c.label), ": E(default memory_mb) - E(0.01 MB, spill Never) = ", e0 - e1);
+    CHECK(std::abs(e0 - e1) < 1e-10);
+  }
 }
 
 // ---- single-precision K of the early SCF iterations (JKBuilder::set_low_precision, Options::ri_mixed_precision) ----
