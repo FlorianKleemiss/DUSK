@@ -713,6 +713,81 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
   }
 }
 
+// Message of the std::invalid_argument that f() throws ("" if it throws none)
+template <class F>
+static std::string refusal(F&& f) {
+  try {
+    f();
+  } catch (const std::invalid_argument& e) {
+    return e.what();
+  }
+  return {};
+}
+
+// The fitting basis with its first shell repeated: an exactly singular metric (Coulomb and erfc), inverted as a pseudo-inverse
+static bite::Basis dependent_aux(const dusk::Molecule& m) {
+  const bite::Basis aux = dusk::load_basis(m, "def2-universal-jkfit");
+  std::vector<bite::Shell> shells(aux.input_shells().begin(), aux.input_shells().end());
+  shells.push_back(shells.front());
+  return bite::Basis(shells, aux.angular(), aux.normalization());
+}
+
+TEST_CASE("hessian: analytic Hessian refusals (dependent fit, laplacian meta-GGA) and meta-GGA FD") {
+  const dusk::Molecule m = testing_dusk::water();
+  {  // a linearly dependent fitting metric: Coulomb (RHF, UHF with RI-JK) and wB97X (its erfc metric is better conditioned than the Coulomb one in every basis tried, so the Coulomb
+    // check fires first and the erfc-worded branch of add_ri_parts is defensive)
+    for (int c = 0; c < 3; ++c) {
+      dusk::Options o = testing_dusk::tight();
+      o.grid_level = 1;
+      if (c == 1) o.reference = dusk::Reference::Unrestricted;
+      if (c == 2) o.method = "wb97x";
+      CAPTURE(c);
+      dusk::SCF scf(m, dusk::load_basis(m, "sto-3g"), o);
+      scf.set_aux_basis(dependent_aux(m));
+      const dusk::Result r = scf.run();
+      REQUIRE(r.converged);
+      const std::string what = refusal([&] { dusk::hessian_analytic(scf, r); });
+      MESSAGE("c = ", c, ": ", what);
+      CHECK(what.find("hessian_analytic:") != std::string::npos);
+      CHECK(what.find("linearly dependent") != std::string::npos);
+      CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
+    }
+  }
+  {  // laplacian meta-GGAs (SCAN-L): a message naming the Hessian, from the analytic and the RI-free path alike
+    dusk::Options o = testing_dusk::tight();
+    o.grid_level = 1;
+    o.method = "scan-l";
+    dusk::SCF scf(m, dusk::load_basis(m, "sto-3g"), o);
+    const dusk::Result r = scf.run();
+    REQUIRE(r.converged);
+    const std::string what = refusal([&] { dusk::hessian_analytic(scf, r); });
+    MESSAGE(what);
+    CHECK(what.find("hessian_analytic:") != std::string::npos);
+    CHECK(what.find("meta-GGA") != std::string::npos);
+  }
+  {  // hessian_fd with a tau meta-GGA (TPSS, r2SCAN): symmetric, translation invariant (rows sum to zero over the atoms),
+     // three zero rotational modes plus three translations in the frequencies
+    for (const char* method : {"tpss", "r2scan"}) {
+      dusk::Options o = very_tight();
+      o.method = method;
+      o.grid_level = 2;
+      CAPTURE(method);
+      const dusk::HessianResult h = dusk::hessian_fd(m, "sto-3g", o);
+      double asum = 0, big = 0;
+      for (std::size_t i = 0; i < 9; ++i)
+        for (std::size_t x = 0; x < 3; ++x) {
+          double s = 0;
+          for (std::size_t a = 0; a < 3; ++a) s += h.hessian(i, 3 * a + x);
+          asum = std::max(asum, std::abs(s));
+          big = std::max(big, std::abs(h.hessian(i, i)));
+        }
+      MESSAGE(method, ": asymmetry ", h.asymmetry, ", max |translation sum| ", asum, " (max diagonal ", big, ")");
+      CHECK(h.asymmetry < 1e-5);
+      CHECK(asum < 1e-5);
+    }
+  }
+}
+
 TEST_CASE("hessian: methods without gradients throw at the reference geometry") {
   const dusk::Molecule m = testing_dusk::water();
   int calls = 0;

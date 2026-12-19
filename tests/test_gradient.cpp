@@ -666,6 +666,42 @@ TEST_CASE("gradient: unsupported combinations throw") {
   }
 }
 
+// The fitting basis of `mol` with its first shell repeated: its metric (Coulomb or erfc) has an exact null vector, so the
+// fitter inverts it as a pseudo-inverse (ndropped >= 1) and the gradient formulas, which differentiate M^-1, do not hold.
+static bite::Basis dependent_aux(const Molecule& mol) {
+  const bite::Basis aux = load_basis(mol, "def2-universal-jkfit");
+  std::vector<bite::Shell> shells(aux.input_shells().begin(), aux.input_shells().end());
+  shells.push_back(shells.front());
+  return bite::Basis(shells, aux.angular(), aux.normalization());
+}
+
+TEST_CASE("gradient: RI gradient refuses a linearly dependent fitting metric (Coulomb and erfc)") {
+  const Molecule mol = water();
+  for (const char* method : {"hf", "wb97x"}) {  // Coulomb metric of RI-JK; wB97X adds the short-range erfc metric of its K
+    CAPTURE(method);
+    SCF scf(mol, load_basis(mol, "sto-3g"), gopt(method, false, 1));
+    scf.set_aux_basis(dependent_aux(mol));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    std::string what;
+    try {
+      scf.gradient(r);
+    } catch (const std::invalid_argument& e) {
+      what = e.what();
+    }
+    MESSAGE(method, ": ", what);
+    CHECK(what.find("SCF::gradient") != std::string::npos);
+    CHECK(what.find("linearly dependent") != std::string::npos);
+    CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);
+  }
+  {  // the same basis without the repeated shell is fine
+    SCF scf(mol, load_basis(mol, "sto-3g"), gopt("wb97x", false, 1));
+    scf.set_aux_basis(load_basis(mol, kAux));
+    const Result r = scf.run();
+    CHECK_NOTHROW(scf.gradient(r));
+  }
+}
+
 TEST_CASE("gradient: the run stamp accepts the last run's Result only") {
   auto refused_for_stamp = [](SCF& scf, const Result& r) {
     try {
