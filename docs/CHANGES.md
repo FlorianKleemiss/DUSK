@@ -5,6 +5,36 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Lower peak memory of the CCSD amplitude iterations (V2), so NoSpherA2's -occ CCSD / CCSD(T) / LNO-CCSD density
+  runs stay closer to `memory_mb`. Every iteration recorded the whole residual on the tape and kept all its
+  intermediates until the next one. Now the residual's structure is planned once (`Tape::begin_plan`) and each
+  iteration is a pass that gives every intermediate back after its last read: without density nothing is recorded,
+  with density only what the Lambda/density backward pass reads is kept (no extra residual evaluation). The pool cap
+  also counts the intermediates a pass holds at once. Sums take over a term's buffer when it is read for the last time,
+  and a sum's backward step its gradient's, instead of copying. Energies and densities are bit-identical (density dumps
+  byte-equal). Peak RSS, def2-SVP, 8 threads, integration aece045 -> V2: benzene CCSD(T)+density at memory_mb 1600
+  2756 -> 2483 MB, default 3483 -> 3098, CCSD(T) without density at 1600 2755 -> 2068; alanine density at 1600
+  2204 -> 1679, 3000 3569 -> 3172, default 4937 -> 4331; local CCSD density of alanine (NoSpherA2 -occ) 5359 -> 5241
+  at the default, 2665 -> 2390 at memory_mb 1000. Wall (ab, n = 5, new/old): benzene and alanine CCSD(T)+density at
+  memory_mb 1600 1.02 [0.99, 1.05] and 1.00 [0.96, 1.04], alanine at the default 0.96 [0.94, 0.98]. Closed-shell (also local and DF) and spin-blocked UHF CC; the
+  spin-orbital route is unchanged. Tests "cc: amplitudes without recording equal the recorded iterations (energy,
+  density; closed and open shell)" and "cc: a tape pass gives intermediates back after their last read and computes
+  what recording computes" (tests/test_tape.cpp). [v2-cc-iteration-tape]
+- `hessian_analytic` (and `dusk_cli freq_method=analytic`) now covers range-separated hybrids (wB97X, CAM-B3LYP, ...)
+  with density fitting (`jk = RI` / `aux_basis`), restricted and unrestricted; this was refused before. The short-
+  range exchange is differentiated as the SCF fits it (erfc(omega r)/r in the three-index integrals and in the
+  metric), the exact second derivative of the fitted energy. Against pyscf 2.15.1 `df.hessian` (made to fit the same
+  way, grid level 3): water, NH3 wB97X, water CAM-B3LYP, CH2 triplet UKS wB97X / CAM-B3LYP <= 2.9e-9 hartree/bohr^2;
+  H_RI - H_exact against DUSK's finite differences <= 1.6e-7. Alanine def2-SVP wB97X (16 threads): RKS 40.5 s against
+  109.7 s for `hessian_fd`, UKS cation 156 s against 274 s. A short-range fitting metric with dropped directions is
+  refused. Tests "hessian: analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP;
+  restricted, unrestricted)", "hessian: analytic Hessian of a range-separated hybrid with RI-K against finite
+  differences (restricted, unrestricted)", and (review, independent of pyscf) "slow-hessian: RI-K range-separated
+  Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet; step study; grid 3 and 5)":
+  H_RI - H_exact within 1.5e-7 (grid 3) / 2.7e-9 (grid 5) at every step. wB97X-V, M11 and COSX stay refused with an
+  auxiliary basis ("hessian: analytic Hessian, what is refused and the options"). Analytic frequencies hold the grid
+  fixed: alanine wB97X differs from `hessian_fd` by 4.8 / 5.7 / 0.14 cm^-1 at grid 3 / 4 / 5 (RI and exact integrals
+  alike), so `dusk_cli`'s advice for analytic frequencies is now grid 5 (was 4 or 5). [v8-hessian-rsh-ri]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest
