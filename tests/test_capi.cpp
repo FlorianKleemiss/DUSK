@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #include "doctest.h"
@@ -14,7 +15,9 @@
 #include "common.hpp"
 #include "dusk/autoaux.hpp"
 #include "dusk/dusk.h"
+#include "dusk/hessian.hpp"
 #include "dusk/mp2.hpp"
+#include "dusk/opt.hpp"
 #include "dusk/perturbation.hpp"
 
 using namespace dusk;
@@ -948,4 +951,373 @@ TEST_CASE("capi: double-hybrid result fields equal dusk::double_hybrid; an older
   CHECK(q.double_hybrid == 0);
   CHECK(q.e_scf == q.energy);
   CHECK(q.e_pt2 == 0);
+}
+
+namespace {
+// a C run of a fresh handle; the result (struct_size set) and the status
+int c_run(dusk_scf* h, const dusk_options& o, dusk_result& r) {
+  REQUIRE(dusk_set_options(h, &o) == 0);
+  r.struct_size = sizeof r;
+  return dusk_run(h, &r);
+}
+std::vector<double> xyz_of(const Molecule& m) {
+  std::vector<double> x;
+  for (const auto& a : m.atoms) x.insert(x.end(), a.position.begin(), a.position.end());
+  return x;
+}
+}  // namespace
+
+TEST_CASE("capi: relativity, solvent, COSX and ri_mixed_precision reach Options; e_solvent") {
+  dusk_options d;
+  REQUIRE(dusk_options_default(&d) == 0);
+  const Options cd;
+  CHECK(d.relativity == DUSK_RELATIVITY_NONE);
+  CHECK(d.light_speed == cd.light_speed);
+  CHECK(d.solvent_model == DUSK_SOLVENT_CPCM);
+  CHECK(d.solvent_name == nullptr);
+  CHECK(d.solvent_eps == cd.solvent.eps);
+  CHECK(d.solvent_lebedev_points == cd.solvent.lebedev_points);
+  CHECK(d.solvent_radii_scale == cd.solvent.radii_scale);
+  CHECK(d.solvent_probe_radius == cd.solvent.probe_radius);
+  CHECK(d.cosx_grid_level == cd.cosx_grid_level);
+  CHECK(d.cosx_overlap_fit == 1);
+  CHECK(d.ri_mixed_precision == 0);
+  CHECK(DUSK_JK_COSX == static_cast<int>(JKMethod::COSX));
+
+  {  // HI, sfX2C-1e with a speed of light away from the default (both fields must arrive), basis file of test_x2c
+    const std::string gbs = std::string(DUSK_TEST_DIR) + "/ref/dzp-dkh.gbs";
+    const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/hi.xyz");
+    Handle h{create(mol, gbs.c_str())};
+    REQUIRE(h.p);
+    dusk_options o = tight_c(false);
+    o.relativity = DUSK_RELATIVITY_X2C;
+    o.light_speed = 150.0;
+    dusk_result r;
+    REQUIRE(c_run(h.p, o, r) == 0);
+    Options co = tight();
+    co.relativity = Relativity::X2C;
+    co.light_speed = 150.0;
+    SCF scf(mol, load_basis(mol, gbs), co);
+    const Result cr = scf.run();
+    CHECK(std::abs(r.energy - cr.energy) <= 1e-10);
+    CHECK(r.e_solvent == 0);
+  }
+  const auto mol = water();
+  {  // PCM: a named solvent with every surface option set, and a bare dielectric constant
+    for (int k = 0; k < 2; ++k) {
+      CAPTURE(k);
+      dusk_options o = tight_c(false);
+      Options co = tight();
+      if (k == 0) {
+        o.solvent_name = "water", o.solvent_model = DUSK_SOLVENT_IEFPCM, o.solvent_lebedev_points = 110;
+        o.solvent_radii_scale = 1.1, o.solvent_probe_radius = 0.1;
+        co.solvent.name = "water", co.solvent.model = SolventModel::IEFPCM, co.solvent.lebedev_points = 110;
+        co.solvent.radii_scale = 1.1, co.solvent.probe_radius = 0.1;
+      } else {
+        o.solvent_eps = 35.7, o.solvent_model = DUSK_SOLVENT_COSMO;
+        co.solvent.eps = 35.7, co.solvent.model = SolventModel::COSMO;
+      }
+      Handle h{create(mol, "sto-3g")};
+      REQUIRE(h.p);
+      dusk_result r;
+      REQUIRE(c_run(h.p, o, r) == 0);
+      const Result cr = run(mol, "sto-3g", co);
+      CHECK(std::abs(r.energy - cr.energy) <= 1e-10);
+      CHECK(std::abs(r.e_solvent - cr.components.at("solvent")) <= 1e-10);
+      CHECK(r.e_solvent < -1e-4);
+    }
+  }
+  {  // COSX on a grid other than the default, without the overlap fit
+    dusk_options o = tight_c(false);
+    o.jk = DUSK_JK_COSX, o.cosx_grid_level = 2, o.cosx_overlap_fit = 0;
+    Handle h{create(mol, "def2-svp")};
+    REQUIRE(h.p);
+    dusk_result r;
+    REQUIRE(c_run(h.p, o, r) == 0);
+    Options co = tight();
+    co.jk = JKMethod::COSX, co.cosx_grid_level = 2, co.cosx_overlap_fit = false;
+    const Result cr = run(mol, "def2-svp", co);
+    CHECK(std::abs(r.energy - cr.energy) <= 1e-10);
+    CHECK(std::abs(r.energy - run(mol, "def2-svp", tight()).energy) > 1e-7);  // not the exact-exchange energy
+  }
+  {  // RI with mixed-precision K
+    dusk_options o = tight_c(false);
+    o.jk = DUSK_JK_RI, o.ri_mixed_precision = 1;
+    Handle h{create(mol, "def2-svp", "def2-universal-jkfit")};
+    REQUIRE(h.p);
+    dusk_result r;
+    REQUIRE(c_run(h.p, o, r) == 0);
+    Options co = tight();
+    co.jk = JKMethod::RI, co.ri_mixed_precision = true;
+    SCF scf(mol, load_basis(mol, "def2-svp"), co);
+    scf.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
+    const Result cr = scf.run();
+    CHECK(r.iterations == cr.iterations);
+    CHECK(std::abs(r.energy - cr.energy) <= 1e-10);
+  }
+  {  // every new value out of range is refused and leaves the options as they were
+    Handle h{create(mol, "sto-3g")};
+    REQUIRE(h.p);
+    const dusk_options good = tight_c(false);
+    REQUIRE(dusk_set_options(h.p, &good) == 0);
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+    const auto refused = [&](auto&& set, const char* field) {
+      dusk_options o = good;
+      set(o);
+      CAPTURE(field);
+      CHECK(dusk_set_options(h.p, &o) == DUSK_ERR_INVALID_ARGUMENT);
+      CHECK(std::string(dusk_last_error()).find(field) != std::string::npos);
+    };
+    refused([](dusk_options& o) { o.jk = 5; }, "jk");
+    refused([](dusk_options& o) { o.relativity = 2; }, "relativity");
+    refused([](dusk_options& o) { o.relativity = -1; }, "relativity");
+    refused([](dusk_options& o) { o.light_speed = 0; }, "light_speed");
+    refused([&](dusk_options& o) { o.light_speed = inf; }, "light_speed");
+    refused([](dusk_options& o) { o.solvent_model = 3; }, "solvent_model");
+    refused([](dusk_options& o) { o.solvent_eps = 0.5; }, "solvent_eps");
+    refused([&](dusk_options& o) { o.solvent_eps = nan; }, "solvent_eps");
+    refused([](dusk_options& o) { o.solvent_lebedev_points = 100; }, "solvent_lebedev_points");
+    refused([](dusk_options& o) { o.solvent_radii_scale = 0; }, "solvent_radii_scale");
+    refused([](dusk_options& o) { o.solvent_probe_radius = -0.1; }, "solvent_probe_radius");
+    refused([](dusk_options& o) { o.solvent_name = "no-such-solvent"; }, "unknown solvent");
+    refused([](dusk_options& o) { o.cosx_grid_level = 0; }, "cosx_grid_level");
+    refused([](dusk_options& o) { o.cosx_grid_level = 6; }, "cosx_grid_level");
+    dusk_result r;
+    r.struct_size = sizeof r;
+    REQUIRE(dusk_run(h.p, &r) == 0);
+    CHECK(std::abs(r.energy - run(mol, "sto-3g", tight()).energy) <= 1e-10);  // no solvent, no X2C arrived
+    CHECK(r.e_solvent == 0);
+    dusk_options o = good;  // an infinite dielectric constant (conductor) is valid
+    o.solvent_eps = inf;
+    CHECK(dusk_set_options(h.p, &o) == 0);
+  }
+}
+
+TEST_CASE("capi: a dusk_options of the previous size keeps the new defaults") {
+  // the appended fields start where the previous version ended (its last field reserved4), and the previous
+  // dusk_result ended at e_dispersion: no earlier field has moved
+  static_assert(offsetof(dusk_options, relativity) == offsetof(dusk_options, reserved4) + sizeof(int));
+  static_assert(offsetof(dusk_result, e_solvent) == offsetof(dusk_result, e_dispersion) + sizeof(double));
+  static_assert(sizeof(dusk_options) == offsetof(dusk_options, ri_mixed_precision) + sizeof(int));  // no tail padding
+  static_assert(sizeof(dusk_result) == offsetof(dusk_result, e_solvent) + sizeof(double));
+  const std::size_t prev = offsetof(dusk_options, relativity);
+  const auto mol = water();
+  // previous-size options: the head set, the new tail garbage (relativity -1 would be refused if it were read)
+  const dusk_options t = tight_c(false);
+  dusk_options o;
+  std::memset(&o, 0xFF, sizeof o);
+  std::memcpy(&o, &t, prev);
+  o.struct_size = prev;
+  Handle h{create(mol, "sto-3g")};
+  REQUIRE(h.p);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  // a previous-size result: e_solvent not written, struct_size kept, so the same struct can be passed again
+  dusk_result r;
+  std::memset(&r, 0x5A, sizeof r);
+  r.struct_size = offsetof(dusk_result, e_solvent);
+  REQUIRE(dusk_run(h.p, &r) == 0);
+  CHECK(r.struct_size == offsetof(dusk_result, e_solvent));
+  CHECK(std::abs(r.energy - run(mol, "sto-3g", tight()).energy) <= 1e-10);
+  unsigned char tail[sizeof(double)];
+  std::memset(tail, 0x5A, sizeof tail);
+  CHECK(std::memcmp(&r.e_solvent, tail, sizeof tail) == 0);
+  REQUIRE(dusk_run(h.p, &r) == 0);
+  CHECK(std::memcmp(&r.e_solvent, tail, sizeof tail) == 0);
+  // the same for the option and result structs of dusk_optimize / dusk_frequencies: their struct_size is honoured
+  dusk_opt_options oo;
+  REQUIRE(dusk_opt_options_default(&oo) == 0);
+  const dusk::OptOptions coo;
+  CHECK(oo.struct_size == sizeof oo);
+  CHECK(oo.conv_gmax == coo.convergence.gmax);
+  CHECK(oo.max_steps == coo.max_steps);
+  CHECK(oo.trust == coo.trust);
+  CHECK(oo.grid_response == 1);
+  dusk_freq_options fo;
+  REQUIRE(dusk_freq_options_default(&fo) == 0);
+  CHECK(fo.step == dusk::HessianOptions{}.step);
+  CHECK(fo.temperature == 298.15);
+  CHECK(fo.pressure == 101325.0);
+  CHECK(fo.symmetry_number == 1);
+}
+
+TEST_CASE("capi: dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)") {
+  const auto mol = water();
+  const dusk_options o = tight_c(false);
+  // optimisation from the handle's geometry: the C++ dusk::optimize with the same options
+  Handle h{create(mol, "sto-3g")};
+  REQUIRE(h.p);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  dusk_opt_result r;
+  r.struct_size = sizeof r;
+  std::vector<double> x(9);
+  REQUIRE(dusk_optimize(h.p, nullptr, &r, x.data(), x.size()) == 0);
+  const OptResult cr = dusk::optimize(mol, "sto-3g", tight());
+  REQUIRE(cr.converged);
+  CHECK(r.converged == 1);
+  CHECK(r.steps == cr.evaluations);
+  CHECK(r.steps > 2);
+  CHECK(std::abs(r.energy - cr.energy) <= 1e-10);
+  CHECK(max_diff(x.data(), xyz_of(cr.molecule)) <= 1e-10);
+  CHECK(r.gmax <= OptConvergence{}.gmax);
+  CHECK(r.grms <= r.gmax);
+  int its = 0;
+  for (const auto& st : cr.trajectory) its += st.scf_iterations;
+  CHECK(r.scf_iterations == its);
+  // the handle is unchanged: still at the start geometry, no result
+  CHECK(dusk_get_dims(h.p, nullptr, nullptr, nullptr, nullptr) == 0);
+  CHECK(dusk_nuclear_gradient(h.p, 1, x.data(), 0) == DUSK_ERR_NO_RESULT);
+
+  // a basis given as shells moves with its atoms: the same optimisation, Cartesian coordinates, max_steps reached
+  {
+    std::vector<int> Z = {8, 1, 1};
+    const std::vector<double> x0 = xyz_of(mol);
+    const FlatShells orb = flat(mol, "sto-3g");
+    const dusk_shells ob = orb.view();
+    Handle s{dusk_create_shells(3, Z.data(), x0.data(), 0, 1, &ob, nullptr)};
+    Handle n{create(mol, "sto-3g")};
+    REQUIRE(s.p);
+    REQUIRE(dusk_set_options(s.p, &o) == 0);
+    REQUIRE(dusk_set_options(n.p, &o) == 0);
+    dusk_opt_options oo;
+    REQUIRE(dusk_opt_options_default(&oo) == 0);
+    oo.coordinates = DUSK_OPT_CARTESIAN, oo.max_steps = 3;
+    std::vector<double> xs(9), xn(9);
+    dusk_opt_result rs, rn;
+    rs.struct_size = rn.struct_size = sizeof rs;
+    CHECK(dusk_optimize(s.p, &oo, &rs, xs.data(), 9) == DUSK_NOT_CONVERGED);
+    CHECK(dusk_optimize(n.p, &oo, &rn, xn.data(), 9) == DUSK_NOT_CONVERGED);
+    CHECK(rs.converged == 0);
+    CHECK(rs.steps == 3);
+    CHECK(rs.energy == rn.energy);
+    CHECK(max_diff(xs.data(), xn) == 0);
+    dusk::OptOptions coo;
+    coo.coordinates = OptCoordinates::Cartesian, coo.max_steps = 3;
+    const OptResult cc = dusk::optimize(mol, "sto-3g", tight(), coo);
+    CHECK(std::abs(rn.energy - cc.energy) <= 1e-10);
+    CHECK(max_diff(xn.data(), xyz_of(cc.molecule)) <= 1e-10);
+  }
+
+  // frequencies at the minimum: dusk::hessian_fd + frequencies + thermo with the same options
+  {
+    Molecule m = cr.molecule;
+    Handle f{create(m, "sto-3g")};
+    REQUIRE(f.p);
+    dusk_options fo = o;
+    fo.conv_commutator = 1e-9;
+    REQUIRE(dusk_set_options(f.p, &fo) == 0);
+    dusk_freq_options q;
+    REQUIRE(dusk_freq_options_default(&q) == 0);
+    q.symmetry_number = 2, q.temperature = 350.0, q.pressure = 2e5;
+    dusk_freq_result fr;
+    fr.struct_size = sizeof fr;
+    std::vector<double> freq(9, -1.0), H(81);
+    REQUIRE(dusk_frequencies(f.p, &q, &fr, freq.data(), freq.size(), H.data(), H.size()) == 0);
+    Options co = tight();
+    co.convergence.commutator = 1e-9;
+    const HessianResult ch = hessian_fd(m, "sto-3g", co);
+    const Frequencies cf = frequencies(ch.molecule, ch.hessian);
+    const Thermo ct = thermo(ch.molecule, cf, ch.energy, 350.0, 2e5, 2);
+    CHECK(std::abs(fr.energy - ch.energy) <= 1e-10);
+    CHECK(max_diff(H.data(), ch.hessian.a) <= 1e-10);
+    REQUIRE(fr.nvib == 3);
+    REQUIRE(cf.frequencies.size() == 3);
+    CHECK(max_diff(freq.data(), cf.frequencies) <= 1e-10);
+    CHECK(freq[3] == -1.0);  // only nvib written
+    CHECK(fr.imaginary == 0);
+    CHECK(fr.linear == 0);
+    CHECK(fr.evaluations == 19);
+    CHECK(fr.asymmetry == ch.asymmetry);
+    const double ours[] = {fr.zpe, fr.e_trans, fr.e_rot, fr.e_vib, fr.s_elec, fr.s_trans, fr.s_rot, fr.s_vib, fr.cv,
+                           fr.u, fr.h, fr.s, fr.g, fr.rotational_constants[0], fr.rotational_constants[1],
+                           fr.rotational_constants[2]};
+    const double theirs[] = {ct.zpe, ct.e_trans, ct.e_rot, ct.e_vib, ct.s_elec, ct.s_trans, ct.s_rot, ct.s_vib, ct.cv,
+                             ct.u, ct.h, ct.s, ct.g, ct.rotational_constants[0], ct.rotational_constants[1],
+                             ct.rotational_constants[2]};
+    for (int k = 0; k < 16; ++k) {
+      CAPTURE(k);
+      CHECK(std::abs(ours[k] - theirs[k]) <= 1e-10);
+    }
+    CHECK(fr.zpe > 0.01);
+    // NULL outputs and an older (shorter) result: only its head is written
+    dusk_freq_result old;
+    std::memset(&old, 0x5A, sizeof old);
+    old.struct_size = offsetof(dusk_freq_result, asymmetry);
+    q.verbosity = 0;
+    REQUIRE(dusk_frequencies(f.p, &q, &old, nullptr, 0, nullptr, 0) == 0);
+    CHECK(old.struct_size == offsetof(dusk_freq_result, asymmetry));
+    CHECK(old.nvib == 3);
+    unsigned char tail[sizeof(double)];
+    std::memset(tail, 0x5A, sizeof tail);
+    CHECK(std::memcmp(&old.asymmetry, tail, sizeof tail) == 0);
+  }
+}
+
+TEST_CASE("capi: dusk_optimize and dusk_frequencies check their arguments and refuse what has no gradient") {
+  const auto mol = water();
+  Handle h{create(mol, "sto-3g")};
+  REQUIRE(h.p);
+  const dusk_options o = tight_c(false);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  std::vector<double> x(9, 7.0), fq(9, 7.0);
+  CHECK(dusk_optimize(nullptr, nullptr, nullptr, x.data(), 9) == DUSK_ERR_INVALID_ARGUMENT);
+  CHECK(dusk_frequencies(nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  CHECK(dusk_opt_options_default(nullptr) == DUSK_ERR_INVALID_ARGUMENT);
+  CHECK(dusk_freq_options_default(nullptr) == DUSK_ERR_INVALID_ARGUMENT);
+  // buffers, checked before anything runs
+  CHECK(dusk_optimize(h.p, nullptr, nullptr, x.data(), 8) == DUSK_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(dusk_last_error()).find("need 9") != std::string::npos);
+  CHECK(dusk_optimize(h.p, nullptr, nullptr, nullptr, 9) == DUSK_ERR_BUFFER_TOO_SMALL);
+  CHECK(dusk_frequencies(h.p, nullptr, nullptr, fq.data(), 8, nullptr, 0) == DUSK_ERR_BUFFER_TOO_SMALL);
+  CHECK(dusk_frequencies(h.p, nullptr, nullptr, nullptr, 0, fq.data(), 9) == DUSK_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(dusk_last_error()).find("need 81") != std::string::npos);
+  // options out of range
+  dusk_opt_options good;
+  REQUIRE(dusk_opt_options_default(&good) == 0);
+  const auto opt_refused = [&](auto&& set) {
+    dusk_opt_options oo = good;
+    set(oo);
+    CHECK(dusk_optimize(h.p, &oo, nullptr, x.data(), 9) == DUSK_ERR_INVALID_ARGUMENT);
+  };
+  opt_refused([](dusk_opt_options& oo) { oo.struct_size = 0; });
+  opt_refused([](dusk_opt_options& oo) { oo.max_steps = 0; });
+  opt_refused([](dusk_opt_options& oo) { oo.coordinates = 2; });
+  opt_refused([](dusk_opt_options& oo) { oo.conv_gmax = -1; });
+  opt_refused([](dusk_opt_options& oo) { oo.conv_energy = std::numeric_limits<double>::quiet_NaN(); });
+  opt_refused([](dusk_opt_options& oo) { oo.trust = 0; });
+  opt_refused([](dusk_opt_options& oo) { oo.trust_min = 2, oo.trust_max = 1; });
+  dusk_freq_options fgood;
+  REQUIRE(dusk_freq_options_default(&fgood) == 0);
+  const auto freq_refused = [&](auto&& set) {
+    dusk_freq_options q = fgood;
+    set(q);
+    CHECK(dusk_frequencies(h.p, &q, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  };
+  freq_refused([](dusk_freq_options& q) { q.struct_size = 0; });
+  freq_refused([](dusk_freq_options& q) { q.step = 0; });
+  freq_refused([](dusk_freq_options& q) { q.step = std::numeric_limits<double>::infinity(); });
+  freq_refused([](dusk_freq_options& q) { q.temperature = -1; });
+  freq_refused([](dusk_freq_options& q) { q.pressure = std::numeric_limits<double>::quiet_NaN(); });
+  freq_refused([](dusk_freq_options& q) { q.symmetry_number = 0; });
+  CHECK(x[0] == 7.0);  // nothing written by any refusal
+  // COSX has no gradient: DUSK_ERR_FAILED with SCF::gradient's message, nothing written
+  {
+    dusk_options c = o;
+    c.jk = DUSK_JK_COSX;
+    REQUIRE(dusk_set_options(h.p, &c) == 0);
+    CHECK(dusk_optimize(h.p, nullptr, nullptr, x.data(), 9) == DUSK_ERR_FAILED);
+    CHECK(std::string(dusk_last_error()).size() > 0);
+    CHECK(dusk_frequencies(h.p, nullptr, nullptr, fq.data(), 9, nullptr, 0) == DUSK_ERR_FAILED);
+    CHECK(x[0] == 7.0);
+    CHECK(fq[0] == 7.0);
+  }
+  // perturbations hold data of one geometry: refused
+  {
+    Handle p{create(mol, "sto-3g")};
+    REQUIRE(dusk_set_options(p.p, &o) == 0);
+    const double field[3] = {0, 0, 0.01};
+    REQUIRE(dusk_add_electric_field(p.p, field, nullptr, 1.0) >= 0);
+    CHECK(dusk_optimize(p.p, nullptr, nullptr, x.data(), 9) == DUSK_ERR_INVALID_ARGUMENT);
+    CHECK(std::string(dusk_last_error()).find("perturbations") != std::string::npos);
+    CHECK(dusk_frequencies(p.p, nullptr, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  }
 }

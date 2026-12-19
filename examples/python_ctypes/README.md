@@ -1,8 +1,8 @@
 # DUSK from Python (ctypes)
 
 `dusk_ctypes.py` binds the C API (`include/dusk/dusk.h`) of the shared library with the standard library only (numpy is
-used for matrices when installed). `run_water.py` runs water def2-SVP HF and PBE, the HF gradient, the orbital energies and a
-callback perturbation, and prints the energies.
+used for matrices when installed). `run_water.py` runs water def2-SVP HF and PBE, the HF gradient, the orbital energies, a
+callback perturbation and HF in C-PCM water, and prints the energies.
 
 ## Use
 
@@ -22,11 +22,17 @@ with dusk.Scf(lib, [8, 1, 1], xyz_bohr, basis="def2-svp") as s:
     r = s.run("pbe", grid_level=3)                  # method and any dusk_options field by name
     print(r.energy, s.gradient(), s.matrix(dusk.Q_D_TOTAL).shape)
     s.add_callback(lambda D, F: ..., strength=0.01) # E_p[D] and F = dE_p/dD, numpy views of the C buffers
+with dusk.Scf(lib, [8, 1, 1], xyz_bohr, basis="def2-svp") as s:
+    r = s.run("hf", solvent_name="water", relativity=dusk.RELATIVITY_NONE)   # r.e_solvent
+    opt, xyz_min = s.optimize(max_steps=50)         # dusk_optimize: OptResult (energy, steps, converged), xyz
+with dusk.Scf(lib, [8, 1, 1], xyz_min, basis="def2-svp") as m:
+    m.run("hf", conv_energy=1e-9, conv_commutator=1e-9)               # the options the displaced SCFs take
+    fr, freq, hess = m.frequencies(symmetry_number=2)   # dusk_frequencies: FreqResult (zpe, h, s, g, ...), cm^-1
 ```
 
 ## Versioning
 
-`Options` and `Result` mirror `dusk_options` and `dusk_result` field for field and send `struct_size` of what this file
+`Options`, `Result`, `OptOptions`, `OptResult`, `FreqOptions` and `FreqResult` mirror the structs of `dusk.h` field for field and send `struct_size` of what this file
 declares. A newer library fills the rest with defaults and writes no more of a result than `struct_size`; when `dusk.h`
 appends fields, append them in `dusk_ctypes.py` (never reorder). A library older than this file is not supported (the
 fields it lacks would be read past its struct).

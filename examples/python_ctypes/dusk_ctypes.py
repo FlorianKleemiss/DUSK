@@ -8,8 +8,9 @@ too (never reorder).
     import dusk_ctypes as dusk
     lib = dusk.load()                       # DUSK_LIB, or libdusk.so found near the source tree
     with dusk.Scf(lib, dusk.WATER_Z, dusk.WATER_XYZ, basis="def2-svp") as s:
-        res = s.run(method="pbe")
-        print(res.energy, s.gradient())
+        res = s.run(method="pbe", solvent_name="water")   # any dusk_options field as a keyword
+        print(res.energy, res.e_solvent, s.gradient())
+        opt, xyz = s.optimize()                           # geometry optimisation (the handle stays as it is)
 """
 import ctypes as C
 import os
@@ -20,7 +21,8 @@ try:  # optional
 except ImportError:  # pragma: no cover
     np = None
 
-__all__ = ["load", "Lib", "Scf", "Options", "Result", "DuskError", "WATER_Z", "WATER_XYZ"]
+__all__ = ["load", "Lib", "Scf", "Options", "Result", "OptOptions", "OptResult", "FreqOptions", "FreqResult",
+           "DuskError", "WATER_Z", "WATER_XYZ"]
 
 ANGSTROM = 1.8897261246  # as examples/c_api_demo.c
 WATER_Z = [8, 1, 1]
@@ -28,7 +30,10 @@ WATER_XYZ = [x * ANGSTROM for x in (0, 0, 0.117790, 0, 0.755453, -0.471161, 0, -
 
 # enums of dusk.h
 RESTRICTED, UNRESTRICTED = 0, 1
-JK_DIRECT, JK_STORED, JK_RI, JK_AUTO = 0, 1, 2, 3
+JK_DIRECT, JK_STORED, JK_RI, JK_AUTO, JK_COSX = 0, 1, 2, 3, 4
+RELATIVITY_NONE, RELATIVITY_X2C = 0, 1
+SOLVENT_CPCM, SOLVENT_IEFPCM, SOLVENT_COSMO = 0, 1, 2
+OPT_REDUNDANT, OPT_CARTESIAN = 0, 1
 Q_OVERLAP, Q_CORE_H, Q_C, Q_EPS, Q_D, Q_F, Q_D_TOTAL = range(7)
 OK, NOT_CONVERGED = 0, 1
 
@@ -59,6 +64,10 @@ class Options(C.Structure):
         ("reserved1", C.c_int), ("ri_single_precision", C.c_int), ("reserved2", C.c_int),
         ("scratch_dir", C.c_char_p), ("spill", C.c_int), ("reserved3", C.c_int),
         ("nl_grid_level", C.c_int), ("grid_radial_points", C.c_int), ("hessian_df", C.c_int), ("reserved4", C.c_int),
+        ("relativity", C.c_int), ("solvent_model", C.c_int), ("light_speed", C.c_double), ("solvent_name", C.c_char_p),
+        ("solvent_eps", C.c_double), ("solvent_lebedev_points", C.c_int), ("cosx_grid_level", C.c_int),
+        ("solvent_radii_scale", C.c_double), ("solvent_probe_radius", C.c_double), ("cosx_overlap_fit", C.c_int),
+        ("ri_mixed_precision", C.c_int),
     ]
 
 
@@ -79,8 +88,51 @@ class Result(C.Structure):
         ("crit_density_rms", C.c_double), ("crit_density_max", C.c_double),
         ("double_hybrid", C.c_int), ("frozen_core", C.c_int),
         ("e_scf", C.c_double), ("e_mp2_os", C.c_double), ("e_mp2_ss", C.c_double), ("e_pt2", C.c_double),
-        ("e_dispersion", C.c_double),
+        ("e_dispersion", C.c_double), ("e_solvent", C.c_double),
     ]
+
+
+class OptOptions(C.Structure):
+    """dusk_opt_options (Lib.default_opt_options())"""
+    _fields_ = [
+        ("struct_size", C.c_size_t), ("conv_energy", C.c_double), ("conv_grms", C.c_double), ("conv_gmax", C.c_double),
+        ("conv_drms", C.c_double), ("conv_dmax", C.c_double), ("coordinates", C.c_int), ("max_steps", C.c_int),
+        ("trust", C.c_double), ("trust_max", C.c_double), ("trust_min", C.c_double), ("grid_response", C.c_int),
+        ("verbosity", C.c_int),
+    ]
+
+
+class OptResult(C.Structure):
+    """dusk_opt_result"""
+    _fields_ = [
+        ("struct_size", C.c_size_t), ("energy", C.c_double), ("converged", C.c_int), ("steps", C.c_int),
+        ("cartesian", C.c_int), ("scf_iterations", C.c_int), ("grms", C.c_double), ("gmax", C.c_double),
+    ]
+
+
+class FreqOptions(C.Structure):
+    """dusk_freq_options (Lib.default_freq_options())"""
+    _fields_ = [
+        ("struct_size", C.c_size_t), ("step", C.c_double), ("temperature", C.c_double), ("pressure", C.c_double),
+        ("symmetry_number", C.c_int), ("grid_response", C.c_int), ("verbosity", C.c_int), ("reserved0", C.c_int),
+    ]
+
+
+class FreqResult(C.Structure):
+    """dusk_freq_result"""
+    _fields_ = [
+        ("struct_size", C.c_size_t), ("energy", C.c_double), ("nvib", C.c_int), ("imaginary", C.c_int),
+        ("linear", C.c_int), ("evaluations", C.c_int), ("asymmetry", C.c_double), ("zpe", C.c_double),
+        ("e_trans", C.c_double), ("e_rot", C.c_double), ("e_vib", C.c_double), ("s_elec", C.c_double),
+        ("s_trans", C.c_double), ("s_rot", C.c_double), ("s_vib", C.c_double), ("cv", C.c_double),
+        ("u", C.c_double), ("h", C.c_double), ("s", C.c_double), ("g", C.c_double),
+        ("rotational_constants", C.c_double * 3),
+    ]
+
+
+class _Room(C.Structure):
+    # the *_options_default functions write the library's whole struct, which may be newer (larger): room for that
+    _fields_ = [("_room", C.c_char * 1024)]
 
 
 _dp = C.POINTER(C.c_double)
@@ -132,6 +184,10 @@ class Lib:
             "dusk_add_point_charges": (C.c_ssize_t, [vp, sz, _dp, _dp, cd]),
             "dusk_set_strength": (ci, [vp, sz, cd]),
             "dusk_write_molden": (ci, [vp, cs]),
+            "dusk_opt_options_default": (ci, [C.c_void_p]),
+            "dusk_optimize": (ci, [vp, C.POINTER(OptOptions), C.POINTER(OptResult), _dp, sz]),
+            "dusk_freq_options_default": (ci, [C.c_void_p]),
+            "dusk_frequencies": (ci, [vp, C.POINTER(FreqOptions), C.POINTER(FreqResult), _dp, sz, _dp, sz]),
         }
         for name, (res, args) in sig.items():
             f = getattr(c, name)
@@ -152,6 +208,19 @@ class Lib:
         o._buf = buf  # the library wrote past Options when it is newer: keep the room alive
         o.struct_size = C.sizeof(Options)  # what this file knows
         return o
+
+    def _default(self, cls, fn):
+        buf = _Room()
+        self.check(getattr(self.c, fn)(C.byref(buf)), fn)
+        o = cls.from_buffer_copy(buf, 0)  # the fields this file knows
+        o.struct_size = C.sizeof(cls)
+        return o
+
+    def default_opt_options(self):
+        return self._default(OptOptions, "dusk_opt_options_default")
+
+    def default_freq_options(self):
+        return self._default(FreqOptions, "dusk_freq_options_default")
 
 
 def load(path=None):
@@ -247,6 +316,37 @@ class Scf:
 
     def set_strength(self, index, strength):
         self.lib.check(self.lib.c.dusk_set_strength(self.h, index, strength), "dusk_set_strength")
+
+    def optimize(self, options=None, **fields):
+        """Geometry optimisation from the handle's geometry with its last options (dusk_optimize). Returns
+        (OptResult, final xyz as a flat list, bohr); OptResult.converged says whether it converged."""
+        o = options or self.lib.default_opt_options()
+        for k, v in fields.items():
+            if not hasattr(o, k):
+                raise AttributeError("no dusk_opt_options field " + k)
+            setattr(o, k, v)
+        r = OptResult()
+        r.struct_size = C.sizeof(OptResult)
+        n = 3 * self.natom
+        xyz = (C.c_double * n)()
+        self.lib.check(self.lib.c.dusk_optimize(self.h, C.byref(o), C.byref(r), xyz, n), "dusk_optimize")
+        return r, list(xyz)
+
+    def frequencies(self, options=None, **fields):
+        """Hessian by finite differences, frequencies and thermochemistry at the handle's geometry (dusk_frequencies).
+        Returns (FreqResult, frequencies in cm^-1 (nvib, imaginary negative), Hessian 3N x 3N hartree/bohr^2)."""
+        o = options or self.lib.default_freq_options()
+        for k, v in fields.items():
+            if not hasattr(o, k):
+                raise AttributeError("no dusk_freq_options field " + k)
+            setattr(o, k, v)
+        r = FreqResult()
+        r.struct_size = C.sizeof(FreqResult)
+        n = 3 * self.natom
+        freq, hess = (C.c_double * n)(), (C.c_double * (n * n))()
+        self.lib.check(self.lib.c.dusk_frequencies(self.h, C.byref(o), C.byref(r), freq, n, hess, n * n),
+                       "dusk_frequencies")
+        return r, list(freq)[:r.nvib], self._shape(hess, (n, n))
 
     def write_molden(self, path):
         self.lib.check(self.lib.c.dusk_write_molden(self.h, path.encode()), "dusk_write_molden")
