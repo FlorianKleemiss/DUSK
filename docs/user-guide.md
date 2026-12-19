@@ -229,7 +229,7 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 | Row \ Column | Energy | Gradient | Optimise | Freq (FD Hessian) | TDDFT / CPKS | Post-HF (MP2, CC, CI, local) | Second order / stability |
 |---|---|---|---|---|---|---|---|
 | RHF / RKS | Y E1 | Y G1 | Y O1 | Y Q1 | Y D1 | Y P1 | Y S1 |
-| UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 | Y D2 | Y P2 | Y S2 |
+| UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 (analytic: Y Q5) | Y D2 | Y P2 | Y S2 |
 | ROHF (`RestrictedOpen`, experimental) | Y E3 | R R1 | R R1 (O3) | R R1 (O6) | R R2 (D10) | MP2, CI: Y P3; CC: R R3 (P10); local: R R4 (P10) | Y S3 |
 | RI-JK | Y E4 | Y G3 | Y O5 | Y Q4 | Y D3 | R R5 (P9; DF-MP2/CC need an exact reference) | Y S4 |
 | `ri_mixed_precision` (RI-K only) | Y E5 | Y G13 | Y O7 | Y Q5 | U | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
@@ -296,6 +296,7 @@ Tests (file: case name, shortened):
   O5 test_combo "opt: RI-JK, ECP and C-PCM (HF) reach pyscf + geomeTRIC's minimum" (energy at pyscf's minimum 1e-8 Eh; RI and ECP end points 3e-11 Eh and 3e-7 bohr in distances; PCM end point 2.8e-6 Eh above pyscf's, an orientation effect of the Lebedev surface as for DFT grids in test_opt, tolerance 1e-5 there). O6 "opt: COSX, ROHF, laplacian meta-GGA, double hybrid and a host J/K builder are refused by optimize and hessian_fd" (also the Hessian refusals of those cells).
 - Q1 test_hessian: "water HF/def2-SVP finite-difference Hessian and frequencies against pyscf" (slow: NH3, CO2, PBE). Q2 "UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf" (slow: UKS-PBE). Q3 "methods without gradients throw at the reference geometry" (X2C, COSX).
   Q4 test_combo "hessian: finite-difference Hessians with RI-JK, ECP and C-PCM (HF) against pyscf's analytic Hessians" (<= 2.9e-7 Eh/bohr^2).
+  Q5 test_hessian "analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)" (<= 1.0e-9), "analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B3LYP: CH2 triplet)" (<= 7e-10, fixed grid), "analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)"; ROHF stays refused (R R1).
 - D1 test_tddft: "CIS and TDHF against pyscf, water singlets and triplets", "TDA and TDDFT against pyscf, water PBE" (B3LYP, TPSS, meta-GGA in the slow cases). D2 "methyl radical UHF" (same case), "slow-tddft: ... methyl radical UKS PBE".
   D3 test_response: "RI with many trials equals one trial at a time", "slow-response: ... RI, meta-GGA, open-shell DFT". D4 test_cosx: "response products are self-adjoint; TDDFT Davidson and Z-vector converge". D5 test_pcm: "excitation energies with equilibrium solvation against pyscf" and "response products are the derivative of the Fock matrix". D6 test_response: "host J/K builder, refusals".
   D7 test_combo "tddft: ECP (HI) TDA and RPA, HF and PBE, against pyscf" (HF 2e-11 Eh; PBE on the converged grid pair (400, 1454) 1.9e-8 Eh). D8 test_tddft "z_vector polarisability with an ECP (HI HF and PBE) and with VV10 (wB97X-V, B97M-V), against the finite field" (<= 1.7e-7 au). D9 test_combo "x2c: MP2, CCSD and TDA/RPA on the sfX2C-1e reference (HBr, DZP-DKH) against pyscf" (1e-10 Eh). D10 test_combo "response: ROHF reference is refused".
@@ -1480,11 +1481,11 @@ qrrho_enthalpy=True)`; plain RRHO stays the default. Thermochemistry uses CODATA
 
 **Analytic Hessian (2026-12-19).** `dusk::hessian_analytic(scf, result)` (or `(mol, basis name, Options)`) computes
 the same `HessianResult` from one SCF: second-derivative integrals at fixed density, the derivative Fock matrices of
-the 3N coordinates and the coupled-perturbed equations (docs/hessian-analytic.md). Covered: closed-shell RHF and
-Kohn-Sham (LDA, GGA, global hybrids; range-separated hybrids with exact integrals only) with exact
+the 3N coordinates and the coupled-perturbed equations (docs/hessian-analytic.md). Covered: RHF and UHF, restricted
+and unrestricted Kohn-Sham (LDA, GGA, global hybrids; range-separated hybrids with exact integrals only) with exact
 four-index integrals (`jk` = Direct, Stored, or Auto without an auxiliary basis) or with density fitting (`SCF::set_aux_basis`:
 J and K fitted, the exact second derivative of the fitted energy as for the gradient; dense derivative tensors, so
-small and medium molecules), with or without ECPs; everything else (unrestricted, meta-GGA, VV10, solvent,
+small and medium molecules), with or without ECPs; everything else (ROHF, meta-GGA, VV10, solvent,
 perturbations, and what the gradient refuses) throws `std::invalid_argument` - use `hessian_fd` there. **Kohn-Sham:
 the grid is held fixed** (as pyscf's Hessian; the matching gradient is `SCF::gradient(r, false)`), so the result has
 the grid's error of the second derivative and is not translationally invariant: water PBE0/def2-SVP differs from the
@@ -1496,8 +1497,15 @@ with the convergence of the finite-difference tests, which themselves reach 4e-7
 <= 9e-10 and wB97X 4e-9 at grid level 3, water and NH3 PBE 5e-7 and 2e-7 at level 5, where the two programs' energies
 already differ by 3e-10). Cost: alanine/def2-SVP on 16 threads, HF 11 s against 64 s for the 79 gradients of
 `hessian_fd` (PBE 23 s against 132 s; HF with RI-JK 19 s against 25 s). `HessianAnalyticOptions`:
-`cphf_tolerance` (1e-9, largest residual element), `cphf_max_iterations` (60), `verbosity`. `asymmetry` is here the
-asymmetry of the unsymmetrised analytic matrix (1e-10 when converged).
+`cphf_tolerance` (1e-9, largest residual element), `cphf_max_iterations` (60), `verbosity` (1: the time and, on Linux,
+the resident memory of every part), `cphf_batch` (0: right-hand sides per response call from `memory_mb`). `asymmetry` is
+here the asymmetry of the unsymmetrised analytic matrix (1e-10 when converged). Unrestricted (2026-12-19, U9): UHF
+against pyscf `hessian.uhf` / `df.hessian.uhf` <= 1e-9 (NH2, CH2 triplet, CH3, allyl; exact and RI-JK), UKS PBE and
+B3LYP against `hessian.uks` on the same grid <= 7e-10; alanine cation UHF/def2-SVP on 16 threads 43 s against 137 s for
+`hessian_fd` (RI-JK: 55 s against 69 s; frequencies within 0.004 cm^-1 of the FD ones). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
+keeps (the coupled-perturbed products go in batches, docs/hessian-analytic.md "Memory"): alanine/def2-TZVP HF peak
+resident memory at `memory_mb` 300 / 1000 / 4000 0.70 / 1.42 / 3.45 GB (before 1.40 / 2.11 / 3.62 GB); PBE 0.98 / 1.62 / 4.26 GB (the
+RKS SCF itself keeps its grid cache, 0.67 / 0.93 GB at 300 / 1000). The Hessian equals the unbatched one to rounding.
 
 ```cpp
 dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"), o);
@@ -1581,7 +1589,7 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 
 | key | values (default) | |
 |---|---|---|
-| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (closed-shell HF and LDA / GGA / hybrid Kohn-Sham; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=4` or 5 for frequencies). D3 is added by differences of its own gradient. What it does not cover (`reference=uhf`, meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
+| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / hybrid RKS / UKS; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=4` or 5 for frequencies). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
 | `freq_cphf_tolerance` | hartree (1e-9) | `HessianAnalyticOptions::cphf_tolerance`; needs `freq_method=analytic` |
 | `freq_step` | bohr (0.001) | `HessianOptions::step`; with `freq_method=analytic` only together with D3 |
 | `freq_temperature`, `freq_pressure` | K (298.15), Pa (101325) | of the thermochemistry |

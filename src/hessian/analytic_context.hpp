@@ -18,8 +18,8 @@ struct AnalyticHessianContext {
   FockModel& model;
 };
 
-/// The checks of SCF::gradient (messages start with "hessian_analytic: "), then: std::invalid_argument for an
-/// unrestricted reference and for a perturbation or solvent with a non-zero strength.
+/// The checks of SCF::gradient (messages start with "hessian_analytic: "), then: std::invalid_argument for a
+/// perturbation or solvent with a non-zero strength.
 AnalyticHessianContext analytic_hessian_context(SCF& scf, const Result& r);
 
 }  // namespace dusk
