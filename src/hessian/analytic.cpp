@@ -551,8 +551,11 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   // Memory (docs/hessian-analytic.md, "Memory"): what the SCF object keeps (J/K tensors, the XC object's AO cache and
   // buffers, the SCF matrices) is taken off memory_mb; 3/4 of the rest bounds each large work array of the Hessian (the
   // thread counts of the derivative Fock and XC accumulators, BITE's pair views of the four-index second derivatives,
-  // the dense RI tensors). A part is refused only when one thread's arrays exceed 3/4 of memory_mb (as before). The
-  // CPHF trials go in batches whose matrices fit 1/4 of memory_mb (the J/K builders' buffers take the other 3/4).
+  // the dense RI tensors), at least 3/4 of 1/4 of memory_mb (the SCF's estimate counts its whole AO cache and J/K
+  // buffers; with nothing left the accumulators would run on one thread: alanine def2-TZVP PBE at memory_mb 1000 took
+  // 114 s instead of 16 s for the derivative Fock matrices). A part is refused only when one thread's arrays exceed 3/4
+  // of memory_mb (as before). The CPHF trials go in batches whose matrices fit 1/4 of memory_mb (the J/K builders'
+  // buffers take the other 3/4).
   const double mb = 1048576.0, limit = 0.75 * ctx.opt.memory_mb * mb;
   double held = 0;
   {
@@ -560,7 +563,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     held = plan.jk + plan.jk_sr + plan.scf;
     if (const dft::XC* xc = model.xc()) held += static_cast<double>(xc->ao_cache_bytes() + xc->buffer_bytes());
   }
-  const double budget = 0.75 * std::max(0.0, ctx.opt.memory_mb * mb - held);
+  const double budget = 0.75 * std::max(0.25 * ctx.opt.memory_mb * mb, ctx.opt.memory_mb * mb - held);
   // per trial and spin: the trial and its scaled copy, J, K, fxc of response_products and their sum (doubles of nbf^2)
   const std::size_t cphf_batch =
       ho.cphf_batch > 0

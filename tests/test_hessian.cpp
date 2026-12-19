@@ -338,6 +338,23 @@ TEST_CASE("hessian: analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B
   }
 }
 
+TEST_CASE("slow-hessian: analytic UKS PBE Hessians at grid level 5 against pyscf and finite differences (CH2 triplet, NH2)") {
+  // the S6 references (pyscf keeps its points of weight < 1e-15 there: about 3e-7 at level 5, as for RKS), and DUSK's
+  // finite differences of gradients with grid response (the fixed-grid error of the analytic Hessian)
+  for (const char* id : {"ch2_svp_upbe", "nh2_svp_upbe"}) {
+    const HessRef& r = ref(id);
+    const dusk::HessianResult a = check_analytic(id, 1e-6, scf_options(r));
+    const dusk::HessianResult f = dusk::hessian_fd(molecule(r), "def2-svp", scf_options(r));
+    const dusk::Frequencies fa = dusk::frequencies(a.molecule, a.hessian), ff = dusk::frequencies(f.molecule, f.hessian);
+    double dn = 0;
+    for (std::size_t k = 0; k < fa.frequencies.size(); ++k) dn = std::max(dn, std::abs(fa.frequencies[k] - ff.frequencies[k]));
+    MESSAGE(std::string(id) << ": max |H_analytic(fixed grid) - H_fd(grid response)| = " << max_diff(a.hessian, f.hessian)
+                            << ", frequencies differ by " << dn << " cm^-1");
+    CHECK(max_diff(a.hessian, f.hessian) < 5e-6);
+    CHECK(dn < 0.1);
+  }
+}
+
 TEST_CASE("hessian: analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)") {
   for (const char* id : {"ch2_svp_uhf", "ch2_svp_uhf_ri"}) {
     const HessRef& r = ref(id);
