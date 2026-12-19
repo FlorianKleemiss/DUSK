@@ -94,7 +94,7 @@ matrix of the run carries the solvent.
 ## Not covered
 
 Non-electrostatic terms (cavitation, dispersion-repulsion: SMD's CDS), non-equilibrium solvation of excited states
-(TDDFT uses the equilibrium response), SS(V)PE and ISWIG, other radii tables, the C API, ROHF/ROKS gradients (as without
+(TDDFT uses the equilibrium response), SS(V)PE and ISWIG, other radii tables, ROHF/ROKS gradients (as without
 solvent), post-SCF methods beyond the solvated reference orbitals (MP2/CC on a PCM reference do not relax the reaction
 field; `ci` refuses a solvated reference, whose CI Hamiltonian would lack the reaction field). Point charges and
 fields of `SCF::add_perturbation` act on the molecule only: the continuum does not see them (as in pyscf). Elements

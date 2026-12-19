@@ -52,7 +52,7 @@ Refusals (std::invalid_argument):
 
 `dusk_cli`: `relativity=none|x2c` (default none), `light_speed=<c>`.
 
-The C API struct (`dusk.h`) does not carry the two fields (unchanged ABI); C users get the default None.
+The C API struct (`dusk.h`) carries `relativity` and `light_speed` (appended 2026-12-19; test "capi: relativity, solvent, COSX and ri_mixed_precision reach Options").
 
 ## What is and is not covered
 
