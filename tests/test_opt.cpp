@@ -28,6 +28,7 @@ struct OptRef {
   double e_min;                        // geomeTRIC, very tight criteria
   int steps;                           // geomeTRIC's gradient evaluations with its default criteria
   double e_default;                    // its energy then
+  int mult = 1;                        // spin multiplicity (> 1: UHF, S6)
 };
 const OptRef kRefs[] = {
 #include "ref/opt_pyscf.inc"
@@ -39,8 +40,9 @@ const OptRef& ref(const std::string& id) {
   return kRefs[0];
 }
 
-dusk::Molecule molecule(const std::vector<int>& Z, const std::vector<double>& x) {
+dusk::Molecule molecule(const std::vector<int>& Z, const std::vector<double>& x, int mult = 1) {
   dusk::Molecule m;
+  m.multiplicity = mult;
   for (std::size_t i = 0; i < Z.size(); ++i) m.atoms.push_back({Z[i], {x[3 * i], x[3 * i + 1], x[3 * i + 2]}});
   return m;
 }
@@ -124,8 +126,8 @@ dusk::EnergyGradient lennard_jones(const dusk::Molecule& m, double tether = 0.0)
   return r;
 }
 
-dusk::Options scf_options(const char* method) {
-  dusk::Options o = testing_dusk::tight();
+dusk::Options scf_options(const char* method, int mult = 1) {
+  dusk::Options o = testing_dusk::tight(mult > 1);
   o.method = method;
   return o;
 }
@@ -134,12 +136,12 @@ dusk::Options scf_options(const char* method) {
 // compared with geomeTRIC's under its default criteria; extra_steps < 0: not compared)
 void check_case(const char* id, double geometry_tol, int extra_steps, double energy_tol = 1e-6, const dusk::OptOptions& oo = {}) {
   const OptRef& r = ref(id);
-  const dusk::OptResult res = dusk::optimize(molecule(r.Z, r.start), "def2-svp", scf_options(r.method), oo);
+  const dusk::OptResult res = dusk::optimize(molecule(r.Z, r.start, r.mult), "def2-svp", scf_options(r.method, r.mult), oo);
   const double dev = rmsd(coords(res.molecule), r.minimum);
   // A DFT grid is not invariant to rotations of the molecule: the energy of the reference minimum is taken from DUSK
   // with that structure superimposed onto DUSK's final one (same orientation); for HF it is pyscf's E_min.
   double e_ref = r.e_min;
-  if (std::string(r.method) != "hf") e_ref = testing_dusk::run(molecule(r.Z, superimpose(coords(res.molecule), r.minimum)), "def2-svp", scf_options(r.method)).energy;
+  if (std::string(r.method) != "hf") e_ref = testing_dusk::run(molecule(r.Z, superimpose(coords(res.molecule), r.minimum), r.mult), "def2-svp", scf_options(r.method, r.mult)).energy;
   MESSAGE(std::string(id) << ": evaluations " << res.evaluations << " (geomeTRIC " << r.steps << "), E - E_min = "
               << res.energy - r.e_min << " Eh, E - E(reference minimum, same orientation) = " << res.energy - e_ref
               << " Eh, RMSD " << dev << " bohr" << std::string(res.cartesian ? ", Cartesian" : ""));
@@ -267,6 +269,12 @@ TEST_CASE("opt: options, energies and gradients are checked") {
 TEST_CASE("opt: water HF and PBE/def2-SVP reach pyscf's minimum") {
   check_case("water_svp_hf", 2e-3, 2);
   check_case("water_svp_pbe", 2e-3, 2);
+}
+
+TEST_CASE("opt: CH3 and NH2 UHF reach pyscf's minimum") {
+  // open shells (S6): pyscf UHF + geomeTRIC, the same start; energy 1e-6 as the closed shells, geometry as water
+  check_case("ch3_svp_uhf", 2e-3, 3);
+  check_case("nh2_svp_uhf", 2e-3, 3);
 }
 
 TEST_CASE("opt: ethanol HF/def2-SVP reaches pyscf's minimum") { check_case("ethanol_svp_hf", 1e-3, 3); }

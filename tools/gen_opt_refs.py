@@ -10,7 +10,7 @@ Comparable with DUSK because pyscf reads DUSK's own data/basis/*.gbs; DFT runs o
 dusk_grid of tools/gen_pyscf_gradient_refs.py) with grid_response = True, so both programs minimise the same energy.
 SCF: conv_tol 1e-12, conv_tol_grad 1e-9, direct_scf_tol 1e-14.
 Output: one C++ initialiser row per case (bohr), in the order of the struct OptRef in tests/test_opt.cpp:
-  {"id", "method", {Z...}, {start xyz...}, {minimum xyz...}, E_min, steps_default, E_default},
+  {"id", "method", {Z...}, {start xyz...}, {minimum xyz...}, E_min, steps_default, E_default, multiplicity},
 """
 import argparse
 import sys
@@ -26,6 +26,9 @@ GEOM = {  # starting geometries, angstrom (also the starts of tests/test_opt.cpp
     "ethanol": [("C", (1.1879, -0.3829, 0.02)), ("C", (0.0, 0.5526, 0.0)), ("O", (-1.1867, -0.2472, -0.03)),
                 ("H", (-1.9237, 0.3850, 0.05)), ("H", (2.1234, 0.1823, 0.0)), ("H", (1.1638, -1.0245, 0.8845)),
                 ("H", (1.2038, -1.0045, -0.8645)), ("H", (0.0328, 1.2014, 0.8885)), ("H", (0.0328, 1.2214, -0.9085))],
+    # methyl radical (doublet), pyramidalised and with unequal C-H bonds; amino radical (doublet), bent
+    "ch3": [("C", (0.0, 0.0, 0.08)), ("H", (1.10, 0.0, -0.05)), ("H", (-0.52, 0.96, -0.02)), ("H", (-0.56, -0.93, -0.06))],
+    "nh2": [("N", (0.0, 0.0, 0.12)), ("H", (0.0, 0.85, -0.50)), ("H", (0.0, -0.80, -0.45))],
     # hydrogen peroxide, O-O 1.45, O-H 0.97, angles 100 deg, dihedral 90 deg: the torsion is soft (floppy)
     "h2o2": [("O", (0.0, 0.725, 0.0)), ("O", (0.0, -0.725, 0.0)), ("H", (0.9553, 0.8934, 0.0)), ("H", (0.0, -0.8934, 0.9553))],
     # n-butane, gauche start (dihedral ~70 deg): floppy, ends in the gauche minimum
@@ -42,6 +45,8 @@ CASES = [  # id, geometry, basis, method
     ("h2o2_svp_hf", "h2o2", "def2-svp", "hf"),
     ("ethanol_svp_pbe", "ethanol", "def2-svp", "pbe"),
     ("butane_svp_hf", "butane", "def2-svp", "hf"),
+    ("ch3_svp_uhf", "ch3", "def2-svp", "hf", 2),  # open shell (S6): UHF, multiplicity last
+    ("nh2_svp_uhf", "nh2", "def2-svp", "hf", 2),
 ]
 Z = {"H": 1, "C": 6, "N": 7, "O": 8}
 TIGHT = {"convergence_energy": 1e-9, "convergence_grms": 1e-6, "convergence_gmax": 1.5e-6,
@@ -50,18 +55,18 @@ TIGHT = {"convergence_energy": 1e-9, "convergence_grms": 1e-6, "convergence_gmax
 
 def start_mol(case):
     from pyscf import gto
-    cid, geom, basis, method = case
+    cid, geom, basis, method = case[:4]
     atoms = [(s, tuple(x * BOHR_PER_ANGSTROM for x in p)) for s, p in GEOM[geom]]
     syms = sorted({s for s, _ in atoms})
-    return gto.M(atom=atoms, unit="Bohr", basis={s: gbs(basis, s) for s in syms}, cart=False, verbose=0)
+    return gto.M(atom=atoms, unit="Bohr", basis={s: gbs(basis, s) for s in syms}, spin=(case[4] - 1 if len(case) > 4 else 0), cart=False, verbose=0)
 
 
 def make_mf(mol, method):
     from pyscf import dft, scf
     if method == "hf":
-        mf = scf.RHF(mol)
+        mf = (scf.UHF if mol.spin else scf.RHF)(mol)
     else:
-        mf = dft.RKS(mol)
+        mf = (dft.UKS if mol.spin else dft.RKS)(mol)
         mf.xc = XC.get(method, method).upper()
         mf.small_rho_cutoff = 0
         dusk_grid(mf.grids, mol, 3)
@@ -110,7 +115,7 @@ if __name__ == "__main__":
         mol0, mt, et, _ = optimise(case, TIGHT)
         _, _, ed, nd = optimise(case, {})
         zs = [Z[mol0.atom_symbol(i)] for i in range(mol0.natm)]
-        out.write('    {"%s", "%s", {%s}, %s, %s, %.10f, %d, %.10f},\n' % (
+        out.write('    {"%s", "%s", {%s}, %s, %s, %.10f, %d, %.10f, %d},\n' % (
             case[0], case[3], ", ".join(map(str, zs)), fmt(mol0.atom_coords().ravel()), fmt(mt.atom_coords().ravel()),
-            et, nd, ed))
+            et, nd, ed, mol0.spin + 1))
         out.flush()

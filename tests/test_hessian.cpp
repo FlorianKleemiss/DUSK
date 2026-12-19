@@ -23,6 +23,8 @@ struct HessRef {
   std::vector<double> H;      // 3N x 3N, hartree/bohr^2
   std::vector<double> freq;   // cm^-1
   std::vector<double> th298, th500;  // T, p, ZPE, E_tot, H_tot, S_tot, G_tot (298.15 K, 101325 Pa; 500 K, 2e5 Pa)
+  int mult = 1;                      // spin multiplicity (> 1: unrestricted, S6)
+  double s2 = 0;                     // <S^2> of pyscf's solution (open shells)
 };
 const HessRef kRefs[] = {
 #include "ref/hessian_pyscf.inc"
@@ -36,6 +38,7 @@ const HessRef& ref(const std::string& id) {
 
 dusk::Molecule molecule(const HessRef& r) {
   dusk::Molecule m;
+  m.multiplicity = r.mult;
   for (std::size_t i = 0; i < r.Z.size(); ++i) m.atoms.push_back({r.Z[i], {r.x[3 * i], r.x[3 * i + 1], r.x[3 * i + 2]}});
   return m;
 }
@@ -57,6 +60,7 @@ dusk::Options very_tight() {
 
 dusk::Options scf_options(const HessRef& r) {
   dusk::Options o = very_tight();
+  if (r.mult > 1) o.reference = dusk::Reference::Unrestricted;
   o.method = r.method;
   if (r.grid_level) o.grid_level = r.grid_level;
   return o;
@@ -103,6 +107,10 @@ void check_fd(const char* id) {
   REQUIRE(h.scf);
   CHECK(h.scf->energy == h.energy);
   CHECK(std::abs(h.energy - r.e0) < 1e-8);
+  if (r.mult > 1) {
+    MESSAGE(std::string(id) << ": <S^2> - pyscf's = " << h.scf->s_squared - r.s2);
+    CHECK(std::abs(h.scf->s_squared - r.s2) < 1e-6);
+  }
   CHECK(dmax < 1e-5);
   CHECK(h.asymmetry < 1e-5);
   CHECK(rowsum < 1e-5);
@@ -221,6 +229,11 @@ TEST_CASE("hessian: finite differences of a model energy, and the input checks")
 
 TEST_CASE("hessian: water HF/def2-SVP finite-difference Hessian and frequencies against pyscf") { check_fd("water_svp_hf"); }
 
+TEST_CASE("hessian: UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf") {
+  check_fd("nh2_svp_uhf");
+  check_fd("ch2_svp_uhf");
+}
+
 TEST_CASE("hessian: methods without gradients throw at the reference geometry") {
   const dusk::Molecule m = testing_dusk::water();
   int calls = 0;
@@ -240,6 +253,11 @@ TEST_CASE("slow-hessian: NH3 HF, CO2 HF (linear), water and NH3 PBE (grid 5) aga
   check_fd("co2_svp_hf");
   check_fd("water_svp_pbe");
   check_fd("nh3_svp_pbe");
+}
+
+TEST_CASE("slow-hessian: UKS-PBE (grid 5) Hessians and frequencies of NH2 and triplet CH2 against pyscf") {
+  check_fd("nh2_svp_upbe");
+  check_fd("ch2_svp_upbe");
 }
 
 TEST_CASE("slow-hessian: step study, water HF and PBE/def2-SVP, two SCF convergences") {
