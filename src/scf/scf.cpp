@@ -1162,10 +1162,13 @@ Result SCF::run() {
 void SCF::Impl::check_derivative(const Result& r, const std::string& who) {
   Impl& I = *this;
   const auto unsupported = [&](const std::string& what) { throw std::invalid_argument(who + ": " + what); };
+  // what is differentiated, for the messages: SCF::gradient's first or hessian_analytic's second derivative
+  const bool hess = who.rfind("hessian", 0) == 0;
+  const std::string deriv = hess ? "analytic Hessian" : "analytic gradient", derivs = hess ? "analytic Hessians" : "gradients";
   if (!I.fock || I.fock_key != I.model_key() || I.h_stale())
     throw std::logic_error(who + ": call run() first, and do not change the method, integral, relativity or grid options after it");
   if (I.opt.relativity != Relativity::None)
-    unsupported("Relativity::X2C has no analytic gradient (it needs derivatives of bite's pnucp and of the X2C "
+    unsupported("Relativity::X2C has no " + deriv + " (it needs derivatives of bite's pnucp and of the X2C "
                 "decoupling, which BITE does not offer; docs/x2c.md)");
   // run stamp: only the Result of this object's last run() is differentiated with this object's integrals
   if (r.run_stamp == 0 || r.run_stamp != I.run_stamp)
@@ -1185,23 +1188,26 @@ void SCF::Impl::check_derivative(const Result& r, const std::string& who) {
     unsupported("the Result does not belong to this SCF object");
   for (int s = 0; s < ns; ++s)
     if (wf.D[s].a.size() != n * n || wf.F[s].a.size() != n * n) unsupported("the Result holds no density or Fock matrix");
-  if (wf.restricted_open) unsupported("ROHF / ROKS gradients are not implemented (Reference::RestrictedOpen is experimental); use Reference::Unrestricted");
+  if (wf.restricted_open) unsupported("ROHF / ROKS " + derivs + " are not implemented (Reference::RestrictedOpen is experimental); use Reference::Unrestricted" +
+                std::string(hess ? " or hessian_fd" : ""));
   // shortcut: no double-hybrid gradient (it needs the relaxed MP2 density on the KS reference with the XC kernel in the
   // Z-vector); implement that before lifting this
   if (I.fock->xc() && I.fock->xc()->functional().double_hybrid())
-    unsupported("double hybrids (" + I.opt.method + ") have no gradient: the MP2 part is not differentiated");
+    unsupported("double hybrids (" + I.opt.method + ") have no " + deriv + ": the MP2 part is not differentiated");
   // the gradient differentiates DUSK's exact integrals, not what the host's builder computed
-  if (I.jk_hook) unsupported("a run with set_jk_builder has no gradient (the host's J/K are not differentiated)");
-  // COSX: K of the final grid is differentiated without the overlap fit only (the fitted K is not self-adjoint, so the
-  // energy is not stationary in the orbitals: that gradient needs a Z-vector term, not implemented)
+  if (I.jk_hook) unsupported("a run with set_jk_builder has no " + deriv + " (the host's J/K are not differentiated)");
+  if (I.opt.jk == JKMethod::COSX && hess) unsupported("COSX exchange (jk = COSX) has no Hessian yet (use jk = RI or Direct)");
+  // COSX gradient: K of the final grid is differentiated without the overlap fit only (the fitted K is not
+  // self-adjoint, so the energy is not stationary in the orbitals: that gradient needs a Z-vector term, not implemented)
   if (I.opt.jk == JKMethod::COSX && I.fock)
     for (JKBuilder* b : {I.fock->jk(), I.fock->jk_short()})
       if (const auto* cx = dynamic_cast<const CosxBuilder*>(b); cx && cx->fitted())
         unsupported("COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient: the fitted K is not "
                     "self-adjoint, so the energy is not stationary in the orbitals; set cosx_overlap_fit = false");
-  if (!r.converged) throw std::runtime_error(who + ": the SCF did not converge; the gradient formula needs a stationary energy");
+  if (!r.converged) throw std::runtime_error(who + ": the SCF did not converge; the " + std::string(hess ? "Hessian" : "gradient") + " formula needs a stationary energy");
   if (wf.nmo != n)
-    unsupported("linear dependencies were projected out (nmo < nbf); the gradient of the projected energy is not implemented");
+    unsupported("linear dependencies were projected out (nmo < nbf); the " + std::string(hess ? "Hessian" : "gradient") +
+                " of the projected energy is not implemented");
 }
 
 Matrix SCF::gradient(const Result& r, bool grid_response) {
@@ -1261,9 +1267,6 @@ AnalyticHessianContext analytic_hessian_context(SCF& scf, const Result& r) {
   SCF::Impl& I = *scf.impl_;
   const std::string who = "hessian_analytic";
   I.check_derivative(r, who);
-  if (I.opt.jk == JKMethod::COSX) throw std::invalid_argument(who + ": COSX exchange (jk = COSX) is not differentiated twice");
-  if (r.wfn.unrestricted)
-    throw std::invalid_argument(who + ": closed-shell RHF / RKS only (unrestricted references: hessian_fd)");
   for (const Term& t : I.model_terms)
     if (t.strength != 0)
       throw std::invalid_argument(who + ": perturbations and Options::solvent are not differentiated twice (hessian_fd, or strength 0)");

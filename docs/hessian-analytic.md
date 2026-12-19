@@ -1,4 +1,4 @@
-# Analytic SCF Hessian (design note, S10 / F7)
+# Analytic SCF Hessian (design note, S10 / F7; unrestricted U9, memory U11)
 
 Status line at the end of this file says which stages are implemented. Code: `src/hessian/analytic.cpp`,
 interface in `include/dusk/hessian.hpp`. The result is the `HessianResult` of the finite-difference Hessian
@@ -10,9 +10,10 @@ interface in `include/dusk/hessian.hpp`. The result is the `HessianResult` of th
 struct HessianAnalyticOptions {
   double cphf_tolerance = 1e-9;   // largest element of the CPHF residual (hartree), all 3N right-hand sides
   int cphf_max_iterations = 60;
-  int verbosity = 0;              // 1: one line per CPHF iteration and the timings of the parts on stdout
+  int verbosity = 0;              // 1: one line per CPHF iteration, the timings and (Linux) resident memory of the parts
+  int cphf_batch = 0;             // right-hand sides per response call; 0: as many as fit 1/4 of Options::memory_mb
 };
-// r: the Result of scf's last run() (the checks of SCF::gradient). Closed-shell RHF / RKS only.
+// r: the Result of scf's last run() (the checks of SCF::gradient). RHF / RKS and UHF / UKS (not ROHF).
 HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticOptions& o = {});
 // SCF(m, load_basis(m, basis), o) [+ load_ecp], run(), then the above
 HessianResult hessian_analytic(const Molecule& m, const std::string& basis, const Options& o,
@@ -43,12 +44,27 @@ The layout of pyscf `hessian.rhf` (partial Hessian at fixed density + skeleton d
   (2) = 4 sum_pi F^x_pi U^y_pi - 4 sum_pi S^x_pi U^y_pi eps_i - 2 sum_ij S^x_ij eps^y_ij.
 * The sum (1) + (2) is symmetric in x, y only at convergence; it is symmetrised and the asymmetry reported.
 
+**Unrestricted (U9).** pyscf `hessian.uhf` / `uks`: per spin s the pseudo-canonical orbitals C_s (occupation 1),
+P_s = C_os C_os^T, P = P_a + P_b, W = sum_s C_os eps_os C_os^T. The fixed-density part has 1/2 Tr(P J^xy[P]) -
+ax/2 sum_s Tr(P_s K^xy[P_s]) (coulomb_4c_hessian terms (P, P) with cj = 1/2 and (P_s, P_s) with ck = -ax/2), the
+skeleton Fock matrices are per spin F_s^x = h^x + J^x[P] - ax K^x[P_s] (+ V_xc,s^x), and the CPHF unknowns U_s of both
+spins form one system: (eps_a - eps_i) U_s,ai + [C_vs^T R_s[dP] C_os]_ai = -(F^y_s,ai - eps_i S^y_s,ai +
+[C_vs^T R_s[dP_oo] C_os]_ai) with dP_t = C_vt U_t C_ot^T + transpose, dP_oo,t = -C_ot S^y_t,oo C_ot^T and
+R_s[dP] = J[dP_a + dP_b] - ax K[dP_s] (+ f_xc,st dP_t), the operator symmetric positive definite in the plain dot
+product over both spins (a stable reference). The response part is
+(2) = sum_s [2 sum_pi F^x_s,pi U^y_s,pi - 2 sum_pi S^x_s,pi U^y_s,pi eps_i - sum_ij S^x_s,ij eps^y_s,ij]
+(the closed-shell 4, 4, 2 are twice that). Density fitting: E_K = -ax/2 sum_s sum_ij q(b_s^ij), the K parts per spin
+with the formulas below, the J parts with r_J summed over both spins.
+
 ## CPHF solver
 
 All 3N right-hand sides at once, preconditioned conjugate gradients on the symmetric positive definite operator
 L U = (eps_a - eps_i) U + C_v^T R[dP_vo(U)] C_o with the preconditioner 1 / (eps_a - eps_i), one
-`response_products(scf, r, trials, ResponseSpin::Singlet)` call per iteration (trial t = C_v U_t C_o^T + transpose =
-dP/2, the response header's convention; R = J - K + fxc of its result). A right-hand side leaves the iteration when its
+`response_products(scf, r, trials, ResponseSpin::Singlet)` call per iteration and batch (trial t = C_v U_t C_o^T +
+transpose = dP/2, the response header's convention; R = J - K + fxc of its result; unrestricted: ResponseSpin::Unrestricted,
+the two spin matrices of a right-hand side together, scaled by one factor). The trials are scaled to max|X| = 1 (the
+J/K builders screen with an absolute threshold) and go in batches of `cphf_batch`, by default as many as fit 1/4 of
+`memory_mb` at 10 nbf^2 doubles per trial and spin (U11). A right-hand side leaves the iteration when its
 residual is below `cphf_tolerance`. The three translations are linear combinations of the others and are solved like
 every other (no special case). DUSK's response layer does the J/K with the builder of the SCF (exact, RI) and the XC
 kernel, so the CPHF matrix is consistent with the energy that is differentiated. Throws std::runtime_error when
@@ -105,12 +121,16 @@ derivative more, sigma^x = 2 grad rho . grad rho^x) and f the energy density of 
 rho^xy has a part with both derivatives on one function (second AO derivatives, third for its gradient) and a pair
 part 2 sum_{mu on A, nu on B} P d_x phi_mu d_y phi_nu, which is contracted per grid block with nine nb x nb matrix
 products. Cost per block: 3 x (atoms in the block) Vxc-like products for V_xc^x. Per thread 3N + 3 matrices of nbf^2
-doubles. Meta-GGAs (tau and laplacian terms) and VV10 are refused; unrestricted is not written.
+doubles. Meta-GGAs (tau and laplacian terms) and VV10 are refused. Unrestricted (U9): `dft::XC::hessian_unrestricted`,
+the same terms per spin with libxc's polarised second derivatives (u, v over rho_a, rho_b, s_aa, s_ab, s_bb:
+sum_uv f_uv u^x v^y, the gradient terms 2 f_saa gr_a^x . gr_a^y + f_sab (gr_a^x . gr_b^y + gr_b^x . gr_a^y) +
+2 f_sbb gr_b^x . gr_b^y, and per spin f_rs rho_s^xy + g_s . grad rho_s^xy with g_s = 2 f_sss grad rho_s + f_sab grad rho_t,
+the gradient weight of V_s); per thread 2 x 3N + 6 matrices of nbf^2 doubles.
 
 ## Refused (std::invalid_argument, before any work)
 
-Everything `SCF::gradient` refuses (ROHF, X2C, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids),
-and in addition: unrestricted references, perturbations with a non-zero strength and `Options::solvent`, fractional
+Everything `SCF::gradient` refuses (ROHF, X2C, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
+and COSX without it, and in addition: perturbations with a non-zero strength and `Options::solvent`, fractional
 occupation, range-separated hybrids with RI-K, meta-GGA and VV10 functionals, and what a stage listed as missing in the
 status line below would need.
 
@@ -136,6 +156,15 @@ status line below would need.
 * "slow-hessian: analytic (fixed grid) and finite-difference (grid response) PBE0 Hessians, grid levels 3 and 5".
 * "hessian: analytic Hessian, what is refused and the options".
 * "cli: freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)" (suite `cli`).
+* "hessian: analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)", 1e-7 (U9).
+* "hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP, wB97X; RI; ECP)",
+  1e-8, measured <= 7.6e-13 (U9).
+* "slow-hessian: analytic UKS PBE Hessians at grid level 5 against pyscf and finite differences (CH2 triplet, NH2)",
+  1e-6 against pyscf, 5e-6 / 0.1 cm^-1 against finite differences with grid response (U9).
+* "hessian: analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B3LYP: CH2 triplet)", 1e-6 (U9; pyscf on
+  DUSK's grid of level 3 with its points of weight < 1e-15 removed, as DUSK drops them).
+* "hessian: analytic and finite-difference UHF Hessians agree (CH2 triplet; exact and RI)", 2e-6 (U9).
+* "hessian: analytic CPHF in batches (memory_mb) gives the unbatched Hessian; refusals name the Hessian", 1e-12 (U11).
 
 ## Status
 
@@ -173,17 +202,68 @@ status line below would need.
   (dense three-index derivative tensors, one `coulomb_3c_hessian` call per occupied pair for the exchange) and 5.4 s
   in the coupled-perturbed equations: requests 2 and 3 of "Requests to BITE" are what would change that.
 
-Memory (review, 2026-12-19): `memory_mb` bounds each large work array of the Hessian on its own (the per-thread
-derivative Fock and XC accumulators, the density-fitting tensors: 3/4 of `memory_mb` each), on top of what the SCF
-object keeps (J/K builder, grid cache); the response products of the 3N CPHF trials (all at once; the exact
-builders hold nthreads x 2 nbf^2 doubles per trial) are not counted. Alanine def2-TZVP HF (228 functions), 16
-threads, `memory_mb` 1000: peak RSS of the SCF alone 0.86 GB, with the analytic Hessian 2.0 GB (1.48 GB with
-`MALLOC_ARENA_MAX=1`: glibc's per-thread arenas hold the rest), 1.3 GB at 4 threads; PBE 2.1 GB. At `memory_mb`
-300 the SCF stays at 0.31 GB but the Hessian still reaches 0.85 GB in BITE's four-index second derivatives and
-1.39 GB in the CPHF: those two parts do not shrink with `memory_mb`. RI-HF at `memory_mb` 3500 1.96 GB; at 1500
-refused after the SCF (tensors 1645 MB). Shortcut: the CPHF products are not batched by `memory_mb`; batch the 3N
-trials (and ask BITE for a bounded `coulomb_4c_hessian`) before relying on `memory_mb` for the analytic Hessian.
+* Stage 5 (done, U11): memory. Before, `memory_mb` bounded each large work array on its own (3/4 of `memory_mb` each,
+  on top of the SCF object), BITE's `coulomb_4c_hessian` ran with its default 4 GiB cap on the pair views, and the 3N
+  CPHF trials went through the response products all at once (the exact builders hold nthreads x 2 nbf^2 doubles per
+  trial) - alanine def2-TZVP HF (228 functions, 16 threads) reached 2.0 GB of peak resident memory at `memory_mb` 1000
+  and 1.4 GB at 300. Now: what the SCF object keeps (FockModel's plan for the J/K builders and SCF matrices, the XC
+  object's AO cache and buffers) is taken off `memory_mb`, and 3/4 of the rest - at least 3/4 of a quarter of
+  `memory_mb` - bounds the thread counts of the derivative Fock and XC accumulators, the pair views of
+  `coulomb_4c_hessian` (`ExecOptions::buffer_bytes`) and the dense RI tensors; the CPHF right-hand sides go in batches
+  whose trial matrices fit 1/4 of `memory_mb` (10 nbf^2 doubles per trial and spin; `cphf_batch` overrides); free heap
+  pages are returned (`malloc_trim`) after every part and every CPHF batch. Alanine def2-TZVP, 16 threads, peak
+  resident memory (`getrusage` of the whole `dusk_cli task=freq freq_method=analytic` process, SCF included), before
+  -> after:
 
-Not done (what remains): unrestricted references (UHF / UKS); meta-GGA and VV10 functionals; grid response of the
+  | method | `memory_mb` | peak before (MB) | peak after (MB) | wall before / after (s) | max frequency difference (cm^-1) |
+  |---|---|---|---|---|---|
+  | HF | 300 | 1403 | 662 / 699 (two runs) | 330 / 296 | 7.9e-11 |
+  | HF | 1000 | 2108 | 1423 | 236 / 238 | 1.5e-11 |
+  | HF | 4000 | 3618 | 3450 | 158 / 166 | 0 |
+  | PBE | 300 | 1470 | 978 | 198 / 280 | 1.5e-9 |
+  | PBE | 1000 | 2142 | 1615 | 169 / 194 | 9.2e-10 |
+  | PBE | 4000 | - | 4257 | - / 150 | - |
+
+  HF meets `memory_mb` + 0.5 GB at all three sizes. PBE did not at 300 and 1000 (by 0.18 and 0.12 GB). U9 review:
+  `hessian_analytic` now frees the XC object's AO cache while it runs (`dft::XC::suspend_ao_cache`; the response
+  products evaluate the AO values per call, the next SCF call fills the cache again) when what the SCF keeps, cache
+  included, leaves less than 1/4 of `memory_mb`; the work budget is then computed without the cache. Same runs, 16
+  threads, one run each: PBE at 1000 frees 128 MB, peak 1309 MB (was 1615; meets `memory_mb` + 0.5 GB), 151 s Hessian;
+  at 4000 it frees 736 MB, peak 3524 MB (was 4257), 121 s (was 145); frequencies bit-identical to the runs before. At
+  300 the cache is empty (the SCF's plan leaves the XC object nothing beyond its accumulation buffers) and the peak
+  stays 950 MB, 0.14 GB above `memory_mb` + 0.5 GB. That is not the AO cache: the RKS SCF object holds 662 MB resident
+  when the Hessian starts (HF 273 MB; both stream their spilled integrals through a 225 MB buffer; the SCF's estimate counts
+  0.11 GB beyond that buffer, so about 0.3 GB of the RKS object is counted nowhere), and BITE's
+  `coulomb_4c_hessian` adds about 0.28 GB beyond its 64 MB `buffer_bytes` on 16 threads (per-thread quartet scratch,
+  not bounded by `ExecOptions`). Bounding those needs an inventory of the RKS SCF object and a per-thread bound in
+  BITE (not done). The price of the bound is time where the budget is small: PBE at 300 runs
+  its derivative Fock and XC accumulators on fewer threads (+41 % wall); at 1000 and 4000 the cost is 1-15 %.
+
+  The batched Hessian equals the unbatched one to rounding: water HF / PBE def2-SVP with batches of 1 and 4 of 9:
+  2.9e-16 / 8.5e-15 hartree/bohr^2 (test); alanine HF at `memory_mb` 300 (3 batches of 18) against the unbatched run
+  before: frequencies 7.9e-11 cm^-1 apart. What is left above `memory_mb`: the SCF's own J/K builder during the
+  response builds (the spilled-integral stream buffer and bite::build_jk's accumulation buffers, each up to 3/4 of
+  `memory_mb`) - the CPHF part is where the peak is.
+* Stage 6 (done, U9): UHF, exact integrals and RI-JK. Against pyscf `hessian.uhf` / `df.hessian.uhf`
+  (auxbasis_response = 2), def2-SVP at pyscf's minima: NH2 4.6e-10, CH2 triplet 2.4e-10, CH3 3.3e-10, allyl 8.5e-10
+  (exact); NH2 4.6e-10, CH2 2.4e-10, allyl 1.0e-9 (RI); 13-18 CPHF iterations. CH2 triplet against DUSK's finite
+  differences 5.2e-7 (exact and RI). A closed shell computed unrestricted equals the restricted Hessian to <= 7.6e-13
+  (HF, PBE, B3LYP, wB97X with exact integrals, RI-JK, HI with the def2 ECP). NO (doublet) was planned and dropped:
+  pyscf's UHF did not converge along geomeTRIC's path. Timing, alanine cation (doublet) UHF/def2-SVP, 16 threads, one
+  run each: 42.8 s (28 CPHF iterations) against 136.9 s for the 79 gradients of `hessian_fd` (3.2x), RI-JK 55.3 s
+  against 69.0 s (1.25x); frequencies within 0.004 cm^-1.
+* Stage 7 (done, U9): UKS, LDA / GGA / global and range-separated hybrids (exact integrals for the latter), grid held
+  fixed. Against pyscf `hessian.uks` on DUSK's grid of level 3 (pyscf's points of weight < 1e-15 removed): CH2
+  triplet PBE 7.0e-10, B3LYP 3.8e-10, NH2 PBE 3.6e-10; at level 5 against the S6 rows (those points kept) 8.9e-8 /
+  2.3e-7 and against DUSK's finite differences with grid response 6.6e-7 / 5.4e-7 (0.002 cm^-1).
+* U9 review (open-shell edge cases, def2-TZVP, `dusk_cli freq_method=analytic` against pyscf 2.15.1 `hessian.uhf`
+  and DUSK's finite differences): O2 triplet UHF (<S^2> 2.046) 3.1e-9 / 1.7e-6, CN doublet UHF (<S^2> 1.160) 1.1e-8 /
+  3.7e-6, broken-symmetry H2 at 2.0 A (`broken_symmetry` 45, <S^2> 0.904) 8.7e-10 / 2.2e-9; UKS (grid 5, against
+  finite differences with grid response) CH2 triplet B3LYP 7.1e-7, O2 triplet PBE 4.2e-6. CH3 UHF/def2-SVP at its
+  minimum: translational sum rule 7e-11 (FD 7e-8), rotations 2.4e-6 in both (the residual gradient), frequencies
+  within 0.002 cm^-1 and G within 1.3e-8 Eh of `hessian_fd`. With UHF, meta-GGA, VV10, C-PCM, COSX, RI short-range
+  exchange, ROHF and a reference without beta electrons are refused (exit code 2 in `dusk_cli`).
+
+Not done (what remains): ROHF / ROKS; meta-GGA and VV10 functionals; grid response of the
 Kohn-Sham Hessian (weight derivatives); RI-K for range-separated hybrids; COSX; solvent and external-field terms;
 an RI path that scales to large molecules (now dense in the three-index derivatives); analytic D3 second derivatives.
