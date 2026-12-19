@@ -111,8 +111,11 @@ grid (only the full-range builder has a coarse one).
 
 Point pruning and K screening (`make_cosx`): grid points with |w_g| max_u chi_u(r_g)^2 below 100 x
 `integral_threshold` are dropped (sucrose level 1: 8 %, energy 6e-10 Eh), and the contraction screens at 10 x
-`integral_threshold` (sucrose: 9e-9 Eh, 11 % less time). `CosxBuilder` itself keeps `integral_threshold` (the pyscf
-comparison builds it directly).
+`integral_threshold` (sucrose: 9e-9 Eh, 11 % less time). Both are level 1's values: a grid of level L divides them by
+its size relative to level 1 (2.5, 5, 10, 100 for levels 2-5; water 2.6, 4.9, 10.3, 98), because their error is a
+sum over the points. Unscaled, water def2-SVP HF at level 5 was 3.9e-9 Eh off instead of 1.0e-10 (test "slow-cosx:
+error against exact K shrinks with the grid ..."); scaled -9.9e-11, levels 1-4 within 7e-11 of the unpruned,
+unscreened energy. `CosxBuilder` itself keeps `integral_threshold` (the pyscf comparison builds it directly).
 
 Overlap fit conditioning: P = S_n^-1 S amplifies a density component by up to 1 / lambda_min, lambda the eigenvalues
 of Y^T S_n Y with Y^T S Y = 1 (1 for an exact quadrature). The constructor throws std::runtime_error below 1e-2 (before:
@@ -122,7 +125,7 @@ lambda_min: 0.99 water and alanine def2-SVP level 1, 0.98 water aug-cc-pVTZ leve
 ## Cost and memory
 
 Per build and density: AO values on the grid (X, recomputed each build), F = W X P D and K~ = X^T G as dgemms
-(2 npts nbf^2 each), and the contraction G = A F (bite, screened by |A| |F| against 10 x `integral_threshold`, about
+(2 npts nbf^2 each), and the contraction G = A F (bite, screened by |A| |F| against 10 x `integral_threshold` / grid size relative to level 1, about
 npts x significant pairs). Points go in batches of at most `memory_mb / 8 / (3 nbf 8 bytes)` (X, F, G). The plan's pair
 data are capped at `memory_mb / 4` (bite rebuilds the rest per call, results identical).
 

@@ -11,6 +11,28 @@ covers it. Commits and branches in brackets.
   (pyscf 2.15.1, geomeTRIC 1.1.1) -> `tests/ref/combo_{pcm,opt,hess,td,x2c}.inc`: PCM with RI-JK, ECP and X2C (energies and
   MP2/CCSD, <= 7e-11 Eh), optimisation and finite-difference Hessians with RI-JK, ECP and PCM, TDA/RPA with an ECP, MP2, CCSD and
   TDA/RPA on an X2C reference, second order with X2C, ECP, VV10, laplacian functionals and double hybrids. No library change.
+- COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
+  the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
+  they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the
+  default) unchanged. Test "slow-cosx: error against exact K shrinks with the grid, water levels 1-5 HF and B3LYP,
+  alanine levels 1-2 HF, def2-SVP". docs/cosx.md. [fix-cosx-slow]
+- `Options::memory_mb` is one budget for the SCF stage (`FockModel::MemoryPlan`, one line at `verbosity` >= 2): the
+  J/K builders within 3/4 of it, the SCF's matrices (estimate), and the XC object (Vxc buffers, incremental state, AO
+  cache) everything that is left instead of a fixed quarter. A range-separated hybrid no longer plans both J/K builders
+  with 3/4 each: both RI tensors stay in core when they fit the 3/4 together, else each builder gets half (integral-
+  direct RI). RI-K's B C_occ of the second-order products only when it fits next to both; `hessian_df` builders get
+  the rest of the 3/4. Peak RSS before -> after (8 threads, sucrose def2-SVP RI unless named): wB97X-V 3999 -> 2461 MB at
+  `memory_mb` 2000, 4497 -> 4464 at 4000; PBE 2039 -> 2007, B3LYP 2333 -> 2294 at 2000; at the default 8000 the bigger
+  AO cache uses more (PBE 3534 -> 4653, B3LYP 3827 -> 4936, wB97X-V 5508 -> 6637, def2-TZVP r2SCAN 7035 -> 8038 MB)
+  and is as fast or faster (`ab.sh` n = 5, new/old: sucrose PBE 0.956 [0.915, 0.998], PBE tight 0.920 [0.903, 0.938];
+  sucrose HF, def2-TZVP r2SCAN and alanine B3LYP no difference). Peak stays below `memory_mb` + 0.5 GB in all
+  cases measured (user guide section 3, "Memory of the SCF"). Energies bit-identical except where a builder changes mode
+  (wB97X-V at 2000: both tensors integral-direct, 2e-11 Eh, 99 s instead of 87 s). Test "jk: J/K builders and the XC
+  cache share memory_mb (wB97X RI, small memory_mb): reported bytes within it" (tests/test_jk.cpp). [s5-memory-budget]
+- Closed-shell (T) (`cc()` RHF, local (T) with central orbitals) about 1.3x (MKL) to 1.5x (OpenBLAS) faster: the W
+  intermediates are built by dgemm in four index orders without strided add-backs, the energy loops are tiled; one v^3
+  scratch per thread less. Same energies to 14 digits (benzene def2-SVP, acetaldehyde def2-TZVP). Tests "cc" (CCSD(T)
+  references) and "local" (local (T)). docs/performance.md. [s9-cc-triples]
 - Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
   proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
   number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:
