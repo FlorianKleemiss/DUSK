@@ -2,7 +2,8 @@
 
 Status: energy (HF, global and range-separated hybrids, RHF/UHF) since 2026-12-18. Analytic gradient (and so
 geometry optimisation) since 2026-12-19 without the overlap fit only (`cosx_overlap_fit = false`; with the fit, the
-default, `SCF::gradient` throws), section "Gradient". No Hessian: `hessian_fd` and `hessian_analytic` refuse COSX.
+default, `SCF::gradient` throws), section "Gradient". Frequencies by central differences of that gradient (`hessian_fd`,
+`dusk_cli task=freq`) since 2026-12-19, also without the fit only, section "Frequencies"; no analytic Hessian.
 
 ## What it computes
 
@@ -156,7 +157,8 @@ that mismatch plus dP/dR (S_n and S derivatives); pyscf's sgx gradient warns tha
 rather than approximated. The point pruning (`kPrune`) and the K screening (`kKScreen`) of make_cosx, both divided by the
 level's size, are decided anew at every geometry; the gradient differentiates the energy with the kept points held fixed (the
 screening enters only its value contraction H = A L, the derivative contraction is unscreened), so a point or term
-crossing its threshold is a small step in the energy that the gradient does not see (measured below, "Review"). No Hessian: finite differences of these gradients are not tested (`hessian_fd` refuses COSX).
+crossing its threshold is a small step in the energy that the gradient does not see (measured below, "Review"). Finite
+differences of these gradients: section "Frequencies".
 
 Checks (tests/test_cosx_gradient.cpp): the exchange term at a fixed density against five-point differences, frozen
 and moving grid (water, CH3 UHF); the SCF gradient against five-point differences (h = 5e-3 bohr) of DUSK's own COSX
@@ -208,7 +210,8 @@ random direction, HF def2-SVP, schedule on):
 Recommendation: for gradients and optimisations use `cosx_grid_level = 2` or higher (and `cosx_overlap_fit = false`).
 The level is not raised automatically: the gradient must stay the derivative of the energy the run reports, and a
 silent switch would change that energy; the level-1 default is kept for energies (the "Accuracy" numbers). A warning in
-`optimize` / `dusk_cli task=opt` for COSX at level 1 is a possible follow-up (not done).
+`optimize` / `dusk_cli task=opt` for COSX at level 1 is a possible follow-up (done 2026-12-19, Y7: `dusk_cli` task=opt and
+task=freq print it on stderr, `optimize_scf` and `hessian_fd_scf` on stdout at verbosity >= 1).
 
 Cost (sucrose def2-SVP HF, 45 atoms, 16 threads, shared node, one run each): RI-J + COSX SCF 52.3 s (12 iterations),
 gradient 45.0 s; RI-JK 8.7 s / 4.8 s; four-index 79.7 s / 22.2 s; four-index J + COSX 125.8 s / 65.2 s. The COSX
@@ -218,6 +221,69 @@ values, dgemms, Becke weights and the plan below 0.6 s together. The derivative 
 every point (it has no |left| |right| screening, unlike the value contraction).
 
 BITE request 3 under "Cost and memory" asks for that screening.
+
+## Frequencies (2026-12-19)
+
+`hessian_fd` / `hessian_fd_scf` / `dusk_cli task=freq` (freq_method=fd, the default) take `jk = COSX` with
+`cosx_overlap_fit = false`: central differences of the analytic gradient above, as for any other method (docs/hessian.md).
+Refused, before any SCF or displacement: the overlap fit (no gradient; "hessian_fd: COSX with the overlap fit ... set
+cosx_overlap_fit = false", `dusk_cli`: "task=freq with jk=cosx needs cosx_overlap_fit=false") and the analytic Hessian
+(`hessian_analytic`: "no analytic Hessian (use hessian_fd ...)", `dusk_cli freq_method=analytic` likewise). At
+`cosx_grid_level = 1` a warning (as for task=opt); level 2 or higher is the recommendation.
+
+The grid during the differences: every COSX point is attached to its atom (dft::Grid::atom) and moves rigidly with it,
+the Becke weights follow the geometry, and the gradient carries both responses (parts 3 and 4 above), so each displaced
+gradient is the exact derivative of the COSX energy at that geometry and the differences are those of one smooth
+function, apart from the point pruning and K screening decided anew per geometry. Measured: that decision is invisible
+(the Hessian with `integral_threshold` 1e-14 equals the one with 1e-12 to the printed digits, water and NH3 level 2),
+the asymmetry and the translational sum at step 1e-3 equal exact K's (water 1.4e-7 / 2.0e-7, NH3 2.9e-7 / 2.8e-7
+Eh/bohr^2, the SCF convergence floor). Without the grid response (`grid_response = false`, points frozen in space for
+each gradient) the differences are not those of one energy: asymmetry 1.3e-5 / 1.8e-5, translational sum 2.1e-5 /
+3.1e-5 (100x), frequencies within 0.1 cm^-1 of the response-on ones at level 2. Keep it on (the default).
+
+Measured (dusk_cli of the branch, config A, 16 threads on a shared GPU node, B3LYP def2-SVP, four-index J, convergence as
+`task=freq` sets it, default `integral_threshold` 1e-12; geometry: the exact-K B3LYP minimum (`task=opt`, tight), the same
+for every row; "vs FD" = against exact-K central differences of the same step 1e-3, which share the XC grid's
+analytic-vs-FD gap (exact-K FD - analytic: water 0.13, NH3 0.07, alanine 11.3 cm^-1 on its -23 cm^-1 torsion, 1.3 above 300 cm^-1)):
+
+| system, COSX level | max abs(nu(COSX) - nu(exact K, analytic)) | vs FD, max abs dnu / max abs dH (Eh/bohr^2) | asymmetry | time FD / exact-K FD / exact-K analytic |
+|---|---|---|---|---|
+| water, 1 | 0.47 cm^-1 | 0.48 / 5.0e-4 | 1.4e-7 | 3.7 / 1.4 / 0.17 s |
+| water, 2 | 0.09 | 0.12 / 9.6e-5 | 1.4e-7 | 6.3 s |
+| water, 3 | 0.14 | 0.013 / 3.2e-6 | 8.2e-7 | 8.8 s |
+| NH3, 1 | 0.92 | 0.85 / 8.1e-4 | 2.9e-7 | 5.3 / 2.5 / 0.37 s |
+| NH3, 2 | 0.09 | 0.09 / 8.9e-5 | 2.9e-7 | 10.7 s |
+| NH3, 3 | 0.09 | 0.012 / 7.8e-6 | 2.9e-7 | 15.9 s |
+| alanine, 2 | 15.1 (torsion; 1.5 above 300 cm^-1) | 3.8 / 4.8e-4 (2.8 on the next mode, 1.5 above 300 cm^-1) | 3.0e-7 | 1456 / 361 / 48 s |
+| alanine, 3 | 12.8 (torsion; 1.7 above 300 cm^-1) | 1.5 / 1.3e-4 (0.6, 0.37 above 300 cm^-1) | 3.1e-7 | 2545 s |
+| CH3 UHF (HF, test geometry), 2 / 3 | | 3.8 / 2.3e-4; 0.04 / 7.3e-6 | 1.5e-7 | (test "slow-cosx: finite-difference frequencies ...") |
+
+Alanine: the exact-K minimum is a flat one (lowest mode -23 cm^-1 analytic, the default `task=opt` criteria); the
+COSX error concentrates on the two lowest modes, where a small force constant turns 1e-4 Eh/bohr^2 into cm^-1, and is
+below the XC grid's own analytic-vs-FD gap (11.3 cm^-1 there) at both levels. Level 2 is enough for frequencies (the
+backlog's fallback "require level 3" is not needed); level 3 cuts the COSX part by about 4.
+
+Step study (water and NH3, levels 2 and 3, steps 1e-3, 2e-3, 5e-3, 1e-2 bohr): every frequency within 0.25 cm^-1 of the
+analytic exact-K one at every step (largest 0.24, water level 2 at 1e-2); the asymmetry grows with the step as for exact
+K (1e-3: 1.4e-7 .. 8.2e-7, 5e-3: 3.3e-6 .. 5.8e-6, 1e-2: 1.3e-5 .. 2.3e-5), no grid noise at small steps (the
+review's threshold steps of 1e-10 Eh in the energy are below the gradient noise here). The default step 1e-3 is right for
+COSX as for exact K. Level 2 against 3: the COSX part of the Hessian error falls from about 1e-4 to 5e-6 Eh/bohr^2, below
+the XC grid's analytic-vs-FD gap at level 3. Alanine: step 1e-3 only.
+
+Cost: an FD Hessian costs 6N + 1 COSX SCF + gradient evaluations: alanine (79) 1456 s at level 2 and 2545 s at level 3
+against 361 s for exact-K differences and 48 s for the exact-K analytic Hessian (4x / 7x the exact-K FD, 30x / 53x the
+analytic Hessian; single runs, 16 threads, shared node); water 6.3 / 8.8 s against 1.4 / 0.17 s. Use it where exact K or RI-K are not an
+option, as for the energy. For molecules of this size COSX frequencies are slower than exact-K differences and
+much slower than the analytic Hessian, not faster: for frequencies use the analytic (non-COSX) Hessian (`jk = direct`,
+`stored` or `ri`, `freq_method = analytic`) and take COSX only when exact K and RI-K are impossible. `dusk_cli` never
+switches to COSX for `task=freq`; it is used only when the user sets `jk=cosx`.
+
+Tests: "cosx: finite-difference frequencies (fit off) agree with exact exchange within the COSX error" (water HF level 2
+against the exact-K analytic Hessian; asymmetry, translational sum), "slow-cosx: finite-difference frequencies, water
+B3LYP and CH3 UHF at levels 2 and 3, step study", "cosx: refusals: gradient and finite-difference Hessian with the
+overlap fit (default), analytic Hessian", test_cli "cli: jk=cosx task=freq without the overlap fit gives
+dusk::hessian_fd's frequencies; cosx_grid=1 warns" and the refusal case "cli: jk=cosx refuses gradient, task=opt and
+task=freq with the overlap fit, and freq_method=analytic ...".
 
 ## Cost and memory
 
@@ -256,8 +322,9 @@ BITE requests (written here only, bite is not changed by DUSK):
 ## Tests
 
 tests/test_cosx_gradient.cpp: "cosx: exchange gradient at a fixed density against finite differences ...", "cosx:
-gradient against finite differences (water HF and B3LYP, CH3 UHF)", "cosx: refusals of the gradient ...", "cosx: opt
-reaches the exact-K minimum ..." (fast), "slow-cosx: gradient against finite differences (HI with ECP ...)" (slow).
+gradient against finite differences (water HF and B3LYP, CH3 UHF)", "cosx: refusals: gradient and finite-difference Hessian with the
+overlap fit ...", "cosx: opt reaches the exact-K minimum ...", "cosx: finite-difference frequencies (fit off) ..." (fast),
+"slow-cosx: gradient against finite differences (HI with ECP ...)", "slow-cosx: finite-difference frequencies ..." (slow).
 "cosx: HF and B3LYP energies against pyscf sgx on its grid ...", "cosx: builder is linear ...", "cosx: range-separated
 exchange ...", "cosx: response products are self-adjoint; TDDFT ...", "cosx: grid schedule ends on the final grid ...", "cosx: overlap fit
 refuses an ill-conditioned grid overlap ..." (fast, `ctest -R cosx`); "slow-cosx: error against

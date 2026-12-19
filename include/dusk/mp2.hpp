@@ -5,7 +5,7 @@
 //   dusk::MP2Result r = dusk::mp2(scf, hf, {.frozen_core = 1});
 //
 // One spin-unrestricted code path; a restricted wavefunction is the case of equal alpha and beta orbitals.
-// Integrals are the exact four-centre ones from bite. Conventions as in scf.hpp (atomic units, bite function order).
+// Integrals are the exact four-centre ones from bite, or fitted ones with MP2Options::aux_basis (RI-MP2). Conventions as in scf.hpp (atomic units, bite function order).
 #pragma once
 
 #include <array>
@@ -20,6 +20,13 @@ struct MP2Options {
   int frozen_core = 0;   ///< lowest occupied orbitals (per spin) left out of the correlation treatment
   bool relaxed = true;   ///< also solve the Z-vector (CPHF) equations for the relaxed density
   bool density = true;   ///< false: energies only (amplitudes not kept, D_unrelaxed empty; needs relaxed = false)
+  /// RI-MP2 (density-fitted MP2): the auxiliary basis of the correlation integrals (e.g. load_basis(mol, "def2-svp-rifit"),
+  /// the def2/C sets), kept alive by the caller during the call; nullptr: exact four-index integrals. Energy, unrelaxed
+  /// and relaxed density are those of the fitted energy (pyscf's dfmp2_native / dfump2_native): every (pq|rs) of the
+  /// MP2 amplitudes and Lagrangian is sum_P B_pq^P B_rs^P (Coulomb metric). The Z-vector (CPHF) equations are those
+  /// of the exact-integral SCF (AO J/K builds, as without aux_basis), since the reference must use exact integrals.
+  /// RHF and UHF; refused for an ROHF reference.
+  const bite::Basis* aux_basis = nullptr;
 };
 
 struct MP2Result {

@@ -17,6 +17,30 @@ covers it. Commits and branches in brackets.
   (RHF water, frozen core 0 and 1; NH3)", "cc: fitted CCSD unrelaxed density of a UHF reference equals pyscf's dfuccsd
   make_rdm1 (NH3+)", "cc: fitted CCSD density refusals" (tests/test_df_cc_density.cpp, refs tools/gen_df_ccsd_density_refs.py).
   NoSpherA2 needs a patch to use it (`ccsd_backend = "df"` / `df-ccsd`; series in the run's logs/z4). [z4-df-ccsd-density]
+- COSX frequencies by finite differences (Y7): `hessian_fd` / `hessian_fd_scf` and `dusk_cli task=freq` (freq_method=fd)
+  take `jk = COSX` with `cosx_overlap_fit = false` (central differences of the analytic COSX gradient; the grid moves with
+  the atoms and the gradient carries its response). Still refused, before any SCF: the overlap fit (new message
+  "hessian_fd: COSX with the overlap fit ... set cosx_overlap_fit = false"; `dusk_cli`: "task=freq with jk=cosx needs
+  cosx_overlap_fit=false") and the analytic Hessian (`hessian_analytic`, `freq_method=analytic`). COSX grid level 1 now
+  warns in `dusk_cli task=opt/freq` (stderr) and in `optimize_scf` / `hessian_fd_scf` at verbosity >= 1. B3LYP def2-SVP
+  at level 2 against exact-K differences: water, NH3 <= 0.12 cm^-1, alanine <= 1.5 cm^-1 above 300 cm^-1 (3.8 on its
+  lowest torsion), asymmetry 3e-7 as exact K; alanine 1456 s against 361 s exact-K FD (docs/cosx.md "Frequencies").
+  Tests: "cosx: finite-difference frequencies (fit off) agree with exact exchange within the COSX error", "slow-cosx:
+  finite-difference frequencies, water B3LYP and CH3 UHF at levels 2 and 3, step study", "cosx: refusals: gradient and
+  finite-difference Hessian with the overlap fit (default), analytic Hessian" (tests/test_cosx_gradient.cpp); "cli:
+  jk=cosx task=freq without the overlap fit gives dusk::hessian_fd's frequencies; cosx_grid=1 warns", "cli: jk=cosx
+  refuses gradient, task=opt and task=freq with the overlap fit, and freq_method=analytic ..." (tests/test_cli.cpp).
+  [y7-cosx-fd-freq]
+- RI-MP2 energy and relaxed density (Z3): `MP2Options::aux_basis` makes `mp2` fit every MP2 integral (amplitudes and
+  Lagrangian; Z-vector with the exact J/K of the exact-integral SCF), RHF and UHF, frozen core; ROHF refused; refused
+  above 2 x `memory_mb` of its estimate. Equals pyscf's dfmp2_native / dfump2_native relaxed density within 5e-9 per AO
+  element (water, NH3, NH2, alanine def2-SVP / def2-svp-rifit). User guide section 8, "RI-MP2 with the relaxed density".
+  For NoSpherA2 `ri-mp2` / `df-mp2` (it still refuses them; patch proposal in the run's delivery, `df-basis` required). Tests: test_mp2 "mp2: RI-MP2
+  relaxed density is the field derivative of the RI-MP2 energy (RHF, UHF, both with frozen core)", "mp2: RI-MP2 relaxed density and
+  energy equal pyscf's DF-MP2 (water and NH3 RHF, NH2 UHF, frozen core)", "mp2: RI-MP2 refuses an ROHF reference and a
+  memory_mb far below its estimate", "mp2: RI-MP2 refuses an RI or COSX reference (its Z-vector needs the exact-integral
+  SCF)", "slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) equals pyscf's
+  DF-MP2". [claude/z3-ri-mp2-relaxed]
 - Documentation pass over the run's features (Y4, docs only, no test): README feature list, "What is supported" table and a corrected
   "Not supported" list (gradients, optimisation, Hessians, solvent and X2C are supported); user guide section 3 gets the compact support table,
   the NoSpherA2 solver options (`second_order_start`, `trah_refine_steps`, `warm_start_*`, `check_hessian`, `full_rebuild_drop`,

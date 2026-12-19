@@ -14,7 +14,9 @@
 //   peak_mb  peak resident memory of the process
 //   pool_peak_mb, pool_cap_mb  most bytes the tape's buffer pool held during cc() / mpn() and its cap (-1: none)
 // Threads: OMP_NUM_THREADS / MKL_NUM_THREADS of the environment. BENCH_MEMORY_MB, BENCH_SPILL, BENCH_SCRATCH: the
-// post-HF memory limit (Options::memory_mb, spill, scratch_dir), applied after the SCF. BENCH_DENSITY_OUT=<file>: cc with
+// post-HF memory limit (Options::memory_mb, spill, scratch_dir), applied after the SCF. BENCH_AUX_BASIS=<name>: mp2 as RI-MP2
+// with that auxiliary basis (MP2Options::aux_basis). BENCH_SCF_JK=direct: the SCF (and MP2's CPHF) integral-direct, so
+// that peak_mb is the post-HF step's and not the stored integrals'. BENCH_DENSITY_OUT=<file>: cc with
 // a density writes D (alpha, then beta, row-major) there, one element per line with %.17g (old/new comparisons).
 #include "proc.hpp"
 
@@ -23,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -53,6 +56,7 @@ int main(int argc, char** argv) {
     o.integral_threshold = 1e-14;
     o.verbosity = 0;
     if (ref == "uhf") o.reference = Reference::Unrestricted;
+    if (const char* e = std::getenv("BENCH_SCF_JK"); e != nullptr && !std::strcmp(e, "direct")) o.jk = JKMethod::Direct;
     const Molecule mol = read_xyz(xyz, 0, mult);
     const bite::Basis basis = load_basis(mol, bas);
     SCF scf(mol, basis, o);
@@ -96,6 +100,8 @@ int main(int argc, char** argv) {
                 flags.c_str(), basis.nbf());
     if (method == "mp2") {
       MP2Options mo{.frozen_core = nfc, .relaxed = has('r')};
+      std::optional<bite::Basis> aux;  // BENCH_AUX_BASIS=<name>: RI-MP2 with that auxiliary basis
+      if (const char* e = std::getenv("BENCH_AUX_BASIS")) aux.emplace(load_basis(mol, e)), mo.aux_basis = &*aux;
       const auto t0 = std::chrono::steady_clock::now();
       MP2Result r;
       {
