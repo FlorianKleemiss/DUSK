@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -146,6 +147,28 @@ void need_room(const double* out, size_t nout, size_t n, bool optional, const ch
     throw Status{DUSK_ERR_BUFFER_TOO_SMALL, std::string(what) + ": buffer too small: need " + std::to_string(n) + " doubles"};
 }
 
+// *_options_init: the first `size` bytes of `full` (at most the library's sizeof(T)) into the caller's struct, which
+// may be smaller (older header) or larger (newer header) than T; struct_size = size. Nothing beyond `size` is written.
+template <class T>
+int init_sized(T* out, size_t size, const T& full) {
+  if (!out) bad("null pointer argument");
+  if (size < sizeof(size_t)) bad("struct_size < sizeof(size_t)");
+  std::memcpy(out, &full, std::min(size, sizeof(T)));
+  std::memcpy(out, &size, sizeof size);  // struct_size is the first member; no member access into a smaller struct
+  return 0;
+}
+
+constexpr size_t round_up(size_t n, size_t a) { return (n + a - 1) / a * a; }
+
+// What the exported dusk_*_options_default(out) of older callers write: the struct of their first published header.
+// dusk_options of main 6567afa ended with `int spill`; dusk_opt_options has not grown; dusk_freq_options ended with
+// reserved0 before the qrrho fields were appended (2026-12-19). Never change these.
+constexpr size_t kOptionsSize6567afa = round_up(offsetof(dusk_options, spill) + sizeof(int), alignof(dusk_options));
+constexpr size_t kOptOptionsSizeV1 =
+    round_up(offsetof(dusk_opt_options, verbosity) + sizeof(int), alignof(dusk_opt_options));
+constexpr size_t kFreqOptionsSizeV1 =
+    round_up(offsetof(dusk_freq_options, reserved0) + sizeof(int), alignof(dusk_freq_options));
+
 }  // namespace
 
 extern "C" {
@@ -245,10 +268,10 @@ int dusk_destroy(dusk_scf* scf) {
   return 0;
 }
 
-int dusk_options_default(dusk_options* out) {
+int dusk_options_init(dusk_options* out, size_t struct_size) {
   return guard([&] {
     const dusk::Options d;
-    need(out) = dusk_options{sizeof(dusk_options), "hf", DUSK_RESTRICTED, DUSK_JK_AUTO, DUSK_GUESS_SAD,
+    const dusk_options full{sizeof(dusk_options), "hf", DUSK_RESTRICTED, DUSK_JK_AUTO, DUSK_GUESS_SAD,
                                d.verbosity, "sto-3g", d.convergence.energy, d.convergence.commutator,
                                d.convergence.gradient, d.convergence.density_rms, d.convergence.density_max,
                                d.max_iterations, d.diis_size, d.adiis, d.adiis_threshold, d.damping, d.level_shift,
@@ -264,9 +287,11 @@ int dusk_options_default(dusk_options* out) {
                                nullptr, d.solvent.eps, d.solvent.lebedev_points, d.cosx_grid_level,
                                d.solvent.radii_scale, d.solvent.probe_radius, d.cosx_overlap_fit,
                                d.ri_mixed_precision};
-    return 0;
+    return init_sized(out, struct_size, full);
   });
 }
+
+int(dusk_options_default)(dusk_options* out) { return dusk_options_init(out, kOptionsSize6567afa); }
 
 int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
   return guard([&] {
@@ -472,16 +497,18 @@ int dusk_source_gradient(dusk_scf* scf, size_t index, double* out, size_t nout) 
   });
 }
 
-int dusk_opt_options_default(dusk_opt_options* out) {
+int dusk_opt_options_init(dusk_opt_options* out, size_t struct_size) {
   return guard([&] {
     const dusk::OptOptions d;
     const dusk::OptConvergence& c = d.convergence;
-    need(out) = dusk_opt_options{sizeof(dusk_opt_options), c.energy, c.grms, c.gmax, c.drms, c.dmax,
+    const dusk_opt_options full{sizeof(dusk_opt_options), c.energy, c.grms, c.gmax, c.drms, c.dmax,
                                  static_cast<int>(d.coordinates), d.max_steps, d.trust, d.trust_max, d.trust_min,
                                  d.grid_response, d.verbosity};
-    return 0;
+    return init_sized(out, struct_size, full);
   });
 }
+
+int(dusk_opt_options_default)(dusk_opt_options* out) { return dusk_opt_options_init(out, kOptOptionsSizeV1); }
 
 int dusk_optimize(dusk_scf* scf, const dusk_opt_options* opt, dusk_opt_result* result, double* xyz, size_t nxyz) {
   return guard([&] {
@@ -535,15 +562,17 @@ int dusk_optimize(dusk_scf* scf, const dusk_opt_options* opt, dusk_opt_result* r
   });
 }
 
-int dusk_freq_options_default(dusk_freq_options* out) {
+int dusk_freq_options_init(dusk_freq_options* out, size_t struct_size) {
   return guard([&] {
     const dusk::HessianOptions d;
     const dusk::ThermoOptions t;
-    need(out) = dusk_freq_options{sizeof(dusk_freq_options), d.step, t.temperature, t.pressure, t.symmetry_number,
+    const dusk_freq_options full{sizeof(dusk_freq_options), d.step, t.temperature, t.pressure, t.symmetry_number,
                                   d.grid_response, d.verbosity, 0, t.qrrho_freq0, t.qrrho_bav, t.symmetry_tolerance, 0, 0};
-    return 0;
+    return init_sized(out, struct_size, full);
   });
 }
+
+int(dusk_freq_options_default)(dusk_freq_options* out) { return dusk_freq_options_init(out, kFreqOptionsSizeV1); }
 
 int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_result* result, double* frequencies,
                      size_t nfrequencies, double* hessian, size_t nhessian) {

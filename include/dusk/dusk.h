@@ -23,6 +23,13 @@
  * VERSIONING: every struct starts with struct_size. New fields are only ever appended (never reordered or removed),
  * so a caller compiled against an older dusk.h passes its smaller struct_size: options beyond it keep their
  * defaults, results beyond it are not written, and struct_size itself is left as the caller set it.
+ * No function writes or reads more of a caller's struct than its struct_size. The option structs are filled by
+ * dusk_*_options_init(out, struct_size): the defaults of the first struct_size bytes (at most the library's own
+ * size), out->struct_size = struct_size. The dusk_*_options_default(out) names below are macros for
+ * init(out, sizeof) of THIS header; the exported functions of the same names (ABI of older callers that did not pass
+ * a size) write only the struct of their first published header: dusk_options that of main 6567afa (up to `spill`),
+ * dusk_opt_options the whole first one, dusk_freq_options up to reserved0 (without the qrrho fields). A binding that
+ * calls the library directly (ctypes, Fortran bind(C)) calls the *_init functions with the size of its own struct.
  */
 #ifndef DUSK_DUSK_H
 #define DUSK_DUSK_H
@@ -73,7 +80,7 @@ enum { DUSK_RELATIVITY_NONE = 0, DUSK_RELATIVITY_X2C = 1 };                     
 enum { DUSK_SOLVENT_CPCM = 0, DUSK_SOLVENT_IEFPCM = 1, DUSK_SOLVENT_COSMO = 2 }; /* dusk::SolventModel */
 
 /* Mirrors dusk::Options (see options.hpp for the meaning of every field). struct_size is sizeof(dusk_options)
- * of the CALLER's header: set by dusk_options_default; an older caller with a smaller struct passes its smaller
+ * of the CALLER's header: set by dusk_options_init / dusk_options_default; an older caller with a smaller struct passes its smaller
  * size and every field beyond it keeps its default. New fields are only ever appended. */
 typedef struct dusk_options {
   size_t struct_size;
@@ -214,7 +221,12 @@ DUSK_API int dusk_set_ecp(dusk_scf* scf, const char* name_or_file);
 /* Auxiliary basis of dusk_options.hessian_df (SCF::set_hessian_aux_basis): "auto" (AutoAux) or a basis name/path. */
 DUSK_API int dusk_set_hessian_aux_basis(dusk_scf* scf, const char* aux);
 
-DUSK_API int dusk_options_default(dusk_options* out);
+/* Defaults of the first struct_size bytes of *out (at most sizeof(dusk_options) of the library), out->struct_size =
+ * struct_size; nothing beyond is written. struct_size < sizeof(size_t) or out NULL: DUSK_ERR_INVALID_ARGUMENT. */
+DUSK_API int dusk_options_init(dusk_options* out, size_t struct_size);
+/* ABI of callers compiled before dusk_options_init: writes the main-6567afa struct only (see VERSIONING). */
+DUSK_API int (dusk_options_default)(dusk_options* out);
+#define dusk_options_default(out) dusk_options_init((out), sizeof(dusk_options))
 DUSK_API int dusk_set_options(dusk_scf* scf, const dusk_options* opt);
 
 /* Runs the SCF. Returns 0 converged, 1 not converged, negative error. *result may be NULL. A later run restarts
@@ -269,7 +281,9 @@ typedef struct dusk_opt_result {        /* dusk::OptResult; struct_size set by t
   int scf_iterations;                   /* SCF iterations summed over all evaluations */
   double grms, gmax;                    /* gradient at the final geometry as OptConvergence measures it, hartree/bohr */
 } dusk_opt_result;
-DUSK_API int dusk_opt_options_default(dusk_opt_options* out);
+DUSK_API int dusk_opt_options_init(dusk_opt_options* out, size_t struct_size); /* as dusk_options_init */
+DUSK_API int (dusk_opt_options_default)(dusk_opt_options* out);                 /* first layout (VERSIONING) */
+#define dusk_opt_options_default(out) dusk_opt_options_init((out), sizeof(dusk_opt_options))
 /* Minimises the energy from the handle's geometry (dusk::optimize_scf). opt NULL = defaults. xyz: out[3*natom], bohr,
  * the final geometry, nxyz >= 3*natom (checked before anything runs); result may be NULL. Returns 0 converged, 1 not
  * converged in max_steps (result and xyz are still written), negative error (nothing written). */
@@ -312,7 +326,9 @@ typedef struct dusk_freq_result {       /* dusk::HessianResult, Frequencies, The
   int symmetry_number;                  /* the one used (appended 2026-12-19) */
   int symmetry_detected;                /* 1: symmetry_number came from the geometry */
 } dusk_freq_result;
-DUSK_API int dusk_freq_options_default(dusk_freq_options* out);
+DUSK_API int dusk_freq_options_init(dusk_freq_options* out, size_t struct_size); /* as dusk_options_init */
+DUSK_API int (dusk_freq_options_default)(dusk_freq_options* out); /* first layout, up to reserved0 (VERSIONING) */
+#define dusk_freq_options_default(out) dusk_freq_options_init((out), sizeof(dusk_freq_options))
 /* Hessian by central differences of analytic gradients at the handle's geometry (dusk::hessian_fd_scf), harmonic
  * frequencies (dusk::frequencies, isotope-averaged masses) and (quasi-)RRHO thermochemistry (dusk::thermo). It is only as
  * exact as the gradients: tighten the SCF convergence (dusk_cli task=freq uses tight and commutator 1e-9; the

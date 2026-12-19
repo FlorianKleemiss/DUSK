@@ -33,9 +33,10 @@ with dusk.Scf(lib, [8, 1, 1], xyz_min, basis="def2-svp") as m:
 ## Versioning
 
 `Options`, `Result`, `OptOptions`, `OptResult`, `FreqOptions` and `FreqResult` mirror the structs of `dusk.h` field for field and send `struct_size` of what this file
-declares. A newer library fills the rest with defaults and writes no more of a result than `struct_size`; when `dusk.h`
-appends fields, append them in `dusk_ctypes.py` (never reorder). A library older than this file is not supported (the
-fields it lacks would be read past its struct).
+declares; the defaults come from `dusk_*_options_init(struct, sizeof)`, which writes no more than that size. A newer
+library fills the rest with defaults and writes no more of a result than `struct_size`; when `dusk.h`
+appends fields, append them in `dusk_ctypes.py` (never reorder). A library older than this file writes and reads only
+its own part of each struct; a library without `dusk_options_init` (before 2026-12-19) is not supported.
 
 ## Test
 

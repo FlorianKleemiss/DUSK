@@ -71,11 +71,6 @@ class Options(C.Structure):
     ]
 
 
-class _OptionsBuffer(C.Structure):
-    # dusk_options_default writes the library's whole struct, which may be newer (larger) than Options: room for that
-    _fields_ = [("opt", Options), ("_room", C.c_char * 1024)]
-
-
 class Result(C.Structure):
     """dusk_result"""
     _fields_ = [
@@ -132,11 +127,6 @@ class FreqResult(C.Structure):
     ]
 
 
-class _Room(C.Structure):
-    # the *_options_default functions write the library's whole struct, which may be newer (larger): room for that
-    _fields_ = [("_room", C.c_char * 1024)]
-
-
 _dp = C.POINTER(C.c_double)
 CALLBACK = C.CFUNCTYPE(C.c_double, C.c_void_p, C.c_size_t, _dp, _dp)  # dusk_callback_fn
 
@@ -173,7 +163,7 @@ class Lib:
             "dusk_destroy": (ci, [vp]),
             "dusk_set_ecp": (ci, [vp, cs]),
             "dusk_set_hessian_aux_basis": (ci, [vp, cs]),
-            "dusk_options_default": (ci, [C.c_void_p]),
+            "dusk_options_init": (ci, [C.c_void_p, sz]),
             "dusk_set_options": (ci, [vp, C.POINTER(Options)]),
             "dusk_run": (ci, [vp, C.POINTER(Result)]),
             "dusk_get_dims": (ci, [vp, C.POINTER(sz), C.POINTER(sz), C.POINTER(ci), C.POINTER(ci)]),
@@ -186,9 +176,9 @@ class Lib:
             "dusk_add_point_charges": (C.c_ssize_t, [vp, sz, _dp, _dp, cd]),
             "dusk_set_strength": (ci, [vp, sz, cd]),
             "dusk_write_molden": (ci, [vp, cs]),
-            "dusk_opt_options_default": (ci, [C.c_void_p]),
+            "dusk_opt_options_init": (ci, [C.c_void_p, sz]),
             "dusk_optimize": (ci, [vp, C.POINTER(OptOptions), C.POINTER(OptResult), _dp, sz]),
-            "dusk_freq_options_default": (ci, [C.c_void_p]),
+            "dusk_freq_options_init": (ci, [C.c_void_p, sz]),
             "dusk_frequencies": (ci, [vp, C.POINTER(FreqOptions), C.POINTER(FreqResult), _dp, sz, _dp, sz]),
         }
         for name, (res, args) in sig.items():
@@ -203,26 +193,21 @@ class Lib:
             raise DuskError("%s failed (%d): %s" % (what, status, self.last_error()))
         return status
 
-    def default_options(self):
-        buf = _OptionsBuffer()
-        self.check(self.c.dusk_options_default(C.byref(buf)), "dusk_options_default")
-        o = buf.opt
-        o._buf = buf  # the library wrote past Options when it is newer: keep the room alive
-        o.struct_size = C.sizeof(Options)  # what this file knows
+    def _default(self, cls, fn):
+        # the sized call: the library writes the defaults of the fields this file knows (struct_size = sizeof(cls))
+        # and nothing beyond, whichever of the two is newer
+        o = cls()
+        self.check(getattr(self.c, fn)(C.byref(o), C.sizeof(cls)), fn)
         return o
 
-    def _default(self, cls, fn):
-        buf = _Room()
-        self.check(getattr(self.c, fn)(C.byref(buf)), fn)
-        o = cls.from_buffer_copy(buf, 0)  # the fields this file knows
-        o.struct_size = C.sizeof(cls)
-        return o
+    def default_options(self):
+        return self._default(Options, "dusk_options_init")
 
     def default_opt_options(self):
-        return self._default(OptOptions, "dusk_opt_options_default")
+        return self._default(OptOptions, "dusk_opt_options_init")
 
     def default_freq_options(self):
-        return self._default(FreqOptions, "dusk_freq_options_default")
+        return self._default(FreqOptions, "dusk_freq_options_init")
 
 
 def load(path=None):
