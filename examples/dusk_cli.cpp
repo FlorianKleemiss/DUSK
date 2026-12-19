@@ -336,6 +336,7 @@ int run(Keys& K) {
   o.solvent.probe_radius = K.d("solvent_probe_radius", o.solvent.probe_radius);
   o.cosx_grid_level = K.i("cosx_grid", o.cosx_grid_level);
   o.cosx_overlap_fit = K.b("cosx_overlap_fit", o.cosx_overlap_fit);
+  o.cosx_grid_schedule = K.b("cosx_schedule", o.cosx_grid_schedule);
 
   const std::string dispersion = K.choice("dispersion", "none", {"none", "d4", "d3bj", "d3zero"});
   const std::string d4_name = K.s("d4_functional", o.method);

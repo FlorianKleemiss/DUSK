@@ -90,7 +90,7 @@ Frequently used fields:
 | `method` | `"hf"` | Hartree-Fock or a functional (section 4) |
 | `reference` | `Restricted` | `Unrestricted` for UHF/UKS. `RestrictedOpen` is experimental, do not use it |
 | `jk` | `Auto` | `Direct`, `Stored` (integrals in memory), `RI` (density fitting), `COSX` (semi-numerical K, section 5), `Auto` picks |
-| `cosx_grid_level`, `cosx_overlap_fit` | 1, true | `jk = COSX`: grid level of K (1..5) and the overlap fit |
+| `cosx_grid_level`, `cosx_overlap_fit`, `cosx_grid_schedule` | 1, true, true | `jk = COSX`: grid level of K (1..5), the overlap fit, coarse grid first |
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
@@ -377,6 +377,7 @@ internal API: docs/cosx.md.
 o.jk = dusk::JKMethod::COSX;
 o.cosx_grid_level = 1;        // 1..5: DUSK's DFT grid of that level, independent of grid_level (default 1)
 o.cosx_overlap_fit = true;    // default
+o.cosx_grid_schedule = true;  // default: early SCF iterations on a coarse grid, converged on cosx_grid_level
 scf.set_aux_basis(dusk::load_basis(mol, "def2-universal-jkfit"));   // optional: RI-J
 ```
 
@@ -384,7 +385,12 @@ For HF, global and range-separated hybrids (the short-range K too), RHF and UHF;
 analysis and the response / TDDFT products all use the COSX K (response products without the overlap fit, which is
 not self-adjoint: docs/cosx.md). Not covered: `SCF::gradient` throws (no COSX gradient
 yet), MP2 / MPn / CC / local correlation refuse a COSX reference (as an RI one), the C interface has no COSX value.
-`dusk_cli`: `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
+`dusk_cli`: `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`, `cosx_schedule=`.
+
+Grid schedule (default on, as ORCA): from a cold start the SCF takes K from a coarse grid until its commutator is below
+1e-4, then from the `cosx_grid_level` grid to convergence; the converged energy is that of the final grid alone (to the
+SCF convergence), at about one iteration more. Warm starts and the short-range K of range-separated hybrids use the
+final grid throughout. Details: docs/cosx.md "Grid schedule".
 
 Accuracy (E(COSX) - E(exact K), def2-SVP, four-index J): water HF 1.3e-6 / 2.5e-7 Eh at levels 1 / 2, B3LYP 4.7e-7 /
 4.9e-8; alanine HF 8.6e-5 / 2.0e-7, B3LYP 1.7e-5 / 4.0e-8; sucrose HF 1.2e-4, B3LYP 2.7e-5 at level 1 (the largest
@@ -396,7 +402,9 @@ iterations each, n = 3, mean wall time [95 % interval]: RI-J + COSX 93.9 s [88.6
 integral-direct 91.3 s [78.7, 103.8], stored 102.2 s [92.0, 112.3], four-index (stored) J + COSX 207.9 s [143.8, 272.1];
 alanine def2-TZVP (single runs) J/K build 7.8 s COSX, 0.27 s RI-JK, 10.8 s integral-direct. Most of the time is bite's
 point-potential contraction (sucrose: 94 % of the K build). Use it where four-index or RI-K are not an option (e.g. RI-K
-memory), not for speed at these sizes.
+memory), not for speed at these sizes. Since 2026-12-19 (grid schedule, point pruning, K screening at 10 x
+`integral_threshold`) RI-J + COSX takes 0.60 of that time on sucrose and 0.69 on alanine (ab.sh n = 5; docs/cosx.md
+"Cost"), still well above RI-JK.
 
 ## 6. Effective core potentials
 

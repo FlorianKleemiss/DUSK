@@ -75,6 +75,23 @@ constexpr double kFloorFactor = 10;
 // single-precision Fock matrices leave the DIIS subspace after a double-precision iteration with commutator above
 // kMixedStall x the previous one
 constexpr double kMixedComm = 1e-4, kMixedFactor = 100, kMixedEnergy = 5e-5, kMixedStall = 0.8;
+// Options::cosx_grid_schedule: COSX K on the coarse grid from a cold start until the commutator first falls below
+// kCosxSwitch (or the run leaves DIIS), then on the final grid. The guess Fock matrix and the step length of the first
+// iteration use the coarse grid too. Below 1e-4 the coarse-grid iterations stop helping: the first final-grid
+// iteration starts at a commutator of 4e-5 (sucrose, alanine def2-SVP) to 3e-4 (water aug-cc-pVTZ) whatever came before
+constexpr double kCosxSwitch = 1e-4;
+// JKBuilder::set_low_precision for a scope (null: nothing)
+struct LowK {
+  JKBuilder* jk;
+  explicit LowK(JKBuilder* j) : jk(j) {
+    if (jk) jk->set_low_precision(true);
+  }
+  ~LowK() {
+    if (jk) jk->set_low_precision(false);
+  }
+  LowK(const LowK&) = delete;
+  LowK& operator=(const LowK&) = delete;
+};
 
 // Result::run_stamp: a process-wide counter, so that no two run() calls of any SCF objects share a stamp
 std::uint64_t next_run_stamp() {
@@ -200,7 +217,7 @@ struct SCF::Impl {
   // Kept across run(): the J/K builders and XC grid (in the FockModel), rebuilt when the options they were made for
   // change; S and H, recomputed when the integral threshold changes. set_aux_basis and set_ecp drop the model.
   using ModelKey = std::tuple<std::string, Reference, JKMethod, double, double, std::string, int, int, int, bool, bool, int,
-                              std::string, Spill, int, bool>;
+                              std::string, Spill, int, bool, bool>;
   std::unique_ptr<FockModel> fock;
   ModelKey fock_key;
   double h_threshold = 0;
@@ -216,7 +233,7 @@ struct SCF::Impl {
   ModelKey model_key() const {
     return {opt.method, opt.reference, opt.jk, opt.integral_threshold, opt.memory_mb, opt.eri_file, opt.grid_level, opt.grid_radial_points,
             opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill,
-            opt.cosx_grid_level, opt.cosx_overlap_fit};
+            opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule};
   }
 
   Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { init(); }
@@ -423,7 +440,11 @@ Result SCF::Impl::run() {
     } else if (opt.guess == Guess::SmallBasis)
       D = small_basis_density(mol, basis, S, X, opt, ecp, guess_basis ? &*guess_basis : nullptr);
     if (opt.guess == Guess::Core) F.assign(ns, H);
-    else model.build(D, true, F, nullptr, false);
+    else {
+      model.low_precision_k = opt.jk == JKMethod::COSX && opt.cosx_grid_schedule;  // the coarse grid (cosx_coarse below)
+      model.build(D, true, F, nullptr, false);
+      model.low_precision_k = false;
+    }
     const std::vector<Matrix> Fg = F;
     if (rohf) {  // ROHF (experimental, see rohf.hpp): the orbitals of the mean of the guess Fock matrices
       la::solve_fock(mean_fock(Fg), X, eps[0], C[0]);
@@ -466,6 +487,9 @@ Result SCF::Impl::run() {
   // NoSpherA2's ladder DIIS < SOSCF < TRAH and its safeguards. cold: no orbitals to start from (rescues allowed);
   // canonical: C diagonalises F (after a confirmation iteration)
   bool soscf_on = false, cold = !started, canonical = false, checked = false;
+  bool cosx_coarse = opt.jk == JKMethod::COSX && opt.cosx_grid_schedule && !started;  // Options::cosx_grid_schedule
+  bool cosx_first_fine = false;                                                       // its first final-grid iteration
+  int it_full0 = 1;  // the periodic full Fock rebuilds count from here (the COSX grid switch rebuilds in full)
   int soscf_entries = 0, stalled = 0;
   double handoff_E = inf, handoff_g = inf;
   // the density the perturbations last saw when it is not D (after a confirmation iteration): Perturbation::response()
@@ -594,7 +618,7 @@ Result SCF::Impl::run() {
     canonical = false;
     Deval.clear();
     model.exact_terms = second;  // DIIS and SOSCF iterations may let a perturbation update from its last evaluation
-    const bool full = second || soscf_on || !opt.incremental_fock || it == 1 || (it - 1) % opt.full_rebuild_every == 0 ||
+    const bool full = second || soscf_on || !opt.incremental_fock || it == 1 || (it - it_full0) % opt.full_rebuild_every == 0 ||
                       (opt.full_rebuild_drop > 0 && comm_last < next_full);
     if (full && opt.full_rebuild_drop > 0) next_full = comm_last / opt.full_rebuild_drop;
     std::vector<Matrix> Co;
@@ -603,6 +627,16 @@ Result SCF::Impl::run() {
     // threshold (the first iteration of a cold start too); such an iteration is never the converged one
     model.low_precision_k = opt.ri_mixed_precision && !second && !soscf_on &&
                             (it == 1 ? !started : comm_last > std::max(kMixedComm, kMixedFactor * c.commutator));
+    // Options::cosx_grid_schedule: the coarse grid ends for good; the final grid's energies start a new search for the
+    // lowest one (the two grids differ by more than the energy-rise checks allow)
+    if (cosx_coarse && (second || soscf_on || (it > 1 && comm_last <= kCosxSwitch))) {
+      cosx_coarse = false;
+      bestE = patience_comm = min_comm = inf, patience_it = it;
+      cosx_first_fine = true;
+      it_full0 = it;
+      if (opt.verbosity >= 1) std::printf("     COSX: final grid from here on\n");
+    }
+    if (cosx_coarse) model.low_precision_k = true;
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
     model.low_precision_k = false;
     const bool built_low = model.last_low;
@@ -610,6 +644,10 @@ Result SCF::Impl::run() {
     std::vector<double> fvec, dvec, evec;
     double comm = 0, grad = 0;
     measure(&evec, comm, grad);
+    // Options::cosx_grid_schedule: the coarse-grid Fock matrices leave the DIIS subspace when the first final-grid
+    // iteration did not lower the commutator by a fifth (the grids differ by more than the commutator left: water
+    // aug-cc-pVTZ, kept, held it at 3e-4 for three iterations; alanine def2-SVP, dropped, cost one iteration)
+    if (std::exchange(cosx_first_fine, false) && comm > 0.8 * comm_last) diis.clear();
     const Matrix Fe = rohf ? effective_fock() : Matrix();  // ROHF (experimental): DIIS extrapolates Fe in both blocks
     for (int s = 0; s < ns; ++s) {
       const Matrix& Fs = rohf ? Fe : F[s];
@@ -966,7 +1004,10 @@ Result SCF::Impl::run() {
     if (diis.size() == 1 && damp == 0) {
       std::vector<Matrix> step = Dn, dF;
       for (int s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
-      model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
+      {
+        const LowK low{cosx_coarse ? model.jk() : nullptr};  // Options::cosx_grid_schedule: the coarse grid's K
+        model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
+      }
       double slope = 0, curv = 0;
       for (int s = 0; s < ns; ++s) slope += (uhf ? 1 : 2) * la::dot(F[s], step[s]), curv += (uhf ? 1 : 2) * la::dot(dF[s], step[s]);
       const double lambda = slope < 0 && curv > 0 ? std::min(1.0, -slope / curv) : 1.0;
