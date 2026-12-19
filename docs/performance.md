@@ -26,21 +26,32 @@ Microbenchmark (`$D/build/p7micro/micro.c`, 16 cpus, OMP_NUM_THREADS=16; S1 = 10
 | AKL002G, OMP_WAIT_POLICY=passive | 0.14 s | 0.15 s | - |
 | AKL005, count 1 around S1 only | 0.17 s | 19.3 s | - |
 
-**Change.** `src/core/blas.hpp`: with a pthreads OpenBLAS 0.3.27+ (`openblas_get_parallel() == 1`) DUSK installs
-`openblas_set_threads_callback_function` once at start-up; the callback runs OpenBLAS's jobs on an OpenMP team of the
+**Change.** `src/core/blas.hpp`: with a pthreads OpenBLAS 0.3.27+ (`openblas_get_parallel() == 1`)
+`blas::openblas_on_openmp()` installs `openblas_set_threads_callback_function` once (DUSK's programs and tests at
+start-up, see below); the callback runs OpenBLAS's jobs on an OpenMP team of the
 same size, so BLAS and DUSK share libgomp's threads as MKL shares Intel OpenMP's. The jobs of one call wait on each
 other, so from inside a parallel region or when the team would be smaller (OMP_DYNAMIC, OMP_THREAD_LIMIT) they run on
-std::threads; one call at a time (a mutex), because concurrent calls share OpenBLAS's per-job buffers (without it alanine
-PBE RI on 2 threads ended unconverged at -293 Eh). `blas::ThreadScope` is the one RAII thread-count guard (MKL per
+std::threads; one call at a time (a mutex), because concurrent calls share OpenBLAS's per-job buffers: in the callback path job i
+of every call runs `exec_threads(i, ...)`, which packs into the process-global `blas_thread_buffer[i]` and sets
+`thread_status[i]` (driver/others/blas_server.c, 0.3.34); OpenBLAS's own pool instead hands each call idle threads
+under its server lock. Without the mutex, and before the region guards below, alanine PBE RI on 2 threads ended
+unconverged at -293 Eh (concurrent calls from inside DUSK's XC region); with the guards DUSK itself never calls it
+concurrently, the mutex covers a host's calls. `blas::ThreadScope` is the one RAII thread-count guard (MKL per
 thread, OpenBLAS global and only from serial code, no-op for Accelerate and any other cblas); one `ThreadScope(1)`
 stands in front of each of the 14 OpenMP regions of DUSK that call BLAS (XC, CC, gradient, SAD, COSX, RI-K), so inside
 them every OpenBLAS call is sequential and none reaches the callback (alanine PBE RI, acetaldehyde CCSD(T): 0 calls from
 inside a region, counted with an LD_PRELOAD shim). `DUSK_OPENBLAS_POOL=1` keeps OpenBLAS's own pool. CMake checks
 `openblas_get_num_threads` and `openblas_set_threads_callback_function` (NoSpherA2 adds DUSK with its own BLAS: without
 them both are no-ops; an OpenBLAS older than 0.3.27 now also links, `openblas_set_num_threads_local` is no longer used).
-The process-wide callback also serves a host program's own OpenBLAS calls (correct from inside its regions too, via the
-std::thread path; `DUSK_OPENBLAS_POOL=1` if it installs its own callback). OpenBLAS's OpenMP build
-(`openblas_get_parallel() == 2`) and MKL are untouched.
+**Who installs it (review, 2026-12-19).** The callback is process-wide and cannot be undone (OpenBLAS has no getter, a
+host's earlier callback cannot be restored), and once set it routes *every* threaded OpenBLAS call of the process: a
+host program's too, serialised by the mutex, on std::threads from inside the host's regions. So the library does not
+install it by itself: `src/core/program_init.cpp` (CMake OBJECT library `dusk_program_init`, excluded from libdusk) calls
+`blas::openblas_on_openmp()` from a static initialiser and is linked into DUSK's programs (dusk_cli, run_scf, the bench
+programs, examples) and test executables only. A host program (NoSpherA2, the C interface, python ctypes) opts in by
+calling `dusk::blas::openblas_on_openmp()` or with `DUSK_OPENBLAS_OPENMP=1` in the environment; `DUSK_OPENBLAS_POOL=1`
+vetoes it everywhere. Without it a host gets the region guards only, i.e. the slow OpenBLAS pool between regions
+(numbers below). OpenBLAS's OpenMP build (`openblas_get_parallel() == 2`) and MKL are untouched.
 
 **Results.** GPU nodes: the `jk` fast test (B build of this branch, 16 cpus spread over the 4 sockets of AKL003G, one
 job, run after run): callback 249 s, `DUSK_OPENBLAS_POOL=1` 224 s, `OPENBLAS_NUM_THREADS=1` 215 s,
@@ -65,6 +76,22 @@ with the region guards), new = callback; `dusk_run.py ab` n = 5, order alternati
 
 Config A unchanged: `ab.sh` _integration (41ebac4) vs this branch, scf alanine-pbe-ri, n = 5, AKL039 (shared): 1.002
 [0.981..1.023], RESULT 0 faster / 0 slower / 1 no difference.
+
+Review (2026-12-19, branch after the opt-in change c681f13, merged with integration 3f09cb5): what each part buys.
+One Slurm job, shared node AKL005 (16 cpus, load 27-41), 16 threads, `dusk_run.py ab` n = 5 per pair, new = callback
+in every pair; median seconds:
+
+| variant | alanine-pbe-ri | acetaldehyde-ccsd-t |
+|---|---|---|
+| before: ba09aeb binary, `DUSK_OPENBLAS_POOL=1` (no region guards, OpenBLAS pool) | 9.52 | 44.2 |
+| region guards only (`DUSK_OPENBLAS_POOL=1`) | 3.16 | 37.4 |
+| region guards + `OMP_WAIT_POLICY=passive` | 2.45 | 2.60 |
+| guards + callback (DUSK's programs now) | 1.11-1.15 | 2.37 |
+
+new/old: before 0.118 [0.115..0.121] and 0.054 [0.049..0.059]; guards only 0.359 [0.348..0.370] and 0.063
+[0.060..0.065]; passive 0.468 [0.452..0.484] and 0.913 [0.889..0.937]. The guards alone give 76 % (SCF) and 16 % (CCSD(T))
+of the gain, so the callback stays (for DUSK's programs; hosts opt in). Same binary 20 x at 16 threads with the callback:
+alanine PBE RI -323.08287820803696 and CCSD(T) e_ccsd/e_t bit-identical in all 20 runs, 5 x at 2 threads identical too.
 
 Not done: an older OpenBLAS (< 0.3.27, no callback) still has the contention; there `OMP_WAIT_POLICY=passive` or
 `OPENBLAS_NUM_THREADS=1` in the environment are the workarounds.
