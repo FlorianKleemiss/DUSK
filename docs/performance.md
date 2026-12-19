@@ -20,6 +20,10 @@ three tiled adds and the energy loop are each ~15 % of (T), the rest is dgemm.
 | acetaldehyde def2-TZVP | B | 5.04 | 0.685 [0.674, 0.696] | 0.895 [0.888, 0.901] |
 
 A on AKL003G, B on AKL013 (shared nodes, `$D/bench/s9/r1-{A,B}`); e_ccsd and e_t identical to all 14 printed digits.
+`ab.sh` (n = 5, 8 threads, post cases `ccsd-t`: water, CH3 UHF, acetaldehyde def2-SVP, integration 0c92701 vs
+47a8106): A acetaldehyde 0.950 [0.920, 0.981], RESULT 1 faster / 0 slower / 2 no difference; B (same binaries as
+verify's B build, `dusk_run.py ab`) acetaldehyde 0.969 [0.956, 0.982], RESULT 1 faster / 0 slower / 2 no difference;
+energies identical. Water is too small to see it, UHF (T) is separate code (cc.cpp) and unchanged.
 Tried and dropped (within noise or mixed between A and B, +-3 %): visiting the tiles in orbits of block permutations,
 adding two orders in one pass. Left: the CCSD part (tn::permute, small dgemms) is now ~55 % of benzene's wall.
 
