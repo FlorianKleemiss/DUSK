@@ -77,7 +77,7 @@ molecules, tested, no tuning:
    Unrelaxed CCSD(T) density: DONE 2026-12-01 (issue #3, `CCOptions::triples_density`, RHF and UHF, frozen core;
    pyscf `make_rdm1` definition, see `docs/HANDOVER.md`).
    MP3 / MP4(SDQ) / MP4 energies and unrelaxed densities: DONE 2026-12-02 (530aece, issue #4, ORCA AutoCI
-   references in `tests/ref/orca_mpn.json`). Frozen-core density check: DONE (field-derivative test with `.frozen_core = nfc` in `tests/test_mpn.cpp`).
+   references in `tests/ref/orca_mpn.json`). Frozen-core density check: DONE (field-derivative tests with `.frozen_core = nfc` in `tests/test_mpn.cpp`, RHF water and UHF OH, both to 1e-13).
    Relaxed CCSD and CCSD(T) densities: DONE 2026-12-01 (`CCOptions::relaxed_density`, `src/post/cc_relaxed.cpp`,
    finite-field check 2e-9 a.u., see `docs/HANDOVER.md`).
 3. The SCF settings of the XCW input: mostly covered already (NoSpherA2 session, 2026-11-30). Its backend maps

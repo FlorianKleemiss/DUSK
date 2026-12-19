@@ -70,7 +70,7 @@ CCSD(T) dipoles against the field FD 2.6e-9 (incl. CH3 with its degenerate e' pa
 shared WSL install e74ca0e: `StoredJK::create_streaming`; the i46 clone has its own f3438fc install).
 Open: NoSpherA2 side (`CcsdDensity.DuskTriplesDensityIsTheFixedOrbitalOne`, `ccsd_t_occ_water.good`, wiki row) must move to
 the new definition; the oo-block pass recomputes every triple (3x the (T) energy, a `shortcut:` comment); MP4 density
-(`mpn.cpp`) still uses the diagonal-only (T) derivative (not looked at); no Windows/cluster run.
+(`mpn.cpp`) is checked against finite differences incl. triples and frozen core, RHF and UHF (2026-12-19, `tests/test_mpn.cpp`); no Windows/cluster run.
 
 ## NEXT (2026-12-02 evening): five follow-up branches merged into `main`
 
