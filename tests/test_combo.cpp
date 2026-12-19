@@ -933,3 +933,177 @@ TEST_CASE("tddft: z_vector polarisability with laplacian meta-GGAs (SCAN-L, r2SC
     CHECK(std::abs(an - fd) < 1e-5);  // test_tddft's kPolarTol
   }
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// V4 (2026-12-19): TDDFT with a field and point charges, ri_mixed_precision and TDDFT, post-HF on a reference made with a host
+// J/K builder, COSX with VV10. References: tools/gen_combo_refs.py tdf -> tests/ref/combo_v4_td.inc (water, def2-SVP, DUSK's
+// grid 3 with the weight cut-off in pyscf). Tolerances written before the comparison: excitation energies 1e-7 Eh (as T1),
+// mixed precision against double 1e-7 Eh, post-HF with an exact host builder 1e-9 Eh, COSX/VV10 consistency 1e-6 Eh.
+// ------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+const TdRow kV4Td[] = {
+#include "ref/combo_v4_td.inc"
+};
+
+// exact J/K of DUSK's own builder as a host builder; `kscale` != 1 turns it into a different Hamiltonian (the in-effect check)
+JKCallback exact_hook(const bite::Basis& basis, const Options& o, double kscale, int* calls) {
+  Options e = o;
+  e.jk = JKMethod::Direct;
+  auto jk = std::shared_ptr<JKBuilder>(make_jk(basis, nullptr, e));
+  return [jk, kscale, calls](const Matrix* D, int nd, Matrix* J, Matrix* K) {
+    std::vector<Matrix> d(D, D + nd), j, k;
+    jk->build(d, &j, K ? &k : nullptr);
+    if (calls) ++*calls;
+    for (int s = 0; s < nd; ++s) {
+      J[s] = j[s];
+      if (K) {
+        K[s] = k[s];
+        for (double& x : K[s].a) x *= kscale;
+      }
+    }
+  };
+}
+
+}  // namespace
+
+TEST_CASE("tddft: field and point charges (water HF and PBE, TDA and RPA) against pyscf with the perturbation in hcore") {
+  const Molecule mol = make_mol({{8, {0, 0, 0.117790}}, {1, {0.05, 0.755453, -0.471161}}, {1, {0, -0.80, -0.45}}});
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  double worst = 0;
+  for (const TdRow& c : kV4Td) {
+    const std::string id = c.id;
+    CAPTURE(id);
+    const bool field = id.find("field") != std::string::npos, pc = id.find("_pc") != std::string::npos;
+    Options o = tight();
+    o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+    if (id.find("pbe") != std::string::npos) o.method = "pbe", o.grid_level = 3;
+    for (int perturbed = 1; perturbed >= 0; --perturbed) {
+      SCF scf(mol, basis, o);
+      if (perturbed && field) scf.add_perturbation(electric_field(scf, {1.0, 0.0, 2.0}), 0.01);
+      if (perturbed && pc) scf.add_perturbation(point_charges(scf, {{0.5, {0, 0, 5.0}}, {-0.3, {2.0, -1.0, -4.0}}}), 1.0);
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      for (int kind = 0; kind < 2; ++kind) {
+        TDOptions t;
+        t.nroots = 4;
+        t.kind = kind ? TDKind::RPA : TDKind::TDA;
+        t.residual = 1e-8;
+        const TDResult res = tddft(scf, r, t);
+        REQUIRE(res.states.size() == 4);
+        const std::vector<double>& ref = kind ? c.rpa : c.tda;
+        double dw = 0;
+        for (std::size_t k = 0; k < 4; ++k) dw = std::max(dw, std::abs(res.states[k].energy - ref[k]));
+        if (perturbed) {
+          say(id, kind ? " RPA" : " TDA", ": max |dw - pyscf| ", dw, " Eh");
+          worst = std::max(worst, dw);
+          CHECK(dw < 1e-7);
+        } else {
+          // the same run without the perturbation is far from pyscf's: the perturbation is in effect in the response
+          say(id, kind ? " RPA" : " TDA", " without the perturbation: max |dw - pyscf| ", dw, " Eh");
+          CHECK(dw > 1e-4);
+        }
+      }
+    }
+  }
+  say("largest TDDFT deviation from pyscf ", worst, " Eh");
+}
+
+TEST_CASE("tddft: ri_mixed_precision gives the double-precision excitation energies (water RI-JK HF and B3LYP, TDA and RPA)") {
+  const Molecule mol = water();
+  double worst = 0;
+  for (const char* method : {"hf", "b3lyp"}) {
+    double w[2][2][4];  // [mixed][kind][root]
+    for (int mixed = 0; mixed < 2; ++mixed) {
+      Options o = tight();
+      o.method = method;
+      o.jk = JKMethod::RI;
+      o.ri_mixed_precision = mixed;
+      o.convergence = {1e-12, 1e-9, 1e-9, 1e-10, 1e-9};
+      SCF scf(mol, load_basis(mol, "def2-svp"), o);
+      scf.set_aux_basis(load_basis(mol, kAuxName));
+      int low = 0;
+      scf.set_iteration_callback([&](const IterationInfo& i) { low += i.low_precision; });
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      CHECK(mixed ? low > 0 : low == 0);  // the option took effect in the SCF
+      for (int kind = 0; kind < 2; ++kind) {
+        TDOptions t;
+        t.nroots = 4;
+        t.kind = kind ? TDKind::RPA : TDKind::TDA;
+        t.residual = 1e-8;
+        const TDResult res = tddft(scf, r, t);
+        REQUIRE(res.states.size() == 4);
+        for (int k = 0; k < 4; ++k) w[mixed][kind][k] = res.states[k].energy;
+      }
+    }
+    double d = 0;
+    for (int kind = 0; kind < 2; ++kind)
+      for (int k = 0; k < 4; ++k) d = std::max(d, std::abs(w[1][kind][k] - w[0][kind][k]));
+    say(method, ": mixed - double excitation energies ", d, " Eh");
+    worst = std::max(worst, d);
+    CHECK(d < 1e-7);
+  }
+  say("largest deviation ", worst, " Eh");
+}
+
+TEST_CASE("mp2: MP2 and CCSD on a reference made with set_jk_builder equal the run without it; a different host Hamiltonian changes them") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  Options o = ref_opt("hf");
+  o.convergence = {1e-12, 1e-9, 1e-9, 1e-10, 1e-9};
+  MP2Options mo;
+  mo.relaxed = false, mo.density = false;
+  CCOptions co;
+  co.conv_energy = 1e-12, co.conv_residual = 1e-10;
+  auto correlate = [&](double kscale, bool hooked, int* calls, double* e_scf) {
+    SCF scf(mol, basis, o);
+    if (hooked) scf.set_jk_builder(exact_hook(basis, o, kscale, calls));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    *e_scf = r.energy;
+    return std::array<double, 2>{mp2(scf, r, mo).e_total, cc(scf, r, co).e_ccsd};
+  };
+  int calls = 0, calls_scaled = 0;
+  double e0, e1, e2;
+  const auto plain = correlate(1.0, false, nullptr, &e0);
+  const auto hooked = correlate(1.0, true, &calls, &e1);
+  const auto scaled = correlate(0.9, true, &calls_scaled, &e2);
+  say("exact host builder: E_scf ", e1 - e0, ", MP2 ", hooked[0] - plain[0], ", CCSD ", hooked[1] - plain[1],
+      " Eh; K x 0.9: E_scf ", e2 - e0, ", MP2 ", scaled[0] - plain[0], ", CCSD ", scaled[1] - plain[1], " Eh");
+  CHECK(calls > 0);  // the host builder was used
+  CHECK(calls_scaled > 0);
+  CHECK(std::abs(e1 - e0) < 1e-9);
+  CHECK(std::abs(hooked[0] - plain[0]) < 1e-9);
+  CHECK(std::abs(hooked[1] - plain[1]) < 1e-9);
+  // the hook is in effect: a different exchange changes the SCF and the post-HF energies
+  CHECK(std::abs(e2 - e0) > 1e-3);
+  CHECK(std::abs(scaled[0] - plain[0]) > 1e-5);
+  CHECK(std::abs(scaled[1] - plain[1]) > 1e-5);
+}
+
+TEST_CASE("cosx: wB97X-V (VV10) with COSX exchange: the VV10 term is the exact-K one, the COSX error is that of the same functional without it (water def2-SVP)") {
+  const Molecule mol = water();
+  Options base = vv_options();  // wB97X-V, XC grid 3, VV10 grid level 1
+  base.cosx_grid_level = 2;
+  auto energy = [&](const char* method, bool cosx, int nl) {
+    Options o = base;
+    o.method = method;
+    o.nl_grid_level = nl;
+    o.jk = cosx ? JKMethod::COSX : JKMethod::Direct;
+    Run k(mol, "def2-svp", o);
+    return k.r.energy;
+  };
+  const double ex1 = energy("wb97x-v", false, 1), cx1 = energy("wb97x-v", true, 1);
+  const double ex2 = energy("wb97x-v", false, 2), cx2 = energy("wb97x-v", true, 2);
+  const double ex0 = energy("wb97x", false, 1), cx0 = energy("wb97x", true, 1);
+  const double err_v = cx1 - ex1, err_0 = cx0 - ex0;
+  const double shift_exact = ex2 - ex1, shift_cosx = cx2 - cx1;
+  say("wB97X-V COSX level 2 - exact K: ", err_v, " (wB97X: ", err_0, "); VV10 grid 1 -> 2: exact K ", shift_exact, ", COSX ", shift_cosx);
+  CHECK(std::abs(err_v) < 1e-4);
+  CHECK(std::abs(err_v) > 1e-9);  // COSX is in effect
+  CHECK(std::abs(shift_exact) > 1e-9);  // the VV10 grid is in effect ...
+  CHECK(std::abs(shift_cosx - shift_exact) < 1e-6);  // ... and enters under COSX as under exact K
+  CHECK(std::abs(err_v - err_0) < 1e-4);
+}

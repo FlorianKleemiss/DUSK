@@ -232,7 +232,7 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 | UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 (analytic: Y Q5) | Y D2 | Y P2 | Y S2 |
 | ROHF (`RestrictedOpen`, experimental) | Y E3 | R R1 | R R1 (O3) | R R1 (O6) | R R2 (D10) | MP2, CI: Y P3; CC: R R3 (P10); local: R R4 (P10) | Y S3 |
 | RI-JK | Y E4 | Y G3 | Y O5 | Y Q4 | Y D3 | R R5 (P9; DF-MP2/CC need an exact reference) | Y S4 |
-| `ri_mixed_precision` (RI-K only) | Y E5 | Y G13 | Y O7 | Y Q5 | U | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
+| `ri_mixed_precision` (RI-K only) | Y E5 | Y G13 | Y O7 | Y Q5 | Y D12 | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
 | COSX | Y E6 | Y G14 (`cosx_overlap_fit = false`); with the fit R R6 (G4) | Y O9 (no fit); with the fit R R6 (O6) | R R6 (Q3) | Y D4 | MP2: R R5 (P4); CC, DF, local: R R5 (P9) | Y S5 |
 | X2C | Y E7 | R R7 (G5) | R R7 (O3) | R R7 (Q3) | Y D9 | Y P11 (MP2, CCSD) | Y S9 |
 | ECP | Y E8 | Y G6 | Y O5 | Y Q4 | Y D7, D8 | MP2 (frozen core): Y P5; others U | Y S9 |
@@ -240,15 +240,15 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 | VV10 | Y E10 | Y G8 | Y O8 | Y Q6 | Y D8 (against the finite field: pyscf has no VV10 kernel) | R R9 (P9) | Y S9 |
 | laplacian meta-GGA | Y E11 | R R10 (G9) | R R10 (O6) | R R10 (O6) | Y D11 | R R9 (P9) | Y S9 |
 | double hybrid | Y E12 | R R11 (G10) | R R11 (O6) | R R11 (O6) | R R12 (P6) | MP2 energy: Y P6; CC: R R13 (P6) | Y S9 |
-| field / point charges | Y E13 | Y G11 | Y O4 | Y Q7 (library); `dusk_cli`: R R14 | U | MP2, CC: Y P7; CI: R R15 (P8) | Y S7 |
-| external J/K builder (`set_jk_builder`) | Y E14 | R R16 (G12) | R R16 (O6) | R R16 (O6) | Y D6 | U (post-HF recomputes exact integrals itself; not refused) | Y S8 |
+| field / point charges | Y E13 | Y G11 | Y O4 | Y Q7 (library); `dusk_cli`: R R14 | Y D13 | MP2, CC: Y P7; CI: R R15 (P8) | Y S7 |
+| external J/K builder (`set_jk_builder`) | Y E14 | R R16 (G12) | R R16 (O6) | R R16 (O6) | Y D6 | MP2, CCSD: Y P13 (post-HF recomputes exact integrals itself; not refused) | Y S8 |
 
 Pairs between the rows (all refusals are in `SCF`'s constructor, `run()` or `gradient()`):
 
 - X2C with an ECP: R R17 (either order, tested). X2C with PCM: Y E15. X2C with RI-JK: Y E16; with VV10: Y E16; with a field: Y E16; with COSX: Y E17.
 - external J/K builder with RI, COSX or a range-separated functional: R R18 (tested). With a plain hybrid or pure functional: Y E14.
 - `ri_mixed_precision` without `jk = RI`: silently no effect (no refusal; the energy is bit-identical, M1).
-- COSX with ECP: Y E6 (HI+ in `slow-cosx`). COSX with range separation: Y E6. COSX with RI-J: Y E6. COSX with PCM: Y E18; with X2C: Y E17; with VV10: U (no test).
+- COSX with ECP: Y E6 (HI+ in `slow-cosx`). COSX with range separation: Y E6. COSX with RI-J: Y E6. COSX with PCM: Y E18; with X2C: Y E17; with VV10: Y E21 (no pyscf reference: pyscf's sgX grid is not DUSK's and a range-separated functional cannot take a host builder; checked against exact K).
 - PCM with RI (HF and PBE), ECP, ECP with RI, X2C: Y E15. PCM with COSX: Y E18; with VV10: Y E19. PCM with fields or point charges: runs, the continuum does not see them (docs/pcm.md).
 - double hybrid with an ECP: Y P5. With RI-JK in the SCF part: Y E12. With COSX in the SCF part: Y E20 (`mp2.cpp:54` lets a double hybrid skip the exact-integral check: the MP2 part runs on the COSX orbitals, tested).
 - fields or point charges with ECP: Y E8 ("created before or after `set_ecp`"). With DFT (grid response): Y G11. With density fitting: Y G11.
@@ -265,9 +265,9 @@ C interface (`dusk.h`) and `dusk_cli` reach a subset:
 | RI-JK, `ri_mixed_precision` | Y C2, Y C3 | `jk=ri` energy: U in ctest; `tools/check_dusk_cli.py` runs it |
 | COSX | Y C3 (energy) | keys `jk=cosx`, `cosx_*`: U; `gradient`/`task=opt` with the overlap fit and any `task=freq` refused before the SCF: Y L6 |
 | X2C | Y C3 | Y L2 |
-| ECP | Y C4 | U |
+| ECP | Y C4 | Y L7 (`ecp = auto`, energy and gradient) |
 | PCM | Y C3 (energy, `e_solvent`) | keys `solvent_*`: U |
-| VV10 | Y C5 | U |
+| VV10 | Y C5 | Y L7 (energy and gradient) |
 | double hybrid | Y C6 (result fields) | energy U; `post`, gradient, `task=opt`, `task=freq` with a double hybrid: R R21 (test_cli) |
 | fields, point charges | Y C7 (energy and gradient) | U; `task=freq` with either: R R14 (test_cli) |
 | gradient | Y C8 | Y L3 |
@@ -286,6 +286,7 @@ Tests (file: case name, shortened):
   E12 test_dh: "total, scalings and refusals (water B2PLYP)", "revDSD-PBEP86-D4 ...; RI-JK in the SCF part is accepted". E13 test_perturbation: "electric field gives the dipole and a stable polarisability", "point charges". E14 test_jk: "external J/K builder, RHF water STO-3G", "UHF methyl STO-3G", "B3LYP water RKS".
   E15 test_combo: "pcm: C-PCM with RI-JK (HF, PBE), ECP, ECP with RI, X2C; MP2 and CCSD on the solvated reference, against pyscf" (total and solvent energies <= 7e-11 Eh, MP2 and CCSD <= 4e-11). M1 test_combo "jk: ri_mixed_precision without jk = RI has no effect".
 - E16 test_combo "x2c: RI-JK, wB97X-V and an electric field on the sfX2C-1e reference (HBr, DZP-DKH) against pyscf" (<= 7.3e-11 Eh; VV10 on DUSK's grids level 3 / VV10 level 1 with the weight cut-off reproduced in pyscf; the relativistic shift of 39.6 Eh is checked to be in effect). E17 "x2c: COSX (HBr HF, DZP-DKH) ..." (DUSK's COSX builder on pyscf's sgX grid through `set_jk_builder`: 9.5e-11 Eh; with `jk = COSX` the relativistic shift equals the exact-K one within 2e-4). E18 "pcm: C-PCM with COSX (water HF) ..." (sgX grid: E 3.8e-13, E_solvent 9e-13 Eh; with `jk = COSX` the solvation shift is the exact-K one within 2e-9). E19 "pcm: C-PCM with VV10 (wB97X-V water) against pyscf" (1.1e-12 Eh). E20 "dh: B2PLYP with COSX exchange in the SCF part ..." (sgX grid: E_scf 7e-13, 0.27 MP2 1.1e-12 Eh; `jk = COSX` runs and its MP2 part differs from the exact-K one by 2.5e-7 Eh at COSX level 1).
+  E21 test_combo "cosx: wB97X-V (VV10) with COSX exchange ..." (level 2 COSX - exact K -1.5e-8 Eh, wB97X without VV10 -1.2e-8; moving the VV10 grid from level 1 to 2 shifts the energy by -4.586e-7 Eh with exact K and with COSX alike, difference < 1e-12; no pyscf number, see the pair line above). D12 test_combo "tddft: ri_mixed_precision gives the double-precision excitation energies ..." (HF and B3LYP, TDA and RPA: 9e-11 Eh; single-precision K iterations counted in the SCF). D13 test_combo "tddft: field and point charges (water HF and PBE, TDA and RPA) against pyscf ..." (<= 1.9e-10 Eh; the same runs without the perturbation are 1.2e-2 to 3.5e-2 Eh away). P13 test_combo "mp2: MP2 and CCSD on a reference made with set_jk_builder ..." (an exact host builder: E_scf, MP2, CCSD identical to the run without; a host K scaled by 0.9 moves E_scf by 0.89 and MP2/CCSD by 0.89 Eh, so the hook is in effect).
   O7 "opt: ri_mixed_precision ends at the double-precision minimum ..." (energy 7e-14 Eh, distances 3e-14 bohr; single-precision K iterations counted: 12). O8 "opt: VV10 (wB97X-V water) reaches pyscf + geomeTRIC's minimum on the same grids" (9e-12 Eh, 2.8e-6 bohr). Q5 the O7 case (Hessian 1e-10 Eh/bohr^2). Q6 "hessian: finite-difference Hessian with VV10 (wB97X-V water) against central differences of pyscf's analytic nlc gradients" (2.8e-7 Eh/bohr^2). Q7 "hessian: ... in a uniform electric field (library) equals second differences of the energy (water HF)" (2.7e-7 Eh/bohr^2; the field changes the Hessian by 8e-3). D11 "tddft: z_vector polarisability with laplacian meta-GGAs (SCAN-L, r2SCAN-L water) against the finite field" (2.2e-6 and 3.7e-7 au).
 - G1 test_gradient: "RHF against pyscf". G2 "UHF methyl against pyscf and finite differences". G3 "RI-JK (water RHF, methyl UHF) against pyscf and finite differences". G4 test_cosx: the `scf.gradient(r)` throw with the default overlap fit (test_cosx.cpp:223; message: test_cosx_gradient "cosx: refusals of the gradient: overlap fit (default), Hessians").
   G5 test_x2c: "refusals (ECP atoms, gradient, light_speed)". G6 test_gradient: "ECP (HI, def2-SVP)". G7 test_pcm: "gradient against pyscf and finite differences". G8 "VV10 functionals against pyscf and finite differences".
@@ -310,7 +311,7 @@ Tests (file: case name, shortened):
   S9 test_combo "solver: second order and the stability analysis reach the DIIS energy with X2C, ECP, VV10, laplacian meta-GGA and a double hybrid" (<= 4e-12 Eh).
 - C1 test_capi "water RHF energy and matrices equal the C++ API", "methyl UHF". C2 "a basis given as shells equals the bundled file, with and without density fitting". C3 "relativity, solvent, COSX and ri_mixed_precision reach Options; e_solvent". C4 "dusk_set_ecp, dusk_set_options and dusk_get_dims argument checks"; test_ecp "the C interface attaches an ECP by basis name".
   C5 test_capi (`method = "vv10"`, test_capi.cpp:862). C6 "double-hybrid result fields equal dusk::double_hybrid". C7 "gradients with a field and point charges". C8 "dusk_nuclear_gradient equals SCF::gradient (RHF, density-fitted PBE)". C9 "dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)", "... check their arguments and refuse what has no gradient".
-- L1 test_cli "HF and PBE energies equal the C++ API". L2 "X2C key changes the energy exactly as Options::relativity does". L3 "gradient equals SCF::gradient". L4 "task=opt gives the minimum of dusk::optimize". L5 "task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry". L6 "jk=cosx refuses gradient and task=opt with the overlap fit, and task=freq, before the SCF (no output files)".
+- L1 test_cli "HF and PBE energies equal the C++ API". L2 "X2C key changes the energy exactly as Options::relativity does". L3 "gradient equals SCF::gradient". L4 "task=opt gives the minimum of dusk::optimize". L5 "task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry". L6 "jk=cosx refuses gradient and task=opt with the overlap fit, and task=freq, before the SCF (no output files)". L7 "an ECP (HI, def2-SVP: ecp = auto) and VV10 (wB97X-V water) equal the C++ API in energy and gradient" (HI HF and PBE, water wB97X-V: energies and gradients bit-identical, <= 1e-12 required; `ecp=none` is refused for HI).
 
 Refusals (`std::invalid_argument` unless noted; "test" names the case that checks the throw):
 
@@ -327,7 +328,7 @@ Refusals (`std::invalid_argument` unless noted; "test" names the case that check
   R19 `scf.cpp:1201` (test_gradient "unsupported combinations throw", one-electron block). R20 `scf.cpp:1191` (test_combo).
   R21 `examples/dusk_cli.cpp:491` "a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here" (test_cli, same case as R14).
 
-Findings after the T1 tests (2026-12-19; U7 then covered most of them, see E16-E20, O7, O8, Q5-Q7, D11; still open: COSX with VV10, the TDDFT excitation energies of laplacian functionals against a second program): TDDFT with laplacian
+Findings after the T1 tests (2026-12-19; U7 then covered most of them, see E16-E20, O7, O8, Q5-Q7, D11; V4 (2026-12-19) then covered COSX with VV10 (E21), TDDFT with fields and point charges (D13) and with `ri_mixed_precision` (D12), post-HF on a host-builder reference (P13) and the `dusk_cli` ECP and VV10 cells (L7); COSX frequencies stay refused (R6, Q3: no Hessian with COSX, with or without the overlap fit, tested). Still open: the TDDFT excitation energies of laplacian functionals against a second program): TDDFT with laplacian
 meta-GGAs (the VV10 and laplacian kernels are central differences, `xc.cpp:1099`, `tddft.cpp:431`; VV10 is checked against the
 finite field, not against pyscf, which has no VV10 kernel); opt and freq with VV10, fields (opt with a field is tested, freq
 with a field is not) and with `ri_mixed_precision`; PCM with COSX and VV10; X2C with RI, COSX, VV10, fields; CC, DF and local
