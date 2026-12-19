@@ -88,7 +88,11 @@ struct HessianAnalyticOptions {
   /// right-hand sides is iterated below it. The Hessian's error from it is of the same order (1e-9: < 1e-8 hartree/bohr^2).
   double cphf_tolerance = 1e-9;
   int cphf_max_iterations = 60;  ///< >= 1; std::runtime_error when reached
-  int verbosity = 0;             ///< 1: one line per CPHF iteration and the time of every part on stdout
+  int verbosity = 0;             ///< 1: one line per CPHF iteration, the time and (Linux) the resident memory of every part on stdout
+  /// Right-hand sides per call of the response products (CPHF trials, both spins of one coordinate count once), >= 0;
+  /// 0: as many as fit 1/4 of Options::memory_mb (10 nbf^2 doubles each). The batches change only the screening
+  /// maxima of the J/K builders: the Hessian agrees to rounding (water: < 1e-12 hartree/bohr^2).
+  int cphf_batch = 0;
 };
 
 /// Analytic Hessian of the closed-shell SCF energy of `r`, the Result of scf's last run(): the second derivative at

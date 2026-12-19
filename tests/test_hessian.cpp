@@ -412,6 +412,49 @@ TEST_CASE("hessian: analytic CPHF converges with integral-direct J/K at a loose 
   CHECK(a.hessian.a == b.hessian.a);
 }
 
+TEST_CASE("hessian: analytic CPHF in batches (memory_mb) gives the unbatched Hessian; refusals name the Hessian") {
+  // U11: the right-hand sides go through the response products in batches that fit 1/4 of memory_mb
+  // (HessianAnalyticOptions::cphf_batch forces the size); only the J/K screening maxima of a call change
+  const dusk::Molecule m = testing_dusk::water();
+  for (const char* method : {"hf", "pbe"}) {
+    dusk::Options o = testing_dusk::tight();
+    o.method = method;
+    dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), o);
+    const dusk::Result r = scf.run();
+    dusk::HessianAnalyticOptions ho;
+    const dusk::HessianResult a = dusk::hessian_analytic(scf, r, ho);
+    for (int b : {1, 4}) {
+      ho.cphf_batch = b;
+      const dusk::HessianResult h = dusk::hessian_analytic(scf, r, ho);
+      MESSAGE("water " << std::string(method) << ": CPHF batches of " << b << " of 9: max |H - H_unbatched| = " << max_diff(h.hessian, a.hessian)
+                       << ", " << h.cphf_iterations << " / " << a.cphf_iterations << " iterations");
+      CHECK(max_diff(h.hessian, a.hessian) < 1e-12);
+      CHECK(h.cphf_iterations == a.cphf_iterations);
+    }
+    ho.cphf_batch = -1;
+    CHECK_THROWS_AS(dusk::hessian_analytic(scf, r, ho), std::invalid_argument);
+  }
+  const auto message = [&](const dusk::Options& o) {
+    dusk::Molecule t = m;
+    if (o.reference == dusk::Reference::RestrictedOpen) t.multiplicity = 3;
+    try {
+      dusk::hessian_analytic(t, "def2-svp", o);
+    } catch (const std::invalid_argument& e) {
+      return std::string(e.what());
+    }
+    return std::string("no exception");
+  };
+  dusk::Options rohf = testing_dusk::tight(), cosx = rohf;
+  rohf.reference = dusk::Reference::RestrictedOpen;
+  cosx.jk = dusk::JKMethod::COSX;
+  for (const std::string& w : {message(rohf), message(cosx)}) {
+    MESSAGE(w);
+    CHECK(w.rfind("hessian_analytic: ", 0) == 0);
+    CHECK(w.find("Hessian", 18) != std::string::npos);
+    CHECK(w.find("gradient") == std::string::npos);
+  }
+}
+
 TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
   const dusk::Molecule m = testing_dusk::water();
   dusk::Options o = testing_dusk::tight();

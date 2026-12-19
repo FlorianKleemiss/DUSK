@@ -15,6 +15,10 @@
 
 #include <omp.h>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include <bite/derivatives.hpp>
 #include <bite/ecp.hpp>
 #include <bite/hessians.hpp>
@@ -66,6 +70,26 @@ Orbitals pseudo_canonical(const Wavefunction& wf) {
   return o;
 }
 
+// "rss X MB, peak Y MB" of the process (Linux: VmRSS, VmHWM of /proc/self/status), for the verbosity output; else ""
+std::string rss_text() {
+#if defined(__linux__)
+  std::FILE* f = std::fopen("/proc/self/status", "r");
+  if (!f) return "";
+  char line[256];
+  long rss = -1, hwm = -1;
+  while (std::fgets(line, sizeof line, f)) {
+    std::sscanf(line, "VmRSS: %ld kB", &rss);
+    std::sscanf(line, "VmHWM: %ld kB", &hwm);
+  }
+  std::fclose(f);
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "  rss %ld MB, peak %ld MB", rss / 1024, hwm / 1024);
+  return buf;
+#else
+  return "";
+#endif
+}
+
 // C^T A Co: the (all MOs) x (occupied) block of an AO matrix
 Matrix mo_block(const Orbitals& o, const Matrix& A) { return la::gemm(la::gemm(o.C, true, A, false), false, o.Co, false); }
 
@@ -78,9 +102,10 @@ void add_scaled(std::vector<double>& H, double f, const std::vector<double>& t) 
 // bite::ExecOptions::omega. Unique shell quartets, the twelve blocks of bite::DerivEngine::coulomb per quartet, the
 // blocks of centres on one atom added, each digested for the eight images of the quartet. A quartet is skipped when the
 // rigorous bound 4 max(Qd_ab Q_cd, Q_ab Qd_cd) max|P| of its contribution to any element is below `threshold`.
-// Memory: G.size() n^2 doubles per thread; the thread count is reduced until that fits `budget_bytes`.
+// Memory: G.size() n^2 doubles per thread; the thread count is reduced until that fits `budget_bytes`
+// (std::invalid_argument when one thread's exceed `limit_bytes`).
 void add_jk_deriv_exact(const bite::Basis& basis, const Matrix& P, double cj, double ck, double omega, double threshold,
-                        int threads, double budget_bytes, std::vector<Matrix>& G) {
+                        int threads, double budget_bytes, double limit_bytes, std::vector<Matrix>& G) {
   const std::size_t n = basis.nbf(), nsh = basis.nshell(), n3 = G.size();
   bite::ExecOptions e;
   e.nthreads = threads, e.omega = omega;
@@ -99,7 +124,7 @@ void add_jk_deriv_exact(const bite::Basis& basis, const Matrix& P, double cj, do
 
   int nt = threads > 0 ? threads : omp_get_max_threads();
   const double per_thread = 8.0 * static_cast<double>(n3) * static_cast<double>(n * n);
-  if (per_thread > budget_bytes)
+  if (per_thread > limit_bytes)
     throw std::invalid_argument("hessian_analytic: the derivative Fock matrices of one thread (" +
                                 std::to_string(static_cast<long long>(per_thread / 1048576.0)) +
                                 " MB) do not fit 3/4 of Options::memory_mb");
@@ -374,25 +399,46 @@ void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const Orbitals& orb, 
 // builders screen with an absolute threshold on |D| x integral bound (Options::integral_threshold), so the shrinking
 // CG directions of the late iterations would otherwise lose most of their integrals. Without the scaling alanine
 // def2-TZVP HF with recomputed integrals (memory_mb 1000) stalled at a residual of 1.3e-8 for 60 iterations.
-std::vector<Matrix> mo_response(SCF& scf, const Result& r, const Orbitals& orb, std::vector<Matrix> X) {
-  std::vector<double> scale(X.size(), 1.0);
-  for (std::size_t t = 0; t < X.size(); ++t) {
-    const double m = la::maxabs(X[t]);
-    if (m > 0) {
-      scale[t] = m;
-      for (double& v : X[t].a) v /= m;
+// Memory (Options::memory_mb): the trials go in batches of at most `batch` (the trial matrices of one batch and their
+// products are what this adds to the J/K builders' own buffers); trial(t) makes trial t when its batch comes. The
+// batches change only the screening maxima of the J/K builders (block maxima over the densities of one call).
+template <class MakeTrial>
+std::vector<Matrix> mo_response(SCF& scf, const Result& r, const Orbitals& orb, std::size_t count, std::size_t batch,
+                                MakeTrial&& trial) {
+  std::vector<Matrix> out(count);
+  batch = std::max<std::size_t>(batch, 1);
+  for (std::size_t b0 = 0; b0 < count; b0 += batch) {
+    const std::size_t nb = std::min(batch, count - b0);
+    std::vector<Matrix> X(nb);
+    std::vector<double> scale(nb, 1.0);
+    for (std::size_t t = 0; t < nb; ++t) {
+      X[t] = trial(b0 + t);
+      const double m = la::maxabs(X[t]);
+      if (m > 0) {
+        scale[t] = m;
+        for (double& v : X[t].a) v /= m;
+      }
+    }
+    ResponseProducts rp = response_products(scf, r, X, ResponseSpin::Singlet);
+    X.clear(), X.shrink_to_fit();
+    for (std::size_t t = 0; t < nb; ++t) {
+      Matrix R = std::move(rp.J[t]);
+      la::axpy(R, -1.0, rp.K[t]);
+      la::axpy(R, 1.0, rp.fxc[t]);
+      rp.K[t] = Matrix(), rp.fxc[t] = Matrix();
+      for (double& v : R.a) v *= scale[t];
+      out[b0 + t] = mo_block(orb, R);
     }
   }
-  const ResponseProducts rp = response_products(scf, r, X, ResponseSpin::Singlet);
-  std::vector<Matrix> out(X.size());
-  for (std::size_t t = 0; t < X.size(); ++t) {
-    Matrix R = rp.J[t];
-    la::axpy(R, -1.0, rp.K[t]);
-    la::axpy(R, 1.0, rp.fxc[t]);
-    for (double& v : R.a) v *= scale[t];
-    out[t] = mo_block(orb, R);
-  }
   return out;
+}
+
+// Gives the free pages of the heap back to the system (glibc keeps what its per-thread arenas freed; the peak of the
+// next part of the Hessian would come on top). Elsewhere nothing.
+void trim_heap() {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#endif
 }
 
 // X = Cv U Co^T + Co U^T Cv^T (half the density change of the virtual-occupied rotation U, nv x no)
@@ -410,6 +456,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("hessian_analytic: " + what); };
   if (!(ho.cphf_tolerance > 0) || !std::isfinite(ho.cphf_tolerance)) refuse("cphf_tolerance must be > 0");
   if (ho.cphf_max_iterations < 1) refuse("cphf_max_iterations must be >= 1");
+  if (ho.cphf_batch < 0) refuse("cphf_batch must be >= 0");
   const AnalyticHessianContext ctx = analytic_hessian_context(scf, r);
   const Molecule& mol = ctx.mol;
   const bite::Basis& basis = ctx.basis;
@@ -430,7 +477,9 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   const auto t_start = std::chrono::steady_clock::now();
   auto t0 = t_start;
   const auto lap = [&](const char* what) {
-    if (ho.verbosity > 0) std::printf("hessian_analytic: %-28s %9.2f s\n", what, seconds_since(t0)), std::fflush(stdout);
+    trim_heap();
+    if (ho.verbosity > 0)
+      std::printf("hessian_analytic: %-28s %9.2f s%s\n", what, seconds_since(t0), rss_text().c_str()), std::fflush(stdout);
     t0 = std::chrono::steady_clock::now();
   };
 
@@ -442,7 +491,27 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   e.nthreads = ctx.opt.threads;
   e.screening.threshold = ctx.opt.integral_threshold;
   const double ax = model.exchange_full(), bx = model.exchange_short(), omega = model.exchange_omega();
-  const double budget = 0.75 * ctx.opt.memory_mb * 1048576.0;
+  // Memory (docs/hessian-analytic.md, "Memory"): what the SCF object keeps (J/K tensors, the XC object's AO cache and
+  // buffers, the SCF matrices) is taken off memory_mb; 3/4 of the rest bounds each large work array of the Hessian (the
+  // thread counts of the derivative Fock and XC accumulators, BITE's pair views of the four-index second derivatives,
+  // the dense RI tensors). A part is refused only when one thread's arrays exceed 3/4 of memory_mb (as before). The
+  // CPHF trials go in batches whose matrices fit 1/4 of memory_mb (the J/K builders' buffers take the other 3/4).
+  const double mb = 1048576.0, limit = 0.75 * ctx.opt.memory_mb * mb;
+  double held = 0;
+  {
+    const FockModel::MemoryPlan& plan = model.memory_plan();
+    held = plan.jk + plan.jk_sr + plan.scf;
+    if (const dft::XC* xc = model.xc()) held += static_cast<double>(xc->ao_cache_bytes() + xc->buffer_bytes());
+  }
+  const double budget = 0.75 * std::max(0.0, ctx.opt.memory_mb * mb - held);
+  // per trial: the trial and its scaled copy, J, K, fxc of response_products and their sum (doubles of nbf^2)
+  const std::size_t cphf_batch =
+      ho.cphf_batch > 0 ? static_cast<std::size_t>(ho.cphf_batch)
+                        : std::max<std::size_t>(1, static_cast<std::size_t>(0.25 * ctx.opt.memory_mb * mb / (8.0 * 10.0 * static_cast<double>(n * n))));
+  e.buffer_bytes = static_cast<std::size_t>(std::max(budget, 64.0 * mb));
+  if (ho.verbosity > 0)
+    std::printf("hessian_analytic: memory_mb %.0f, kept by the SCF %.0f MB, work arrays %.0f MB, CPHF batches of %zu of %zu\n",
+                ctx.opt.memory_mb, held / mb, budget / mb, cphf_batch, n3), std::fflush(stdout);
 
   const Matrix P = r.wfn.total_density();
   Matrix W = la::gemm(la::gemm(r.wfn.D[0], false, r.wfn.F[0], false), false, r.wfn.D[0], false);
@@ -528,12 +597,13 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     }
     lap("one-electron first deriv.");
     if (dft::XC* xc = model.xc()) {  // E_xc^xy and V_xc^x at fixed density, the grid held fixed
-      xc->hessian(mol, r.wfn.D[0], budget, H, Fx);
+      const double per_thread = 8.0 * (static_cast<double>(n3 + 3) * static_cast<double>(nn) + static_cast<double>(n3 * n3));
+      xc->hessian(mol, r.wfn.D[0], per_thread <= limit ? std::max(budget, per_thread) : budget, H, Fx);
       lap("XC second derivatives");
     }
     const double cj = ri ? 0.0 : 1.0, ck = k_fitted ? 0.0 : -0.5 * ax;
-    if (cj != 0 || ck != 0) add_jk_deriv_exact(basis, P, cj, ck, 0.0, ctx.opt.integral_threshold, ctx.opt.threads, budget, Fx);
-    if (bx != 0) add_jk_deriv_exact(basis, P, 0.0, -0.5 * bx, -omega, ctx.opt.integral_threshold, ctx.opt.threads, budget, Fx);
+    if (cj != 0 || ck != 0) add_jk_deriv_exact(basis, P, cj, ck, 0.0, ctx.opt.integral_threshold, ctx.opt.threads, budget, limit, Fx);
+    if (bx != 0) add_jk_deriv_exact(basis, P, 0.0, -0.5 * bx, -omega, ctx.opt.integral_threshold, ctx.opt.threads, budget, limit, Fx);
     lap("derivative Fock matrices");
     for (std::size_t k = 0; k < n3; ++k) Fmo[k] = mo_block(orb, Fx[k]);
   }
@@ -546,14 +616,12 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   // fixed part of the first-order density: dP_oo = -1/2 P S^y P = 2 X0, X0 = -Co S^y_oo Co^T
   std::vector<Matrix> R0;
   {
-    std::vector<Matrix> X0(n3);
-    for (std::size_t k = 0; k < n3; ++k) {
+    R0 = mo_response(scf, r, orb, n3, cphf_batch, [&](std::size_t k) {
       Matrix Soo(no, no);
       for (std::size_t i = 0; i < no; ++i)
         for (std::size_t j = 0; j < no; ++j) Soo(i, j) = -Smo[k](i, j);
-      X0[k] = la::gemm(la::gemm(orb.Co, false, Soo, false), false, orb.Co, true);
-    }
-    R0 = mo_response(scf, r, orb, std::move(X0));
+      return la::gemm(la::gemm(orb.Co, false, Soo, false), false, orb.Co, true);
+    });
   }
   std::vector<Matrix> U(n3, Matrix(nv, no)), RU(n3, Matrix(n, no)), res(n3, Matrix(nv, no)), dir(n3);
   std::vector<double> rz(n3, 0.0);
@@ -579,9 +647,8 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
                                std::to_string(iterations) + " iterations (" + std::to_string(active.size()) +
                                " right-hand sides left; an unstable or nearly unstable reference?)");
     ++iterations;
-    std::vector<Matrix> X(active.size());
-    for (std::size_t q = 0; q < active.size(); ++q) X[q] = vo_trial(orb, dir[active[q]]);
-    const std::vector<Matrix> Rp = mo_response(scf, r, orb, std::move(X));
+    const std::vector<Matrix> Rp =
+        mo_response(scf, r, orb, active.size(), cphf_batch, [&](std::size_t q) { return vo_trial(orb, dir[active[q]]); });
     std::vector<std::size_t> still;
     double worst = 0;
     for (std::size_t q = 0; q < active.size(); ++q) {
