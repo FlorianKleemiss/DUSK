@@ -20,7 +20,7 @@ covers it. Commits and branches in brackets.
   1.015] (n = 5). Left above 1000: the SCF's stored integrals (195 MB, the caller's), MKL's thread buffers (~300 MB)
   and CCSD's own estimates. Tests "local: cluster
   CCSD on the per-block route equals the dense route (small memory_mb)", "mp2: MOSource's batched transform from its
-  AO tensor equals the one-pass transform". [v3-local-cluster-memory]
+  AO tensor equals the one-pass transform". Review: def2-TZVP default, n = 3 alternating on one shared node: wall 720 / 654 / 678 -> 774 / 735 / 708 s (1.08), all in t_post_mo_eri (+40 to +66 s, the per-block clusters' extra integral passes), peak 12.1 -> 8.6-8.8 GB: the price of staying near memory_mb 8000 where the dense route took 12 GB; at memory_mb 20000 (no cluster on blocks) 751 -> 770 s (n = 1). One pass for the per-block (ka|jb) and singles blocks instead of four gave 0.98 (n = 2, noise) and was reverted. [v3-local-cluster-memory]
 
 - Hessian eigenvalue check reports an unconverged stop (W1): `Result::hessian_eigenvalue_converged` (JSON key
   `hessian_eigenvalue_converged`, appended `int dusk_result.hessian_eigenvalue_converged`, python mirror) is false only when the
