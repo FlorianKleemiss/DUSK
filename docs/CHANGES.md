@@ -5,6 +5,18 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- `Options::memory_mb` is one budget for the SCF stage (`FockModel::MemoryPlan`, one line at `verbosity` >= 2): the
+  J/K builders within 3/4 of it, the SCF's matrices (estimate), and the XC object (Vxc buffers, incremental state, AO
+  cache) everything that is left instead of a fixed quarter. A range-separated hybrid no longer plans both J/K builders
+  with 3/4 each: both RI tensors stay in core when they fit the 3/4 together, else each builder gets half (integral-
+  direct RI). RI-K's B C_occ of the second-order products only when it fits next to both; `hessian_df` builders get
+  the rest of the 3/4. Peak RSS before -> after (8 threads, sucrose def2-SVP RI unless named): wB97X-V 3999 -> 2461 MB at
+  `memory_mb` 2000, 4497 -> 4464 at 4000; PBE 2039 -> 2007, B3LYP 2333 -> 2294 at 2000; at the default 8000 the bigger
+  AO cache uses more (PBE 3534 -> 4653, B3LYP 3827 -> 4936, wB97X-V 5508 -> 6637, def2-TZVP r2SCAN 7035 -> 8038 MB)
+  and is faster (TIMING_PLACEHOLDER). Peak stays below `memory_mb` + 0.5 GB in all
+  cases measured (user guide section 3, "Memory of the SCF"). Energies bit-identical except where a builder changes mode
+  (wB97X-V at 2000: both tensors integral-direct, 2e-11 Eh, 99 s instead of 87 s). Test "jk: J/K builders and the XC
+  cache share memory_mb (wB97X RI, small memory_mb): reported bytes within it" (tests/test_jk.cpp). [s5-memory-budget]
 - DF-CCSD(T) (`df_correlation`) and the per-cluster CCSD of `local_correlation` count the tape's buffer pool against
   `memory_mb` as `cc()` and `mpn()` do: half of what `memory_mb` leaves after the caller's integrals, amplitudes and
   densities (an estimate), the tape constants and the denominators. Same energies bit for bit. Peak RSS (8 threads):
