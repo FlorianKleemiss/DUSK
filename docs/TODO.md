@@ -17,8 +17,9 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   CC working set (amplitudes, residuals, tape intermediates, about 15 o^2 v^2) stays in memory (MP2's amplitudes are
   made per occupied j and never stored since P4, 2026-12-19); UHF (T) holds its vovv blocks whole (read from disk after
   CCSD); the UHF streamed blocks are read once per use (no fusion yet); blocks on disk that share C3 C4 come from one
-  integral pass (`MOBlock::on_disk`, P4), but the closed-shell CC blocks and the in-memory per-block route
-  (`MOSource` without the AO tensor) still make one pass per block (UHF propane at memory_mb 900: 3.5 x of in memory
+  integral pass (`MOBlock::on_disk`, P4); closed-shell CC cuts its blocks from grouped passes (U4: 2 mo_eri passes
+  instead of 7 with the blocks in memory, 1 + 1 half transform instead of 5 + 2 with them on disk), but UHF CC's
+  in-memory blocks still make one pass per block (`MOSource`; UHF propane at memory_mb 900: 3.5 x of in memory
   before P4, mostly those passes); local and DF correlation not checked. BITE has what
   the rest needs since f3438fc (`mo_eri`, `mo_eri_half`; BITE #36 / DUSK #45, BITE #37 / DUSK #44).
 - RI gradient (2026-12-03): no throw; B streamed for (ij|P) (the exact-K gradient branch went with the exact-K substitution, 2026-12-19).
