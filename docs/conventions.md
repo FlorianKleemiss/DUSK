@@ -54,7 +54,9 @@ point (lowest Hessian eigenvalue -0.026); `stability_check` follows it 2.6e-4 Eh
     first build and read back by later ones while that is measured cheaper (`spill`, below), otherwise recomputed every build, as
     many passes over the integrals as the budget needs. K is RI-K whatever `memory_mb` and `spill` are, so neither changes the
     energy (until 2026-12-19 K switched to the exact four-centre K beyond two passes without a usable disk: alanine def2-SVP HF
-    -3.7e-4 Eh at `memory_mb` 20, `spill = Never`).
+    -3.7e-4 Eh at `memory_mb` 20, `spill = Never`). The time grows with the passes (sucrose def2-SVP HF, 8 threads, `spill =
+    Never`: 7 passes 1.5x, 46 passes > 13x the SCF time of that exact K): beyond two passes without B on disk, one line at
+    verbosity 1 names the passes and the `memory_mb` for one pass and for B in memory. Never an error.
   - `Auto` (default): RI if an auxiliary basis was set, else Stored in memory if `bite::StoredJK::bytes_needed` fits
     `memory_mb`, else on disk as for `Stored` (Direct with `spill = Never`). Note: setting an auxiliary basis therefore
     switches an "exact" run to RI.
@@ -230,7 +232,7 @@ old "RI budget" too: the benchmarks' `memory_mb = 100000` is the same option. Wh
 | RI tensor B and the per-thread RI-K buffers | 3/4 (buffers first) | B on disk or recomputed per build (`spill`), however many passes; always RI-K |
 | stored four-centre integrals (`Stored`, `Auto`) | all; when on disk 3/4 as read buffer | on disk, read back every build (`spill`); `Never` or a failure: Direct |
 | XC AO values on the grid | 1/4 | recomputed per build |
-| RI gradient (Y: nocc nbf naux, d(P\|Q)) | not checked (always held) | B not in core: streamed from its batches (disk or recomputed) for (ij\|P); when the energy's K came from the exact builder, the four-index exchange gradient |
+| RI gradient (Y: nocc nbf naux, d(P\|Q)) | not checked (always held) | B not in core: streamed from its batches (disk or recomputed) for (ij\|P) |
 | MP2 integrals: (pq\|jb) blocks, n^2 o v per spin pair | all, less the amplitudes | on disk in `scratch_dir` (`MOBlock`: `mo_eri_half`, one integral pass, then the first index in batches), read in row batches; `spill = Never` or no room: in memory over the limit. MP2's CPHF uses AO J/K builds (no MO integrals; memory as for the SCF's J/K) |
 | closed-shell CCSD (default for RHF) | all, less an estimate of the rest (`ccsd_vvvv_budget`, `ccsd_ovvv_on_disk`) | main's route (all nmo^4 once) while it fits with everything else; else blocks with occupied/virtual columns (`MOSource`), (ac\|bd) on disk and applied row by row, then (ia\|bc) on disk too, streamed by its occupied index in the residual and the Lambda pass (`Tape::ein_streamed`: one read for all six products) and (T) (occupied blocks); with (ia\|bc) on disk also the DIIS history |
 | UHF CCSD (spin blocks) | all, less an estimate (`ccsd_uhf_vvvv_budget`, `ccsd_uhf_ovvv_on_disk`) | main's route (three nmo^4 spin-pair blocks) while it fits, else each block from occupied/virtual columns (`MOSource`) and <ab\|\|cd> streamed from disk (`Tape::stream_leaf`, six spin blocks from (ac\|bd) rows) when it does not fit; below that ovvv, vovv and vvvo streamed too (each spin block from (pr\|qs) and (ps\|qr) rows), (T) reads its vovv from them after CCSD, and the DIIS history is on disk |

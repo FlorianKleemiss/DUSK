@@ -157,8 +157,8 @@ gaining: [performance.md](performance.md), "Small-molecule fixed costs and threa
    core when it fits, else integral-direct batches; stored integrals: in memory when they fit `memory_mb`, else on disk
    or integral-direct). A range-separated hybrid (wB97X, wB97X-V, ...) has a second builder for K(erfc(omega r)/r):
    with RI both tensors stay in core when they fit the 3/4 together (as for def2-SVP sucrose at the default), else each
-   builder gets half of it and runs integral-direct RI (same fit; the exact K when that would take more than two
-   passes over B). Before, each planned with 3/4 of its own (both in core up to 1.5 x `memory_mb`). Other builders:
+   builder gets half of it and runs integral-direct RI (same fit, however many passes over B that takes; one line at
+   verbosity 1 when B is computed more than twice per build). Before, each planned with 3/4 of its own (both in core up to 1.5 x `memory_mb`). Other builders:
    the second gets what the first leaves. An in-core RI builder keeps its temporary K block (up to 256 MB) within
    its share as long as that leaves the block 32 MB. `Options::hessian_df` builders get the rest of the 3/4.
 2. RI-K's B C_occ of the second-order products (section 5) only when it fits the 3/4 next to both builders.

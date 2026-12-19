@@ -201,8 +201,14 @@ class RIBuilder final : public JKBuilder {
   SpillMeter meter_;  ///< compute: one pass over all batches; read: the last build's reads, per pass
   std::unique_ptr<ScratchFile> disk_;
   std::vector<std::size_t> offset_;  ///< per batch written, in doubles
+  int verbosity_;
+  std::size_t last_passes_ = 0;
+  bool passes_noted_ = false;  ///< the note on many recomputations of B was printed (once per builder)
 
  public:
+  /// Passes over B (computations or reads of all batches) of the last K build: 0 in core, else one per block of columns
+  /// of Z (direct_columns); for tests.
+  std::size_t last_passes() const { return last_passes_; }
   /// All batches of B are on disk (direct path only); for tests.
   bool on_disk() const { return disk_ && offset_.size() == batches_.size(); }
   /// The scratch file holding B, empty when there is none; for tests.
