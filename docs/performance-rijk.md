@@ -356,3 +356,29 @@ gly15 B3LYP 0.945 [0.924, 0.966], sucrose B3LYP 0.958 [0.948, 0.968], sucrose HF
 0 slower / 1 no difference; largest energy difference 9.9e-10 Eh (gly15 HF, default convergence).
 Not done: dropping the single-precision entries from the DIIS subspace once the commutator is a decade below the
 switch, which should remove the extra iterations.
+
+## Run-to-run reproducibility of the float paths (Y6, 2026-12-19)
+
+Every RI reduction is in a fixed order for a fixed thread count, the float paths included:
+- J with a float B (`ri_single_precision`): `coulomb_rows` summed gamma per thread and merged the partials under
+  `omp critical` in arrival order. Before: alanine HF def2-SVP, 16 threads, 10 runs, 10 distinct energies (spread ~2e-12 Eh).
+  Now 64 fixed row blocks (a rule of the row count), each summed in row order, the partials added in block order: the same
+  gamma, and J, for every run and every thread count.
+- Single-precision K (`ri_mixed_precision`, double B): already reproducible, no change. The half-transform writes disjoint
+  Z blocks (dynamic schedule, but each block computed by one sequential sgemm); slice x of the ssyrk goes to thread x % nt
+  (schedule(static, 1)), accumulated in slice order in that thread's float K, folded into its double K, and the private K are
+  added in thread order. BLAS inside these regions is sequential (ThreadScope(1)); sequential MKL/OpenBLAS calls on the same
+  inputs gave identical results in every repeat, so MKL's conditional numerical reproducibility (`MKL_CBWR`) is not needed
+  (it remains an option should a future MKL kernel depend on buffer alignment).
+- Between thread counts the K paths (double and float) differ in rounding: the slices and the private K depend on nt.
+  Making them independent would change the double path's reduction (and its bits), so they stay as they are.
+
+Evidence (`dusk_cli` with the new key `ri_mixed_precision`, 16 threads, 20 runs each, energy %.17g, every number of the
+JSON and an md5 of the density dump; AKL002G, Xeon 8160): alanine def2-SVP RI-HF, RI-PBE0, B3LYP TDA (5 roots), allyl UKS
+B3LYP, alanine HF with `ri_single_precision`, alanine PBE0 with both options: 1 distinct result of 20 in config A and in
+config B. Also gly15 HF mixed (6 runs at 16, 3 at 8 threads): one result per thread count. The double path is bit-identical
+to the base (alanine HF and PBE0). Scripts and outputs: `$D/logs/y6`.
+Speed: ab n = 5, 16 threads, shared node AKL002G, base 80629f1 vs the fix, `DUSK_RI_SINGLE=1 BENCH_OPTS=mixed=1` (float B and
+single-precision K), alanine def2-SVP/TZVP and gly15 RI-HF (`$D/bench/20261219-210735-y6-single-mixed-sh`): geometric
+mean 1.000, RESULT: 0 faster / 0 slower / 5 no difference; largest energy difference 5.9e-10 Eh (gly15, the new summation
+order of the float-B J).

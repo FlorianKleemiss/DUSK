@@ -326,6 +326,7 @@ int run(Keys& K) {
   o.scratch_dir = K.s("scratch_dir");
   o.threads = K.i("threads", o.threads);
   o.ri_single_precision = K.b("ri_single_precision", o.ri_single_precision);
+  o.ri_mixed_precision = K.b("ri_mixed_precision", o.ri_mixed_precision);
   // implicit solvent (docs/pcm.md): solvent_name and/or solvent_eps switch it on
   o.solvent.name = K.s("solvent_name");
   o.solvent.eps = K.d("solvent_eps", 0.0);
