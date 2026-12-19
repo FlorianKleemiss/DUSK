@@ -36,15 +36,6 @@ std::size_t batch_points(const Options& opt, std::size_t nbf) {
   return static_cast<std::size_t>(std::clamp(n, 64.0, 8192.0));
 }
 
-// BLAS threads of this thread set to opt.threads for the scope (0: left alone)
-struct BlasThreads {
-  explicit BlasThreads(int n) : n_(n), old_(n > 0 ? blas::set_num_threads_local(n) : 0) {}
-  ~BlasThreads() {
-    if (n_ > 0) blas::set_num_threads_local(old_);
-  }
-  int n_, old_;
-};
-
 // AO values of points [p0, p0 + np) into X (np x nbf, row-major), threads over chunks of 64 points
 void ao_rows(const bite::Basis& basis, const double* xyz, std::size_t np, double* X, int threads) {
   constexpr std::size_t kChunk = 64;
@@ -67,6 +58,7 @@ void weighted_rows(const double* X, const double* Dl, const double* w, std::size
                    int threads) {
   constexpr std::size_t kChunk = 64;
   const std::ptrdiff_t nc = (std::ptrdiff_t)((nb + kChunk - 1) / kChunk);
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(threads)
   {
     const int saved = blas::set_num_threads_local(1);
@@ -85,6 +77,7 @@ void weighted_rows(const double* X, const double* Dl, const double* w, std::size
 void add_xt_g(const double* X, const double* G, std::size_t nb, std::size_t n, double* Kt, int threads) {
   constexpr std::size_t kCols = 32;
   const std::ptrdiff_t nblk = (std::ptrdiff_t)((n + kCols - 1) / kCols);
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(threads)
   {
     const int saved = blas::set_num_threads_local(1);
@@ -114,7 +107,7 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
   if (xyz_.size() != 3 * w_.size()) throw std::invalid_argument("CosxBuilder: 3 coordinates per weight expected");
   if (!fit_) return;
   Timer tm("cosx_overlap_fit");
-  BlasThreads bt(opt.threads);
+  blas::ThreadScope bt(opt.threads);
   // S_n = X^T W X over the grid; P = S_n^-1 S
   const std::size_t n = basis_.nbf(), np = w_.size();
   Matrix Sn(n, n);
@@ -150,7 +143,7 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
   const std::size_t n = basis_.nbf(), np = w_.size(), nd = Dl.size();
   Kt.assign(nd, Matrix(n, n));
   if (n == 0) return;
-  BlasThreads bt(exec_.nthreads);
+  blas::ThreadScope bt(exec_.nthreads);
   std::vector<double> X(batch_ * n), F(batch_ * n), G(batch_ * n);
   for (std::size_t p0 = 0; p0 < np; p0 += batch_) {
     const std::size_t nb = std::min(batch_, np - p0);

@@ -139,6 +139,9 @@ struct IterationInfo {
   double gradient = 0;           ///< orbital gradient, as Convergence measures it
   bool soscf = false;            ///< the iteration is a quasi-Newton (SOSCF) step
   bool confirmation = false;     ///< the confirmation iteration (Options::confirm_convergence)
+  /// the Fock build used single-precision RI-K (Options::ri_mixed_precision): energy (and energy_change) are accurate
+  /// to ~1e-5 Eh only; such an iteration is never the converged one
+  bool low_precision = false;
 };
 
 /// Host-supplied Coulomb/exchange build, see SCF::set_jk_builder. Called as jk(D, nd, J, K):

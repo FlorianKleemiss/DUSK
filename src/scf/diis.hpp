@@ -15,15 +15,24 @@ class Diis {
  public:
   explicit Diis(std::size_t max_vectors) : max_(std::max<std::size_t>(max_vectors, 1)) {}
 
-  void push(std::vector<double> f, std::vector<double> d, std::vector<double> err) {
+  /// rough: f was built at reduced precision (single-precision K, Options::ri_mixed_precision); drop_rough() removes it
+  void push(std::vector<double> f, std::vector<double> d, std::vector<double> err, bool rough = false) {
     f_.push_back(std::move(f));
     d_.push_back(std::move(d));
     e_.push_back(std::move(err));
-    if (f_.size() > max_) f_.pop_front(), d_.pop_front(), e_.pop_front();
+    rough_.push_back(rough);
+    if (f_.size() > max_) pop_front();
   }
   void push(std::vector<double> f, std::vector<double> err) { push(std::move(f), {}, std::move(err)); }
-  void clear() { f_.clear(), d_.clear(), e_.clear(); }
+  void clear() { f_.clear(), d_.clear(), e_.clear(), rough_.clear(); }
   std::size_t size() const { return f_.size(); }
+  bool has_rough() const { return std::find(rough_.begin(), rough_.end(), true) != rough_.end(); }
+  /// drops the reduced-precision entries: their Fock errors (~1e-6 relative) would otherwise stay in every later
+  /// extrapolation, amplified by the large coefficients near convergence, and hold the commutator near 1e-6
+  void drop_rough() {
+    for (std::size_t i = f_.size(); i-- > 0;)
+      if (rough_[i]) f_.erase(f_.begin() + i), d_.erase(d_.begin() + i), e_.erase(e_.begin() + i), rough_.erase(rough_.begin() + i);
+  }
   std::vector<double> extrapolate() { return cdiis(); }
 
   /// Pulay CDIIS: sum_i c_i f_i with sum c_i = 1 minimising |sum c_i e_i|. Near convergence the errors are almost
@@ -50,7 +59,7 @@ class Diis {
       double cmax = 0;
       for (std::size_t i = 0; i < m; ++i) cmax = std::max(cmax, std::abs(c[i]));
       if (cmax <= 100.0) return combine(c);
-      f_.pop_front(), d_.pop_front(), e_.pop_front();
+      pop_front();
     }
     return f_.back();
   }
@@ -118,6 +127,7 @@ class Diis {
   }
 
  private:
+  void pop_front() { f_.pop_front(), d_.pop_front(), e_.pop_front(), rough_.pop_front(); }
   static double dot(const std::vector<double>& a, const std::vector<double>& b) {
     double s = 0;
     for (std::size_t k = 0; k < a.size(); ++k) s += a[k] * b[k];
@@ -132,6 +142,7 @@ class Diis {
 
   std::size_t max_;
   std::deque<std::vector<double>> f_, d_, e_;
+  std::deque<bool> rough_;
 };
 
 }  // namespace dusk

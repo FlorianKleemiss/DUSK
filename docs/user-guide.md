@@ -63,6 +63,13 @@ use `total_density()` when you want the total.
 `run()` can be called again: it restarts from the previous orbitals and reuses integrals and grids unless an
 option they depend on changed.
 
+**Threads with a pthreads OpenBLAS** (not MKL). OpenBLAS's own thread pool and the OpenMP threads of DUSK compete for
+the cpus between DUSK's parallel regions (alanine PBE RI 3x, CCSD(T) 20x slower on 16 threads, docs/performance.md).
+DUSK's own programs and tests therefore run OpenBLAS's parallel jobs on OpenMP threads. This hook is process-wide and
+permanent, so a program that links DUSK gets it only when it asks: call `dusk::blas::openblas_on_openmp()` (header
+`core/blas.hpp`) once, or set `DUSK_OPENBLAS_OPENMP=1`. `DUSK_OPENBLAS_POOL=1` keeps OpenBLAS's own pool everywhere.
+Without the hook, `OMP_WAIT_POLICY=passive` in the environment removes most of the competition.
+
 ## 3. Options
 
 ```cpp
@@ -97,7 +104,7 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | budget for stored integrals and the RI tensor |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
-| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices stay in the DIIS subspace (damped or slowly converging runs: 1-2 more iterations) and the energies of those iterations (iteration callback) carry errors up to ~3e-5 Eh |
+| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 

@@ -188,11 +188,12 @@ void partition(const Molecule& mol, std::vector<double>& R, std::vector<double>&
     }
 }
 
-// ds/dnu of becke_s
-double becke_ds(double nu) {
+// becke_s(nu) and its derivative ds/dnu in one pass (the same iterates as becke_s: s is bit-identical to it)
+double becke_s_ds(double nu, double& ds) {
   double d = 1;
   for (int k = 0; k < 3; ++k) d *= 1.5 * (1 - nu * nu), nu = 1.5 * nu - 0.5 * nu * nu * nu;
-  return -0.5 * d;
+  ds = -0.5 * d;
+  return 0.5 * (1 - nu);
 }
 
 // split the index range recursively at the median of the longest bounding-box axis
@@ -359,10 +360,12 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points) {
   return G;
 }
 
-void becke_weight_gradient(const Molecule& mol, const Grid& G, const std::vector<double>& f, int threads, double* out) {
+void becke_weight_gradient(const Molecule& mol, const Grid& G, const std::vector<double>& f, int threads, double* out,
+                           double screen) {
   const std::size_t na = mol.atoms.size();
   if (f.size() != G.size() || G.atom.size() != G.size())
     throw std::invalid_argument("becke_weight_gradient: sizes do not fit the grid");
+  if (!(screen >= 0)) throw std::invalid_argument("becke_weight_gradient: screen must be >= 0");
   if (na < 2) return;  // one atom: the weights are the radial x angular ones
   std::vector<double> R, aij, rinv;
   partition(mol, R, aij, rinv);
@@ -374,7 +377,8 @@ void becke_weight_gradient(const Molecule& mol, const Grid& G, const std::vector
     std::vector<double>& g = acc[omp_get_thread_num()];
     // w = w0 P_A / sum_i P_i, P_i = prod_{j != i} s(nu_ij), nu = mu + a (1 - mu^2), mu_ij = (d_i - d_j) / R_ij.
     // gA[B], gS[B]: the derivatives of P_A and of sum_i P_i with respect to R_B at a fixed point
-    std::vector<double> d(na), u(3 * na), gA(3 * na), gS(3 * na), tv(na);
+    std::vector<double> d(na), u(3 * na), gA(3 * na), gS(3 * na), tv(na), mu(na);
+    std::vector<std::size_t> near(na);
 #pragma omp for schedule(static)
     for (std::ptrdiff_t k = 0; k < npts; ++k) {
       if (f[k] == 0) continue;
@@ -384,35 +388,49 @@ void becke_weight_gradient(const Molecule& mol, const Grid& G, const std::vector
         const auto& q = mol.atoms[j].position;
         d[j] = std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
         for (int c = 0; c < 3; ++c) u[3 * j + c] = d[j] > 0 ? (p[c] - q[c]) / d[j] : 0.0;
+        near[j] = j;
       }
+      // nearest atoms first, as make_grid: the cell of an atom i far from the point (i != A) falls below `screen` after
+      // a few factors and is left out of gS (its partial product, an upper bound of P_i, still enters the sum). Its
+      // dropped terms are P_i dln s_j/dmu dmu/dR: with s_j ~ 8.5 (1 - nu)^8 near nu = 1 and P_i <= s_j, |P_i dln s_j/dmu|
+      // <= 2 * 8 * 8.5^(1/8) P_i^(7/8), about 1e-25 at P_i = 1e-30, times |dmu/dR| <= 2 / R_ij, against a sum of O(1).
+      // The owner's cell A always gets the full product (its gradient is dln P_A/dR, not small with P_A). screen = 0:
+      // every cell in full, as before the screening (stopped only at an exact zero of the product)
+      std::sort(near.begin(), near.end(), [&](std::size_t a, std::size_t b) { return d[a] < d[b]; });
       std::fill(gA.begin(), gA.end(), 0.0), std::fill(gS.begin(), gS.end(), 0.0);
       double sum = 0, PA = 0;
       for (std::size_t i = 0; i < na; ++i) {
+        const double thr = i == A ? 0.0 : screen;
         double Pi = 1;
-        for (std::size_t j = 0; j < na && Pi > 0; ++j) {
+        for (std::size_t o = 0; o < na && Pi > thr; ++o) {
+          const std::size_t j = near[o];
           if (j == i) continue;
-          const double mu = (d[i] - d[j]) * rinv[i * na + j], a = aij[i * na + j], nu = mu + a * (1 - mu * mu);
-          const double sj = becke_s(nu);
-          tv[j] = sj > 0 ? becke_ds(nu) / sj * (1 - 2 * a * mu) : 0.0;  // d ln s / d mu
+          const double m = (d[i] - d[j]) * rinv[i * na + j], a = aij[i * na + j], nu = m + a * (1 - m * m);
+          double ds;
+          const double sj = becke_s_ds(nu, ds);
+          tv[j] = sj > 0 ? ds / sj * (1 - 2 * a * m) : 0.0;  // d ln s / d mu
+          mu[j] = m;
           Pi *= sj;
         }
-        if (!(Pi > 0)) continue;  // s has a zero of high order at nu = 1: the derivative vanishes with it
         sum += Pi;
+        if (!(Pi > thr)) continue;  // screened (i != A), or an exact zero: s has a zero of high order at nu = 1
+        // the derivative of this cell: into gA for the owner's cell (added to gS below), else into gS
+        double* gc = i == A ? gA.data() : gS.data();
         if (i == A) PA = Pi;
         const auto& ri = mol.atoms[i].position;
+        const double* ui = &u[3 * i];
         for (std::size_t j = 0; j < na; ++j) {
           if (j == i) continue;
-          const double ir = rinv[i * na + j], mu = (d[i] - d[j]) * ir, t = Pi * tv[j];
+          const double ir = rinv[i * na + j], t = Pi * tv[j], te = t * mu[j] * ir * ir;
           const auto& rj = mol.atoms[j].position;
           for (int c = 0; c < 3; ++c) {
-            const double e = mu * (ri[c] - rj[c]) * ir * ir;
-            const double di = t * (-u[3 * i + c] * ir - e), dj = t * (u[3 * j + c] * ir + e);  // dmu/dR_i, dmu/dR_j
-            gS[3 * i + c] += di, gS[3 * j + c] += dj;
-            if (i == A) gA[3 * i + c] += di, gA[3 * j + c] += dj;
+            const double e = te * (ri[c] - rj[c]);
+            gc[3 * i + c] -= t * ui[c] * ir + e, gc[3 * j + c] += t * u[3 * j + c] * ir + e;  // t dmu/dR_i, t dmu/dR_j
           }
         }
       }
       if (!(PA > 0)) continue;
+      for (std::size_t B = 0; B < 3 * na; ++B) gS[B] += gA[B];
       // the point moves with atom A: by translational invariance its derivative is minus the sum over the other atoms
       const double fw = f[k] * G.w[k];
       for (std::size_t B = 0; B < na; ++B) {

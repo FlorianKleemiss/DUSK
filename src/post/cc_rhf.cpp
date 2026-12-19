@@ -171,6 +171,7 @@ double triples_central(const Tensor& t1, const Tensor& t2, const Tensor& ovvv, c
   Vec ejk(jk.size(), 0.0);
   OmpExceptions ex;
   const int nt = threads > 0 ? threads : omp_get_max_threads();
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);
@@ -234,6 +235,7 @@ double triples(const Tensor& t1, const Tensor& t2, const OvvvRows& ovvv, const T
     Vec et(tr.size(), 0.0);  // per triple, summed in a fixed order afterwards
     OmpExceptions ex;
     const int nt = threads > 0 ? threads : omp_get_max_threads();
+    blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
     {
       const int saved = blas::set_num_threads_local(1);  // sequential BLAS inside our own parallel region

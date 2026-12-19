@@ -623,6 +623,7 @@ static std::vector<Matrix> over_blocks(std::vector<std::vector<double>>& buf, co
   talloc.reset();
   std::optional<Timer> tblocks(std::in_place, "xc_blocks");  // the parallel region, from outside
   OmpExceptions ex;  // bad_alloc of a block buffer, or a throwing body, ends the build with the exception, not the process
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int tid = omp_get_thread_num(), nth = omp_get_num_threads();
@@ -884,6 +885,7 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
   // per block and atom, summed in block order: independent of the thread count
   std::vector<double> gb(nblk * 3 * na, 0.0), eg(grid_response ? G.size() : 0, 0.0);
   OmpExceptions ex;
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);
@@ -1155,6 +1157,7 @@ void XC::Impl::nl_density(const std::vector<Matrix>& D, std::vector<double>& rho
   const std::ptrdiff_t nblk = (std::ptrdiff_t)G.nblocks();
   rho.assign(N, 0.0), gr.assign(3 * N, 0.0);
   OmpExceptions ex;
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);
@@ -1282,6 +1285,7 @@ void XC::Impl::nl_gradient(const Molecule& mol, const std::vector<Matrix>& D, bo
   nl_kernel(rho, gr, vr, vs, grid_response ? &eg : nullptr, grid_response ? &fr : nullptr);
   std::vector<double> gb(nblk * 3 * na, 0.0);  // per block, summed in block order
   OmpExceptions ex;
+  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);
