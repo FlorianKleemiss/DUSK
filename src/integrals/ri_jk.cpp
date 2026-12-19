@@ -338,7 +338,7 @@ void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
 
 // K[spin] = sum over segments sign * Z_seg Z_seg^T, Z[mu][i][Q] = sum_nu W[nu][i] B[mu nu][Q]
 void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
-                         const Matrix* Wo) {
+                         const Matrix* Wo, bool keep) {
   const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped, rtot = W.cols;
   const int nt = team(threads_);
   K.assign(nd, Matrix(n, n));
@@ -442,14 +442,25 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
       zo_w_ = Matrix();  // invalid until every block is in
       zo_.resize(n * rtot * (na - q0));
     }
+    // build_occ with B Co held: B W into zo_ (where a response at W would put it), then into z_ for this K. No memory
+    // beyond the response's; the same transform of the same blocks, so the response's K keeps its bits
+    keep = keep && !Wo && !zo_.empty() && zo_.size() == n * rtot * (na - q0);
+    if (keep) zo_w_ = Matrix();
     for (std::size_t qb = q0; qb < na; qb += nq) {
       const std::size_t q = std::min(nq, na - qb);
-      double* zo = Wo ? zo_.data() + n * rtot * (qb - q0) : nullptr;
+      double* zo = Wo || keep ? zo_.data() + n * rtot * (qb - q0) : nullptr;
       if (fresh) transform(*Wo, qb, q, zo);
-      transform(W, qb, q, z_.data());
+      if (keep) {
+        transform(W, qb, q, zo);
+        std::copy_n(zo, n * rtot * q, z_.data());
+        zo = nullptr;
+      } else {
+        transform(W, qb, q, z_.data());
+      }
       contract(0, rtot, q, zo);
     }
     if (fresh) zo_w_ = *Wo, zo_nq_ = nq;
+    if (keep) zo_w_ = W, zo_nq_ = nq;
   } else {
     // shortcut: B is recomputed once per block of W columns that fits half the budget as Z; with
     // nbf * rank * naux * 8 bytes above it the integrals are done several times per build. Upgrade: Q-blocked B batches.
@@ -694,7 +705,7 @@ void RIBuilder::build_occ(const std::vector<Matrix>& C, const std::vector<Matrix
   for (const Seg& g : seg)
     for (std::size_t m = 0; m < n; ++m)
       std::copy_n(C[g.spin].data() + m * C[g.spin].cols, g.c1 - g.c0, &W(m, g.c0));
-  exchange(W, seg, C.size(), *K);
+  exchange(W, seg, C.size(), *K, nullptr, true);
 }
 
 void RIBuilder::build_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD,

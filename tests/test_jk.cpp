@@ -605,6 +605,72 @@ TEST_CASE("jk: RI-K of response densities from factors = density path: methyl UH
   }
 }
 
+// backlog Y2b: a Fock build from the occupied orbitals, while B Co of earlier orbitals is held, leaves B C_occ in its
+// place; the first response at those orbitals then transforms only Y. Every K equals that of a builder without the reuse
+TEST_CASE("jk: RI-K response build at the Fock build's orbitals reuses the half transform (count, bit-identical K)") {
+  for (const bool uhf : {false, true}) {
+    const Molecule mol = uhf ? methyl() : water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    const std::size_t n = basis.nbf();
+    SCF scf(mol, basis, with(JKMethod::Direct, uhf));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    std::vector<Matrix> Co = {occupied_block(r.wfn.C[0], r.wfn.nalpha)};
+    if (uhf) Co.push_back(occupied_block(r.wfn.C[1], r.wfn.nbeta));
+    std::vector<Matrix> Cold = Co, D;
+    for (Matrix& c : Cold)
+      for (double& v : c.a) v *= 0.75;  // the orbitals of the previous reference
+    for (const Matrix& c : Co) D.push_back(la::gemm(c, false, c, true));
+    std::mt19937_64 g(11);
+    std::uniform_real_distribution<double> u(-0.5, 0.5);
+    const auto response = [&](RIBuilder& b, const std::vector<Matrix>& C, const std::vector<Matrix>& Y, long* transforms) {
+      std::vector<Matrix> dD;
+      for (std::size_t s = 0; s < C.size(); ++s) {
+        dD.push_back(la::gemm(C[s], false, Y[s], true));
+        la::axpy(dD.back(), 1.0, la::gemm(Y[s], false, C[s], true));
+      }
+      TimerTable t;
+      Built f;
+      {
+        const TimerScope scope(t);
+        b.build_response(C, Y, dD, &f.J, &f.K);
+      }
+      if (transforms)
+        for (const auto& e : t.entries())
+          if (std::strcmp(e.name, "ri_k_dgemm") == 0) *transforms = static_cast<long>(e.calls);
+      return f;
+    };
+    std::vector<Matrix> Y1, Y2;
+    for (const Matrix& c : Co) {
+      Y1.emplace_back(n, c.cols), Y2.emplace_back(n, c.cols);
+      for (double& v : Y1.back().a) v = u(g);
+      for (double& v : Y2.back().a) v = u(g);
+    }
+    const Options o = with(JKMethod::RI, uhf);
+    RIBuilder reuse(basis, aux, o, 0.0), plain(basis, aux, o, 0.0);
+    REQUIRE(reuse.in_core());
+    response(reuse, Cold, Y1, nullptr);  // B Cold held
+    Built fr, fp;
+    reuse.build_occ(Co, D, &fr.J, &fr.K);
+    plain.build_occ(Co, D, &fp.J, &fp.K);  // nothing held: no reuse
+    CHECK(identical(fr.K, fp.K));
+    CHECK(identical(fr.J, fp.J));
+    long tr = 0, tp = 0;
+    const Built rr = response(reuse, Co, Y2, &tr), rp = response(plain, Co, Y2, &tp);
+    MESSAGE((uhf ? "UHF" : "RHF"), ": half transforms of the first response, with reuse ", tr, ", without ", tp);
+    CHECK(tr > 0);
+    CHECK(tp == 2 * tr);  // B Co and B Y per Q block, B Y only with the reuse
+    CHECK(identical(rr.K, rp.K));
+    CHECK(identical(rr.J, rp.J));
+    // a Fock build of other orbitals leaves the response of those it replaced to recompute, with the same bits
+    Built fo;
+    reuse.build_occ(Cold, D, &fo.J, &fo.K);
+    long tc = 0;
+    CHECK(identical(response(reuse, Co, Y1, &tc).K, response(plain, Co, Y1, nullptr).K));
+    CHECK(tc == tp);
+  }
+}
+
 TEST_CASE("jk: RI-JK SCF: second order = DIIS, threads 1 = 8, orbitals = incremental") {
   for (const bool uhf : {false, true}) {
     const Molecule mol = uhf ? methyl() : water();
