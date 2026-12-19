@@ -49,6 +49,41 @@ covers it. Commits and branches in brackets.
   (water, NH3, CO2; exact and RI)", "hessian: analytic and finite-difference Hessians agree (with ECP: HI)",
   "hessian: analytic Hessian, what is refused and the options". docs/hessian-analytic.md (design, BITE requests),
   user guide section 12. [f7-analytic-hessian]
+- Tests only (T1): the untested cells of the feature table (user-guide section 3) now have tests or refusal tests, in
+  `tests/test_combo.cpp` (new cases under the prefixes pcm, opt, hessian, tddft, x2c, solver, mp2, cc, response, gradient, jk),
+  `tests/test_tddft.cpp` (polarisability with ECP and VV10) and `tests/test_cli.cpp`. References: `tools/gen_combo_refs.py`
+  (pyscf 2.15.1, geomeTRIC 1.1.1) -> `tests/ref/combo_{pcm,opt,hess,td,x2c}.inc`: PCM with RI-JK, ECP and X2C (energies and
+  MP2/CCSD, <= 7e-11 Eh), optimisation and finite-difference Hessians with RI-JK, ECP and PCM, TDA/RPA with an ECP, MP2, CCSD and
+  TDA/RPA on an X2C reference, second order with X2C, ECP, VV10, laplacian functionals and double hybrids. No library change.
+- MP2 under a memory limit cheaper and smaller: the amplitudes are made per occupied j from the rows of j of one
+  integral block (pq|jb) at a time and never stored (before: o^2 v^2 per spin pair, four copies for RHF with the
+  relaxed density, all blocks held at once and read twice); without the relaxed density only (ia|jb) is transformed
+  (o^2 v^2 instead of n^2 o v); blocks on disk that share their last two indices come from one BITE integral pass
+  (`MOBlock::on_disk`: UHF MP2 2 passes instead of 4, UHF CC's streamed <ab||cd> / ovvv blocks one pass per group).
+  Same energies (|dE| <= 1e-13 Eh; densities 2e-12). def2-SVP, 8 threads, n = 5, time new/old [95 %], peak RSS:
+  benzene MP2 energy + unrelaxed density 0.784 [0.776, 0.792] (fits, 1910 -> 1911 MB), at `memory_mb` 100
+  7.41 -> 0.82 s, 0.111 [0.107, 0.114], 320 -> 282 MB (scratch on node-local /tmp; on /work 41.2 -> 0.91 s); relaxed
+  at 100 MB 7.25 -> 2.34 s, 0.323 [0.320, 0.326], 408 -> 340 MB; alanine relaxed at 150 MB 11.17 -> 3.66 s, 0.328
+  [0.320, 0.335], 520 -> 423 MB; UHF allyl relaxed at 30 MB 0.547 [0.537, 0.558] (105 -> 134 MB: the read buffers now
+  use the budget the amplitudes left), energy only 0.394 [0.379, 0.409]; UHF CH3 CCSD(T) at 20 MB 0.925 [0.908, 0.943].
+  Tests "mp2: batched amplitudes equal stored ones at a small memory_mb" (tests/test_mp2.cpp), "mp2: integral blocks
+  on disk equal the ones in memory ...", "cc: UHF CCSD(T) and density with <ab||cd> streamed from disk equal the
+  in-memory run". [p4-post-ooc]
+- RI-K no longer switches to the exact four-centre K when B does not fit `memory_mb` and there is no usable disk
+  (`spill = Never`, no room, an I/O failure) and recomputing B would take more than two passes: it stays RI-K and
+  recomputes B as often as the budget needs (slower, same result). `memory_mb` and `spill` no longer change the
+  energy: alanine def2-SVP RI HF at `memory_mb` 20 with `spill = Never` gave -321.567012 Eh (RI-J + exact K) against
+  -321.566638 in memory, now -321.566638 (since ecb532c, in START). The RI gradient follows (no four-index exchange
+  gradient for RI runs). Test "jk: spill Never at a tiny memory_mb gives the in-memory result or refuses: RI energies
+  of water and methyl"; also "jk: direct RI-K: more than two passes and one pass both give the in-core RI-K" and
+  "gradient: RI-JK with the fitted tensor not in memory: B on disk or recomputed, the in-core gradient".
+  [x3-spill-never]
+- Config B (pthreads OpenBLAS): RI-K's half transform runs its dgemms sequentially inside its OpenMP region (a
+  `blas::ThreadScope(1)` was missing there in P7). Since P7 each of those dgemms went through the OpenBLAS-on-OpenMP
+  callback (serialised, own std::threads; with `OMP_PROC_BIND` all on one core: alanine RI-HF 36 s instead of 0.3 s).
+  Sucrose def2-SVP RI-HF, 8 threads, n = 5: 39.1 s before -> 16.6 s, 0.77x [0.70, 0.86] of START (21.5 s); alanine
+  RI-HF 0.84 -> 0.30 s; PBE RI unchanged; config A no difference. Test "jk: RI-J/K make no threaded OpenBLAS call from
+  inside their OpenMP regions (config B)" (tests/test_jk.cpp, counts such calls; 476 before). docs/performance.md. [x2-cfgb-rihf]
 - COSX at fine grids: the point pruning and K screening thresholds (100 x / 10 x `integral_threshold`) are divided by
   the grid's size relative to level 1 (levels 2-5: 2.5, 5, 10, 100), since their error sums over the points; at level 5
   they had moved water def2-SVP HF by 3.9e-9 Eh (now -9.9e-11 against exact K, as before the speed-up). Level 1 (the
@@ -67,6 +102,10 @@ covers it. Commits and branches in brackets.
   cases measured (user guide section 3, "Memory of the SCF"). Energies bit-identical except where a builder changes mode
   (wB97X-V at 2000: both tensors integral-direct, 2e-11 Eh, 99 s instead of 87 s). Test "jk: J/K builders and the XC
   cache share memory_mb (wB97X RI, small memory_mb): reported bytes within it" (tests/test_jk.cpp). [s5-memory-budget]
+- Closed-shell (T) (`cc()` RHF, local (T) with central orbitals) about 1.3x (MKL) to 1.5x (OpenBLAS) faster: the W
+  intermediates are built by dgemm in four index orders without strided add-backs, the energy loops are tiled; one v^3
+  scratch per thread less. Same energies to 14 digits (benzene def2-SVP, acetaldehyde def2-TZVP). Tests "cc" (CCSD(T)
+  references) and "local" (local (T)). docs/performance.md. [s9-cc-triples]
 - Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
   proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
   number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:

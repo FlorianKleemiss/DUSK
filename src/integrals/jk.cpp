@@ -126,8 +126,7 @@ std::unique_ptr<JKBuilder> make_jk(const bite::Basis& basis, const bite::Basis* 
   if (m == JKMethod::RI && !aux) throw std::invalid_argument("JKMethod::RI needs an auxiliary basis: call SCF::set_aux_basis");
   // single-precision B: Options::ri_single_precision; the environment variable DUSK_RI_SINGLE (any value) also switches it on
   if (m == JKMethod::RI)
-    return std::make_unique<RIBuilder>(basis, *aux, opt, omega, std::make_unique<DirectJK>(basis, opt, omega),
-                                       opt.ri_single_precision || std::getenv("DUSK_RI_SINGLE") != nullptr);
+    return std::make_unique<RIBuilder>(basis, *aux, opt, omega, opt.ri_single_precision || std::getenv("DUSK_RI_SINGLE") != nullptr);
   // stored integrals over memory_mb (explicit Stored, or Auto without an auxiliary basis): on disk (SpilledJK) unless
   // spill is Never, then integral-direct; never an error
   if (m == JKMethod::Stored || (m == JKMethod::Direct && opt.jk == JKMethod::Auto)) {

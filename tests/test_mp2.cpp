@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -14,6 +16,7 @@
 
 #include "common.hpp"
 #include "core/linalg.hpp"
+#include "core/omp_exceptions.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/df_corr.hpp"
 #include "dusk/ecp.hpp"
@@ -22,6 +25,7 @@
 
 using namespace dusk;
 using namespace testing_dusk;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -296,7 +300,7 @@ TEST_CASE("mp2: integral blocks on disk equal the ones in memory, same MP2 energ
     const Result hf = scf.run();
     REQUIRE(hf.converged);
     const MP2Result a = mp2(scf, hf);
-    scf.options().memory_mb = 0.5;  // the (nn|ov) blocks (0.44 MB water, less for OH) exceed what is left after the amplitudes
+    scf.options().memory_mb = 0.5;  // the (nn|ov) blocks (0.44 MB water, less for OH) (as rows of j) do not fit what is left
     const MP2Result b = mp2(scf, hf);
     MESSAGE((uhf ? "UHF" : "RHF"), " MP2 e_corr, in memory - on disk: ", a.e_corr - b.e_corr);
     CHECK(std::abs(a.e_corr - b.e_corr) < 1e-10);
@@ -305,6 +309,175 @@ TEST_CASE("mp2: integral blocks on disk equal the ones in memory, same MP2 energ
       CHECK(max_diff(a.D_relaxed[s], b.D_relaxed[s]) < 1e-10);
     }
   }
+}
+
+// MP2 makes its amplitudes per occupied j from the rows of j of one integral block at a time (MOBlock::Rows::Third) and
+// never stores them whole. Checked: the row layout against the plain block (in memory and on disk); energies and the
+// unrelaxed density against a reference that stores every amplitude from the full MO integrals (mo_integrals), frozen
+// core 1, in memory and at a memory_mb that puts each block on disk and reads it one row at a time; the relaxed density
+// and the energy-only route (density = false) in memory vs that memory_mb. Tolerances fixed before the run: block
+// elements 1e-12, energies and densities 1e-10.
+TEST_CASE("mp2: batched amplitudes equal stored ones at a small memory_mb") {
+  constexpr double kElTol = 1e-12, kTol = 1e-10;
+  {
+    const Molecule mol = from_file("water.xyz");
+    SCF scf(mol, load_basis(mol, "def2-svp"), conv(false));
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    const Matrix& C = hf.wfn.C[0];
+    const std::size_t nbf = C.rows, n = C.cols, no = static_cast<std::size_t>(hf.wfn.nalpha), nv = n - no;
+    Matrix Co(nbf, no), Cv(nbf, nv);
+    for (std::size_t r = 0; r < nbf; ++r)
+      for (std::size_t c = 0; c < n; ++c) (c < no ? Co(r, c) : Cv(r, c - no)) = C(r, c);
+    MOBlock plain(scf.basis(), scf.options(), 1e12, C, C, Co, Cv);
+    MOBlock mem(scf.basis(), scf.options(), 1e12, C, C, Co, Cv, MOBlock::Rows::Third);
+    MOBlock disk(scf.basis(), scf.options(), 64.0 * mem.row_size(), C, C, Co, Cv, MOBlock::Rows::Third);  // a few p per pass
+    REQUIRE_FALSE(mem.on_disk());
+    REQUIRE(disk.on_disk());
+    REQUIRE(mem.rows() == no);
+    REQUIRE(disk.rows() == no);
+    REQUIRE(mem.row_size() == n * n * nv);
+    std::vector<double> a(plain.rows() * plain.row_size());  // [p][q][j][b]
+    std::copy_n(plain.rows_at(0, plain.rows()), a.size(), a.begin());
+    double dev_mem = 0, dev_disk = 0;
+    for (std::size_t j = 0; j < no; ++j) {
+      const double* rm = mem.rows_at(j, 1);
+      const double* rd = disk.rows_at(j, 1);
+      for (std::size_t pq = 0; pq < n * n; ++pq)
+        for (std::size_t b = 0; b < nv; ++b) {
+          const double ref = a[(pq * no + j) * nv + b];
+          dev_mem = std::max(dev_mem, std::abs(rm[pq * nv + b] - ref));
+          dev_disk = std::max(dev_disk, std::abs(rd[pq * nv + b] - ref));
+        }
+    }
+    MESSAGE("MOBlock rows of j, water: max |memory - plain| = ", dev_mem, ", max |disk - plain| = ", dev_disk);
+    CHECK(dev_mem < kElTol);
+    CHECK(dev_disk < kElTol);
+  }
+  for (const bool uhf : {false, true}) {
+    const Molecule mol = uhf ? oh() : from_file("water.xyz");
+    SCF scf(mol, load_basis(mol, "def2-svp"), conv(uhf));
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    const Wavefunction& w = hf.wfn;
+    constexpr int nfc = 1;
+    // reference: every amplitude stored, T[s][o][i][j][a][b] with i, a of spin s and j, b of spin o
+    const MOIntegrals mo = mo_integrals(scf.basis(), w, scf.options());
+    const int n = static_cast<int>(w.nmo), no[2] = {w.nalpha, w.nbeta};
+    auto eps = [&](int s, int p) { return w.eps[w.unrestricted ? s : 0][static_cast<std::size_t>(p)]; };
+    double e_ss = 0, e_os = 0;
+    std::vector<double> T[2][2];
+    for (int s = 0; s < 2; ++s)
+      for (int o = 0; o < 2; ++o) {
+        const int ni = no[s] - nfc, nj = no[o] - nfc, va = n - no[s], vb = n - no[o];
+        T[s][o].assign(static_cast<std::size_t>(ni) * nj * va * vb, 0.0);
+        std::size_t x = 0;
+        for (int i = nfc; i < no[s]; ++i)
+          for (int j = nfc; j < no[o]; ++j)
+            for (int a = no[s]; a < n; ++a)
+              for (int b = no[o]; b < n; ++b, ++x) {
+                const double d = eps(s, i) + eps(o, j) - eps(s, a) - eps(o, b);
+                const double g = mo(s, o, i, a, j, b) - (s == o ? mo(s, s, i, b, j, a) : 0.0);
+                T[s][o][x] = g / d;
+                (s == o ? e_ss : e_os) += (s == o ? 0.25 : 0.5) * g * g / d;
+              }
+      }
+    std::array<Matrix, 2> Dref;
+    for (int s = 0; s < 2; ++s) {
+      Matrix P(n, n);
+      for (int p = 0; p < no[s]; ++p) P(p, p) = 1.0;
+      for (int o = 0; o < 2; ++o) {
+        const double wt = s == o ? 0.5 : 1.0;
+        const int ni = no[s] - nfc, nj = no[o] - nfc, va = n - no[s], vb = n - no[o];
+        auto t = [&](int i, int j, int a, int b) { return T[s][o][((static_cast<std::size_t>(i) * nj + j) * va + a) * vb + b]; };
+        for (int i = 0; i < ni; ++i)
+          for (int k = 0; k < ni; ++k)
+            for (int j = 0; j < nj; ++j)
+              for (int a = 0; a < va; ++a)
+                for (int b = 0; b < vb; ++b) P(nfc + i, nfc + k) -= wt * t(i, j, a, b) * t(k, j, a, b);
+        for (int a = 0; a < va; ++a)
+          for (int c = 0; c < va; ++c)
+            for (int i = 0; i < ni; ++i)
+              for (int j = 0; j < nj; ++j)
+                for (int b = 0; b < vb; ++b) P(no[s] + a, no[s] + c) += wt * t(i, j, a, b) * t(i, j, c, b);
+      }
+      const Matrix& C = w.C[w.unrestricted ? s : 0];
+      Dref[s] = la::gemm(la::gemm(C, false, P, false), false, C, true);
+    }
+    const MP2Options eo{.frozen_core = nfc, .relaxed = false, .density = false};
+    const MP2Result a = mp2(scf, hf, {.frozen_core = nfc});
+    const MP2Result a0 = mp2(scf, hf, eo);
+    scf.options().memory_mb = 0.05;  // less than the per-row working set: every block on disk, read one row at a time
+    const MP2Result b = mp2(scf, hf, {.frozen_core = nfc});
+    const MP2Result b0 = mp2(scf, hf, eo);
+    MESSAGE((uhf ? "UHF" : "RHF"), " MP2 e_corr: stored - in memory ", e_ss + e_os - a.e_corr, ", in memory - on disk ",
+            a.e_corr - b.e_corr);
+    for (const MP2Result* r : {&a, &a0, &b, &b0}) {
+      CHECK(std::abs(r->e_same_spin - e_ss) < kTol);
+      CHECK(std::abs(r->e_opposite_spin - e_os) < kTol);
+    }
+    for (int s = 0; s < 2; ++s) {
+      CHECK(max_diff(a.D_unrelaxed[s], Dref[s]) < kTol);
+      CHECK(max_diff(b.D_unrelaxed[s], Dref[s]) < kTol);
+      CHECK(max_diff(a.D_relaxed[s], b.D_relaxed[s]) < kTol);
+    }
+  }
+}
+
+// Scratch files of the MP2 integral blocks (MOBlock::on_disk, several blocks per pass): made in scratch_dir and nowhere
+// else, removed when the blocks go, also when MP2 throws while some blocks of a group are still waiting on disk (fault
+// injected into the amplitude loop of the first block of UHF MP2 with the density: its partner block is on disk then); a
+// missing scratch_dir or spill = Never holds the blocks in memory with the same energy. Tolerance fixed before the run:
+// 1e-10 in the energy (route differences are rounding).
+TEST_CASE("mp2: scratch files only in scratch_dir and removed after the run and after an exception") {
+  const fs::path dir = temp_dir() / "mp2_scratch";
+  fs::create_directories(dir);
+  auto files = [](const fs::path& d) {
+    std::size_t k = 0;
+    for (const auto& e : fs::directory_iterator(d)) k += e.path().filename().string().rfind("dusk-", 0) == 0;
+    return k;
+  };
+  const std::size_t cwd0 = files(fs::current_path());
+  const Molecule mol = oh();
+  SCF scf(mol, load_basis(mol, "def2-svp"), conv(true));
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  const MP2Result ref = mp2(scf, hf);
+  scf.options().memory_mb = 0.05;
+  scf.options().scratch_dir = dir.string();
+  {  // two blocks of one integral pass on disk in dir while they live
+    const Wavefunction& w = hf.wfn;
+    const Matrix& C = w.C[0];
+    const std::size_t nbf = C.rows, n = C.cols, no = static_cast<std::size_t>(w.nalpha);
+    Matrix Co(nbf, no), Cv(nbf, n - no);
+    for (std::size_t r = 0; r < nbf; ++r)
+      for (std::size_t c = 0; c < n; ++c) (c < no ? Co(r, c) : Cv(r, c - no)) = C(r, c);
+    std::vector<MOBlock> v = MOBlock::on_disk(scf.basis(), scf.options(), 0.0, {{&w.C[0], &w.C[0]}, {&w.C[1], &w.C[1]}}, Co, Cv,
+                                              MOBlock::Rows::Third);
+    REQUIRE(v.size() == 2);
+    CHECK(v[0].on_disk());
+    CHECK(v[1].on_disk());
+    CHECK(files(dir) == 2);
+  }
+  CHECK(files(dir) == 0);
+  const MP2Result disk = mp2(scf, hf);
+  CHECK(std::abs(disk.e_corr - ref.e_corr) < 1e-10);
+  CHECK(files(dir) == 0);
+  omp_fault_site = 8;
+  CHECK_THROWS_WITH_AS(mp2(scf, hf), "injected OpenMP fault", std::runtime_error);
+  omp_fault_site = 0;
+  CHECK(files(dir) == 0);
+  for (const bool never : {false, true}) {
+    CAPTURE(never);
+    if (never) scf.options().spill = Spill::Never;
+    else scf.options().scratch_dir = (dir / "no" / "such" / "directory").string();
+    MP2Result r;
+    REQUIRE_NOTHROW(r = mp2(scf, hf));
+    CHECK(std::abs(r.e_corr - ref.e_corr) < 1e-10);
+    CHECK(max_diff(r.D_relaxed[0], ref.D_relaxed[0]) < 1e-10);
+  }
+  CHECK(files(dir) == 0);
+  CHECK(files(fs::current_path()) == cwd0);
 }
 
 // The CPHF products come from AO J/K builds whose screening is absolute (|D| x integral bound < integral_threshold):

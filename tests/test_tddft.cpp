@@ -13,6 +13,7 @@
 
 #include "common.hpp"
 #include "core/linalg.hpp"
+#include "dusk/ecp.hpp"
 #include "dusk/tddft.hpp"
 
 namespace {
@@ -330,19 +331,23 @@ TEST_CASE("tddft: relaxed difference dipole against pyscf finite field (NoSpherA
   relaxed_against_pyscf(true);
 }
 
-TEST_CASE("tddft: z_vector gives the static polarisability (finite field of the SCF dipole)") {
-  struct Case {
-    Molecule mol;
-    const char* method;
-    bool uhf;
-  };
-  for (const Case& c : {Case{water(), "hf", false}, Case{water(), "b3lyp", false}, Case{water_cation(), "pbe", true}, Case{water(), "r2scan", false}, Case{water(), "tpss", false}}) {
-    CAPTURE(std::string(c.method) + (c.uhf ? " UKS" : ""));
+struct PolCase {
+  Molecule mol;
+  const char* method;
+  bool uhf;
+  bool ecp = false;  // def2 ECP on iodine (HI)
+};
+
+// d<z>/dF of the SCF dipole by Richardson-extrapolated central differences of the field against the Z-vector's analytic value
+void check_polarisability(const PolCase& c) {
+  CAPTURE(std::string(c.method) + (c.uhf ? " UKS" : "") + (c.ecp ? " ECP" : ""));
+  {
     const auto basis = load_basis(c.mol, "def2-svp");
     Options o = conv(c.uhf);
     o.method = c.method;
     o.grid_level = 3;
     SCF scf(c.mol, basis, o);
+    if (c.ecp) scf.set_ecp(load_ecp(c.mol, "def2-svp"));
     const std::size_t p = scf.add_perturbation(electric_field(scf, {0, 0, 1}), 0.0);
     const Matrix Z = dipole_z(basis);
     auto zz = [&](double f) {
@@ -373,8 +378,24 @@ TEST_CASE("tddft: z_vector gives the static polarisability (finite field of the 
     for (std::size_t s = 0; s < x.size(); ++s) an -= 2 * la::dot(x[s], rhs[s]) * (c.uhf ? 1 : 2);
     MESSAGE((std::string(c.method) + (c.uhf ? " UKS" : "")) << ": d<z>/dF Z-vector " << an << ", finite field " << fd << ", diff "
                      << std::abs(an - fd) << " au");
+    std::printf("tddft PRINT %s%s%s: d<z>/dF Z-vector %.8f, finite field %.8f, diff %.2e au\n", c.method, c.uhf ? " UKS" : "", c.ecp ? " ECP" : "",
+                an, fd, std::abs(an - fd));
     CHECK(std::abs(an - fd) < kPolarTol);
   }
+}
+
+TEST_CASE("tddft: z_vector gives the static polarisability (finite field of the SCF dipole)") {
+  for (const PolCase& c : {PolCase{water(), "hf", false}, PolCase{water(), "b3lyp", false}, PolCase{water_cation(), "pbe", true},
+                           PolCase{water(), "r2scan", false}, PolCase{water(), "tpss", false}})
+    check_polarisability(c);
+}
+
+// the response of an ECP reference (HI) and of the VV10 functionals (kernel by central differences of the VV10 potential)
+TEST_CASE("tddft: z_vector polarisability with an ECP (HI HF and PBE) and with VV10 (wB97X-V, B97M-V), against the finite field") {
+  const Molecule hi = make_mol({{53, {0, 0, 0}}, {1, {0.10, 0, 1.609}}});
+  for (const PolCase& c : {PolCase{hi, "hf", false, true}, PolCase{hi, "pbe", false, true}, PolCase{water(), "wb97x-v", false},
+                           PolCase{water(), "b97m-v", false}})
+    check_polarisability(c);
 }
 
 // ethylene RHF has a triplet instability: its lowest RPA triplet root has w^2 < 0. It is skipped (as pyscf and occ do),

@@ -219,7 +219,7 @@ The full list with every value's effect: `include/dusk/options.hpp` and [convent
 
 Built from the code at `claude/integration` 8c03544: every cell is either a test that runs the combination, a refusal
 that is a `throw` in `src/` (file:line of that commit; lines move, the message text is the stable key), or marked
-untested. No code was changed for this table.
+untested. No code was changed for this table. T1 (2026-12-19) then added the tests tagged E15, G13, M1, O5, O6, Q4, D7-D10, P9-P12, S9 (tests/test_combo.cpp, tools/gen_combo_refs.py, tests/ref/combo_*.inc) and removed a verbatim second copy of the table.
 
 Legend: **Y** supported and a test runs it (tag -> key below); **R** refused with `std::invalid_argument`
 (tag -> refusal below; "refusal untested" when no test checks the throw); **U** untested: no refusal in `src/`, so it
@@ -230,30 +230,30 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 |---|---|---|---|---|---|---|---|
 | RHF / RKS | Y E1 | Y G1 | Y O1 | Y Q1 | Y D1 | Y P1 | Y S1 |
 | UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 | Y D2 | Y P2 | Y S2 |
-| ROHF (`RestrictedOpen`, experimental) | Y E3 | R R1 | R R1 (O3) | R R1, refusal untested | R R2, refusal untested | MP2, CI: Y P3; CC: R R3, refusal untested; local: R R4 | Y S3 |
-| RI-JK | Y E4 | Y G3 | U | U | Y D3 | R R5, refusal untested (DF-MP2/CC need an exact reference) | Y S4 |
-| `ri_mixed_precision` (RI-K only) | Y E5 | U | U | U | U | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
-| COSX | Y E6 | R R6 (G4) | R R6, refusal untested | R R6 (Q3) | Y D4 | MP2: R R5 (P4); CC, DF, local: R R5, refusal untested | Y S5 |
-| X2C | Y E7 | R R7 (G5) | R R7 (O3) | R R7 (Q3) | U | U | U |
-| ECP | Y E8 | Y G6 | U | U | U | MP2 (frozen core): Y P5; others U | U |
-| PCM (`Options::solvent`) | Y E9 | Y G7 | U | U | Y D5 | MP2, CC: U (no reaction-field relaxation, docs/pcm.md); CI: R R8 | Y S6 |
-| VV10 | Y E10 | Y G8 | U | U | U | R R9 | U |
-| laplacian meta-GGA | Y E11 | R R10 (G9) | R R10, refusal untested | R R10, refusal untested | U | R R9 | U |
-| double hybrid | Y E12 | R R11 (G10) | R R11, refusal untested | R R11, refusal untested | R R12 (P6) | MP2 energy: Y P6; CC: R R13 (P6) | U |
+| ROHF (`RestrictedOpen`, experimental) | Y E3 | R R1 | R R1 (O3) | R R1 (O6) | R R2 (D10) | MP2, CI: Y P3; CC: R R3 (P10); local: R R4 (P10) | Y S3 |
+| RI-JK | Y E4 | Y G3 | Y O5 | Y Q4 | Y D3 | R R5 (P9; DF-MP2/CC need an exact reference) | Y S4 |
+| `ri_mixed_precision` (RI-K only) | Y E5 | Y G13 | U | U | U | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
+| COSX | Y E6 | R R6 (G4) | R R6 (O6) | R R6 (Q3) | Y D4 | MP2: R R5 (P4); CC, DF, local: R R5 (P9) | Y S5 |
+| X2C | Y E7 | R R7 (G5) | R R7 (O3) | R R7 (Q3) | Y D9 | Y P11 (MP2, CCSD) | Y S9 |
+| ECP | Y E8 | Y G6 | Y O5 | Y Q4 | Y D7, D8 | MP2 (frozen core): Y P5; others U | Y S9 |
+| PCM (`Options::solvent`) | Y E9 | Y G7 | Y O5 | Y Q4 | Y D5 | MP2, CCSD: Y P12 (no reaction-field relaxation, docs/pcm.md); CI: R R8 | Y S6 |
+| VV10 | Y E10 | Y G8 | U | U | Y D8 (against the finite field: pyscf has no VV10 kernel) | R R9 (P9) | Y S9 |
+| laplacian meta-GGA | Y E11 | R R10 (G9) | R R10 (O6) | R R10 (O6) | U | R R9 (P9) | Y S9 |
+| double hybrid | Y E12 | R R11 (G10) | R R11 (O6) | R R11 (O6) | R R12 (P6) | MP2 energy: Y P6; CC: R R13 (P6) | Y S9 |
 | field / point charges | Y E13 | Y G11 | Y O4 | U (library); `dusk_cli`: R R14 | U | MP2, CC: Y P7; CI: R R15 (P8) | Y S7 |
-| external J/K builder (`set_jk_builder`) | Y E14 | R R16 (G12) | R R16, refusal untested | R R16, refusal untested | Y D6 | U (post-HF recomputes exact integrals itself; not refused) | Y S8 |
+| external J/K builder (`set_jk_builder`) | Y E14 | R R16 (G12) | R R16 (O6) | R R16 (O6) | Y D6 | U (post-HF recomputes exact integrals itself; not refused) | Y S8 |
 
 Pairs between the rows (all refusals are in `SCF`'s constructor, `run()` or `gradient()`):
 
-- X2C with an ECP: R R17 (either order, tested). X2C with RI, COSX, PCM, VV10, fields: U.
+- X2C with an ECP: R R17 (either order, tested). X2C with PCM: Y E15. X2C with RI, COSX, VV10, fields: U.
 - external J/K builder with RI, COSX or a range-separated functional: R R18 (tested). With a plain hybrid or pure functional: Y E14.
-- `ri_mixed_precision` without `jk = RI`: silently no effect (no refusal, untested).
+- `ri_mixed_precision` without `jk = RI`: silently no effect (no refusal; the energy is bit-identical, M1).
 - COSX with ECP: Y E6 (HI+ in `slow-cosx`). COSX with range separation: Y E6. COSX with RI-J: Y E6. COSX with PCM, X2C, VV10: U.
-- PCM with RI, COSX, ECP, X2C, VV10: U. PCM with fields or point charges: runs, the continuum does not see them (docs/pcm.md).
+- PCM with RI (HF and PBE), ECP, ECP with RI, X2C: Y E15. PCM with COSX, VV10: U. PCM with fields or point charges: runs, the continuum does not see them (docs/pcm.md).
 - double hybrid with an ECP: Y P5. With RI-JK in the SCF part: Y E12. With COSX in the SCF part: U (`mp2.cpp:54` lets a double hybrid skip the exact-integral check).
 - fields or point charges with ECP: Y E8 ("created before or after `set_ecp`"). With DFT (grid response): Y G11. With density fitting: Y G11.
 - Any perturbation without a gradient (`one_electron_perturbation`, `callback_perturbation`, constraint) with a non-zero strength: gradient R R19.
-- A linear dependence projected out (`nmo < nbf`): gradient R R20, refusal untested.
+- A linear dependence projected out (`nmo < nbf`): gradient R R20 (test_combo "gradient: a projected-out linear dependence is refused").
 
 C interface (`dusk.h`) and `dusk_cli` reach a subset:
 
@@ -267,8 +267,8 @@ C interface (`dusk.h`) and `dusk_cli` reach a subset:
 | ECP | Y C4 | U |
 | PCM | Y C3 (energy, `e_solvent`) | keys `solvent_*`: U |
 | VV10 | Y C5 | U |
-| double hybrid | Y C6 (result fields) | energy U; `post`, gradient, `task=opt`, `task=freq` with a double hybrid: R R21 |
-| fields, point charges | Y C7 (energy and gradient) | U; `task=freq` with either: R R14 |
+| double hybrid | Y C6 (result fields) | energy U; `post`, gradient, `task=opt`, `task=freq` with a double hybrid: R R21 (test_cli) |
+| fields, point charges | Y C7 (energy and gradient) | U; `task=freq` with either: R R14 (test_cli) |
 | gradient | Y C8 | Y L3 |
 | optimise, frequencies, thermochemistry | Y C9 (HF/STO-3G); a handle with perturbations is refused (`capi.cpp:130`, U); X2C and the other no-gradient cases refused, tested | Y L4, Y L5 |
 | TDDFT, post-HF, external J/K builder | not in `dusk.h` (n/a) | TDDFT: U in ctest; post-HF: see above; external J/K builder n/a |
@@ -283,152 +283,51 @@ Tests (file: case name, shortened):
   E7 test_x2c: "HF and PBE energies against pyscf sfx2c1e (HBr, AgH, HI; HI+ UHF)". E8 test_ecp: "occ reference energies, HI AgH RbH def2-SVP", "electric field and point charge give the same energy created before or after set_ecp".
   E9 test_pcm: "C-PCM energies against pyscf". E10 test_dft: "VV10 water energies against pyscf". E11 test_dft: "laplacian meta-GGA E_xc of the HF density against libxc" (the SCF itself: "VV10 and laplacian Vxc is the derivative of E_xc", "UKS equals RKS for VV10 and laplacian functionals").
   E12 test_dh: "total, scalings and refusals (water B2PLYP)", "revDSD-PBEP86-D4 ...; RI-JK in the SCF part is accepted". E13 test_perturbation: "electric field gives the dipole and a stable polarisability", "point charges". E14 test_jk: "external J/K builder, RHF water STO-3G", "UHF methyl STO-3G", "B3LYP water RKS".
+  E15 test_combo: "pcm: C-PCM with RI-JK (HF, PBE), ECP, ECP with RI, X2C; MP2 and CCSD on the solvated reference, against pyscf" (total and solvent energies <= 7e-11 Eh, MP2 and CCSD <= 4e-11). M1 test_combo "jk: ri_mixed_precision without jk = RI has no effect".
 - G1 test_gradient: "RHF against pyscf". G2 "UHF methyl against pyscf and finite differences". G3 "RI-JK (water RHF, methyl UHF) against pyscf and finite differences". G4 test_cosx: the `scf.gradient(r)` throw (test_cosx.cpp:223).
   G5 test_x2c: "refusals (ECP atoms, gradient, light_speed)". G6 test_gradient: "ECP (HI, def2-SVP)". G7 test_pcm: "gradient against pyscf and finite differences". G8 "VV10 functionals against pyscf and finite differences".
   G9 test_gradient: "unsupported combinations throw" (scan-l block). G10 test_dh: "total, scalings and refusals" (`scf.gradient(r)`). G11 test_gradient: "electric field and point charges, water RHF", "field and point charges with DFT", "... with density fitting", "CH3 UHF and HI with ECP".
   G12 test_gradient: "unsupported combinations throw" (host J/K builder block). "ROHF" block of the same case: R1.
+  G13 test_combo "gradient: ri_mixed_precision gives the double-precision gradient (RHF, B3LYP, UHF; RI-JK)" (<= 4.6e-10 Eh/bohr, energies 2e-13).
 - O1 test_opt: "water HF and PBE/def2-SVP reach pyscf's minimum". O2 "CH3 and NH2 UHF reach pyscf's minimum". O3 "methods without gradients throw from the optimiser" (X2C, ROHF cation). O4 "water in an electric field: Cartesian coordinates".
+  O5 test_combo "opt: RI-JK, ECP and C-PCM (HF) reach pyscf + geomeTRIC's minimum" (energy at pyscf's minimum 1e-8 Eh; RI and ECP end points 3e-11 Eh and 3e-7 bohr in distances; PCM end point 2.8e-6 Eh above pyscf's, an orientation effect of the Lebedev surface as for DFT grids in test_opt, tolerance 1e-5 there). O6 "opt: COSX, ROHF, laplacian meta-GGA, double hybrid and a host J/K builder are refused by optimize and hessian_fd" (also the Hessian refusals of those cells).
 - Q1 test_hessian: "water HF/def2-SVP finite-difference Hessian and frequencies against pyscf" (slow: NH3, CO2, PBE). Q2 "UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf" (slow: UKS-PBE). Q3 "methods without gradients throw at the reference geometry" (X2C, COSX).
+  Q4 test_combo "hessian: finite-difference Hessians with RI-JK, ECP and C-PCM (HF) against pyscf's analytic Hessians" (<= 2.9e-7 Eh/bohr^2).
 - D1 test_tddft: "CIS and TDHF against pyscf, water singlets and triplets", "TDA and TDDFT against pyscf, water PBE" (B3LYP, TPSS, meta-GGA in the slow cases). D2 "methyl radical UHF" (same case), "slow-tddft: ... methyl radical UKS PBE".
   D3 test_response: "RI with many trials equals one trial at a time", "slow-response: ... RI, meta-GGA, open-shell DFT". D4 test_cosx: "response products are self-adjoint; TDDFT Davidson and Z-vector converge". D5 test_pcm: "excitation energies with equilibrium solvation against pyscf" and "response products are the derivative of the Fock matrix". D6 test_response: "host J/K builder, refusals".
+  D7 test_combo "tddft: ECP (HI) TDA and RPA, HF and PBE, against pyscf" (HF 2e-11 Eh; PBE on the converged grid pair (400, 1454) 1.9e-8 Eh). D8 test_tddft "z_vector polarisability with an ECP (HI HF and PBE) and with VV10 (wB97X-V, B97M-V), against the finite field" (<= 1.7e-7 au). D9 test_combo "x2c: MP2, CCSD and TDA/RPA on the sfX2C-1e reference (HBr, DZP-DKH) against pyscf" (1e-10 Eh). D10 test_combo "response: ROHF reference is refused".
 - P1 test_mp2 "total energies against pyscf"; test_cc "water RHF against pyscf (CCSD, (T), density dipole)"; test_mpn; test_ci "full CI of water and CH2"; test_local "untruncated LNO-MP2 and LNO-CCSD reproduce canonical". P2 test_mp2 "relaxed density dipole is dE/dF, OH UHF"; test_cc "OH UHF against pyscf"; test_local "open-shell local MP2 / CCSD / (T) without truncation reproduce canonical UHF, OH".
   P3 test_mp2 "ROHF reference (semicanonical ROHF-MP2), conventional and density-fitted, against pyscf and ORCA"; test_ci "full CI of water and CH2 (sto-3g), RHF and ROHF orbitals". P4 test_cosx: the `mp2(hf, rh)` throw (test_cosx.cpp:232). P5 test_dh "automatic frozen core beyond Ar and with ECPs against pyscf".
   P6 test_dh "total, scalings and refusals" (`mp2` relaxed, `df_correlation` ccsd, `response_products`, `double_hybrid`). P7 test_mp2 "relaxed density dipole is dE/dF" (field applied through `add_perturbation`, test_mp2.cpp:92); test_cc "HeH+ density dipole is the finite-difference derivative of the CCSD energy". P8 test_ci "refused inputs" (field, callback perturbation).
+  P9 test_combo "mp2: refusals on RI, DFT and ROHF-for-CC references, one per correlation method (R5, R9)" (MP2, CC, DF, local on a KS or RI reference) and "cc: a COSX reference is refused by CC, DF and local correlation". P10 "cc: ROHF reference is refused by CC, closed-shell local correlation and the open-shell local code". P11 the D9 case (MP2 and CCSD 7e-11). P12 the E15 case (MP2 3e-12, CCSD 4e-11).
 - S1 test_solver "stability analysis on a minimum, also after a DIIS-only run". S2 "stability analysis takes UHF water at 2 A from the saddle to pyscf's minimum, DIIS and second order". S3 "ROHF and the stability analysis against ORCA 6.1.0". S4 test_jk "RI-JK SCF: second order = DIIS, threads 1 = 8, orbitals = incremental".
   S5 test_cosx "builder is linear, K symmetric, ..." (`second_order = On`, test_cosx.cpp:204). S6 test_pcm "response products are the derivative of the Fock matrix" (`second_order = On`, `stability_check`, test_pcm.cpp:180). S7 test_solver "perturbations are told when an evaluation must be exact". S8 test_jk "external J/K builder, second-order solver (RHF and UHF)".
+  S9 test_combo "solver: second order and the stability analysis reach the DIIS energy with X2C, ECP, VV10, laplacian meta-GGA and a double hybrid" (<= 4e-12 Eh).
 - C1 test_capi "water RHF energy and matrices equal the C++ API", "methyl UHF". C2 "a basis given as shells equals the bundled file, with and without density fitting". C3 "relativity, solvent, COSX and ri_mixed_precision reach Options; e_solvent". C4 "dusk_set_ecp, dusk_set_options and dusk_get_dims argument checks"; test_ecp "the C interface attaches an ECP by basis name".
   C5 test_capi (`method = "vv10"`, test_capi.cpp:862). C6 "double-hybrid result fields equal dusk::double_hybrid". C7 "gradients with a field and point charges". C8 "dusk_nuclear_gradient equals SCF::gradient (RHF, density-fitted PBE)". C9 "dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)", "... check their arguments and refuse what has no gradient".
 - L1 test_cli "HF and PBE energies equal the C++ API". L2 "X2C key changes the energy exactly as Options::relativity does". L3 "gradient equals SCF::gradient". L4 "task=opt gives the minimum of dusk::optimize". L5 "task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry".
 
 Refusals (`std::invalid_argument` unless noted; "test" names the case that checks the throw):
 
-- R1 `src/scf/scf.cpp:1181` "ROHF / ROKS gradients are not implemented ..." (test_gradient "unsupported combinations throw"). R2 `scf.cpp:1233` `response_products`: "Reference::RestrictedOpen is not covered" (no test).
-  R3 `src/post/cc.cpp:555`, `:662` "restricted open-shell references are not supported" (no test). R4 `src/post/local_corr.cpp:695` "open_shell needs an unrestricted (UHF) reference" (no test for ROHF).
-- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; the RI and the CC, DF and local throws have no test). R6 `scf.cpp:1188` "COSX exchange (jk = COSX) has no gradient yet" (test_cosx.cpp:223).
+- R1 `src/scf/scf.cpp:1181` "ROHF / ROKS gradients are not implemented ..." (test_gradient "unsupported combinations throw"). R2 `scf.cpp:1233` `response_products`: "Reference::RestrictedOpen is not covered" (D10).
+  R3 `src/post/cc.cpp:555`, `:662` "restricted open-shell references are not supported" (P10). R4 `src/post/local_corr.cpp:695` "open_shell needs an unrestricted (UHF) reference" (P10).
+- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws). R6 `scf.cpp:1188` "COSX exchange (jk = COSX) has no gradient yet" (test_cosx.cpp:223).
 - R7 `scf.cpp:1160-1162` "Relativity::X2C has no analytic gradient" (test_x2c). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
 - R9 `mp2.cpp:49`, `cc.cpp:553`, `:660`, `df_corr.cpp:93`, `local_corr.cpp:687` "the reference must be Hartree-Fock" (test_dh.cpp:159 checks `mp2` on a B3LYP reference; the CC, DF and local throws have no test).
 - R10 `src/dft/xc.cpp:868` "functionals of the density laplacian have no gradient" (test_gradient "unsupported combinations throw", scan-l).
 - R11 `scf.cpp:1184-1185` "double hybrids (...) have no gradient" (test_dh). R12 `scf.cpp:1235-1236` "double hybrids ... are not covered: the MP2 part has no response here" (test_dh). R13 `df_corr.cpp:94` "a double-hybrid reference takes MP2 only" (test_dh.cpp:148); plain `cc` on a double hybrid hits R9. `mp2.cpp:52` refuses its relaxed density (test_dh.cpp:142).
-- R14 `examples/dusk_cli.cpp:470-471` "task=freq: no field or point charges" (no test). R15 `ci.cpp:508` "the reference has perturbations of non-zero strength" (test_ci "refused inputs").
+- R14 `examples/dusk_cli.cpp:470-471` "task=freq: no field or point charges" (test_cli "task=freq with a field or point charges, and a double hybrid with post, gradient, opt or freq, are refused"). R15 `ci.cpp:508` "the reference has perturbations of non-zero strength" (test_ci "refused inputs").
 - R16 `scf.cpp:1187` "a run with set_jk_builder has no gradient" (test_gradient "unsupported combinations throw"). R17 `scf.cpp:243`, `:267` (kX2CEcp): "Relativity::X2C needs an all-electron basis" (test_x2c "refusals").
   R18 `src/scf/fock.cpp:27`, `:29`, `:49` `set_jk_builder` with RI, COSX, or a range-separated functional (test_jk "external J/K builder is refused for range-separated exchange and for RI"; test_cosx.cpp:243 for COSX).
-  R19 `scf.cpp:1201` (test_gradient "unsupported combinations throw", one-electron block). R20 `scf.cpp:1191` (no test).
-  R21 `examples/dusk_cli.cpp:491` "a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here" (no test).
+  R19 `scf.cpp:1201` (test_gradient "unsupported combinations throw", one-electron block). R20 `scf.cpp:1191` (test_combo).
+  R21 `examples/dusk_cli.cpp:491` "a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here" (test_cli, same case as R14).
 
-Findings (no refusal and no test; each is an open item, not a bug report): TDDFT with X2C, ECP, VV10, laplacian meta-GGAs
-(the VV10 and laplacian kernels are central differences, `xc.cpp:1099`, `tddft.cpp:431`); opt and freq with RI-JK, ECP,
-PCM, VV10, fields (opt with a field is tested, freq with a field is not); PCM with RI, COSX, ECP, X2C; MP2 or CC on an X2C
-or PCM reference (docs/x2c.md promises the first); double hybrid with COSX in the SCF part; second order or stability with
-X2C, ECP, VV10, laplacian meta-GGAs, double hybrids. The unchecked refusals above (R2, R3, R4, R5 beyond COSX-MP2, R9, R14,
-R20, R21) are one-line `CHECK_THROWS_AS` additions.
+Findings after the T1 tests (2026-12-19; no refusal and no test, each an open item, not a bug report): TDDFT with laplacian
+meta-GGAs (the VV10 and laplacian kernels are central differences, `xc.cpp:1099`, `tddft.cpp:431`; VV10 is checked against the
+finite field, not against pyscf, which has no VV10 kernel); opt and freq with VV10, fields (opt with a field is tested, freq
+with a field is not) and with `ri_mixed_precision`; PCM with COSX and VV10; X2C with RI, COSX, VV10, fields; CC, DF and local
+correlation on an ECP reference (MP2 only is tested); double hybrid with COSX in the SCF part.
 
-
-### What combines with what (2026-12-19)
-
-Built from the code at `claude/integration` 8c03544: every cell is either a test that runs the combination, a refusal
-that is a `throw` in `src/` (file:line of that commit; lines move, the message text is the stable key), or marked
-untested. No code was changed for this table.
-
-Legend: **Y** supported and a test runs it (tag -> key below); **R** refused with `std::invalid_argument`
-(tag -> refusal below; "refusal untested" when no test checks the throw); **U** untested: no refusal in `src/`, so it
-should work by construction, but no test proves it; **n/a** not meaningful. A KS reference (any method other than `hf`
-and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the post-HF column concerns HF references only.
-
-| Row \ Column | Energy | Gradient | Optimise | Freq (FD Hessian) | TDDFT / CPKS | Post-HF (MP2, CC, CI, local) | Second order / stability |
-|---|---|---|---|---|---|---|---|
-| RHF / RKS | Y E1 | Y G1 | Y O1 | Y Q1 | Y D1 | Y P1 | Y S1 |
-| UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 | Y D2 | Y P2 | Y S2 |
-| ROHF (`RestrictedOpen`, experimental) | Y E3 | R R1 | R R1 (O3) | R R1, refusal untested | R R2, refusal untested | MP2, CI: Y P3; CC: R R3, refusal untested; local: R R4 | Y S3 |
-| RI-JK | Y E4 | Y G3 | U | U | Y D3 | R R5, refusal untested (DF-MP2/CC need an exact reference) | Y S4 |
-| `ri_mixed_precision` (RI-K only) | Y E5 | U | U | U | U | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
-| COSX | Y E6 | R R6 (G4) | R R6, refusal untested | R R6 (Q3) | Y D4 | MP2: R R5 (P4); CC, DF, local: R R5, refusal untested | Y S5 |
-| X2C | Y E7 | R R7 (G5) | R R7 (O3) | R R7 (Q3) | U | U | U |
-| ECP | Y E8 | Y G6 | U | U | U | MP2 (frozen core): Y P5; others U | U |
-| PCM (`Options::solvent`) | Y E9 | Y G7 | U | U | Y D5 | MP2, CC: U (no reaction-field relaxation, docs/pcm.md); CI: R R8 | Y S6 |
-| VV10 | Y E10 | Y G8 | U | U | U | R R9 | U |
-| laplacian meta-GGA | Y E11 | R R10 (G9) | R R10, refusal untested | R R10, refusal untested | U | R R9 | U |
-| double hybrid | Y E12 | R R11 (G10) | R R11, refusal untested | R R11, refusal untested | R R12 (P6) | MP2 energy: Y P6; CC: R R13 (P6) | U |
-| field / point charges | Y E13 | Y G11 | Y O4 | U (library); `dusk_cli`: R R14 | U | MP2, CC: Y P7; CI: R R15 (P8) | Y S7 |
-| external J/K builder (`set_jk_builder`) | Y E14 | R R16 (G12) | R R16, refusal untested | R R16, refusal untested | Y D6 | U (post-HF recomputes exact integrals itself; not refused) | Y S8 |
-
-Pairs between the rows (all refusals are in `SCF`'s constructor, `run()` or `gradient()`):
-
-- X2C with an ECP: R R17 (either order, tested). X2C with RI, COSX, PCM, VV10, fields: U.
-- external J/K builder with RI, COSX or a range-separated functional: R R18 (tested). With a plain hybrid or pure functional: Y E14.
-- `ri_mixed_precision` without `jk = RI`: silently no effect (no refusal, untested).
-- COSX with ECP: Y E6 (HI+ in `slow-cosx`). COSX with range separation: Y E6. COSX with RI-J: Y E6. COSX with PCM, X2C, VV10: U.
-- PCM with RI, COSX, ECP, X2C, VV10: U. PCM with fields or point charges: runs, the continuum does not see them (docs/pcm.md).
-- double hybrid with an ECP: Y P5. With RI-JK in the SCF part: Y E12. With COSX in the SCF part: U (`mp2.cpp:54` lets a double hybrid skip the exact-integral check).
-- fields or point charges with ECP: Y E8 ("created before or after `set_ecp`"). With DFT (grid response): Y G11. With density fitting: Y G11.
-- Any perturbation without a gradient (`one_electron_perturbation`, `callback_perturbation`, constraint) with a non-zero strength: gradient R R19.
-- A linear dependence projected out (`nmo < nbf`): gradient R R20, refusal untested.
-
-C interface (`dusk.h`) and `dusk_cli` reach a subset:
-
-| Feature | C interface | `dusk_cli` |
-|---|---|---|
-| RHF, UHF | Y C1 | Y L1 |
-| ROHF | `reference = 2` accepted, U | `reference=rohf`: U in ctest; `tools/check_dusk_cli.py` runs `post=mp2,df-mp2` on it (cluster script, not a ctest) |
-| RI-JK, `ri_mixed_precision` | Y C2, Y C3 | `jk=ri` energy: U in ctest; `tools/check_dusk_cli.py` runs it |
-| COSX | Y C3 (energy) | keys `jk=cosx`, `cosx_*`: U |
-| X2C | Y C3 | Y L2 |
-| ECP | Y C4 | U |
-| PCM | Y C3 (energy, `e_solvent`) | keys `solvent_*`: U |
-| VV10 | Y C5 | U |
-| double hybrid | Y C6 (result fields) | energy U; `post`, gradient, `task=opt`, `task=freq` with a double hybrid: R R21 |
-| fields, point charges | Y C7 (energy and gradient) | U; `task=freq` with either: R R14 |
-| gradient | Y C8 | Y L3 |
-| optimise, frequencies, thermochemistry | Y C9 (HF/STO-3G); a handle with perturbations is refused (`capi.cpp:130`, U); X2C and the other no-gradient cases refused, tested | Y L4, Y L5 |
-| TDDFT, post-HF, external J/K builder | not in `dusk.h` (n/a) | TDDFT: U in ctest; post-HF: see above; external J/K builder n/a |
-
-Tests (file: case name, shortened):
-
-- E1 test_reference: "HF energies against occ_hf.json", "pyscf and ORCA: HF and DFT, exact and RI, ECP, field, point charges".
-  E2 test_solver: "N2 at 2.2 A, UHF with second order and stability_check, against pyscf's lowest UHF solution".
-  E3 test_solver: "ROHF (experimental) is RHF for a closed shell, stationary and spin-pure for open shells".
-  E4 test_jk: "RI-JK HF energies against occ (water, ethane, def2-SVP)". E5 test_jk: "Options::ri_mixed_precision ends at the double-precision energy".
-  E6 test_cosx: "HF and B3LYP energies against pyscf sgx", "range-separated exchange (wB97X) and RI-J with COSX"; test_cosx_open: "UHF and UKS-B3LYP energies against pyscf sgx", "slow-cosx: ... HI+ with its ECP".
-  E7 test_x2c: "HF and PBE energies against pyscf sfx2c1e (HBr, AgH, HI; HI+ UHF)". E8 test_ecp: "occ reference energies, HI AgH RbH def2-SVP", "electric field and point charge give the same energy created before or after set_ecp".
-  E9 test_pcm: "C-PCM energies against pyscf". E10 test_dft: "VV10 water energies against pyscf". E11 test_dft: "laplacian meta-GGA E_xc of the HF density against libxc" (the SCF itself: "VV10 and laplacian Vxc is the derivative of E_xc", "UKS equals RKS for VV10 and laplacian functionals").
-  E12 test_dh: "total, scalings and refusals (water B2PLYP)", "revDSD-PBEP86-D4 ...; RI-JK in the SCF part is accepted". E13 test_perturbation: "electric field gives the dipole and a stable polarisability", "point charges". E14 test_jk: "external J/K builder, RHF water STO-3G", "UHF methyl STO-3G", "B3LYP water RKS".
-- G1 test_gradient: "RHF against pyscf". G2 "UHF methyl against pyscf and finite differences". G3 "RI-JK (water RHF, methyl UHF) against pyscf and finite differences". G4 test_cosx: the `scf.gradient(r)` throw (test_cosx.cpp:223).
-  G5 test_x2c: "refusals (ECP atoms, gradient, light_speed)". G6 test_gradient: "ECP (HI, def2-SVP)". G7 test_pcm: "gradient against pyscf and finite differences". G8 "VV10 functionals against pyscf and finite differences".
-  G9 test_gradient: "unsupported combinations throw" (scan-l block). G10 test_dh: "total, scalings and refusals" (`scf.gradient(r)`). G11 test_gradient: "electric field and point charges, water RHF", "field and point charges with DFT", "... with density fitting", "CH3 UHF and HI with ECP".
-  G12 test_gradient: "unsupported combinations throw" (host J/K builder block). "ROHF" block of the same case: R1.
-- O1 test_opt: "water HF and PBE/def2-SVP reach pyscf's minimum". O2 "CH3 and NH2 UHF reach pyscf's minimum". O3 "methods without gradients throw from the optimiser" (X2C, ROHF cation). O4 "water in an electric field: Cartesian coordinates".
-- Q1 test_hessian: "water HF/def2-SVP finite-difference Hessian and frequencies against pyscf" (slow: NH3, CO2, PBE). Q2 "UHF Hessians and frequencies of NH2 (doublet) and CH2 (triplet) against pyscf" (slow: UKS-PBE). Q3 "methods without gradients throw at the reference geometry" (X2C, COSX).
-- D1 test_tddft: "CIS and TDHF against pyscf, water singlets and triplets", "TDA and TDDFT against pyscf, water PBE" (B3LYP, TPSS, meta-GGA in the slow cases). D2 "methyl radical UHF" (same case), "slow-tddft: ... methyl radical UKS PBE".
-  D3 test_response: "RI with many trials equals one trial at a time", "slow-response: ... RI, meta-GGA, open-shell DFT". D4 test_cosx: "response products are self-adjoint; TDDFT Davidson and Z-vector converge". D5 test_pcm: "excitation energies with equilibrium solvation against pyscf" and "response products are the derivative of the Fock matrix". D6 test_response: "host J/K builder, refusals".
-- P1 test_mp2 "total energies against pyscf"; test_cc "water RHF against pyscf (CCSD, (T), density dipole)"; test_mpn; test_ci "full CI of water and CH2"; test_local "untruncated LNO-MP2 and LNO-CCSD reproduce canonical". P2 test_mp2 "relaxed density dipole is dE/dF, OH UHF"; test_cc "OH UHF against pyscf"; test_local "open-shell local MP2 / CCSD / (T) without truncation reproduce canonical UHF, OH".
-  P3 test_mp2 "ROHF reference (semicanonical ROHF-MP2), conventional and density-fitted, against pyscf and ORCA"; test_ci "full CI of water and CH2 (sto-3g), RHF and ROHF orbitals". P4 test_cosx: the `mp2(hf, rh)` throw (test_cosx.cpp:232). P5 test_dh "automatic frozen core beyond Ar and with ECPs against pyscf".
-  P6 test_dh "total, scalings and refusals" (`mp2` relaxed, `df_correlation` ccsd, `response_products`, `double_hybrid`). P7 test_mp2 "relaxed density dipole is dE/dF" (field applied through `add_perturbation`, test_mp2.cpp:92); test_cc "HeH+ density dipole is the finite-difference derivative of the CCSD energy". P8 test_ci "refused inputs" (field, callback perturbation).
-- S1 test_solver "stability analysis on a minimum, also after a DIIS-only run". S2 "stability analysis takes UHF water at 2 A from the saddle to pyscf's minimum, DIIS and second order". S3 "ROHF and the stability analysis against ORCA 6.1.0". S4 test_jk "RI-JK SCF: second order = DIIS, threads 1 = 8, orbitals = incremental".
-  S5 test_cosx "builder is linear, K symmetric, ..." (`second_order = On`, test_cosx.cpp:204). S6 test_pcm "response products are the derivative of the Fock matrix" (`second_order = On`, `stability_check`, test_pcm.cpp:180). S7 test_solver "perturbations are told when an evaluation must be exact". S8 test_jk "external J/K builder, second-order solver (RHF and UHF)".
-- C1 test_capi "water RHF energy and matrices equal the C++ API", "methyl UHF". C2 "a basis given as shells equals the bundled file, with and without density fitting". C3 "relativity, solvent, COSX and ri_mixed_precision reach Options; e_solvent". C4 "dusk_set_ecp, dusk_set_options and dusk_get_dims argument checks"; test_ecp "the C interface attaches an ECP by basis name".
-  C5 test_capi (`method = "vv10"`, test_capi.cpp:862). C6 "double-hybrid result fields equal dusk::double_hybrid". C7 "gradients with a field and point charges". C8 "dusk_nuclear_gradient equals SCF::gradient (RHF, density-fitted PBE)". C9 "dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)", "... check their arguments and refuse what has no gradient".
-- L1 test_cli "HF and PBE energies equal the C++ API". L2 "X2C key changes the energy exactly as Options::relativity does". L3 "gradient equals SCF::gradient". L4 "task=opt gives the minimum of dusk::optimize". L5 "task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry".
-
-Refusals (`std::invalid_argument` unless noted; "test" names the case that checks the throw):
-
-- R1 `src/scf/scf.cpp:1181` "ROHF / ROKS gradients are not implemented ..." (test_gradient "unsupported combinations throw"). R2 `scf.cpp:1233` `response_products`: "Reference::RestrictedOpen is not covered" (no test).
-  R3 `src/post/cc.cpp:555`, `:662` "restricted open-shell references are not supported" (no test). R4 `src/post/local_corr.cpp:695` "open_shell needs an unrestricted (UHF) reference" (no test for ROHF).
-- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; the RI and the CC, DF and local throws have no test). R6 `scf.cpp:1188` "COSX exchange (jk = COSX) has no gradient yet" (test_cosx.cpp:223).
-- R7 `scf.cpp:1160-1162` "Relativity::X2C has no analytic gradient" (test_x2c). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
-- R9 `mp2.cpp:49`, `cc.cpp:553`, `:660`, `df_corr.cpp:93`, `local_corr.cpp:687` "the reference must be Hartree-Fock" (test_dh.cpp:159 checks `mp2` on a B3LYP reference; the CC, DF and local throws have no test).
-- R10 `src/dft/xc.cpp:868` "functionals of the density laplacian have no gradient" (test_gradient "unsupported combinations throw", scan-l).
-- R11 `scf.cpp:1184-1185` "double hybrids (...) have no gradient" (test_dh). R12 `scf.cpp:1235-1236` "double hybrids ... are not covered: the MP2 part has no response here" (test_dh). R13 `df_corr.cpp:94` "a double-hybrid reference takes MP2 only" (test_dh.cpp:148); plain `cc` on a double hybrid hits R9. `mp2.cpp:52` refuses its relaxed density (test_dh.cpp:142).
-- R14 `examples/dusk_cli.cpp:470-471` "task=freq: no field or point charges" (no test). R15 `ci.cpp:508` "the reference has perturbations of non-zero strength" (test_ci "refused inputs").
-- R16 `scf.cpp:1187` "a run with set_jk_builder has no gradient" (test_gradient "unsupported combinations throw"). R17 `scf.cpp:243`, `:267` (kX2CEcp): "Relativity::X2C needs an all-electron basis" (test_x2c "refusals").
-  R18 `src/scf/fock.cpp:27`, `:29`, `:49` `set_jk_builder` with RI, COSX, or a range-separated functional (test_jk "external J/K builder is refused for range-separated exchange and for RI"; test_cosx.cpp:243 for COSX).
-  R19 `scf.cpp:1201` (test_gradient "unsupported combinations throw", one-electron block). R20 `scf.cpp:1191` (no test).
-  R21 `examples/dusk_cli.cpp:491` "a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here" (no test).
-
-Findings (no refusal and no test; each is an open item, not a bug report): TDDFT with X2C, ECP, VV10, laplacian meta-GGAs
-(the VV10 and laplacian kernels are central differences, `xc.cpp:1099`, `tddft.cpp:431`); opt and freq with RI-JK, ECP,
-PCM, VV10, fields (opt with a field is tested, freq with a field is not); PCM with RI, COSX, ECP, X2C; MP2 or CC on an X2C
-or PCM reference (docs/x2c.md promises the first); double hybrid with COSX in the SCF part; second order or stability with
-X2C, ECP, VV10, laplacian meta-GGAs, double hybrids. The unchecked refusals above (R2, R3, R4, R5 beyond COSX-MP2, R9, R14,
-R20, R21) are one-line `CHECK_THROWS_AS` additions.
 
 ## 4. Density functionals
 

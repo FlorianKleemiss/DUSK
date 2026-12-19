@@ -14,10 +14,12 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   do not fit, main's route when they do; UHF <ab||cd>, and below that also ovvv, vovv, vvvo, streamed from disk
   (`Tape::stream_leaf`); closed-shell (ia|bc) read once per residual (`Tape::ein_streamed`, benchmark 0.85 of the time);
   the CC DIIS history on disk when the ovvv blocks are. Open: the spin-orbital blocks stay in memory; the rest of the
-  CC working set (amplitudes, residuals, tape intermediates, about 15 o^2 v^2) and MP2 amplitudes (o^2 v^2 per spin
-  pair) stay in memory; UHF (T) holds its vovv blocks whole (read from disk after CCSD); the UHF streamed blocks are
-  read once per use (no fusion yet), and the per-block route makes one integral pass per block (UHF propane at
-  memory_mb 900: 3.5 x of in memory, mostly those passes); local and DF correlation not checked. BITE has what
+  CC working set (amplitudes, residuals, tape intermediates, about 15 o^2 v^2) stays in memory (MP2's amplitudes are
+  made per occupied j and never stored since P4, 2026-12-19); UHF (T) holds its vovv blocks whole (read from disk after
+  CCSD); the UHF streamed blocks are read once per use (no fusion yet); blocks on disk that share C3 C4 come from one
+  integral pass (`MOBlock::on_disk`, P4), but the closed-shell CC blocks and the in-memory per-block route
+  (`MOSource` without the AO tensor) still make one pass per block (UHF propane at memory_mb 900: 3.5 x of in memory
+  before P4, mostly those passes); local and DF correlation not checked. BITE has what
   the rest needs since f3438fc (`mo_eri`, `mo_eri_half`; BITE #36 / DUSK #45, BITE #37 / DUSK #44).
 - RI gradient (2026-12-03): no throw; B streamed for (ij|P), the exact-K gradient when K came from the exact builder.
   Its Y (nocc nbf naux) is always held.

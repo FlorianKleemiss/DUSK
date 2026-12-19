@@ -1,6 +1,31 @@
 # DUSK performance report
 
-The first section is the newest measurement (OpenBLAS threads in config B, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (closed-shell (T) kernel, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## Closed-shell (T) kernel: W without strided add-backs (2026-12-19, backlog S9, branch `claude/s9-cc-triples`)
+
+`triples_w` (src/post/cc_rhf.cpp) wrote each of its twelve dgemm products per (i, j, k) into scratch and added it to W
+in six loops, four of them with a strided inner loop, and the energy loop read W at five strided positions per element over v^3
+arrays larger than L2. Now dgemm writes every product (transposed operands where needed; the m-sum product reads
+t2[m][z] through the leading dimension) into one of four orders of (a, b, c), the minimum (the products form two
+triangles of orders; each needs two), accumulating with beta = 1; three tiled 3-D adds bring them into W; the energy
+loops run in 16^3 tiles. One v^3 scratch per thread instead of two. Profile after (benzene def2-SVP, 4 threads): the
+three tiled adds and the energy loop are each ~15 % of (T), the rest is dgemm.
+
+| case (CCSD(T), 8 threads, n = 3, alternating) | cfg | (T) old s | (T) new/old [95 %] | wall new/old [95 %] |
+| --- | --- | --- | --- | --- |
+| benzene def2-SVP (114 bf) | A | 15.42 | 0.753 [0.738, 0.769] | 0.873 [0.845, 0.902] |
+| acetaldehyde def2-TZVP | A | 4.99 | 0.751 [0.728, 0.775] | 0.916 [0.912, 0.920] |
+| benzene def2-SVP | B | 16.37 | 0.677 [0.655, 0.699] | 0.832 [0.818, 0.846] |
+| acetaldehyde def2-TZVP | B | 5.04 | 0.685 [0.674, 0.696] | 0.895 [0.888, 0.901] |
+
+A on AKL003G, B on AKL013 (shared nodes, `$D/bench/s9/r1-{A,B}`); e_ccsd and e_t identical to all 14 printed digits.
+`ab.sh` (n = 5, 8 threads, post cases `ccsd-t`: water, CH3 UHF, acetaldehyde def2-SVP, integration 0c92701 vs
+47a8106): A acetaldehyde 0.950 [0.920, 0.981], RESULT 1 faster / 0 slower / 2 no difference; B (same binaries as
+verify's B build, `dusk_run.py ab`) acetaldehyde 0.969 [0.956, 0.982], RESULT 1 faster / 0 slower / 2 no difference;
+energies identical. Water is too small to see it, UHF (T) is separate code (cc.cpp) and unchanged.
+Tried and dropped (within noise or mixed between A and B, +-3 %): visiting the tiles in orbits of block permutations,
+adding two orders in one pass. Left: the CCSD part (tn::permute, small dgemms) is now ~55 % of benzene's wall.
 
 ## OpenBLAS threads next to OpenMP: config B (2026-12-19, backlog P7, branch `claude/p7-blas-threads`)
 
@@ -43,6 +68,17 @@ them every OpenBLAS call is sequential and none reaches the callback (alanine PB
 inside a region, counted with an LD_PRELOAD shim). `DUSK_OPENBLAS_POOL=1` keeps OpenBLAS's own pool. CMake checks
 `openblas_get_num_threads` and `openblas_set_threads_callback_function` (NoSpherA2 adds DUSK with its own BLAS: without
 them both are no-ops; an OpenBLAS older than 0.3.27 now also links, `openblas_set_num_threads_local` is no longer used).
+**Correction (2026-12-19, branch `claude/x2-cfgb-rihf`).** The RI-K half transform (`half_transform` in
+src/integrals/ri_jk.cpp, the dgemm part of every RI-K build) had no `ThreadScope(1)`, so its dgemms reached the callback
+from inside the region (1547 calls in an alanine RI-HF): serialised by the mutex, each on freshly started std::threads,
+which inherit the caller's affinity (with `OMP_PROC_BIND=close` all on one core). Config B RI-HF was therefore slower
+than before P7 (bisect over the first-parent merges, sucrose def2-SVP RI-HF, 8 threads, n = 3, AKL005: P2 1.02x,
+P2b 0.98x, P7 1.58x of START; `DUSK_OPENBLAS_POOL=1` on 5412458 0.98x). With the guard (n = 5, AKL006, 8 threads,
+unpinned): sucrose 21.5 s START, 39.1 s before, 16.6 s after (0.77x [0.70, 0.86] of START); alanine 0.42 / 0.84 /
+0.30 s; alanine PBE RI 2.39 / 1.12 / 1.12 s; pinned (`OMP_PLACES=cores OMP_PROC_BIND=close`) now equal to unpinned
+(sucrose 1.02x [0.91, 1.14]) instead of 176x slower. `blas::detail::nested_calls` counts such calls; the test "jk: RI-J/K
+make no threaded OpenBLAS call from inside their OpenMP regions (config B)" keeps it at 0 for the RI-J/K paths.
+Raw data `$D/bench/x2/out_{bis,ev}`.
 **Who installs it (review, 2026-12-19).** The callback is process-wide and cannot be undone (OpenBLAS has no getter, a
 host's earlier callback cannot be restored), and once set it routes *every* threaded OpenBLAS call of the process: a
 host program's too, serialised by the mutex, on std::threads from inside the host's regions. So the library does not

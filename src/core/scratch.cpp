@@ -1,5 +1,6 @@
 #include "core/scratch.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -85,6 +86,13 @@ std::size_t ScratchFile::append(const double* p, std::size_t n) {
   const std::size_t at = size_;
   size_ += n;
   return at;
+}
+
+void ScratchFile::write(std::size_t offset, const double* p, std::size_t n) {
+  if (DUSK_SEEK(f_, static_cast<long long>(offset * sizeof(double)), SEEK_SET) != 0 ||
+      std::fwrite(p, sizeof(double), n, f_) != n)
+    throw std::runtime_error("writing the scratch file '" + show(path()) + "' failed (disk full?)");
+  size_ = std::max(size_, offset + n);
 }
 
 void ScratchFile::read(std::size_t offset, double* p, std::size_t n) {
