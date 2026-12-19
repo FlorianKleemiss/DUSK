@@ -61,7 +61,8 @@ class Perturbation {
   /// bohr^2, unscaled) and dF/dR_k to hx[k] (F of evaluate(), nbf x nbf; hx arrives with 3N zeroed matrices), D the total
   /// density of the converged run; return true. Enough for a term linear in D (no response(); F does not depend on D):
   /// the orbital response takes hx in the coupled-perturbed right-hand sides, and the Fock matrix carries strength * F.
-  /// The default (false) means "not differentiated twice": hessian_analytic then refuses a run in which the term has a
+  /// An empty H or hx (size 0) means that part is not wanted (hessian_analytic asks for H first and for hx only when it
+  /// builds the derivative Fock matrices, so that hx is not held through the two-electron stage). The default (false) means "not differentiated twice": hessian_analytic then refuses a run in which the term has a
   /// non-zero strength (hessian_fd differentiates its gradient).
   virtual bool nuclear_hessian(const Matrix& D, std::vector<double>& H, std::vector<Matrix>& hx) {
     (void)D, (void)H, (void)hx;

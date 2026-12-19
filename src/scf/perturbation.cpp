@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <span>
 #include <stdexcept>
@@ -131,19 +132,26 @@ class ChargeTerm final : public Perturbation {
     return true;
   }
   // the charges fixed (atom -1): sum_mn D_mn d2V_mn/dR dR of the function centres, dV/dR of every atom, and the
-  // nucleus-charge pairs d2/dR_a dR_a Z_a q_k / r = Z_a q_k (3 d d^T / r^5 - 1 / r^3), d = R_a - C_k
+  // nucleus-charge pairs d2/dR_a dR_a Z_a q_k / r = Z_a q_k (3 d d^T / r^5 - 1 / r^3), d = R_a - C_k. Empty H / hx:
+  // that part is skipped; dV/dR in at most 8 batches of atoms (at most 1/8 of hx's size held beside it)
   bool nuclear_hessian(const Matrix& D, std::vector<double>& H, std::vector<Matrix>& hx) override {
     const int nat = (int)mol_->atoms.size();
     const std::size_t n3 = 3 * (std::size_t)nat, nn = basis_->nbf() * basis_->nbf();
     const std::vector<int> nowhere(q_.size(), -1);
+    if (!hx.empty()) {
+      const int per = (nat + 7) / 8;
+      for (int a0 = 0; a0 < nat; a0 += per) {
+        std::vector<int> atoms;
+        for (int a = a0; a < std::min(nat, a0 + per); ++a) atoms.push_back(a);
+        const std::vector<double> dV = bite::nuclear_deriv_atoms(*basis_, q_, nowhere, atoms, exec());  // [atom][3][mu][nu]
+        for (std::size_t k = 0; k < 3 * atoms.size(); ++k)
+          for (std::size_t i = 0; i < nn; ++i) hx[3 * (std::size_t)a0 + k].a[i] += dV[k * nn + i];
+      }
+    }
+    if (H.empty()) return true;
     std::vector<double> t(n3 * n3);
     bite::nuclear_hessian(*basis_, q_, D.a.data(), nowhere, nat, t.data(), exec());
     for (std::size_t i = 0; i < t.size(); ++i) H[i] += t[i];
-    std::vector<int> atoms(nat);
-    for (int a = 0; a < nat; ++a) atoms[a] = a;
-    const std::vector<double> dV = bite::nuclear_deriv_atoms(*basis_, q_, nowhere, atoms, exec());  // [atom][3][mu][nu]
-    for (std::size_t k = 0; k < n3; ++k)
-      for (std::size_t i = 0; i < nn; ++i) hx[k].a[i] += dV[k * nn + i];
     for (std::size_t a = 0; a < (std::size_t)nat; ++a)
       for (const auto& q : q_) {
         const auto& p = mol_->atoms[a].position;
