@@ -3,6 +3,24 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-20
+
+- Nuclear gradients of laplacian meta-GGAs (Z8): `SCF::gradient` / `XC::gradient` no longer refuse `scan-l`, `r2scan-l`,
+  `mgga_x_br89` and the other functionals of the density laplacian (RKS and UKS, with and without the grid response).
+  The Pulay term gains vlapl [d_x chi lap chi + lap(d_x chi) chi + 2 grad d_x chi . grad chi] from bite's AO third
+  derivatives (order 3, evaluated per block, not cached); `optimize` and `hessian_fd` take these functionals now, the
+  analytic Hessian still refuses them (meta-GGA). pyscf 2.15.1 runs no laplacian functional (libxc `_eval_xc`:
+  NotImplementedError), so the references are five-point differences of DUSK's energies: def2-SVP, grids 3 and 5,
+  water, NH3, CH3 and CH2 triplet (UKS): r2SCAN-L <= 1.9e-8 Eh/bohr, BR89 2.7e-10, SCAN-L <= 2.4e-7. At a fixed density
+  SCAN-L and r2SCAN-L keep a rest of 1-3e-8 Eh/bohr independent of the step (2e-3 ... 1.25e-4) and of the grid (BR89:
+  1e-10), attributed to their deorbitalised kinetic energy density; tolerances there 5e-8 (BR89 1e-9) and 5e-7 for
+  SCAN-L SCF gradients. The gradient costs 0.08-0.16 of one SCF (water SCAN-L grid 5: 0.25 s against 72 s for the 36
+  SCFs of a five-point difference). Tests "gradient: laplacian meta-GGA (SCAN-L, r2SCAN-L) gradient equals finite
+  differences (RKS, UKS)", "slow-gradient: laplacian meta-GGA SCF gradients against finite differences ...",
+  "slow-gradient: laplacian meta-GGA optimisation and finite-difference Hessian (water r2SCAN-L, grid 3)"; the refusal
+  cases left test_gradient "unsupported combinations throw" and the O6 case (renamed "opt: COSX, ROHF, double hybrid and a
+  host J/K builder are refused by optimize and hessian_fd (R1, R6, R11, R16)"). [z8-laplacian-mgga-grad]
+
 ## 2026-12-19
 
 - A background `save_eri` write whose builder is destroyed before `SCF::run` collects it (FockModel reset, exception path, direct
