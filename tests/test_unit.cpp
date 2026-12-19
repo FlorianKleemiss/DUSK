@@ -271,6 +271,9 @@ void meet_all(int, void* data, int numjobs) {
 }  // namespace
 
 TEST_CASE("unit: OpenBLAS jobs on OpenMP threads run concurrently, also from inside a parallel region") {
+  // the test program installs the callback at start-up (dusk_program_init), as DUSK's other programs do
+  const char* pool = std::getenv("DUSK_OPENBLAS_POOL");
+  if (openblas_get_parallel() == 1 && !(pool && *pool && *pool != '0')) CHECK(blas::openblas_on_openmp());
   for (bool nested : {false, true}) {
     const int numjobs = 6;
     std::vector<int> flags(numjobs * 4, 0);  // jobdata of 4 ints each

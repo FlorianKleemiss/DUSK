@@ -110,6 +110,7 @@ endif()
 
 # glob: several agents add files at the same time; a list here would be a merge point
 file(GLOB_RECURSE DUSK_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+list(FILTER DUSK_SOURCES EXCLUDE REGEX "/src/core/program_init\\.cpp$")  # programs only (dusk_program_init below)
 if(DUSK_SHARED)
   add_library(dusk SHARED ${DUSK_SOURCES})
   target_compile_definitions(dusk PRIVATE DUSK_BUILDING_SHARED)
@@ -203,6 +204,12 @@ elseif(DUSK_WITH_LIBXC)
   target_compile_definitions(dusk PUBLIC DUSK_WITH_LIBXC=1)
 endif()
 
+# DUSK's own programs and tests start with blas::openblas_on_openmp() (src/core/blas.hpp: a pthreads OpenBLAS's jobs on
+# OpenMP threads); process-wide, so the library itself leaves a host program's OpenBLAS alone
+add_library(dusk_program_init OBJECT EXCLUDE_FROM_ALL src/core/program_init.cpp)
+target_include_directories(dusk_program_init PRIVATE src)
+target_link_libraries(dusk_program_init PRIVATE dusk::dusk)
+
 if(DUSK_BUILD_PROGRAMS)
 add_executable(run_scf examples/run_scf.cpp)
 target_link_libraries(run_scf PRIVATE dusk::dusk)
@@ -256,6 +263,9 @@ if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")
   add_custom_command(TARGET c_api_demo POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${bite_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:c_api_demo>")
 endif()
+foreach(_prog run_scf dusk_cli field_scan tour tour_more dusk_bench dusk_rijk dusk_post dusk_local c_api_demo c_tour dft_vs_occ)
+  target_link_libraries(${_prog} PRIVATE dusk_program_init)
+endforeach()
 endif()  # DUSK_BUILD_PROGRAMS
 
 if(DUSK_BUILD_TESTS)

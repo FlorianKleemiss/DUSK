@@ -7,7 +7,7 @@ endif()
 
 add_executable(dusk_smoke smoke.cpp)
 target_include_directories(dusk_smoke PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dusk_smoke PRIVATE dusk::dusk)
+target_link_libraries(dusk_smoke PRIVATE dusk::dusk dusk_program_init)
 target_compile_definitions(dusk_smoke PRIVATE DUSK_BASIS_DIR="${PROJECT_SOURCE_DIR}/data/basis")
 
 # libiomp5md.dll next to the exe (not via PATH)
@@ -22,7 +22,7 @@ set_tests_properties(smoke PROPERTIES LABELS fast)
 file(GLOB DUSK_TEST_SOURCES CONFIGURE_DEPENDS test_*.cpp)
 add_executable(dusk_tests main.cpp ${DUSK_TEST_SOURCES})
 target_include_directories(dusk_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest ${PROJECT_SOURCE_DIR}/src)
-target_link_libraries(dusk_tests PRIVATE dusk::dusk)
+target_link_libraries(dusk_tests PRIVATE dusk::dusk dusk_program_init)  # OpenBLAS jobs on OpenMP threads, as in the programs
 target_compile_definitions(dusk_tests PRIVATE DUSK_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 if(TARGET dusk_cli)  # DUSK_BUILD_PROGRAMS=OFF: the "cli" cases compile to nothing
   target_compile_definitions(dusk_tests PRIVATE DUSK_CLI_EXE="$<TARGET_FILE:dusk_cli>")

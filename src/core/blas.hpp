@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <new>
 #include <vector>
 
@@ -55,9 +56,11 @@ namespace dusk::blas::detail {
 // 300^3 dgemm took 19-25 s, 0.12 s with this (docs/performance.md, 2026-12-19). This hands OpenBLAS's jobs to libgomp's
 // team instead, as MKL shares Intel OpenMP's. The jobs of one call wait on each other, so each needs its own thread:
 // from inside a parallel region (OpenBLAS 0.3.34's pthreads build threads there too) or with a smaller team (OMP_DYNAMIC,
-// OMP_THREAD_LIMIT) they run on std::threads. One call at a time, as through OpenBLAS's own pool: concurrent calls share
-// per-job buffers in OpenBLAS (unserialised, alanine PBE on 2 threads did not converge). DUSK's own regions set the count
-// to 1 first (blas::ThreadScope), so only a host program's BLAS calls inside its regions take the std::thread path.
+// OMP_THREAD_LIMIT) they run on std::threads. One call at a time: job i of every call runs OpenBLAS's exec_threads(i),
+// which uses the process-global blas_thread_buffer[i] and thread_status[i] (driver/others/blas_server.c, 0.3.34), so two
+// calls at once would share packing buffers (unserialised, alanine PBE on 2 threads did not converge before the region
+// guards below existed). DUSK's own regions set the count to 1 first (blas::ThreadScope), so none of DUSK's calls comes
+// here concurrently; the mutex makes a host program's concurrent calls safe (one after the other).
 inline void openblas_jobs_on_openmp(int /*sync*/, openblas_dojob_callback dojob, int numjobs, std::size_t size, void* jobs,
                                     int data) {
   const auto job = [&](int i) { dojob(i, static_cast<char*>(jobs) + static_cast<std::size_t>(i) * size, data); };
@@ -82,19 +85,42 @@ inline void openblas_jobs_on_openmp(int /*sync*/, openblas_dojob_callback dojob,
   job(0);
   for (auto& t : pool) t.join();
 }
-// Once per program at start-up, pthreads build only (openblas_get_parallel: 0 sequential, 1 pthreads, 2 OpenMP).
-// DUSK_OPENBLAS_POOL=1 keeps OpenBLAS's own pool (e.g. for a host program that installs its own callback).
-inline bool use_openmp_for_openblas() {
+// pthreads build only (openblas_get_parallel: 0 sequential, 1 pthreads, 2 OpenMP); DUSK_OPENBLAS_POOL=1 keeps OpenBLAS's
+// own pool (e.g. for a host program that installs its own callback).
+inline bool install_openblas_on_openmp() {
   if (openblas_get_parallel() != 1) return false;
   const char* keep = std::getenv("DUSK_OPENBLAS_POOL");
   if (keep && *keep && *keep != '0') return false;
   openblas_set_threads_callback_function(&openblas_jobs_on_openmp);
   return true;
 }
-inline const bool openblas_on_openmp = use_openmp_for_openblas();
 }  // namespace dusk::blas::detail
 #endif
 #endif
+
+namespace dusk::blas {
+/// Runs the parallel jobs of a pthreads OpenBLAS (0.3.27+) on OpenMP threads instead of OpenBLAS's own pool, which
+/// otherwise competes for the cpus with libgomp's spinning threads (config B: alanine PBE RI 3x, CCSD(T) 20x faster,
+/// docs/performance.md). Process-wide and for good (OpenBLAS cannot hand back a host's callback), so the library never
+/// does it by itself: DUSK's own programs and tests call it at start-up (src/core/program_init.cpp), a host program
+/// opts in by calling it or with DUSK_OPENBLAS_OPENMP=1 in the environment. Once, thread-safe; true when installed;
+/// false for MKL, Accelerate, OpenBLAS's OpenMP or sequential build, an OpenBLAS < 0.3.27 and DUSK_OPENBLAS_POOL=1.
+inline bool openblas_on_openmp() {
+#if defined(DUSK_OPENBLAS_CALLBACK)
+  static const bool on = detail::install_openblas_on_openmp();
+  return on;
+#else
+  return false;
+#endif
+}
+namespace detail {
+inline bool env_opt_in(const char* name) {
+  const char* v = std::getenv(name);
+  return v && *v && *v != '0';
+}
+inline const bool openblas_on_openmp_by_env = env_opt_in("DUSK_OPENBLAS_OPENMP") && openblas_on_openmp();
+}  // namespace detail
+}  // namespace dusk::blas
 
 namespace dusk::blas {
 /// BLAS thread count n for the scope (n <= 0: left alone), the old one restored at its end; the one guard for every
