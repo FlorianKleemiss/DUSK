@@ -5,6 +5,26 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- `hessian_analytic` (and `dusk_cli freq_method=analytic`) now covers meta-GGAs of tau (tested: TPSS, r2SCAN, M06-L,
+  and with RI-JK the range-separated M11; SCAN and others by the same code), restricted and unrestricted; they were
+  refused before (V9). The XC second
+  derivatives at fixed density (`dft::XC::hessian` / `hessian_unrestricted`) gain the tau terms (libxc's
+  v2rhotau, v2sigmatau, v2tau2 and the AO derivatives GGA already uses); the grid stays fixed as for GGA. Against
+  pyscf 2.15.1 `hessian.rks` / `uks` on DUSK's grid of level 5: water, NH3 TPSS and r2SCAN, water M06-L, CH2 triplet
+  UKS TPSS, r2SCAN, M06-L <= 1.9e-9 hartree/bohr^2, M11 with RI-JK (`df.hessian`, DUSK's short-range fit) water
+  and CH2 triplet <= 3.7e-9; grid 3 <= 3.2e-10. Against 5-point differences of DUSK's own
+  gradients (grid response, grid 5): frequencies within 0.014 cm^-1 (TPSS) and 0.28 cm^-1 (r2SCAN, grid-sensitive).
+  Alanine/def2-SVP TPSS with RI-J, grid 5, 16 threads: RKS 496 s against 1452 s for `hessian_fd` (frequencies within
+  0.17 cm^-1; 85 % of it the coupled-perturbed equations, one meta-GGA kernel pass per trial), UKS cation 1147 s. Laplacian meta-GGAs (SCAN-L, r2SCAN-L) stay refused. Tests "hessian: analytic meta-GGA Hessian against pyscf
+  (TPSS, r2SCAN)", "hessian: analytic UKS meta-GGA Hessian against pyscf (CH2 triplet: TPSS, r2SCAN)", "slow-hessian:
+  analytic meta-GGA Hessians against pyscf at grid level 5 (TPSS, r2SCAN, M06-L; water, NH3, CH2 triplet) and finite
+  differences", "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11;
+  restricted, unrestricted)", TPSS in "hessian: unrestricted analytic Hessian of a closed shell equals the restricted
+  one" (2.9e-13), the laplacian refusals in "hessian: analytic Hessian, what is refused and the options". Finding: the
+  fixed-grid error of analytic frequencies comes from the pruned angular grids near the nuclei (levels 1-4 use the
+  same 50- and 110-point rules there, so level 4 is no better than 3; CH2 triplet TPSS/STO-3G 16.4 / 17.2 / 0.002
+  cm^-1 from `fd` at levels 3 / 4 / 5, 0.6 / 0.6 with pruning switched off; docs/hessian-analytic.md stage 9).
+  [v9-hessian-meta-gga]
 - Lower peak memory of the CCSD amplitude iterations (V2), so NoSpherA2's -occ CCSD / CCSD(T) / LNO-CCSD density
   runs stay closer to `memory_mb`. Every iteration recorded the whole residual on the tape and kept all its
   intermediates until the next one. Now the residual's structure is planned once (`Tape::begin_plan`) and each
