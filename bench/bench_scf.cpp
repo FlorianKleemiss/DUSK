@@ -1,4 +1,4 @@
-// dusk_bench <xyz> <basis> <method> <jk: direct|stored|ri> <aux|-> <threads> <grid> <repeats> [conv] [memory_mb]
+// dusk_bench <xyz> <basis> <method> <jk: direct|stored|ri|cosx> <aux|-> <threads> <grid> <repeats> [conv] [memory_mb]
 // One CSV line per repeat (dusk_bench --header prints the column names). Times in seconds.
 //   wall_total  SCF construction + run (basis/xyz reading excluded), wall clock
 //   wall_run    SCF::run only
@@ -48,23 +48,30 @@ int main(int argc, char** argv) {
   using namespace dusk;
   if (argc == 2 && !std::strcmp(argv[1], "--header")) return header(), 0;
   if (argc < 9) {
-    std::puts("usage: dusk_bench <xyz> <basis> <method> <direct|stored|ri> <aux|-> <threads> <grid> <repeats> [conv] [memory_mb]");
+    std::puts("usage: dusk_bench <xyz> <basis> <method> <direct|stored|ri|cosx> <aux|-> <threads> <grid> <repeats> [conv] [memory_mb]");
     return 2;
   }
   try {
-    const std::string xyz = argv[1], bas = argv[2], method = argv[3], jk = argv[4], aux = argv[5], conv = argc > 9 ? argv[9] : "default";
+    const std::string xyz = argv[1], bas = argv[2], method = argv[3], jk0 = argv[4], aux = argv[5], conv = argc > 9 ? argv[9] : "default";
+    // BENCH_OPTS jk=<direct|stored|ri|cosx> replaces the case's J/K method (cosx with an aux basis: RI-J + COSX K)
+    std::string jk = jk0;
+    if (const char* e = std::getenv("BENCH_OPTS")) {
+      const std::string s = std::string(" ") + e;
+      const std::size_t p = s.find(" jk=");
+      if (p != std::string::npos) jk = s.substr(p + 4, s.find(' ', p + 1) - p - 4);
+    }
     const int threads = std::atoi(argv[6]), grid = std::atoi(argv[7]), reps = std::atoi(argv[8]);
     omp_set_num_threads(threads);
     dusk::blas::set_num_threads(threads);
     Options o;
     o.method = method;
-    o.jk = jk == "direct" ? JKMethod::Direct : jk == "stored" ? JKMethod::Stored : JKMethod::RI;
+    o.jk = jk == "direct" ? JKMethod::Direct : jk == "stored" ? JKMethod::Stored : jk == "cosx" ? JKMethod::COSX : JKMethod::RI;
     o.threads = threads;
     o.grid_level = grid;
     if (argc > 10) o.memory_mb = std::atof(argv[10]);
     o.verbosity = std::getenv("BENCH_VERBOSITY") ? std::atoi(std::getenv("BENCH_VERBOSITY")) : 0;  // debugging only
     if (conv == "tight") o.convergence = Convergence::tight();
-    // BENCH_OPTS="second_order=off incremental=0 mixed=0 guess=core adiis=0 uhf=1 mult=2 maxit=50 spill=always scratch=/dir"
+    // BENCH_OPTS="jk=cosx cosx_grid=1 second_order=off incremental=0 mixed=0 guess=core adiis=0 uhf=1 mult=2 maxit=50 spill=always scratch=/dir"
     int mult = 1;
     if (const char* e = std::getenv("BENCH_OPTS")) {
       std::string s = e;
@@ -84,6 +91,7 @@ int main(int argc, char** argv) {
           if (k == "damping") o.damping = std::atof(v.c_str());
           if (k == "spill") o.spill = v == "never" ? Spill::Never : v == "always" ? Spill::Always : Spill::Auto;
           if (k == "scratch") o.scratch_dir = v;
+          if (k == "cosx_grid") o.cosx_grid_level = std::atoi(v.c_str());
         }
         p = q + 1;
       }
