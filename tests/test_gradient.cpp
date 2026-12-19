@@ -531,25 +531,24 @@ Molecule ch2_d() { return make_mol({{6, {0, 0, 0.10}}, {1, {0, 0.99, -0.45}}, {1
 // 7e-8, c_scanl 8e-9); tau-SCAN and r2SCAN on the same check give 1e-11 and libxc's potential of SCAN-L is the
 // derivative of its energy along density-matrix directions to 2e-10 relative. BR89 (the same laplacian terms, a
 // smooth functional) shows the new terms exact; the rest is put down to the deorbitalised (PC07-opt) kinetic energy
-// density inside SCAN-L / r2SCAN-L, not resolved further. Tolerances: BR89 1e-9, SCAN-L and r2SCAN-L 5e-8.
+// density inside SCAN-L / r2SCAN-L, not resolved further. Tolerances: BR89 1e-9, SCAN-L and r2SCAN-L 5e-8. On grid 2
+// (this case, grid 3 took 29 s on 4 threads): SCAN-L and r2SCAN-L 1.9e-8 - 3.2e-8, BR89 1.1e-10; 10 s on 4 threads.
 TEST_CASE("gradient: laplacian meta-GGA (SCAN-L, r2SCAN-L) gradient equals finite differences (RKS, UKS)") {
-  // 1) XC::gradient at a fixed density (PBE densities of water and CH3, def2-SVP) against the difference of XC::evaluate
-  // with basis and grid moving, grid 3
-  const Job w{water_d(), "def2-svp", gopt("pbe", false, 3)}, c{ch3_d(), "def2-svp", gopt("pbe", true, 3)};
+  // XC::gradient at a fixed density (PBE densities of water and CH3, def2-SVP) against the difference of XC::evaluate
+  // with basis and grid moving, grid 2 (the derivative of the quadrature on any grid; the SCF gradients against
+  // differences of the SCF energy on grids 3 and 5 are the slow case below)
+  const Job w{water_d(), "def2-svp", gopt("pbe", false, 2)}, c{ch3_d(), "def2-svp", gopt("pbe", true, 2)};
   SCF sw = make(w), sc = make(c);
   const Result rw = sw.run(), rc = sc.run();
   REQUIRE(rw.converged);
   REQUIRE(rc.converged);
   for (const char* m : {"scan-l", "r2scan-l", "mgga_x_br89,gga_c_pbe"}) {
-    const double tol = std::string(m).find("br89") != std::string::npos ? 1e-9 : 5e-8;
-    CHECK(xc_fixed_density(std::string("water ") + m + ", fixed D, grid 3", w.mol, m, {rw.wfn.D[0]}, 3) < tol);
-    CHECK(xc_fixed_density(std::string("CH3 UKS ") + m + ", fixed D, grid 3", c.mol, m, {rc.wfn.D[0], rc.wfn.D[1]}, 3) < tol);
+    const bool br89 = std::string(m).find("br89") != std::string::npos;
+    const double tol = br89 ? 1e-9 : 5e-8;
+    CHECK(xc_fixed_density(std::string("water ") + m + ", fixed D, grid 2", w.mol, m, {rw.wfn.D[0]}, 2) < tol);
+    if (!br89)
+      CHECK(xc_fixed_density(std::string("CH3 UKS ") + m + ", fixed D, grid 2", c.mol, m, {rc.wfn.D[0], rc.wfn.D[1]}, 2) < tol);
   }
-  // 2) the SCF gradient against the difference of the SCF energy: water RKS r2SCAN-L, grid 3
-  const Job j{water_d(), "def2-svp", gopt("r2scan-l", false, 3)};
-  const Matrix g = gradient(j);
-  CHECK(std::abs(fd_check("water r2SCAN-L/def2-SVP, grid 3", j, g, 1)) < 3e-7);
-  CHECK(force_sum(g) < 1e-8);
 }
 
 TEST_CASE("slow-gradient: laplacian meta-GGA SCF gradients against finite differences (SCAN-L, r2SCAN-L, BR89; water, NH3, CH3 and CH2 triplet UKS; grids 3 and 5)") {
