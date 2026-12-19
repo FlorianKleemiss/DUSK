@@ -12,6 +12,21 @@ covers it. Commits and branches in brackets.
   "convergence: the Hessian eigenvalue check reports an unconverged stop" (cap forced by `DUSK_HESSIAN_CHECK_PRODUCTS`, an
   environment variable for tests), "capi: ..." second-order case.
 
+- Lower peak memory of the CCSD amplitude iterations (V2), so NoSpherA2's -occ CCSD / CCSD(T) / LNO-CCSD density
+  runs stay closer to `memory_mb`. Every iteration recorded the whole residual on the tape and kept all its
+  intermediates until the next one. Now the residual's structure is planned once (`Tape::begin_plan`) and each
+  iteration is a pass that gives every intermediate back after its last read: without density nothing is recorded,
+  with density only what the Lambda/density backward pass reads is kept (no extra residual evaluation). The pool cap
+  also counts the intermediates a pass holds at once. Sums take over a term's buffer when it is read for the last time,
+  and a sum's backward step its gradient's, instead of copying. Energies and densities are bit-identical (density dumps
+  byte-equal). Peak RSS, def2-SVP, 8 threads, integration aece045 -> V2: benzene CCSD(T)+density at memory_mb 1600
+  2756 -> 2483 MB, default 3483 -> 3098, CCSD(T) without density at 1600 2755 -> 2068; alanine density at 1600
+  2204 -> 1679, 3000 3569 -> 3172, default 4937 -> 4331; local CCSD density of alanine (NoSpherA2 -occ) 5359 -> 5241
+  at the default, 2665 -> 2390 at memory_mb 1000. Wall (ab, n = 5, new/old): benzene and alanine CCSD(T)+density at
+  memory_mb 1600 1.02 [0.99, 1.05] and 1.00 [0.96, 1.04], alanine at the default 0.96 [0.94, 0.98]. Closed-shell (also local and DF) and spin-blocked UHF CC; the
+  spin-orbital route is unchanged. Tests "cc: amplitudes without recording equal the recorded iterations (energy,
+  density; closed and open shell)" and "cc: a tape pass gives intermediates back after their last read and computes
+  what recording computes" (tests/test_tape.cpp). [v2-cc-iteration-tape]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest
@@ -38,6 +53,16 @@ covers it. Commits and branches in brackets.
   and gradient. Tests "tddft: field and point charges ...", "tddft: ri_mixed_precision ...", "mp2: MP2 and CCSD on a
   reference made with set_jk_builder ...", "cosx: wB97X-V (VV10) with COSX exchange ..." (tests/test_combo.cpp), "cli: an ECP ...
   and VV10 ..." (tests/test_cli.cpp); references tools/gen_combo_refs.py tdf -> tests/ref/combo_v4_td.inc. [v4-combo-tests-3]
+- The SCF's memory plan (`memory_mb`) now counts two parts that sat on top of it (V5 inventory, docs/user-guide.md
+  "Memory of the SCF"): integral-direct J/K keeps at most 4 chunk buffers a thread (before: up to 3/4 of `memory_mb`,
+  planned as 0 next to the XC share), and the XC object takes its work scratch (each thread's block scratch, kept by
+  the thread, and the response kernel; `work` in the verbosity 2 line) out of its share before the AO cache. Peak RSS,
+  alanine def2-TZVP, 16 threads, at `memory_mb` 300 / 1000: B3LYP integral-direct 619 -> 432 / 1156 -> 1100 MB, UKS
+  B3LYP integral-direct 848 -> 598 / 1318 -> 1251, PBE RI 433 -> 419 / 918 -> 802; unchanged at 4000 and the default;
+  energies bit-identical, default-size runs as fast (`ab.sh` n = 5). What stays on top is documented (largest: MKL's
+  fast memory manager, 70-240 MB at 16 threads, `MKL_DISABLE_FAST_MM=1`); `verbosity` 2 prints the resident memory at
+  the end of `run()`. Test "jk: the SCF memory plan counts the XC work scratch and the integral-direct buffers;
+  energies do not change". [v5-scf-memory-inventory]
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
   the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in

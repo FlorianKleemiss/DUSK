@@ -61,8 +61,8 @@ class SpilledJK final : public JKBuilder {
   ~SpilledJK() override;
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
-  /// The read buffer while the integrals are on disk; 0 once dropped (integral-direct).
-  std::size_t memory_bytes(std::size_t = 0) const override { return stored_ ? stored_->memory_bytes() : 0; }
+  /// The read buffer while the integrals are on disk; the integral-direct builder's buffers once dropped.
+  std::size_t memory_bytes(std::size_t = 0) const override { return stored_ ? stored_->memory_bytes() : direct_->memory_bytes(); }
   /// The integrals are read from disk (not dropped); for tests.
   bool on_disk() const { return stored_ != nullptr; }
   /// The file the integrals are in, empty when dropped; for tests.

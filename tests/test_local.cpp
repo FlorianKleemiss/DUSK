@@ -888,3 +888,42 @@ TEST_CASE("local: cluster integrals without the AO tensor equal the in-memory ro
     CHECK(de < kRouteTol);
   }
 }
+
+// The CCSD amplitude iterations as tape passes (V2) against every intermediate recorded and kept (tn::keep_pass_values)
+// in local CCSD with density (NoSpherA2's -occ route): water, LNO-truncated (1e-5), frozen core, the default memory_mb
+// and 1 MB (cluster integrals without the AO tensor, the pool capped), 1 and 8 threads. The same operations on the same
+// numbers: energies and densities equal bit for bit.
+TEST_CASE("local: CCSD densities with the amplitude iterations as tape passes equal the recorded iterations bit for bit") {
+  struct KeepPassValues {
+    KeepPassValues() { tn::keep_pass_values = true; }
+    ~KeepPassValues() { tn::keep_pass_values = false; }
+  };
+  const Molecule mol = from_file("water.xyz");
+  for (const int threads : {1, 8}) {
+    Options o = scf_options();
+    o.threads = threads;
+    SCF scf(mol, load_basis(mol, "def2-svp"), o);
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    for (const double memory_mb : {Options{}.memory_mb, 1.0}) {
+      CAPTURE(threads);
+      CAPTURE(memory_mb);
+      scf.options().memory_mb = memory_mb;
+      const LocalCorrelationOptions lo{.frozen_core = 1, .lno_threshold = 1e-5, .ccsd = true, .density = true,
+                                       .conv_residual = 1e-11, .conv_energy = 1e-13};
+      const LocalCorrelationResult a = local_correlation(scf, hf, lo);
+      LocalCorrelationResult b;
+      {
+        KeepPassValues on;
+        b = local_correlation(scf, hf, lo);
+      }
+      double dd = 0;
+      for (int s = 0; s < 2; ++s)
+        for (std::size_t i = 0; i < a.D_ccsd[s].size(); ++i) dd = std::max(dd, std::abs(a.D_ccsd[s].a[i] - b.D_ccsd[s].a[i]));
+      std::printf("local PRINT passes vs recorded iterations, water memory_mb %g, %d threads: E_CCSD diff %.2e, density max diff %.2e\n",
+                  memory_mb, threads, a.e_ccsd - b.e_ccsd, dd);
+      CHECK(a.e_ccsd == b.e_ccsd);
+      CHECK(dd == 0.0);
+    }
+  }
+}

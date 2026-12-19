@@ -297,8 +297,10 @@ TEST_CASE("dft: AO cache and thread count do not change E_xc, Vxc or the respons
       double E[4], dmax = 0, rmax = 0;
       std::vector<Matrix> V[4], R[4];
       const std::size_t full = dft::XC(mol, basis, method, 3, 1, 1000).ao_cache_bytes();
+      // the work scratch (8 threads) comes out of the budget before the cache: k = 3 gets it on top of half the grid
+      const double work = (double)dft::XC(mol, basis, method, 3, 8, 0).work_bytes();
       const int threads[4] = {8, 1, 8, 8};
-      const double cache[4] = {0, 0, 1000, 0.5 * (double)full / 1048576.0};
+      const double cache[4] = {0, 0, 1000, (0.5 * (double)full + work) / 1048576.0};
       for (int k = 0; k < 4; ++k) {
         dft::XC xc(mol, basis, method, 3, threads[k], cache[k]);
         CHECK((xc.ao_cache_bytes() > 0) == (cache[k] > 0));
@@ -306,7 +308,7 @@ TEST_CASE("dft: AO cache and thread count do not change E_xc, Vxc or the respons
         if (k == 3) CHECK(xc.ao_cache_bytes() > full / 4);
         // the Vxc accumulation buffers are counted in the budget (water: one chunk, far below its 64 MB floor)
         if (k >= 2) CHECK(xc.buffer_bytes() > 0);
-        if (k >= 2) CHECK((double)(xc.ao_cache_bytes() + xc.buffer_bytes()) <= cache[k] * 1048576.0);
+        if (k >= 2) CHECK((double)(xc.ao_cache_bytes() + xc.buffer_bytes() + xc.work_bytes()) <= cache[k] * 1048576.0);
         xc.evaluate(D, V[k]);  // a first call fills the cache, the second reads it
         E[k] = xc.evaluate(D, V[k]);
         xc.response(D, dD, R[k]);
