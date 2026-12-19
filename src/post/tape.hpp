@@ -236,53 +236,36 @@ inline void axpy(double a, const std::vector<double>& x, std::vector<double>& y)
   ex.rethrow();
 }
 
-/// Result C with axes in the order `to`; `from` labels the axes of A. C(to) = A(from).
+// C(to) = A(from) (Add false) or C(to) += A(from) (Add true): `a` holds A with axes `from` and dimensions adim, `c` the
+// first element of C, os[k] the stride of C's axis to[k] (os[r-1] == 1; C may be a block of a larger tensor). The
+// elements are copied or added one by one, so the sum is bit for bit that of a permuted copy added with axpy.
 // shortcut: tiles only between the input's last axis and the output's last axis, the other axes are walked in output
 // order, upgrade with fully blocked transposes when permutations show in a profile again
-inline Tensor permute(const Tensor& A, const std::string& from, const std::string& to) {
-  if (from == to) return A;
-  Timer tm("tn_permute");
+template <bool Add>
+inline void permute_kernel(const double* a, const std::vector<std::size_t>& adim, const std::string& from, const std::string& to,
+                           double* c, const std::size_t* os) {
   const std::size_t r = from.size();
-  if (to.size() != r || r > 8) throw std::logic_error("tn::permute: rank mismatch");
-  std::vector<std::size_t> stride(r, 1), cs(r), dim(r);
-  for (std::size_t k = r; k-- > 1;) stride[k - 1] = stride[k] * A.dim[k];
+  if (to.size() != r || r > 8 || adim.size() != r || r == 0) throw std::logic_error("tn::permute: rank mismatch");
+  std::size_t stride[8], cs[8], dim[8];
+  stride[r - 1] = 1;
+  for (std::size_t k = r; k-- > 1;) stride[k - 1] = stride[k] * adim[k];
+  std::size_t n = 1;
   for (std::size_t k = 0; k < r; ++k) {
     const auto p = from.find(to[k]);
     if (p == std::string::npos) throw std::logic_error("tn::permute: label mismatch");
     cs[k] = stride[p];
-    dim[k] = A.dim[p];
+    dim[k] = adim[p];
+    n *= dim[k];
   }
-  Tensor C;
-  C.dim = dim;
-  C.d = take(A.d.size(), false);
-  const std::size_t n = C.d.size();
-  if (n == 0) return C;
+  if (n == 0) return;
   const std::size_t last = dim[r - 1], ls = cs[r - 1];
-  if (reference_kernels) {
-    std::vector<std::size_t> idx(r, 0);
-    std::size_t off = 0;
-    for (std::size_t o = 0; o < n; o += last) {
-      for (std::size_t j = 0; j < last; ++j) C.d[o + j] = A.d[off + j * ls];
-      for (std::size_t k = r - 1; k-- > 0;) {
-        off += cs[k];
-        if (++idx[k] < dim[k]) break;
-        off -= cs[k] * dim[k];
-        idx[k] = 0;
-      }
-    }
-    return C;
-  }
-  const double* a = A.d.data();
-  double* c = C.d.data();
   if (ls != 1) {
     // the input's last axis (output position q) is not the output's last: for each value of the other axes a 2-D
     // transpose between the two, in tiles of 16 x 16, so that every cache line read or written is used whole (the
     // slab loop below reads one element per cache line in that case)
     std::size_t q = 0;
     while (to[q] != from[r - 1]) ++q;
-    std::size_t os[8], ax[8], na = 0, outer = 1;
-    os[r - 1] = 1;
-    for (std::size_t k = r - 1; k-- > 0;) os[k] = os[k + 1] * dim[k + 1];
+    std::size_t ax[8], na = 0, outer = 1;
     for (std::size_t k = 0; k + 1 < r; ++k)
       if (k != q) ax[na++] = k, outer *= dim[k];
     constexpr std::size_t T = 16;
@@ -303,36 +286,99 @@ inline Tensor permute(const Tensor& A, const std::string& from, const std::strin
         for (std::size_t y = y0; y < y1; ++y) {
           const double* src = a + bi + y;
           double* dst = c + bo + y * oq;
-          for (std::size_t x = x0; x < x1; ++x) dst[x] = src[x * ls];
+          if constexpr (Add)
+            for (std::size_t x = x0; x < x1; ++x) dst[x] += src[x * ls];
+          else
+            for (std::size_t x = x0; x < x1; ++x) dst[x] = src[x * ls];
         }
       }
     });
     ex.rethrow();
-    return C;
+    return;
   }
   // one slab per value of the first output axis; inside it an odometer over the axes between the first and the last
-  const std::size_t slab = n / dim[0];
+  const std::size_t rows = n / dim[0] / last;
   OmpExceptions ex;
 #pragma omp parallel for schedule(static) if (n >= 262144 && dim[0] > 1)
   for (std::ptrdiff_t s = 0; s < (std::ptrdiff_t)dim[0]; ++s) ex.run([&] {
     omp_fault_point(10);
     std::size_t idx[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    std::size_t off = (std::size_t)s * cs[0];
-    const std::size_t o0 = (std::size_t)s * slab;
-    for (std::size_t o = o0; o < o0 + slab; o += last) {
-      if (ls == 1) std::copy(a + off, a + off + last, c + o);
+    std::size_t off = (std::size_t)s * cs[0], o = (std::size_t)s * os[0];
+    for (std::size_t row = 0; row < rows; ++row) {
+      if constexpr (Add)
+        for (std::size_t j = 0; j < last; ++j) c[o + j] += a[off + j];
       else
-        for (std::size_t j = 0; j < last; ++j) c[o + j] = a[off + j * ls];
+        std::copy(a + off, a + off + last, c + o);
       for (std::size_t k = r - 1; k-- > 1;) {
+        off += cs[k], o += os[k];
+        if (++idx[k] < dim[k]) break;
+        off -= cs[k] * dim[k], o -= os[k] * dim[k];
+        idx[k] = 0;
+      }
+    }
+  });
+  ex.rethrow();
+}
+inline void row_major_strides(const std::vector<std::size_t>& dim, std::size_t* os) {
+  if (dim.empty()) return;
+  os[dim.size() - 1] = 1;
+  for (std::size_t k = dim.size() - 1; k-- > 0;) os[k] = os[k + 1] * dim[k + 1];
+}
+
+/// Result C with axes in the order `to`; `from` labels the axes of A. C(to) = A(from).
+inline Tensor permute(const Tensor& A, const std::string& from, const std::string& to) {
+  if (from == to) return A;
+  Timer tm("tn_permute");
+  const std::size_t r = from.size();
+  if (to.size() != r || r > 8) throw std::logic_error("tn::permute: rank mismatch");
+  std::vector<std::size_t> stride(r, 1), cs(r), dim(r);
+  for (std::size_t k = r; k-- > 1;) stride[k - 1] = stride[k] * A.dim[k];
+  for (std::size_t k = 0; k < r; ++k) {
+    const auto p = from.find(to[k]);
+    if (p == std::string::npos) throw std::logic_error("tn::permute: label mismatch");
+    cs[k] = stride[p];
+    dim[k] = A.dim[p];
+  }
+  Tensor C;
+  C.dim = dim;
+  C.d = take(A.d.size(), false);
+  const std::size_t n = C.d.size();
+  if (n == 0) return C;
+  if (reference_kernels) {
+    const std::size_t last = dim[r - 1], ls = cs[r - 1];
+    std::vector<std::size_t> idx(r, 0);
+    std::size_t off = 0;
+    for (std::size_t o = 0; o < n; o += last) {
+      for (std::size_t j = 0; j < last; ++j) C.d[o + j] = A.d[off + j * ls];
+      for (std::size_t k = r - 1; k-- > 0;) {
         off += cs[k];
         if (++idx[k] < dim[k]) break;
         off -= cs[k] * dim[k];
         idx[k] = 0;
       }
     }
-  });
-  ex.rethrow();
+    return C;
+  }
+  std::size_t os[8];
+  row_major_strides(C.dim, os);
+  permute_kernel<false>(A.d.data(), A.dim, from, to, C.d.data(), os);
   return C;
+}
+
+/// C(to) += A(from): permute(A, from, to) added into C without the permuted copy (the same sums, bit for bit).
+inline void permute_add(const Tensor& A, const std::string& from, const std::string& to, Tensor& C) {
+  if (A.d.size() != C.d.size()) throw std::logic_error("tn::permute_add: size mismatch");
+  if (from == to) return axpy(1.0, A.d, C.d);
+  if (reference_kernels) {
+    const Tensor P = permute(A, from, to);
+    for (std::size_t i = 0; i < P.d.size(); ++i) C.d[i] += P.d[i];
+    return;
+  }
+  Timer tm("tn_permute");
+  std::size_t os[8];
+  if (C.dim.size() != from.size() || C.dim.size() > 8) throw std::logic_error("tn::permute_add: rank mismatch");
+  row_major_strides(C.dim, os);
+  permute_kernel<true>(A.d.data(), A.dim, from, to, C.d.data(), os);
 }
 
 /// The first version: both operands and the result are permuted copies, one gemm in between.
@@ -385,15 +431,12 @@ inline Tensor einsum_reference(const std::string& spec, const Tensor& A, const T
 /// One dgemm. An operand that already is a matrix [free][contracted] or [contracted][free] goes into it as it is
 /// (transposition flag), the result is written in place when the output order is that of the product; of the two
 /// operand orders and the two orders of the contracted labels the one that copies the fewest elements is taken.
-inline Tensor einsum(const std::string& spec, const Tensor& A, const Tensor* B, double alpha) {
-  if (reference_kernels) return einsum_reference(spec, A, B, alpha);
+/// einsum_product: the product of einsum(spec, A, &B, alpha) before its last permutation, with its axes in the order
+/// `order` (the output's free labels as the dgemm leaves them); einsum() is it permuted to the output's order.
+inline Tensor einsum_product(const std::string& spec, const Tensor& A, const Tensor& Bref, double alpha, std::string& order) {
+  const Tensor* B = &Bref;
   const auto arrow = spec.find("->");
   const std::string sc = spec.substr(arrow + 2);
-  if (!B) {
-    Tensor C = permute(A, spec.substr(0, arrow), sc);
-    scale(C.d, alpha);
-    return C;
-  }
   const auto comma = spec.find(',');
   const std::string sa = spec.substr(0, comma), sb = spec.substr(comma + 1, arrow - comma - 1);
   std::string fa, fb, ka, kb;  // free labels of A and B, contracted labels in the order of A and of B
@@ -459,8 +502,22 @@ inline Tensor einsum(const std::string& spec, const Tensor& A, const Tensor* B, 
                 (int)(tx ? m : kk), py, (int)(ty ? kk : n), 0.0, C.d.data(), (int)n);
     give(std::move(xc.d)), give(std::move(yc.d));
   }
-  if (sc != fx + fy) {
-    Tensor P = permute(C, fx + fy, sc);
+  order = fx + fy;
+  return C;
+}
+inline Tensor einsum(const std::string& spec, const Tensor& A, const Tensor* B, double alpha) {
+  if (reference_kernels) return einsum_reference(spec, A, B, alpha);
+  const auto arrow = spec.find("->");
+  const std::string sc = spec.substr(arrow + 2);
+  if (!B) {
+    Tensor C = permute(A, spec.substr(0, arrow), sc);
+    scale(C.d, alpha);
+    return C;
+  }
+  std::string order;
+  Tensor C = einsum_product(spec, A, *B, alpha, order);
+  if (sc != order) {
+    Tensor P = permute(C, order, sc);
     give(std::move(C.d));
     C = std::move(P);
   }
@@ -521,23 +578,59 @@ inline std::vector<std::size_t> streamed_out_dim(const std::string& spec, const 
 inline Tensor streamed_out(const std::string& spec, const std::vector<std::size_t>& cdim, const Tensor& X) {
   return make(streamed_out_dim(spec, cdim, X.dim));
 }
-inline void streamed_add(const std::string& spec, const Tensor& Ck, std::size_t k0, const Tensor& X, Tensor& out) {
+// out(to) += part(from) on the rows k0 .. of axis `axis` of out (add_axis with the permutation folded in)
+inline void permute_add_axis(Tensor& out, std::size_t axis, std::size_t k0, const Tensor& part, const std::string& from,
+                             const std::string& to) {
+  if (from == to || reference_kernels) {
+    if (from == to) return add_axis(out, axis, k0, part);
+    return add_axis(out, axis, k0, permute(part, from, to));
+  }
+  if (out.dim.size() != to.size() || out.dim.size() > 8) throw std::logic_error("tn::permute_add_axis: rank mismatch");
+  Timer tm("tn_permute");
+  std::size_t os[8];
+  row_major_strides(out.dim, os);
+  permute_kernel<true>(part.d.data(), part.dim, from, to, out.d.data() + k0 * os[axis], os);
+}
+// The share of the batch Ck added into `out`. When the streamed label is summed (not in the output) the shares are
+// added in the order of their product (`order`: empty before the first batch, which sets it and reshapes the zero
+// `out` to it), and streamed_finish puts the sum in the output's order once instead of permuting every share: the
+// same additions in the same order, bit for bit.
+inline void streamed_add(const std::string& spec, const Tensor& Ck, std::size_t k0, const Tensor& X, Tensor& out, std::string& order) {
   const std::size_t comma = spec.find(','), arrow = spec.find("->");
   const std::string sb = spec.substr(comma + 1, arrow - comma - 1), sc = spec.substr(arrow + 2);
   const std::size_t xa = sb.find(spec[0]), oa = sc.find(spec[0]), nk = Ck.dim[0];
   Tensor Xk;
   if (xa != std::string::npos) Xk = slice_axis(X, xa, k0, nk);
-  const Tensor part = einsum(spec, Ck, xa != std::string::npos ? &Xk : &X, 1.0);
-  if (oa == std::string::npos) axpy(1.0, part.d, out.d);
-  else add_axis(out, oa, k0, part);
+  const Tensor& Xu = xa != std::string::npos ? Xk : X;
+  if (reference_kernels) {
+    const Tensor part = einsum(spec, Ck, &Xu, 1.0);
+    if (oa == std::string::npos) axpy(1.0, part.d, out.d);
+    else add_axis(out, oa, k0, part);
+    return;
+  }
+  std::string po;
+  const Tensor part = einsum_product(spec, Ck, Xu, 1.0, po);
+  if (oa != std::string::npos) return permute_add_axis(out, oa, k0, part, po, sc);
+  if (order.empty()) order = po, out.dim = part.dim;  // out is still zero: only its shape changes
+  if (po == order) axpy(1.0, part.d, out.d);
+  else permute_add(part, po, order, out);
+}
+inline void streamed_finish(const std::string& spec, Tensor& out, const std::string& order) {
+  const std::string sc = spec.substr(spec.find("->") + 2);
+  if (order.empty() || order == sc) return;
+  Tensor P = permute(out, order, sc);
+  give(std::move(out.d));
+  out = std::move(P);
 }
 inline Tensor streamed_einsum(const std::string& spec, const Streamed& C, const Tensor& X) {
   Timer tm("tn_streamed");
   Tensor out = streamed_out(spec, C.dim, X);
+  std::string order;
   for (std::size_t k0 = 0; k0 < C.dim[0]; k0 += C.batch) {
     const std::size_t nk = std::min(C.batch, C.dim[0] - k0);
-    streamed_add(spec, read(C, k0, nk), k0, X, out);
+    streamed_add(spec, read(C, k0, nk), k0, X, out, order);
   }
+  streamed_finish(spec, out, order);
   return out;
 }
 
@@ -746,6 +839,7 @@ struct Tape {
     auto pass = [root](const std::vector<const Streamed*>& C, const std::vector<std::string>& spec,
                        const std::vector<const Tensor*>& X, std::vector<Tensor>& res) {
       Timer timer("tn_streamed");
+      std::vector<std::string> order(C.size());
       for (std::size_t k0 = 0; k0 < root->dim[0]; k0 += root->batch) {
         const std::size_t nk = std::min(root->batch, root->dim[0] - k0);
         std::map<const Streamed*, Tensor> made;
@@ -756,8 +850,9 @@ struct Tape {
           Tensor d = S->derive(get(S->base.get()));
           return made[S] = std::move(d);
         };
-        for (std::size_t w = 0; w < C.size(); ++w) streamed_add(spec[w], get(C[w]), k0, *X[w], res[w]);
+        for (std::size_t w = 0; w < C.size(); ++w) streamed_add(spec[w], get(C[w]), k0, *X[w], res[w], order[w]);
       }
+      for (std::size_t w = 0; w < C.size(); ++w) streamed_finish(spec[w], res[w], order[w]);
     };
     std::vector<const Streamed*> C;
     std::vector<std::string> spec;
@@ -1049,13 +1144,26 @@ struct Tape {
     const auto arrow = op.spec.find("->");
     const std::string sc = op.spec.substr(arrow + 2);
     if (op.b < 0) {
-      if (live[op.a]) acc(op.a, tn::einsum(sc + "->" + op.spec.substr(0, arrow), go, nullptr, op.alpha));
+      const std::string sa = op.spec.substr(0, arrow);
+      if (!reference_kernels && op.alpha == 1.0 && !nograd[op.a] && live[op.a] && !g[op.a].d.empty()) permute_add(go, sc, sa, g[op.a]);
+      else if (live[op.a]) acc(op.a, tn::einsum(sc + "->" + sa, go, nullptr, op.alpha));
       return;
     }
     const auto comma = op.spec.find(',');
     const std::string sa = op.spec.substr(0, comma), sb = op.spec.substr(comma + 1, arrow - comma - 1);
-    if (!nograd[op.a] && live[op.a]) acc(op.a, tn::einsum(sc + "," + sb + "->" + sa, go, &held(op.b), op.alpha));
-    if (!nograd[op.b] && live[op.b]) acc(op.b, tn::einsum(sa + "," + sc + "->" + sb, held(op.a), &go, op.alpha));
+    if (!nograd[op.a] && live[op.a]) acc_einsum(op.a, sc + "," + sb + "->" + sa, go, held(op.b), op.alpha);
+    if (!nograd[op.b] && live[op.b]) acc_einsum(op.b, sa + "," + sc + "->" + sb, held(op.a), go, op.alpha);
+  }
+  /// acc(var, einsum(spec, A, &B, alpha)); when g[var] is already started and the product is not in var's order, the
+  /// product is permuted straight into g[var] (permute_add) instead of into a copy that is then added
+  void acc_einsum(int var, const std::string& spec, const Tensor& A, const Tensor& B, double alpha) {
+    if (reference_kernels || g[var].d.empty()) return acc(var, tn::einsum(spec, A, &B, alpha));
+    std::string order;
+    Tensor P = einsum_product(spec, A, B, alpha, order);
+    const std::string sc = spec.substr(spec.find("->") + 2);
+    if (order == sc) return acc(var, std::move(P));
+    permute_add(P, order, sc, g[var]);
+    give(std::move(P.d));
   }
   /// v[k] for a backward step; throws when it was given back (release_unread_values and this step disagree on what
   /// backward reads: a missing value would otherwise be read as an empty buffer)

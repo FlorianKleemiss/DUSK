@@ -1,6 +1,7 @@
 // The tensor kernels of the coupled-cluster code (src/post/tape.hpp) against their first versions, which stay in the
 // library behind tn::reference_kernels (issue #12).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <future>
@@ -476,4 +477,81 @@ TEST_CASE("cc: a tape pass takes over a sum term's buffer only at its last read;
   CHECK_THROWS_AS(T.backward(fp), std::logic_error);
   T.nograd[w] = 1;
   T.reset(base);
+}
+
+TEST_CASE("cc: permute_add, the streamed sums and the fused gradient adds equal permuted copies added, bit for bit (all orders of a 4-index tensor)") {
+  unsigned seed = 4242u;
+  auto fill = [&seed](tn::Tensor& t) {
+    for (double& x : t.d) seed = seed * 1664525u + 1013904223u, x = (seed >> 8) / 16777216.0 - 0.5;
+  };
+  // every order of a 4-index tensor: C + permute(A) against permute_add, whole and into the rows 1.. of each axis of a
+  // tensor one row longer on that axis
+  std::string to = "abij";
+  int orders = 0;
+  do {
+    const tn::Tensor A = random_tensor("aibj", seed), C0 = random_tensor(to, seed);
+    tn::Tensor fused = C0, ref = C0;
+    tn::permute_add(A, "aibj", to, fused);
+    tn::axpy(1.0, tn::permute(A, "aibj", to).d, ref.d);
+    CHECK(fused.d == ref.d);
+    for (std::size_t axis = 0; axis < 4; ++axis) {
+      std::vector<std::size_t> bd = C0.dim;
+      bd[axis] += 1;
+      tn::Tensor big = tn::make(bd);
+      fill(big);
+      tn::Tensor f2 = big, r2 = big;
+      tn::permute_add_axis(f2, axis, 1, A, "aibj", to);
+      tn::add_axis(r2, axis, 1, tn::permute(A, "aibj", to));
+      CHECK(f2.d == r2.d);
+    }
+    ++orders;
+  } while (std::next_permutation(to.begin(), to.end()));
+  CHECK(orders == 24);
+
+  // streamed contractions (integrals on disk) against the per-batch einsum added into the output as before: the
+  // streamed label summed (the product order kept across batches) or in the output (added into its rows); uneven batches
+  for (const char* spec : {"kdac,kaij->ijcd", "kdac,ikcd->ia", "kdac,akci->id", "kdac,ia->ikcd", "iacb,jc->ijab", "kcad,id->akic"}) {
+    const std::string s = spec, sa = s.substr(0, s.find(',')), sb = s.substr(s.find(',') + 1, s.find("->") - s.find(',') - 1);
+    const std::string sc = s.substr(s.find("->") + 2);
+    const tn::Tensor Cfull = random_tensor(sa, seed), X = random_tensor(sb, seed);
+    for (std::size_t batch : {1u, 2u, 3u}) {
+      tn::Streamed S;
+      S.dim = Cfull.dim, S.batch = batch;
+      S.slices = [&Cfull](std::size_t k0, std::size_t nk) { return tn::slice_axis(Cfull, 0, k0, nk); };
+      const tn::Tensor fast = tn::streamed_einsum(s, S, X);
+      tn::Tensor ref = tn::streamed_out(s, S.dim, X);
+      const std::size_t xa = sb.find(s[0]), oa = sc.find(s[0]);
+      for (std::size_t k0 = 0; k0 < S.dim[0]; k0 += batch) {
+        const std::size_t nk = std::min(batch, S.dim[0] - k0);
+        const tn::Tensor Ck = tn::slice_axis(Cfull, 0, k0, nk);
+        const tn::Tensor Xk = xa != std::string::npos ? tn::slice_axis(X, xa, k0, nk) : X;
+        const tn::Tensor part = tn::einsum(s, Ck, &Xk, 1.0);
+        if (oa == std::string::npos) tn::axpy(1.0, part.d, ref.d);
+        else tn::add_axis(ref, oa, k0, part);
+      }
+      INFO(s << " batch " << batch);
+      CHECK(fast.dim == ref.dim);
+      CHECK(fast.d == ref.d);
+    }
+  }
+
+  // a gradient with two contributions whose products are not in the variable's order: the second is permuted straight
+  // into the first (Tape::acc_einsum), against einsum + axpy. x [x1], z1 = x (x) Y1, z2 = x (x) Y2, f = (z1 + z2) . W
+  for (const auto& [x1, y1, y2] : std::vector<std::array<std::string, 3>>{
+           {"kica", "kjcb", "jkbc"}, {"ikac", "kjcb", "kcjb"}, {"cika", "ckjb", "kjcb"}}) {
+    unsigned sd = 99u;
+    tn::Tape T;
+    const int x = T.leaf(random_tensor(x1, sd));
+    const tn::Tensor Y1 = random_tensor(y1, sd), Y2 = random_tensor(y2, sd), W = random_tensor("ijab", sd);
+    const int y1v = T.leaf(Y1, false), y2v = T.leaf(Y2, false), w = T.leaf(W, false);
+    const int z1 = T.ein(x1 + "," + y1 + "->ijab", x, y1v), z2 = T.ein(x1 + "," + y2 + "->ijab", x, y2v);
+    const int f = T.ein("ijab,ijab->", T.add({{z1, 1}, {z2, 1}}), w);
+    T.backward(f);
+    // backward runs z2's step first (it starts g[x]), then z1's (added into it); both read g = W
+    tn::Tensor ref = tn::einsum("ijab," + y2 + "->" + x1, W, &Y2, 1.0);
+    tn::axpy(1.0, tn::einsum("ijab," + y1 + "->" + x1, W, &Y1, 1.0).d, ref.d);
+    INFO(x1 << "," << y1 << " + " << x1 << "," << y2);
+    CHECK(T.g[x].dim == ref.dim);
+    CHECK(T.g[x].d == ref.d);
+  }
 }
