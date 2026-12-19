@@ -35,6 +35,18 @@ covers it. Commits and branches in brackets.
   auxiliary basis ("hessian: analytic Hessian, what is refused and the options"). Analytic frequencies hold the grid
   fixed: alanine wB97X differs from `hessian_fd` by 4.8 / 5.7 / 0.14 cm^-1 at grid 3 / 4 / 5 (RI and exact integrals
   alike), so `dusk_cli`'s advice for analytic frequencies is now grid 5 (was 4 or 5). [v8-hessian-rsh-ri]
+- Orbital-relaxed CC density (`CCOptions::relaxed_density`, NoSpherA2 `ccsd_density = "relaxed"`) (Y1): no more dense
+  (2 nmo)^4 arrays in the relaxed part (the symmetrised two-particle derivative and <tq||rs> are built a few indices at
+  a time), and a job whose memory estimate exceeds `memory_mb` throws `std::runtime_error` before any integral, naming the
+  `memory_mb` it needs, instead of ending in bad_alloc / an OOM kill after the whole CC run. Peak RSS, def2-SVP, chemical
+  core frozen, 16 threads (`dusk_post ... cc <nfc> new r`, flag new in Y1): CH3CHO CCSD 7.8 -> 5.0 GB, CCSD(T) 8.5 -> 6.9
+  GB; benzene CCSD 74.0 -> 45.2 GB (memory_mb 40000; estimate 43.5 GB), alanine CCSD 90.6 -> 57.4 GB (memory_mb 55500 =
+  the estimate; 32000: refused after the SCF, naming 55462); water unchanged
+  (0.34 GB, process overhead). Wall the same or lower (CH3CHO 30.7 -> 27.7 s, interleaved on one node; alanine 1173 -> 730 s on
+  one node; benzene density step 111 -> 43 s). Measured before the V2 merge. D_relaxed unchanged (<= 2.2e-16, water and CH3CHO, CCSD and CCSD(T)). Still the spin-orbital equations:
+  benzene needs about 44 GB; the closed-shell route is planned in docs/TODO.md. Test "cc: relaxed density that exceeds
+  memory_mb is refused before the CC iterations" (tests/test_cc_relaxed.cpp); the relaxed field-derivative tests (also
+  slow-cc) cover the density. [y1-relaxed-cc-density]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest

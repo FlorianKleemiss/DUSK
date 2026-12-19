@@ -31,6 +31,22 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   pool's free buffers (1.1-1.9 GB, under its cap) dominate; the spin-orbital route (cc.cpp) still records every
   iteration; (b) glibc keeps freed o^2 v^2 buffers (below its 32 MB dynamic mmap threshold): MALLOC_MMAP_THRESHOLD_=1 MB
   gave benzene 1600 2.50 GB instead of 2.84 (before V2) but 62 % more wall time; malloc_trim not tried.
+- Relaxed CC density (Y1, 2026-12-19): `relaxed_density` always runs the spin-orbital equations (integral blocks
+  (2 nmo)^4 in size, plus their derivatives from the reverse pass with the integrals on, plus all nmo^4 MO integrals);
+  since Y1 it never forms the dense (2 nmo)^4 two-particle derivative or <tq||rs> (chunks of q), and a job that cannot
+  fit `memory_mb` is refused up front with the memory it needs (an exception to the rule above until the closed-shell
+  route exists). Plan for the closed-shell relaxed route (size L, not started):
+  1. cc_rhf.cpp: one more reverse pass over the closed-shell tape with the integral leaves differentiable, as cc.cpp
+     does; the streamed leaves ((ia|bc), (ac|bd): `Tape::ein_streamed` / `stream_leaf`) hand their derivative slices to
+     a callback instead of storing them (no v^4 derivative in memory).
+  2. The callback contracts each slice with the integrals that have one general index, W_tp = sum (tq|rs) Gamma_pqrs in
+     spatial orbitals ((t b|c d) from `mo_eri` with all nmo columns for the first index, on disk via `MOBlock` when it
+     does not fit), so W (nmo x nmo) is the only result kept; the small blocks (o^2 v^2, o^3 v) as now.
+  3. Z-vector and R[X] from AO J/K builds on the densities (as mp2.cpp), not from the nmo^4 MO integrals of ccrelax.
+  4. (T): the closed-shell (T) with derivatives with respect to t, f and (ia|bc), (ia|jk), (ia|jb) (the spin-orbital
+     `triples_energy` gradient as the reference); before that, relaxed CCSD(T) stays on the spin-orbital route.
+  5. Tests: equal to the spin-orbital relaxed density (water, CH3CHO def2-SVP, <= 1e-10) and the field-derivative checks
+     of test_cc_relaxed.cpp; the UHF spin-blocked route (cc_uhf.cpp) the same way afterwards.
 - RI gradient (2026-12-03): no throw; B streamed for (ij|P) (the exact-K gradient branch went with the exact-K substitution, 2026-12-19).
   Its Y (nocc nbf naux) is always held.
 - A same-sitting cluster A/B of `spill` Never vs Always on gly15 HF RI with a small `memory_mb` and `scratch_dir` on
