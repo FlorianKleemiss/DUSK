@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
+  when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
+  the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in
+  `Result::fock_builds`. One J/K build fewer per SCF run: XCW at a realistic size (P1 fixture, def2-SVP, 6 lambdas)
+  0.94 [0.90, 0.99] with RI-JK, 0.96 [0.90, 1.04] with stored integrals (J/K builds 66 -> 60). Runs without confirm_convergence are unchanged (bit-identical); with it and RI the confirmation's
+  J/K now come from the orbitals instead of the factored density (equal to rounding). Profile of that XCW case and
+  NoSpherA2 proposals (trah_refine_steps 2: 0.86-0.89 there; integral file; hessian_df_basis): docs/performance.md, V1.
+  Test "jk: the confirmation iteration keeps the full J/K build of its density (one J/K call fewer)". [v1-xcw-realistic]
 - Lower peak memory of the CC Lambda equations and density (U12), so NoSpherA2's ccsd_density and LNO-CCSD density
   (-occ) runs stay closer to `memory_mb`. `Tape::backward` used to keep the gradient of every intermediate until the
   next backward pass. Now it gives each one back as soon as the operation that made it has been processed. Before the
