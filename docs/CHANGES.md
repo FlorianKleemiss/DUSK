@@ -41,6 +41,16 @@ covers it. Commits and branches in brackets.
   and gradient. Tests "tddft: field and point charges ...", "tddft: ri_mixed_precision ...", "mp2: MP2 and CCSD on a
   reference made with set_jk_builder ...", "cosx: wB97X-V (VV10) with COSX exchange ..." (tests/test_combo.cpp), "cli: an ECP ...
   and VV10 ..." (tests/test_cli.cpp); references tools/gen_combo_refs.py tdf -> tests/ref/combo_v4_td.inc. [v4-combo-tests-3]
+- The SCF's memory plan (`memory_mb`) now counts two parts that sat on top of it (V5 inventory, docs/user-guide.md
+  "Memory of the SCF"): integral-direct J/K keeps at most 4 chunk buffers a thread (before: up to 3/4 of `memory_mb`,
+  planned as 0 next to the XC share), and the XC object takes its work scratch (each thread's block scratch, kept by
+  the thread, and the response kernel; `work` in the verbosity 2 line) out of its share before the AO cache. Peak RSS,
+  alanine def2-TZVP, 16 threads, at `memory_mb` 300 / 1000: B3LYP integral-direct 619 -> 432 / 1156 -> 1100 MB, UKS
+  B3LYP integral-direct 848 -> 598 / 1318 -> 1251, PBE RI 433 -> 419 / 918 -> 802; unchanged at 4000 and the default;
+  energies bit-identical, default-size runs as fast (`ab.sh` n = 5). What stays on top is documented (largest: MKL's
+  fast memory manager, 70-240 MB at 16 threads, `MKL_DISABLE_FAST_MM=1`); `verbosity` 2 prints the resident memory at
+  the end of `run()`. Test "jk: the SCF memory plan counts the XC work scratch and the integral-direct buffers;
+  energies do not change". [v5-scf-memory-inventory]
 - NoSpherA2's confirmation iteration (`Options::confirm_convergence`) keeps the last iteration's J/K (and a full Vxc)
   when that was a full double-precision build of the same density (always after second-order steps; SOSCF; RI-K from
   the orbitals) instead of building them again; the terms are evaluated again and the build is still counted in
