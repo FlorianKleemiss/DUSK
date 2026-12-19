@@ -44,8 +44,8 @@ Shortcut: RI-J is DUSK's RIBuilder asked for J only, so it still sets up the thr
       bool cosx_grid_schedule = true; // SCF iterations on a coarse grid first (see "Grid schedule")
     };
 
-All three are part of the model key (changing them rebuilds the J/K builders). The C API (`dusk_options.jk`) does not take
-COSX (value 4 is refused like any value out of range); `dusk_cli` key `jk=cosx`, `cosx_grid_level=`, `cosx_overlap_fit=`,
+All three are part of the model key (changing them rebuilds the J/K builders). The C API takes `DUSK_JK_COSX`, `cosx_grid_level` and `cosx_overlap_fit`; `cosx_grid_schedule` is C++-only (the C API keeps its
+default, on; no `dusk_options` field, to leave the struct layout alone). `dusk_cli` key `jk=cosx`, `cosx_grid_level=`, `cosx_overlap_fit=`,
 `cosx_schedule=`.
 
 `src/cosx/cosx.hpp` (internal):
@@ -83,6 +83,9 @@ methods that refuse an RI reference (mp2, cc, df_correlation, local_correlation)
 (their exact integrals do not match a COSX Fock operator).
 
 ## Grid schedule (2026-12-19)
+
+Gradients: `SCF::gradient` throws for COSX, so no gradient ever sees the coarse grid. An overlap fit that the final grid cannot carry
+(ill-conditioned or singular grid overlap) is dropped with a printed warning; the coarse grid then drops the schedule or the fit likewise.
 
 ORCA's idea: the early SCF iterations do not need the final grid. With `cosx_grid_schedule` (default on) and a cold
 start (no start orbitals), the SCF takes K from a coarse grid through `JKBuilder::set_low_precision` (the hint the RI
