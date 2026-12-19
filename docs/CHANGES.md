@@ -5,6 +5,18 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Lower peak memory of the CC Lambda equations and density (U12), so NoSpherA2's ccsd_density and LNO-CCSD density
+  (-occ) runs stay closer to `memory_mb`. `Tape::backward` used to keep the gradient of every intermediate until the
+  next backward pass. Now it gives each one back as soon as the operation that made it has been processed. Before the
+  Lambda iterations, the closed-shell (also local) and spin-blocked CC also give back the forward values that no
+  backward step reads (`Tape::release_unread_values`). Densities are bit-identical (all elements, %.17g). Peak RSS,
+  def2-SVP CCSD + density, 8 threads, before -> after: benzene 3821 -> 2843 MB at memory_mb 1600, 3798 -> 2968 at
+  3000, 3981 -> 3449 at the default; alanine 3548 -> 2202 at 1600, 4965 -> 3646 at 3000, 5172 -> 4885 at the default
+  (there the tape pool's free buffers, 2.5 GB under its cap, dominate); local CCSD density of alanine (frozen core 6,
+  LNO 1e-6, NoSpherA2 -occ) 5920 -> 5363 MB at the default, 3281 -> 2699 at memory_mb 1000. The peak is now in the
+  CCSD iterations: a run without density peaks within 5 MB of these. Tests "cc: backward keeps only the leaves'
+  gradients, and they match finite differences" and "cc: release_unread_values keeps the gradients and stops
+  recording" (tests/test_tape.cpp), plus the cc and local density tests. [u12-tape-backward-memory]
 - Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
   8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
   with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their
