@@ -13,6 +13,21 @@ covers it. Commits and branches in brackets.
   896 MB, every cluster within its cap); at 16000 MB 4575 -> 4572 and 6326 -> 5382 MB. c6-local time 1.000
   [0.979, 1.023] (n = 5). `verbosity` >= 2 prints the pool line per call (per cluster). Test "local: the tape pool of
   local and DF CCSD stays within memory_mb" (tests/test_local.cpp). [s1-cc-pool-cap]
+- C API catches up with this run's features (`dusk.h`, appended fields, older `struct_size` callers unchanged):
+  `dusk_options` gains `relativity`, `light_speed`, `solvent_model`, `solvent_name`, `solvent_eps`,
+  `solvent_lebedev_points`, `solvent_radii_scale`, `solvent_probe_radius`, `cosx_grid_level`, `cosx_overlap_fit`,
+  `ri_mixed_precision` (each range-checked by `dusk_set_options`, an unknown solvent name too), `jk = DUSK_JK_COSX`
+  (4; refused before), enums `DUSK_RELATIVITY_*`, `DUSK_SOLVENT_*`; `dusk_result.e_solvent`. New
+  `dusk_optimize` (`dusk_opt_options`, `dusk_opt_result`: energy, steps, converged, final xyz) and `dusk_frequencies`
+  (`dusk_freq_options`, `dusk_freq_result`: frequencies, Hessian, ZPE, U, H, S, G, rotational constants), each with a
+  `*_options_default`; they build the handle's SCF at every geometry (names, shells, ECP, options) and refuse a
+  handle with perturbations. Fix: `dusk_run` no longer overwrites the caller's `dusk_result.struct_size` with the
+  library's (a reused older struct would have been overrun on the next call). The python ctypes example mirrors the
+  new fields and functions and runs HF in C-PCM water (`tests/ref/python_water.txt` line `hf_pcm`). Tests "capi:
+  relativity, solvent, COSX and ri_mixed_precision reach Options; e_solvent", "capi: a dusk_options of the previous
+  size keeps the new defaults", "capi: dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)",
+  "capi: dusk_optimize and dusk_frequencies check their arguments and refuse what has no gradient", "pyref: ..."
+  (C API and C++ to 1e-10). User guide section 10. [s4-capi-features]
 - Faster DFT gradients with the grid response (same results; gradients within 4.4e-16 Eh/bohr of before): the Becke
   weight gradient skips the cells of atoms far from a grid point, nearest atoms first, as the grid build already did
   (cells below 1e-30 leave the derivative; the point's own cell is always formed in full). PBE RI gradient, def2-SVP,

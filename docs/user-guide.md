@@ -976,7 +976,45 @@ dusk_destroy(s);
 Matrices come out through `dusk_get_matrix` (row-major, explicit buffer lengths), the nuclear gradient of the last
 run through `dusk_nuclear_gradient` (section 12). `examples/c_api_demo.c` is a
 complete program. With `-DDUSK_SHARED=ON` the library is a shared object exporting the C interface, which
-`examples/python_ctypes/` loads with ctypes (water HF/PBE, gradient, matrices, callback term; see its README).
+`examples/python_ctypes/` loads with ctypes (water HF/PBE, gradient, matrices, callback term, implicit solvent;
+see its README).
+
+Every struct starts with `struct_size`; fields are only appended, so a program compiled against an older `dusk.h`
+keeps working (options it does not know keep their defaults, results it does not know are not written). The fields
+appended on 2026-12-19 reach the features of sections 4 and 12:
+
+| `dusk_options` field | C++ (`dusk::Options`) | Checked by `dusk_set_options` |
+|---|---|---|
+| `jk = DUSK_JK_COSX` | `JKMethod::COSX` | |
+| `relativity` (`DUSK_RELATIVITY_NONE`, `DUSK_RELATIVITY_X2C`), `light_speed` | `relativity`, `light_speed` | 0..1; finite, > 0 |
+| `solvent_name` (copied), `solvent_eps`, `solvent_model` (`DUSK_SOLVENT_CPCM`, `_IEFPCM`, `_COSMO`) | `solvent.name`, `eps`, `model` | known name; 0 or > 1; 0..2 |
+| `solvent_lebedev_points`, `solvent_radii_scale`, `solvent_probe_radius` | `solvent.lebedev_points`, `radii_scale`, `probe_radius` | 50, 110, 194, 302, 434, 1454; > 0; >= 0 |
+| `cosx_grid_level`, `cosx_overlap_fit` | `cosx_grid_level`, `cosx_overlap_fit` | 1..5 |
+| `ri_mixed_precision` | `ri_mixed_precision` | |
+
+A value out of range returns `DUSK_ERR_INVALID_ARGUMENT` and leaves the options as they were. `dusk_result.e_solvent`
+is the reaction-field energy (part of `energy`).
+
+Geometry optimisation and frequencies run over the handle: each geometry gets an SCF built as the handle was
+(basis and auxiliary basis names, or the shells moved with their atoms; ECP; options), the handle itself is not changed.
+A handle with perturbations is refused.
+
+```c
+dusk_opt_options oo; dusk_opt_options_default(&oo);          /* geomeTRIC GAU criteria, redundant internals */
+dusk_opt_result orr = {0}; orr.struct_size = sizeof orr;
+double xmin[9];
+int st = dusk_optimize(s, &oo, &orr, xmin, 9);                 /* 0 converged, 1 max_steps reached, < 0 error */
+dusk_scf* m = dusk_create(3, Z, xmin, 0, 1, "def2-svp", NULL); /* the minimum; tighter convergence for the Hessian */
+o.conv_energy = 1e-9; o.conv_commutator = 1e-9; dusk_set_options(m, &o);
+dusk_freq_options fo; dusk_freq_options_default(&fo); fo.symmetry_number = 2;
+dusk_freq_result fr = {0}; fr.struct_size = sizeof fr;
+double freq[9], hess[81];                                       /* 3 natom and (3 natom)^2 */
+dusk_frequencies(m, &fo, &fr, freq, 9, hess, 81);               /* freq[0 .. fr.nvib-1] cm^-1; fr.zpe, fr.h, fr.g */
+```
+
+`dusk_optimize` is `dusk::optimize_scf`, `dusk_frequencies` is `dusk::hessian_fd_scf` + `frequencies` + `thermo`
+(section 12); they give the C++ results to 1e-10 (tests "capi: dusk_optimize and dusk_frequencies equal the C++
+results (water HF/STO-3G)").
 
 ## 11. occ input files
 

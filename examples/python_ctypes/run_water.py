@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Water HF and PBE (def2-SVP) through the shared library: energies, HF gradient, a callback perturbation.
+"""Water HF and PBE (def2-SVP) through the shared library: energies, HF gradient, a callback perturbation, HF in
+implicit water (C-PCM).
 
     python3 run_water.py [--lib /path/to/libdusk.so] [--reference tests/ref/python_water.txt]
 
---reference compares to a file of lines `name value...` (hf, pbe: energy; hf_gradient: 9 numbers) and exits 1 on a
+--reference compares to a file of lines `name value...` (hf, pbe, hf_pcm: energy; hf_gradient: 9 numbers) and exits 1 on a
 miss (energies 1e-10, gradient 1e-8). Exit 77 (ctest SKIP) when no library is given or found.
 """
 import argparse
@@ -65,6 +66,13 @@ def main():
         out["hf_strength0"] = [r4.energy]
         if abs(r4.energy - out["hf"][0]) > 1e-9 or r3.e_perturbation == 0.0:
             print("FAIL: callback term"); return 1
+    # implicit solvent: the dusk_options fields appended in 2026-12 (solvent_name is copied by the library)
+    with dusk.Scf(lib, dusk.WATER_Z, dusk.WATER_XYZ, basis="def2-svp") as s:
+        r5 = s.run("hf", threads=args.threads, solvent_name="water", **TIGHT)
+        out["hf_pcm"] = [r5.energy]
+        print("HF + C-PCM     E = %.12f  (solvent %.10f)" % (r5.energy, r5.e_solvent))
+        if r5.e_solvent >= 0.0:
+            print("FAIL: no solvent energy"); return 1
     if args.reference:
         bad = 0
         ref = {}
@@ -72,7 +80,7 @@ def main():
             p = line.split()
             if p and not p[0].startswith("#"):
                 ref[p[0]] = [float(x) for x in p[1:]]
-        for k, tol in (("hf", 1e-10), ("pbe", 1e-10), ("hf_gradient", 1e-8)):
+        for k, tol in (("hf", 1e-10), ("pbe", 1e-10), ("hf_pcm", 1e-10), ("hf_gradient", 1e-8)):
             d = max(abs(a - b) for a, b in zip(out[k], ref[k]))
             print("compare %-12s max |diff| = %.2e (tol %.0e) %s" % (k, d, tol, "ok" if d < tol else "FAIL"))
             bad += d >= tol
