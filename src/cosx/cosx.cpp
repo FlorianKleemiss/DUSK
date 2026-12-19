@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -51,7 +52,27 @@ void ao_rows(const bite::Basis& basis, const double* xyz, std::size_t np, double
   ex.rethrow();
 }
 
-// F = W X Dl (rows of X in chunks of 64) and K~ += X^T G (columns of K~ in blocks of 32): sequential dgemms in our own
+// AO values and their gradients (with respect to the point) of points [p0, p0 + np) into X: [component][point][bf],
+// components chi, d/dx, d/dy, d/dz (bite's layout for the whole batch), threads over chunks of 64 points
+void ao_rows_d1(const bite::Basis& basis, const double* xyz, std::size_t np, double* X, int threads) {
+  constexpr std::size_t kChunk = 64;
+  const std::size_t n = basis.nbf(), nc = (np + kChunk - 1) / kChunk;
+  OmpExceptions ex;
+#pragma omp parallel num_threads(threads)
+  {
+    std::vector<double> buf(4 * kChunk * n);
+#pragma omp for schedule(dynamic)
+    for (std::ptrdiff_t c = 0; c < (std::ptrdiff_t)nc; ++c)
+      ex.run([&] {
+        const std::size_t a = (std::size_t)c * kChunk, m = std::min(kChunk, np - a);
+        bite::ao_values(basis, m, xyz + 3 * a, 1, buf.data());
+        for (int k = 0; k < 4; ++k) std::copy_n(buf.data() + k * m * n, m * n, X + k * np * n + a * n);
+      });
+  }
+  ex.rethrow();
+}
+
+// F = W X Dl (rows of X in chunks of 64; w null: W = 1) and K~ += X^T G (columns of K~ in blocks of 32): sequential dgemms in our own
 // parallel region, as the XC code does. A threaded BLAS call between the OpenMP regions of ao_rows and bite made the
 // COSX tests 10x slower with OpenBLAS + libgomp (config B) in a 16-cpu job (threads contending); fixed block sizes also
 // make the result independent of the thread count.
@@ -68,8 +89,9 @@ void weighted_rows(const double* X, const double* Dl, const double* w, std::size
       const std::size_t a = (std::size_t)c * kChunk, m = std::min(kChunk, nb - a);
       cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)m, (int)n, (int)n, 1.0, X + a * n, (int)n, Dl, (int)n,
                   0.0, F + a * n, (int)n);
-      for (std::size_t g = a; g < a + m; ++g)
-        for (std::size_t k = 0; k < n; ++k) F[g * n + k] *= w[g];
+      if (w)
+        for (std::size_t g = a; g < a + m; ++g)
+          for (std::size_t k = 0; k < n; ++k) F[g * n + k] *= w[g];
     }
     blas::set_num_threads_local(saved);
   }
@@ -106,7 +128,8 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
       fit_(opt.cosx_overlap_fit),
       plan_(plan ? std::move(plan)
                  : std::make_shared<const bite::PointPotentialPlan>(basis, false, cosx_exec(opt, 0.0), plan_budget(opt))),
-      j_(std::move(j)) {
+      j_(std::move(j)),
+      plan_budget_(plan_budget(opt)) {
   if (xyz_.size() != 3 * w_.size()) throw std::invalid_argument("CosxBuilder: 3 coordinates per weight expected");
   if (!fit_) return;
   Timer tm("cosx_overlap_fit");
@@ -253,11 +276,14 @@ constexpr int kCoarseRadial = 20;
 constexpr double kLevelPoints[5] = {1, 2.5, 5, 10, 100};
 
 // Drops the points whose terms in K~ are all small: |w_g| max_u chi_u(r_g)^2 < eps (a term of K~_uv is
-// X_gu sum_t A_g[v][t] w_g (X P D)_gt). Returns the number dropped.
-std::size_t prune_points(const bite::Basis& basis, std::vector<double>& xyz, std::vector<double>& w, double eps,
-                         const Options& opt) {
+// X_gu sum_t A_g[v][t] w_g (X P D)_gt) from xyz, w and atom of the grid (its blocks are left stale). Returns the indices
+// of the kept points in the grid as it came.
+std::vector<std::size_t> prune_points(const bite::Basis& basis, dft::Grid& grid, double eps, const Options& opt) {
+  std::vector<double>&xyz = grid.xyz, &w = grid.w;
   const std::size_t n = basis.nbf(), np = w.size(), batch = batch_points(opt, n);
-  if (eps <= 0 || n == 0) return 0;
+  std::vector<std::size_t> kept(np);
+  for (std::size_t g = 0; g < np; ++g) kept[g] = g;
+  if (eps <= 0 || n == 0) return kept;
   const int threads = opt.threads > 0 ? opt.threads : omp_get_max_threads();
   std::vector<double> X(batch * n);
   std::vector<char> keep(np);
@@ -271,14 +297,18 @@ std::size_t prune_points(const bite::Basis& basis, std::vector<double>& xyz, std
       keep[p0 + g] = std::abs(w[p0 + g]) * m * m >= eps;
     }
   }
+  const bool atoms = grid.atom.size() == np;
   std::size_t k = 0;
   for (std::size_t g = 0; g < np; ++g)
     if (keep[g]) {
       for (int x = 0; x < 3; ++x) xyz[3 * k + x] = xyz[3 * g + x];
+      if (atoms) grid.atom[k] = grid.atom[g];
+      kept[k] = g;
       w[k++] = w[g];
     }
-  xyz.resize(3 * k), w.resize(k);
-  return np - k;
+  xyz.resize(3 * k), w.resize(k), kept.resize(k);
+  if (atoms) grid.atom.resize(k);
+  return kept;
 }
 
 }  // namespace
@@ -287,14 +317,19 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
                                      const Options& opt, double omega) {
   const int level = opt.cosx_grid_level;
   if (level < 1 || level > 5) throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(level));
-  std::size_t dropped = 0;
+  std::size_t dropped = 0, full = 0;
+  std::vector<std::size_t> kept;
   auto grid = [&](int lev, int radial) {
     Timer tm("cosx_grid");
     dft::Grid g = dft::make_grid(mol, lev, opt.threads, radial);
-    dropped += prune_points(basis, g.xyz, g.w, kPrune * opt.integral_threshold / kLevelPoints[lev - 1], opt);
+    full = g.size();
+    kept = prune_points(basis, g, kPrune * opt.integral_threshold / kLevelPoints[lev - 1], opt);
+    dropped += full - kept.size();
     return g;
   };
   dft::Grid g = grid(level, 0);
+  const std::size_t gfull = full;
+  std::vector<std::size_t> gkept = std::move(kept);
   const std::size_t npts = g.size();
   Options fo = opt;  // options of the builders: the overlap fit is dropped when the final grid cannot carry it
   auto build = [&]() {
@@ -317,6 +352,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     cx = build();
   }
   cx->set_k_threshold(kKScreen * opt.integral_threshold / kLevelPoints[level - 1]);
+  cx->set_grid_origin(level, 0, gfull, std::move(gkept), std::move(g.atom));
   std::size_t ncoarse = 0;
   // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
   if (opt.cosx_grid_schedule && omega == 0) {
@@ -340,6 +376,128 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
                 omega != 0 ? "not built" : aux ? "RI" : "four-index", cx->plan_bytes() >> 20, cx->plan_cached_pairs(),
                 cx->plan_pairs());
   return cx;
+}
+
+}  // namespace dusk
+
+namespace dusk {
+
+void CosxBuilder::set_grid_origin(int level, int radial, std::size_t full, std::vector<std::size_t> kept,
+                                  std::vector<int> atom) {
+  if (kept.size() != w_.size() || atom.size() != w_.size())
+    throw std::invalid_argument("CosxBuilder::set_grid_origin: one index and one atom per point expected");
+  origin_level_ = level, origin_radial_ = radial, origin_full_ = full;
+  kept_ = std::move(kept), atom_ = std::move(atom);
+}
+
+// T = sum_s Tr(D_s K~[D_s]) = sum_s sum_g w_g L_g^T A_g L_g with L = X D_s (rows: points; P = 1, D symmetric). Its
+// derivative has four parts (docs/cosx.md "Gradient"):
+//   AO centres in A_g:  bite::contract_point_potential_gradient(left = w L, right = L), basis part
+//   AO values in L:     2 sum_g sum_u dX_gu (G D)_gu, G_g = w_g A_g L_g; dX_gu/dR = -grad chi_u on the atom of u
+//   grid response:      the point part of bite's call and +grad chi_u, both on the atom of the point; and
+//                       sum_g dw_g/dR L_g^T A_g L_g (dft::becke_weight_gradient)
+void CosxBuilder::gradient(const Molecule& mol, const std::vector<Matrix>& D, double f, bool grid_response,
+                           Matrix& g) const {
+  if (fit_)
+    throw std::logic_error("CosxBuilder::gradient: K with the overlap fit is not differentiated (cosx_overlap_fit = false)");
+  if (grid_response && origin_level_ == 0)
+    throw std::logic_error("CosxBuilder::gradient: the grid response needs the grid of make_cosx (set_grid_origin)");
+  const std::size_t n = basis_.nbf(), np = w_.size(), nat = g.rows;
+  if (n == 0 || np == 0 || D.empty() || f == 0) return;
+  Timer tm("gradient_cosx");
+  std::vector<int> aoatom(n);
+  for (std::size_t s = 0; s < basis_.nshell(); ++s) {
+    const bite::ShellView sh = basis_.shell(s);
+    if (sh.atom < 0 || (std::size_t)sh.atom >= nat) throw std::invalid_argument("CosxBuilder::gradient: shell atom out of range");
+    for (std::size_t k = 0; k < (std::size_t)sh.nfunc; ++k) aoatom[sh.offset + k] = sh.atom;
+  }
+  if (grid_response)
+    for (int a : atom_)
+      if (a < 0 || (std::size_t)a >= nat) throw std::invalid_argument("CosxBuilder::gradient: grid atom out of range");
+  std::optional<bite::PointPotentialPlan> gplan;
+  {
+    Timer tp("gradient_cosx_plan");
+    gplan.emplace(basis_, true, exec_, plan_budget_);
+  }
+  blas::ThreadScope bt(exec_.nthreads);
+  // X (4 components), L, H = A L, M = (W H) D, WL = f W L: 8 arrays of points x nbf within the energy's 3
+  const std::size_t bs = std::max<std::size_t>(64, batch_ * 3 / 8);
+  std::vector<double> X(4 * bs * n), L(bs * n), H(bs * n), M(bs * n), WL(bs * n), bgrad(3 * nat), pgrad(3 * bs);
+  std::vector<double> acc(3 * nat, 0.0), fw(grid_response ? np : 0, 0.0);
+  const int nt = threads_;
+  std::vector<std::vector<double>> acct(nt, std::vector<double>(3 * nat, 0.0));
+  for (std::size_t p0 = 0; p0 < np; p0 += bs) {
+    const std::size_t nb = std::min(bs, np - p0);
+    const double* pts = &xyz_[3 * p0];
+    {
+      Timer ta("gradient_cosx_ao");
+      ao_rows_d1(basis_, pts, nb, X.data(), threads_);
+    }
+    for (const Matrix& Ds : D) {
+      {
+        Timer td("gradient_cosx_dgemm");
+        weighted_rows(X.data(), Ds.data(), nullptr, nb, n, L.data(), threads_);  // L = X D
+      }
+      {
+        Timer tq("gradient_cosx_potential");
+        bite::contract_point_potential(*plan_, nb, pts, L.data(), H.data(), exec_);  // H = A L
+      }
+      {
+        Timer td("gradient_cosx_dgemm");
+        weighted_rows(H.data(), Ds.data(), &w_[p0], nb, n, M.data(), threads_);  // M = W H D
+      }
+      // AO values: 2 f sum_u dchi_u/dr M_gu, minus on the atom of u, plus on the atom of the point (grid response)
+#pragma omp parallel num_threads(nt)
+      {
+        std::vector<double>& at = acct[omp_get_thread_num()];
+#pragma omp for schedule(static)
+        for (std::ptrdiff_t gi = 0; gi < (std::ptrdiff_t)nb; ++gi) {
+          const std::size_t gg = (std::size_t)gi;
+          double pt[3] = {0, 0, 0};
+          for (int x = 0; x < 3; ++x) {
+            const double* dx = X.data() + (std::size_t)(1 + x) * nb * n + gg * n;
+            const double* m = M.data() + gg * n;
+            for (std::size_t u = 0; u < n; ++u) {
+              const double v = 2.0 * f * dx[u] * m[u];
+              at[3 * aoatom[u] + x] -= v;
+              pt[x] += v;
+            }
+          }
+          if (grid_response) {
+            for (int x = 0; x < 3; ++x) at[3 * atom_[p0 + gg] + x] += pt[x];
+            double e = 0;  // L_g^T A_g L_g
+            for (std::size_t u = 0; u < n; ++u) e += L[gg * n + u] * H[gg * n + u];
+            fw[p0 + gg] += f * e;
+          }
+          for (std::size_t u = 0; u < n; ++u) WL[gg * n + u] = f * w_[p0 + gg] * L[gg * n + u];
+        }
+      }
+      {
+        Timer tq("gradient_cosx_potential_deriv");
+        bite::contract_point_potential_gradient(*gplan, std::span<const double>(pts, 3 * nb),
+                                                std::span<const double>(WL.data(), nb * n),
+                                                std::span<const double>(L.data(), nb * n), bgrad,
+                                                std::span<double>(pgrad.data(), 3 * nb), exec_);
+      }
+      for (std::size_t i = 0; i < 3 * nat; ++i) acc[i] += bgrad[i];
+      if (grid_response)
+        for (std::size_t gg = 0; gg < nb; ++gg)
+          for (int x = 0; x < 3; ++x) acc[3 * atom_[p0 + gg] + x] += pgrad[3 * gg + x];
+    }
+  }
+  for (const std::vector<double>& at : acct)
+    for (std::size_t i = 0; i < 3 * nat; ++i) acc[i] += at[i];
+  if (grid_response) {
+    Timer tw("gradient_cosx_weights");
+    const dft::Grid G = dft::make_grid(mol, origin_level_, exec_.nthreads, origin_radial_);
+    if (G.size() != origin_full_)
+      throw std::logic_error("CosxBuilder::gradient: the molecule's grid differs from the one of the builder (" +
+                             std::to_string(G.size()) + " points, built with " + std::to_string(origin_full_) + ")");
+    std::vector<double> ff(G.size(), 0.0);
+    for (std::size_t k = 0; k < np; ++k) ff[kept_[k]] = fw[k];
+    dft::becke_weight_gradient(mol, G, ff, threads_, acc.data());
+  }
+  for (std::size_t i = 0; i < 3 * nat; ++i) g.a[i] += acc[i];
 }
 
 }  // namespace dusk
