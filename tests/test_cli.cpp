@@ -175,15 +175,43 @@ TEST_CASE("cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies 
   CHECK(std::abs(numbers(c.json, "\"thermo\"", "zpe", 1)[0] - t.zpe) < 1e-8);
   CHECK(std::abs(numbers(c.json, "\"thermo\"", "g", 1)[0] - t.g) < 1e-8);
   CHECK(std::abs(numbers(c.json, "\"thermo\"", "temperature", 1)[0] - 400.0) < kTol);
+  CHECK(c.json.find("\"symmetry_detected\": false") != std::string::npos);  // freq_symmetry=2 given
   // opt+freq: the frequencies at the minimum of task=opt, all real
   auto a2 = base("hf", "sto-3g");
   a2.push_back("task=opt+freq");
   a2.push_back("opt_convergence=tight");
+  a2.push_back("freq_qrrho=true");
+  a2.push_back("freq_qrrho_enthalpy=yes");
+  a2.push_back("freq_qrrho_bav=molecule");
   const Run c2 = cli(a2, "optfreq");
   CHECK(c2.exit == 0);
   CHECK(c2.json.find("\"converged\": true", c2.json.find("\"optimization\"")) != std::string::npos);
   CHECK(numbers(c2.json, "\"frequencies\"", "imaginary", 1)[0] == 0);
   CHECK(std::abs(numbers(c2.json, "\"frequencies\"", "energy", 1)[0] - numbers(c2.json, "\"optimization\"", "energy", 1)[0]) < 1e-9);
+  // freq_symmetry=auto (the default) finds C2v's 2 at the minimum; quasi-RRHO as dusk::thermo of the printed geometry,
+  // masses and frequencies
+  CHECK(numbers(c2.json, "\"thermo\"", "symmetry_number", 1)[0] == 2);
+  CHECK(c2.json.find("\"symmetry_detected\": true") != std::string::npos);
+  CHECK(c2.json.find("\"qrrho_entropy\": true") != std::string::npos);
+  CHECK(c2.json.find("\"qrrho_enthalpy\": true") != std::string::npos);
+  {
+    const std::vector<double> g2 = numbers(c2.json, "\"optimization\"", "final_geometry", 9);
+    Molecule m2 = w;
+    for (std::size_t a = 0; a < 3; ++a)
+      for (int k = 0; k < 3; ++k) m2.atoms[a].position[k] = g2[3 * a + k] * bite::bohr_per_angstrom;
+    Frequencies f2;
+    f2.frequencies = numbers(c2.json, "\"imaginary\"", "frequencies", 3);
+    f2.masses = numbers(c2.json, "\"reduced_masses\"", "masses", 3);
+    ThermoOptions q;
+    q.qrrho_entropy = q.qrrho_enthalpy = true;
+    q.qrrho_bav = 0;
+    const Thermo t2 = thermo(m2, f2, numbers(c2.json, "\"thermo\"", "energy", 1)[0], q);
+    CHECK(t2.symmetry_number == 2);
+    CHECK(std::abs(numbers(c2.json, "\"thermo\"", "s_vib", 1)[0] - t2.s_vib) < 1e-14);
+    CHECK(std::abs(numbers(c2.json, "\"thermo\"", "e_vib", 1)[0] - t2.e_vib) < 1e-12);
+    CHECK(std::abs(numbers(c2.json, "\"thermo\"", "g", 1)[0] - t2.g) < 1e-10);
+    CHECK(std::abs(numbers(c2.json, "\"thermo\"", "qrrho_bav", 1)[0] - t2.qrrho_bav) < 1e-12 * t2.qrrho_bav);
+  }
   // a saddle point (planar NH3): the imaginary mode is reported negative, counted, warned about on stderr
   const std::string planar = (temp_dir() / "nh3_planar.xyz").string();
   std::ofstream(planar) << "4\n\nN 0 0 0\nH 0 1.0 0\nH 0.866025403784 -0.5 0\nH -0.866025403784 -0.5 0\n";
@@ -206,6 +234,13 @@ TEST_CASE("cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies 
   a4.push_back("task=freq");
   a4.push_back("field=0,0,0.01");
   CHECK(cli(a4, "freqfield").exit == 2);
+  for (const char* bad : {"freq_symmetry=0", "freq_symmetry=two", "freq_qrrho_bav=-1", "freq_qrrho_freq0=0",
+                          "freq_symmetry_tolerance=0"}) {
+    auto a6 = base("hf", "sto-3g");
+    a6.push_back("task=freq");
+    a6.push_back(bad);
+    CHECK_MESSAGE(cli(a6, "freqbad").exit == 2, bad);
+  }
 }
 
 TEST_CASE("cli: error paths give exit code 2 and an error message") {

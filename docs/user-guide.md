@@ -90,7 +90,7 @@ Frequently used fields:
 | `method` | `"hf"` | Hartree-Fock or a functional (section 4) |
 | `reference` | `Restricted` | `Unrestricted` for UHF/UKS. `RestrictedOpen` is experimental, do not use it |
 | `jk` | `Auto` | `Direct`, `Stored` (integrals in memory), `RI` (density fitting), `COSX` (semi-numerical K, section 5), `Auto` picks |
-| `cosx_grid_level`, `cosx_overlap_fit` | 1, true | `jk = COSX`: grid level of K (1..5) and the overlap fit |
+| `cosx_grid_level`, `cosx_overlap_fit`, `cosx_grid_schedule` | 1, true, true | `jk = COSX`: grid level of K (1..5), the overlap fit, coarse grid first |
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
@@ -377,6 +377,7 @@ internal API: docs/cosx.md.
 o.jk = dusk::JKMethod::COSX;
 o.cosx_grid_level = 1;        // 1..5: DUSK's DFT grid of that level, independent of grid_level (default 1)
 o.cosx_overlap_fit = true;    // default
+o.cosx_grid_schedule = true;  // default: early SCF iterations on a coarse grid, converged on cosx_grid_level
 scf.set_aux_basis(dusk::load_basis(mol, "def2-universal-jkfit"));   // optional: RI-J
 ```
 
@@ -384,7 +385,12 @@ For HF, global and range-separated hybrids (the short-range K too), RHF and UHF;
 analysis and the response / TDDFT products all use the COSX K (response products without the overlap fit, which is
 not self-adjoint: docs/cosx.md). Not covered: `SCF::gradient` throws (no COSX gradient
 yet), MP2 / MPn / CC / local correlation refuse a COSX reference (as an RI one), the C interface has no COSX value.
-`dusk_cli`: `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`.
+`dusk_cli`: `jk=cosx`, `cosx_grid=`, `cosx_overlap_fit=`, `cosx_schedule=`.
+
+Grid schedule (default on, as ORCA): from a cold start the SCF takes K from a coarse grid until its commutator is below
+1e-4, then from the `cosx_grid_level` grid to convergence; the converged energy is that of the final grid alone (to the
+SCF convergence), at about one iteration more. Warm starts and the short-range K of range-separated hybrids use the
+final grid throughout. Details: docs/cosx.md "Grid schedule".
 
 Accuracy (E(COSX) - E(exact K), def2-SVP, four-index J): water HF 1.3e-6 / 2.5e-7 Eh at levels 1 / 2, B3LYP 4.7e-7 /
 4.9e-8; alanine HF 8.6e-5 / 2.0e-7, B3LYP 1.7e-5 / 4.0e-8; sucrose HF 1.2e-4, B3LYP 2.7e-5 at level 1 (the largest
@@ -396,7 +402,9 @@ iterations each, n = 3, mean wall time [95 % interval]: RI-J + COSX 93.9 s [88.6
 integral-direct 91.3 s [78.7, 103.8], stored 102.2 s [92.0, 112.3], four-index (stored) J + COSX 207.9 s [143.8, 272.1];
 alanine def2-TZVP (single runs) J/K build 7.8 s COSX, 0.27 s RI-JK, 10.8 s integral-direct. Most of the time is bite's
 point-potential contraction (sucrose: 94 % of the K build). Use it where four-index or RI-K are not an option (e.g. RI-K
-memory), not for speed at these sizes.
+memory), not for speed at these sizes. Since 2026-12-19 (grid schedule, point pruning, K screening at 10 x
+`integral_threshold`) RI-J + COSX takes 0.60 of that time on sucrose and 0.69 on alanine (ab.sh n = 5; docs/cosx.md
+"Cost"), still well above RI-JK.
 
 ## 6. Effective core potentials
 
@@ -1006,7 +1014,7 @@ double xmin[9];
 int st = dusk_optimize(s, &oo, &orr, xmin, 9);                 /* 0 converged, 1 max_steps reached, < 0 error */
 dusk_scf* m = dusk_create(3, Z, xmin, 0, 1, "def2-svp", NULL); /* the minimum; tighter convergence for the Hessian */
 o.conv_energy = 1e-9; o.conv_commutator = 1e-9; dusk_set_options(m, &o);
-dusk_freq_options fo; dusk_freq_options_default(&fo); fo.symmetry_number = 2;
+dusk_freq_options fo; dusk_freq_options_default(&fo);         /* symmetry_number 0: detected; fo.qrrho = DUSK_QRRHO_* */
 dusk_freq_result fr = {0}; fr.struct_size = sizeof fr;
 double freq[9], hess[81];                                       /* 3 natom and (3 natom)^2 */
 dusk_frequencies(m, &fo, &fr, freq, 9, hess, 81);               /* freq[0 .. fr.nvib-1] cm^-1; fr.zpe, fr.h, fr.g */
@@ -1295,8 +1303,12 @@ dusk::HessianResult h = dusk::hessian_fd(mol, "def2-svp", o);       // at a mini
 h.hessian;                                         // 3N x 3N, hartree/bohr^2; h.asymmetry: a noise estimate
 dusk::Frequencies f = dusk::frequencies(h.molecule, h.hessian);    // cm^-1, imaginary ones negative
 f.frequencies; f.modes; f.reduced_masses; f.linear;
-dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, 298.15, 101325.0, 2);   // T (K), p (Pa), symmetry number
-t.zpe; t.u; t.h; t.s; t.g;                         // hartree, hartree/K
+dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, 298.15, 101325.0);   // T (K), p (Pa); sigma detected
+t.zpe; t.u; t.h; t.s; t.g;                         // hartree, hartree/K; t.symmetry_number (2 for water)
+dusk::ThermoOptions to;                            // quasi-RRHO, the symmetry number given, ...
+to.qrrho_entropy = to.qrrho_enthalpy = true;       // Grimme 2012 entropy, Li/Head-Gordon 2015 energy
+dusk::Thermo q = dusk::thermo(h.molecule, f, h.energy, to);
+dusk::rotational_symmetry_number(mol);             // 2 (H2O), 3 (NH3), 12 (CH4, C6H6), 24 (SF6); tolerance 1e-2 bohr
 ```
 
 Overloads as for the optimiser: `hessian_fd(mol, basis name, Options)`, `hessian_fd(Input)`,
@@ -1305,8 +1317,12 @@ Overloads as for the optimiser: `hessian_fd(mol, basis name, Options)`, `hessian
 from the reference geometry's orbitals (Loewdin-orthonormalised); the displacements run one after the other, each SCF
 with `Options::threads`. What the gradient refuses (ROHF, X2C, COSX, a J/K callback) throws at the reference geometry,
 before any displacement. `HessianOptions::step` (1e-3 bohr) is the central-difference step; `grid_response` (true) is
-passed to `SCF::gradient`. The symmetry number (2 for water, 3 for ammonia, 12 for methane) is an input: DUSK does not
-detect point groups. Thermochemistry uses CODATA 2018 constants; quasi-RRHO corrections are not implemented.
+passed to `SCF::gradient`. The rotational symmetry number is detected from the geometry by default (`symmetry_number`
+0; the number of proper rotations that map the molecule onto itself within `ThermoOptions::symmetry_tolerance`, 1e-2
+bohr, as pyscf; until 2026-12-19 the default was 1); give it to override. `ThermoOptions::qrrho_entropy` /
+`qrrho_enthalpy` switch on the quasi-RRHO corrections of the low modes (weight 1 / (1 + (100 cm^-1 / nu)^4),
+`qrrho_freq0`, `qrrho_bav` = 1e-44 kg m^2 or 0 for the molecule's own), as pyscf's `thermo(qrrho=True,
+qrrho_enthalpy=True)`; plain RRHO stays the default. Thermochemistry uses CODATA 2018 constants.
 
 `OptOptions::hessian` (dusk/opt.hpp) takes such a Hessian (3N x 3N Cartesian) as the optimiser's initial Hessian instead
 of the Lindh model: `oo.hessian = dusk::hessian_fd(start, "def2-svp", o).hessian;` (useful for difficult starts; the
@@ -1386,7 +1402,12 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 |---|---|---|
 | `freq_step` | bohr (0.001) | `HessianOptions::step` |
 | `freq_temperature`, `freq_pressure` | K (298.15), Pa (101325) | of the thermochemistry |
-| `freq_symmetry` | integer (1) | rotational symmetry number (2 for water, 3 for ammonia) |
+| `freq_symmetry` | `auto` or an integer >= 1 (auto) | rotational symmetry number; auto: from the geometry (2 for water, 3 for ammonia); before 2026-12-19 the default was 1 |
+| `freq_symmetry_tolerance` | bohr (0.01) | largest deviation of an atom from its symmetric image for auto |
+| `freq_qrrho` | true/false (false) | quasi-RRHO entropy (Grimme 2012) |
+| `freq_qrrho_enthalpy` | true/false (false) | quasi-RRHO vibrational energy (Li, Head-Gordon 2015) |
+| `freq_qrrho_freq0` | cm^-1 (100) | frequency where the quasi-RRHO weight is 1/2 |
+| `freq_qrrho_bav` | kg m^2 or `molecule` (1e-44) | B_av of the free-rotor entropy; `molecule`: its mean moment of inertia |
 | `freq_hessian` | true/false (false) | write the Hessian (3N x 3N, hartree/bohr^2) into the JSON |
 
 `task=freq` sets `convergence=tight` with `conv_commutator=1e-9`, `conv_gradient=1e-8`, `conv_density_rms=1e-10`,
@@ -1467,7 +1488,7 @@ A UHF reference sets `open_shell` of the DF and local methods.
 - `frequencies` (`task=freq`, `opt+freq`): `step`, `evaluations`, `asymmetry` (largest |H_ij - H_ji| / 2 of the
   differences), `energy` (the reference energy, D3 included), `linear`, `imaginary` (count), `frequencies` (cm^-1,
   imaginary ones negative; any imaginary one also prints a warning on stderr), `reduced_masses`, `masses` (amu), `thermo` (`temperature`, `pressure`, `symmetry_number`,
-  `rotational_constants` (GHz), `energy`, `zpe`, `e_trans`, `e_rot`, `e_vib`, `s_elec`, `s_trans`, `s_rot`, `s_vib`,
+  `symmetry_detected`, `qrrho_entropy`, `qrrho_enthalpy`, `qrrho_freq0` (cm^-1), `qrrho_bav` (kg m^2), `rotational_constants` (GHz), `energy`, `zpe`, `e_trans`, `e_rot`, `e_vib`, `s_elec`, `s_trans`, `s_rot`, `s_vib`,
   `cv`, `u`, `h`, `s`, `g`; hartree and hartree/K), and with `freq_hessian=true` `hessian`;
 - `excited_states`: `kind`, `spin` (`singlet`, `triplet` or `unrestricted`), `solver` (`dense` or `davidson`), `pairs`,
   `iterations`, `products`, and `states`, one object per root: `energy`, `energy_ev`, `oscillator_strength`,

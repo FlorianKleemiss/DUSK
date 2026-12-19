@@ -1,6 +1,7 @@
 #include "cosx/cosx.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -94,7 +95,8 @@ void add_xt_g(const double* X, const double* G, std::size_t nb, std::size_t n, d
 }  // namespace
 
 CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights,
-                         const Options& opt, double omega, std::unique_ptr<JKBuilder> j)
+                         const Options& opt, double omega, std::unique_ptr<JKBuilder> j,
+                         std::shared_ptr<const bite::PointPotentialPlan> plan)
     : basis_(basis),
       xyz_(std::move(points)),
       w_(std::move(weights)),
@@ -102,7 +104,8 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
       threads_(opt.threads > 0 ? opt.threads : omp_get_max_threads()),
       batch_(batch_points(opt, basis.nbf())),
       fit_(opt.cosx_overlap_fit),
-      plan_(basis, false, cosx_exec(opt, 0.0), plan_budget(opt)),
+      plan_(plan ? std::move(plan)
+                 : std::make_shared<const bite::PointPotentialPlan>(basis, false, cosx_exec(opt, 0.0), plan_budget(opt))),
       j_(std::move(j)) {
   if (xyz_.size() != 3 * w_.size()) throw std::invalid_argument("CosxBuilder: 3 coordinates per weight expected");
   if (!fit_) return;
@@ -123,8 +126,22 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
   bite::ExecOptions e = cosx_exec(opt, 0.0);
   P_ = Matrix(n, n);
   P_.a = bite::overlap(basis_, e);
+  const Matrix S = P_;
   if (blas::gesv((int)n, Sn.data(), P_.data()) != 0)
     throw std::runtime_error("COSX overlap fit: the overlap on the grid is singular (raise cosx_grid_level or set "
+                             "cosx_overlap_fit = false)");
+  // conditioning: P = S_n^-1 S amplifies a density component by up to 1 / lambda_min, lambda the eigenvalues of
+  // Y^T S_n Y with Y^T S Y = 1 (all 1 for an exact quadrature of the overlap). Measured lambda_min: 0.99 (water,
+  // alanine def2-SVP, level 1), 0.98 (water aug-cc-pVTZ, level 1), 0.89 (its coarse grid); a grid with fewer points
+  // than functions gives ~0 (and an LU that need not meet a zero pivot)
+  constexpr double kFitMinEigen = 1e-2;
+  std::vector<double> lam;
+  const Matrix Y = la::orthogonalizer(S, 1e-10);
+  la::eigh(la::gemm(la::gemm(Y, true, Sn, false), false, Y, false), lam);
+  fit_eig_[0] = lam.front(), fit_eig_[1] = lam.back();
+  if (!(fit_eig_[0] >= kFitMinEigen))
+    throw std::runtime_error("COSX overlap fit: the overlap on the grid is ill-conditioned (smallest eigenvalue " +
+                             std::to_string(fit_eig_[0]) + " relative to S; raise cosx_grid_level or set "
                              "cosx_overlap_fit = false)");
 }
 
@@ -161,7 +178,7 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
       {
         Timer tm("cosx_potential");
         // G[g][v] = sum_t A_g[v][t] F[g][t]
-        bite::contract_point_potential(plan_, nb, pts, F.data(), G.data(), exec_);
+        bite::contract_point_potential(*plan_, nb, pts, F.data(), G.data(), exec_);
       }
       Timer tm("cosx_dgemm");
       // K~ += X^T G
@@ -188,6 +205,7 @@ void CosxBuilder::j_build(const std::vector<Matrix>& D, std::vector<Matrix>* J, 
 void CosxBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
   j_build(D, J, false);
   if (!K) return;
+  if (coarse_on_ && !response_) return coarse_->build(D, nullptr, K);
   Timer tm("cosx_k");
   const std::size_t n = basis_.nbf();
   std::vector<Matrix> Dl, Kt;
@@ -216,26 +234,104 @@ void CosxBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<M
       for (std::size_t j = 0; j < n; ++j) (*K)[s](i, j) = 0.5 * (Kt[2 * s](i, j) + Kt[2 * s + 1](j, i));
 }
 
+namespace {
+
+// Speed settings of make_cosx in units of Options::integral_threshold, measured on sucrose def2-SVP HF, level 1, RI-J
+// (docs/cosx.md "Cost"). kPrune: points with |w| max_u chi_u^2 below it are dropped (8 % of the points, energy
+// 6e-10 Eh). kKScreen: the |A| |F| screening of bite's contraction for K (energy 9e-9 Eh, 11 % less time; the COSX
+// error against exact K is 1.2e-4 Eh). kCoarseScreen: the same on the coarse grid of the schedule (the final grid
+// reconverges; coarse builds 0.6 instead of 0.9 of the time at 1e-12, final energy unchanged to 1e-8). kCoarseRadial:
+// the coarse grid below level 2 has level 1's angular rules and pruning with that many radial points per atom
+// (level 1: 30 for H-He, 40 for Li-Ne)
+constexpr double kPrune = 100, kKScreen = 10, kCoarseScreen = 1000;
+constexpr int kCoarseRadial = 20;
+
+// Drops the points whose terms in K~ are all small: |w_g| max_u chi_u(r_g)^2 < eps (a term of K~_uv is
+// X_gu sum_t A_g[v][t] w_g (X P D)_gt). Returns the number dropped.
+std::size_t prune_points(const bite::Basis& basis, std::vector<double>& xyz, std::vector<double>& w, double eps,
+                         const Options& opt) {
+  const std::size_t n = basis.nbf(), np = w.size(), batch = batch_points(opt, n);
+  if (eps <= 0 || n == 0) return 0;
+  const int threads = opt.threads > 0 ? opt.threads : omp_get_max_threads();
+  std::vector<double> X(batch * n);
+  std::vector<char> keep(np);
+  for (std::size_t p0 = 0; p0 < np; p0 += batch) {
+    const std::size_t nb = std::min(batch, np - p0);
+    ao_rows(basis, &xyz[3 * p0], nb, X.data(), threads);
+#pragma omp parallel for num_threads(threads) schedule(static)
+    for (std::ptrdiff_t g = 0; g < (std::ptrdiff_t)nb; ++g) {
+      double m = 0;
+      for (std::size_t u = 0; u < n; ++u) m = std::max(m, std::abs(X[g * n + u]));
+      keep[p0 + g] = std::abs(w[p0 + g]) * m * m >= eps;
+    }
+  }
+  std::size_t k = 0;
+  for (std::size_t g = 0; g < np; ++g)
+    if (keep[g]) {
+      for (int x = 0; x < 3; ++x) xyz[3 * k + x] = xyz[3 * g + x];
+      w[k++] = w[g];
+    }
+  xyz.resize(3 * k), w.resize(k);
+  return np - k;
+}
+
+}  // namespace
+
 std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
                                      const Options& opt, double omega) {
-  if (opt.cosx_grid_level < 1 || opt.cosx_grid_level > 5)
-    throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(opt.cosx_grid_level));
-  dft::Grid g;
-  {
+  const int level = opt.cosx_grid_level;
+  if (level < 1 || level > 5) throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(level));
+  const double prune = kPrune * opt.integral_threshold;
+  std::size_t dropped = 0;
+  auto grid = [&](int lev, int radial) {
     Timer tm("cosx_grid");
-    g = dft::make_grid(mol, opt.cosx_grid_level, opt.threads);
-  }
-  std::unique_ptr<JKBuilder> j;
-  if (omega == 0) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
-    Options o = opt;
-    o.jk = aux ? JKMethod::RI : JKMethod::Auto;
-    j = make_jk(basis, aux, o, 0.0);
-  }
+    dft::Grid g = dft::make_grid(mol, lev, opt.threads, radial);
+    dropped += prune_points(basis, g.xyz, g.w, prune, opt);
+    return g;
+  };
+  dft::Grid g = grid(level, 0);
   const std::size_t npts = g.size();
-  auto cx = std::make_unique<CosxBuilder>(basis, std::move(g.xyz), std::move(g.w), opt, omega, std::move(j));
+  Options fo = opt;  // options of the builders: the overlap fit is dropped when the final grid cannot carry it
+  auto build = [&]() {
+    std::unique_ptr<JKBuilder> j;
+    if (omega == 0) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
+      Options o = opt;
+      o.jk = aux ? JKMethod::RI : JKMethod::Auto;
+      j = make_jk(basis, aux, o, 0.0);
+    }
+    return std::make_unique<CosxBuilder>(basis, g.xyz, g.w, fo, omega, std::move(j));
+  };
+  std::unique_ptr<CosxBuilder> cx;
+  try {
+    cx = build();
+  } catch (const std::runtime_error& e) {
+    if (!fo.cosx_overlap_fit) throw;
+    // an ill-conditioned or singular grid overlap (very diffuse functions on a coarse grid): K without the fit
+    std::printf("     COSX warning: %s; continuing without the overlap fit (cosx_overlap_fit = false)\n", e.what());
+    fo.cosx_overlap_fit = false;
+    cx = build();
+  }
+  cx->set_k_threshold(kKScreen * opt.integral_threshold);
+  std::size_t ncoarse = 0;
+  // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
+  if (opt.cosx_grid_schedule && omega == 0) {
+    dft::Grid c = grid(std::max(1, level - 1), level == 1 ? kCoarseRadial : 0);
+    ncoarse = c.w.size();
+    try {
+      auto cc = std::make_unique<CosxBuilder>(basis, std::move(c.xyz), std::move(c.w), fo, omega, nullptr, cx->plan());
+      cc->set_k_threshold(kCoarseScreen * opt.integral_threshold);
+      cx->set_coarse(std::move(cc));
+    } catch (const std::runtime_error& e) {  // the fit of the coarse grid failed: no schedule
+      if (opt.verbosity >= 1) std::printf("     COSX: no coarse grid (%s)\n", e.what());
+      ncoarse = 0;
+    }
+  }
   if (opt.verbosity >= 2)
-    std::printf("     COSX exchange%s: %zu grid points (level %d), overlap fit %s, J %s; plan %zu MB, %zu of %zu pairs kept\n",
-                omega != 0 ? " (range-separated)" : "", npts, opt.cosx_grid_level, opt.cosx_overlap_fit ? "on" : "off",
+    std::printf("     COSX exchange%s: %zu grid points (level %d), coarse grid %zu points, %zu dropped, overlap fit %s (grid "
+                "overlap eigenvalues %.3f .. %.3f, coarse %.3f .. %.3f), J %s; plan %zu MB, %zu of %zu pairs kept\n",
+                omega != 0 ? " (range-separated)" : "", npts, level, ncoarse, dropped, cx->fitted() ? "on" : "off",
+                cx->fit_eigen()[0], cx->fit_eigen()[1], cx->coarse() ? cx->coarse()->fit_eigen()[0] : 0.0,
+                cx->coarse() ? cx->coarse()->fit_eigen()[1] : 0.0,
                 omega != 0 ? "not built" : aux ? "RI" : "four-index", cx->plan_bytes() >> 20, cx->plan_cached_pairs(),
                 cx->plan_pairs());
   return cx;

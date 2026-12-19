@@ -1137,7 +1137,11 @@ TEST_CASE("capi: a dusk_options of the previous size keeps the new defaults") {
   CHECK(fo.step == dusk::HessianOptions{}.step);
   CHECK(fo.temperature == 298.15);
   CHECK(fo.pressure == 101325.0);
-  CHECK(fo.symmetry_number == 1);
+  CHECK(fo.symmetry_number == 0);  // detected (until 2026-12-19: 1)
+  CHECK(fo.qrrho == 0);
+  CHECK(fo.qrrho_freq0 == 100.0);
+  CHECK(fo.qrrho_bav == 1e-44);
+  CHECK(fo.symmetry_tolerance == dusk::kSymmetryTolerance);
 }
 
 TEST_CASE("capi: dusk_optimize and dusk_frequencies equal the C++ results (water HF/STO-3G)") {
@@ -1238,6 +1242,23 @@ TEST_CASE("capi: dusk_optimize and dusk_frequencies equal the C++ results (water
       CHECK(std::abs(ours[k] - theirs[k]) <= 1e-10);
     }
     CHECK(fr.zpe > 0.01);
+    CHECK(fr.symmetry_number == 2);
+    CHECK(fr.symmetry_detected == 0);
+    // the defaults detect sigma (C2v: 2); quasi-RRHO entropy and energy with the molecule's B_av
+    dusk_freq_options q2;
+    REQUIRE(dusk_freq_options_default(&q2) == 0);
+    q2.qrrho = DUSK_QRRHO_ENTROPY | DUSK_QRRHO_ENTHALPY, q2.qrrho_bav = 0;
+    dusk_freq_result fr2;
+    fr2.struct_size = sizeof fr2;
+    REQUIRE(dusk_frequencies(f.p, &q2, &fr2, nullptr, 0, nullptr, 0) == 0);
+    ThermoOptions cto;
+    cto.qrrho_entropy = cto.qrrho_enthalpy = true, cto.qrrho_bav = 0;
+    const Thermo cq = thermo(ch.molecule, cf, ch.energy, cto);
+    CHECK(fr2.symmetry_number == 2);
+    CHECK(fr2.symmetry_detected == 1);
+    CHECK(std::abs(fr2.s_vib - cq.s_vib) <= 1e-12);
+    CHECK(std::abs(fr2.e_vib - cq.e_vib) <= 1e-10);
+    CHECK(std::abs(fr2.g - cq.g) <= 1e-10);
     // NULL outputs and an older (shorter) result: only its head is written
     dusk_freq_result old;
     std::memset(&old, 0x5A, sizeof old);
@@ -1297,7 +1318,11 @@ TEST_CASE("capi: dusk_optimize and dusk_frequencies check their arguments and re
   freq_refused([](dusk_freq_options& q) { q.step = std::numeric_limits<double>::infinity(); });
   freq_refused([](dusk_freq_options& q) { q.temperature = -1; });
   freq_refused([](dusk_freq_options& q) { q.pressure = std::numeric_limits<double>::quiet_NaN(); });
-  freq_refused([](dusk_freq_options& q) { q.symmetry_number = 0; });
+  freq_refused([](dusk_freq_options& q) { q.symmetry_number = -1; });  // 0 is 'detected'
+  freq_refused([](dusk_freq_options& q) { q.qrrho = 4; });
+  freq_refused([](dusk_freq_options& q) { q.qrrho_freq0 = 0; });
+  freq_refused([](dusk_freq_options& q) { q.qrrho_bav = -1e-44; });
+  freq_refused([](dusk_freq_options& q) { q.symmetry_tolerance = 0; });
   CHECK(x[0] == 7.0);  // nothing written by any refusal
   // COSX has no gradient: DUSK_ERR_FAILED with SCF::gradient's message, nothing written
   {

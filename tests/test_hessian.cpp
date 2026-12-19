@@ -1,5 +1,6 @@
 // Finite-difference Hessian, harmonic frequencies and RRHO thermochemistry (dusk/hessian.hpp) against pyscf's analytic
-// Hessian and pyscf.hessian.thermo (tests/ref/hessian_pyscf.inc, tools/gen_hessian_refs.py).
+// Hessian and pyscf.hessian.thermo (tests/ref/hessian_pyscf.inc, tools/gen_hessian_refs.py); rotational symmetry
+// numbers and quasi-RRHO against pyscf (tests/ref/thermo_pyscf.inc, tools/gen_thermo_refs.py).
 #include "doctest.h"
 
 #include <algorithm>
@@ -175,7 +176,7 @@ TEST_CASE("hessian: frequencies and thermochemistry of pyscf's Hessians against 
   CHECK_THROWS_AS(dusk::frequencies(wm, matrix(ref("water_svp_hf").H), {1.0, -2.0, 1.0}), std::invalid_argument);
   CHECK_THROWS_AS(dusk::thermo(wm, w, 0.0, -1.0), std::invalid_argument);
   CHECK_THROWS_AS(dusk::thermo(wm, w, 0.0, 298.15, 0.0), std::invalid_argument);
-  CHECK_THROWS_AS(dusk::thermo(wm, w, 0.0, 298.15, 101325.0, 0), std::invalid_argument);
+  CHECK_THROWS_AS(dusk::thermo(wm, w, 0.0, 298.15, 101325.0, -1), std::invalid_argument);  // 0 is 'detect'
   CHECK_THROWS_AS(dusk::thermo(ar, w, 0.0), std::invalid_argument);
   CHECK_THROWS_AS(dusk::atomic_mass(0), std::invalid_argument);
   CHECK_THROWS_AS(dusk::atomic_mass(119), std::invalid_argument);
@@ -268,4 +269,149 @@ TEST_CASE("slow-hessian: step study, water HF and PBE/def2-SVP, two SCF converge
       }
     }
   }
+}
+
+namespace {
+
+struct SymRef {
+  const char* id;
+  int sigma;
+  std::vector<int> Z;
+  std::vector<double> x;  // bohr, turned, shifted and displaced by up to 1e-5 bohr per coordinate
+};
+const SymRef kSymRefs[] = {
+#define DUSK_THERMO_SYM
+#include "ref/thermo_pyscf.inc"
+#undef DUSK_THERMO_SYM
+};
+struct QrrhoRef {
+  const char* id;
+  int qrrho, enthalpy;
+  double freq0, bav, T, p;
+  std::vector<double> v;  // pyscf's S_vib, E_vib, S_tot, H_tot, G_tot; S_vib, E_vib of the papers' formulas (CODATA 2018)
+};
+const QrrhoRef kQrrhoRefs[] = {
+#define DUSK_THERMO_QRRHO
+#include "ref/thermo_pyscf.inc"
+#undef DUSK_THERMO_QRRHO
+};
+
+dusk::Molecule molecule(const SymRef& r) {
+  dusk::Molecule m;
+  for (std::size_t i = 0; i < r.Z.size(); ++i) m.atoms.push_back({r.Z[i], {r.x[3 * i], r.x[3 * i + 1], r.x[3 * i + 2]}});
+  return m;
+}
+
+// every coordinate displaced by a uniform amount in [-amp, amp] (a fixed linear congruential sequence)
+dusk::Molecule shaken(dusk::Molecule m, double amp, unsigned seed) {
+  unsigned long long s = seed;
+  for (auto& a : m.atoms)
+    for (double& x : a.position) {
+      s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+      x += amp * (2.0 * static_cast<double>(s >> 11) / 9007199254740992.0 - 1.0);
+    }
+  return m;
+}
+
+}  // namespace
+
+TEST_CASE("hessian: rotational symmetry numbers against pyscf (15 molecules, perturbed)") {
+  // pyscf's value of the undisplaced geometry (its detect_symm, tolerance 1e-5, already loses the symmetry of most of
+  // the displaced ones); the same with a further 1e-3 bohr of noise; a tolerance below the noise finds only the identity
+  REQUIRE(std::size(kSymRefs) == 15);
+  for (const auto& r : kSymRefs) {
+    const dusk::Molecule m = molecule(r);
+    const int s = dusk::rotational_symmetry_number(m);
+    const int s3 = dusk::rotational_symmetry_number(shaken(m, 1e-3, 7));
+    const int tight = dusk::rotational_symmetry_number(m, 1e-7);
+    MESSAGE(std::string(r.id) << ": sigma " << s << " (pyscf " << r.sigma << "), +1e-3 bohr noise " << s3 << ", tolerance 1e-7 " << tight);
+    CHECK(s == r.sigma);
+    CHECK(s3 == r.sigma);
+    CHECK(tight == (std::string(r.id) == "h2" ? 2 : 1));  // two atoms are always on a line through their centre
+  }
+  // the atoms in another order
+  dusk::Molecule sf6 = molecule(kSymRefs[7]);
+  REQUIRE(std::string(kSymRefs[7].id) == "sf6");
+  std::reverse(sf6.atoms.begin(), sf6.atoms.end());
+  CHECK(dusk::rotational_symmetry_number(sf6) == 24);
+  // masses: HDO has no C2; 18O2-free water stays 2 with explicit isotope-averaged masses
+  const dusk::Molecule h2o = molecule(kSymRefs[0]);
+  CHECK(dusk::rotational_symmetry_number(h2o, dusk::kSymmetryTolerance, {15.999, 2.014, 1.008}) == 1);
+  CHECK(dusk::rotational_symmetry_number(h2o, dusk::kSymmetryTolerance, {15.999, 1.008, 1.008}) == 2);
+  // a real distortion (one O-H bond 0.05 bohr longer) lowers the symmetry
+  dusk::Molecule bent = h2o;
+  for (int k = 0; k < 3; ++k) bent.atoms[1].position[k] += 0.05 * (bent.atoms[1].position[k] - bent.atoms[0].position[k]);
+  CHECK(dusk::rotational_symmetry_number(bent) == 1);
+  // an atom
+  dusk::Molecule ar;
+  ar.atoms.push_back({18, {0.1, 0.2, 0.3}});
+  CHECK(dusk::rotational_symmetry_number(ar) == 1);
+  // geomeTRIC minima of the Hessian references: thermo detects the symmetry number gen_hessian_refs.py gave pyscf
+  for (const auto& r : kRefs) {
+    const dusk::Molecule m = molecule(r);
+    const dusk::Frequencies f = dusk::frequencies(m, matrix(r.H));
+    const dusk::Thermo t = dusk::thermo(m, f, r.e0);
+    CHECK(t.symmetry_detected);
+    CHECK(t.symmetry_number == r.sigma);
+    CHECK(t.g == dusk::thermo(m, f, r.e0, 298.15, 101325.0, r.sigma).g);
+    CHECK(!dusk::thermo(m, f, r.e0, 298.15, 101325.0, 1).symmetry_detected);
+  }
+  CHECK_THROWS_AS(dusk::rotational_symmetry_number(dusk::Molecule{}), std::invalid_argument);
+  CHECK_THROWS_AS(dusk::rotational_symmetry_number(h2o, 0.0), std::invalid_argument);
+  CHECK_THROWS_AS(dusk::rotational_symmetry_number(h2o, dusk::kSymmetryTolerance, {1.0}), std::invalid_argument);
+}
+
+TEST_CASE("hessian: quasi-RRHO thermochemistry against pyscf.hessian.thermo (Grimme entropy, Head-Gordon energy)") {
+  // ethanol with fixed frequencies (tools/gen_thermo_refs.py FREQS: one imaginary, low modes from 12 cm^-1); pyscf
+  // itself was checked there against the published formulas. Constants: CODATA 2018 here, 2014 in pyscf (S_vib
+  // differs by 5e-7 relative, E_vib by 3e-8); the generator's formulas use CODATA 2018 (to 1e-12 relative)
+  const std::vector<double> freqs = {-35.0, 12.0, 48.0, 95.0, 160.0, 250.0, 410.0, 800.0, 880.0, 1030.0, 1090.0,
+                                     1150.0, 1270.0, 1380.0, 1410.0, 1460.0, 1500.0, 2950.0, 3000.0, 3050.0, 3700.0};
+  const SymRef& eth = kSymRefs[14];
+  REQUIRE(std::string(eth.id) == "ethanol");
+  const dusk::Molecule m = molecule(eth);
+  dusk::Frequencies f;
+  f.frequencies = freqs;
+  for (const auto& a : m.atoms) f.masses.push_back(dusk::atomic_mass(a.Z));
+  REQUIRE(std::size(kQrrhoRefs) == 12);
+  for (const auto& r : kQrrhoRefs) {
+    dusk::ThermoOptions o;
+    o.temperature = r.T, o.pressure = r.p;
+    o.qrrho_entropy = r.qrrho != 0, o.qrrho_enthalpy = r.enthalpy != 0;
+    o.qrrho_freq0 = r.freq0, o.qrrho_bav = r.bav;
+    const dusk::Thermo t = dusk::thermo(m, f, -154.0, o);
+    MESSAGE(std::string(r.id) << " T = " << r.T << ": dS_vib " << t.s_vib - r.v[0] << ", dE_vib " << t.e_vib - r.v[1] << ", dS "
+                 << t.s - r.v[2] << ", dH " << t.h - r.v[3] << ", dG " << t.g - r.v[4]);
+    CHECK(t.symmetry_number == 1);
+    CHECK(std::abs(t.s_vib - r.v[0]) < 5e-11);
+    CHECK(std::abs(t.e_vib - r.v[1]) < 5e-9);
+    CHECK(std::abs(t.s - r.v[2]) < 1e-10);
+    CHECK(std::abs(t.h - r.v[3]) < 5e-9);
+    CHECK(std::abs(t.g - r.v[4]) < 5e-8);
+    // the same constants: the generator's own implementation of the published formulas
+    CHECK(std::abs(t.s_vib - r.v[5]) < 1e-12 * r.v[5]);
+    CHECK(std::abs(t.e_vib - r.v[6]) < 1e-12 * r.v[6]);
+    CHECK(t.qrrho_entropy == o.qrrho_entropy);
+    CHECK(t.qrrho_enthalpy == o.qrrho_enthalpy);
+    if (!r.qrrho && !r.enthalpy) CHECK(t.g == dusk::thermo(m, f, -154.0, r.T, r.p).g);  // RRHO is the default
+    if (r.qrrho && r.bav == 0) CHECK(t.qrrho_bav > 1e-46);  // the molecule's mean moment, resolved
+  }
+  // the low modes lower S (the free rotor of a 12 cm^-1 mode has far less entropy than its oscillator), the energy
+  // tends to RT/2 per low mode; the harmonic ZPE is unchanged
+  dusk::ThermoOptions q;
+  q.qrrho_entropy = q.qrrho_enthalpy = true;
+  const dusk::Thermo tq = dusk::thermo(m, f, 0.0, q), th = dusk::thermo(m, f, 0.0);
+  CHECK(tq.s_vib < th.s_vib);
+  CHECK(tq.zpe == th.zpe);
+  CHECK(tq.cv == th.cv);
+  // input checks
+  dusk::ThermoOptions bad;
+  bad.qrrho_freq0 = 0;
+  CHECK_THROWS_AS(dusk::thermo(m, f, 0.0, bad), std::invalid_argument);
+  bad = {};
+  bad.qrrho_bav = -1e-44;
+  CHECK_THROWS_AS(dusk::thermo(m, f, 0.0, bad), std::invalid_argument);
+  bad = {};
+  bad.symmetry_tolerance = 0;
+  CHECK_THROWS_AS(dusk::thermo(m, f, 0.0, bad), std::invalid_argument);
 }

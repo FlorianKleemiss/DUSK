@@ -9,6 +9,33 @@ covers it. Commits and branches in brackets.
   intermediates are built by dgemm in four index orders without strided add-backs, the energy loops are tiled; one v^3
   scratch per thread less. Same energies to 14 digits (benzene def2-SVP, acetaldehyde def2-TZVP). Tests "cc" (CCSD(T)
   references) and "local" (local (T)). docs/performance.md. [s9-cc-triples]
+- Thermochemistry: the rotational symmetry number is detected from the geometry (`dusk::rotational_symmetry_number`,
+  proper rotations within a tolerance of 1e-2 bohr, as pyscf) and is now the default of `dusk::thermo` (symmetry
+  number 0), `dusk_cli` (`freq_symmetry=auto`) and the C API (`dusk_freq_options.symmetry_number` 0). **Output change**:
+  callers that relied on the old default 1 now get sigma of the molecule (water: S lower by R ln 2, G higher by
+  0.41 kcal/mol at 298 K); give the number to keep the old result. Quasi-RRHO as options, plain RRHO stays the default:
+  Grimme 2012 entropy and Li/Head-Gordon 2015 energy (`dusk::ThermoOptions`, `thermo(m, f, E, ThermoOptions)`;
+  `dusk_cli` `freq_qrrho`, `freq_qrrho_enthalpy`, `freq_qrrho_freq0`, `freq_qrrho_bav`, `freq_symmetry_tolerance`; C
+  API appended `dusk_freq_options.qrrho_freq0`, `qrrho_bav`, `symmetry_tolerance`, `qrrho` (`reserved0` stays padding),
+  `dusk_freq_result.symmetry_number`, `symmetry_detected`; the python ctypes mirror follows). JSON `thermo` gains
+  `symmetry_detected`, `qrrho_entropy`, `qrrho_enthalpy`, `qrrho_freq0`, `qrrho_bav`. Against pyscf 2.15.1: sigma of 15
+  molecules displaced by 1e-5 bohr (and with 1e-3 bohr more noise), quasi-RRHO S, H, G of six option sets
+  (`tools/gen_thermo_refs.py`). Tests "hessian: rotational symmetry numbers against pyscf (15 molecules, perturbed)",
+  "hessian: quasi-RRHO thermochemistry against pyscf.hessian.thermo (Grimme entropy, Head-Gordon energy)", "cli:
+  task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry", "capi: dusk_optimize and
+  dusk_frequencies equal the C++ results (water HF/STO-3G)". docs/hessian.md. [s7-thermo-qrrho]
+- COSX faster: grid schedule `Options::cosx_grid_schedule` (default on; `dusk_cli` `cosx_schedule=`): from a cold start
+  the guess, the first step length and the DIIS iterations until the commutator is below 1e-4 take K from a coarse grid
+  (level 1 with 20 radial points per atom, or `cosx_grid_level - 1`), then the final grid to convergence, so the
+  converged energy is the final grid's (water tight 3e-11 Eh, TDA roots 6e-9 Eh); grid points with negligible weighted
+  AO values dropped and the K contraction screened at 10 x `integral_threshold` (energy changes below 1e-8 Eh, COSX
+  error against exact K unchanged: alanine HF 8.567e-5 / B3LYP 1.697e-5, sucrose HF 1.1819e-4 / 1.1822e-4 Eh before /
+  after). RI-J + COSX HF def2-SVP, 16 threads, ab.sh n = 5 (time new/old, 95 % interval): sucrose 0.601 [0.589, 0.614]
+  (53.6 -> 32.2 s), alanine 0.691 [0.679, 0.704], water 0.877 [0.831, 0.927]; still slower than RI-K. The overlap fit now refuses a grid
+  whose overlap has an eigenvalue below 1e-2 relative to S (before: only an exactly singular one; a coarse grid that
+  fails it disables the schedule). Tests "cosx: grid schedule ends on the final grid (energy and TDA roots of level 1
+  alone); coarse K only on request", "cosx: overlap fit refuses an ill-conditioned grid overlap, water def2-SVP";
+  docs/cosx.md "Grid schedule". [f5b-cosx-speed]
 - DF-CCSD(T) (`df_correlation`) and the per-cluster CCSD of `local_correlation` count the tape's buffer pool against
   `memory_mb` as `cc()` and `mpn()` do: half of what `memory_mb` leaves after the caller's integrals, amplitudes and
   densities (an estimate), the tape constants and the denominators. Same energies bit for bit. Peak RSS (8 threads):
