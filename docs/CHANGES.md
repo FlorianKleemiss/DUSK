@@ -13,7 +13,8 @@ covers it. Commits and branches in brackets.
   the rest of the 3/4. Peak RSS before -> after (8 threads, sucrose def2-SVP RI unless named): wB97X-V 3999 -> 2461 MB at
   `memory_mb` 2000, 4497 -> 4464 at 4000; PBE 2039 -> 2007, B3LYP 2333 -> 2294 at 2000; at the default 8000 the bigger
   AO cache uses more (PBE 3534 -> 4653, B3LYP 3827 -> 4936, wB97X-V 5508 -> 6637, def2-TZVP r2SCAN 7035 -> 8038 MB)
-  and is faster (TIMING_PLACEHOLDER). Peak stays below `memory_mb` + 0.5 GB in all
+  and is as fast or faster (`ab.sh` n = 5, new/old: sucrose PBE 0.956 [0.915, 0.998], PBE tight 0.920 [0.903, 0.938];
+  sucrose HF, def2-TZVP r2SCAN and alanine B3LYP no difference). Peak stays below `memory_mb` + 0.5 GB in all
   cases measured (user guide section 3, "Memory of the SCF"). Energies bit-identical except where a builder changes mode
   (wB97X-V at 2000: both tensors integral-direct, 2e-11 Eh, 99 s instead of 87 s). Test "jk: J/K builders and the XC
   cache share memory_mb (wB97X RI, small memory_mb): reported bytes within it" (tests/test_jk.cpp). [s5-memory-budget]
