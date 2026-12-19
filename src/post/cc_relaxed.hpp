@@ -36,7 +36,7 @@ struct Input {
 /// Refusal rule of cc() for the relaxed density: it throws std::runtime_error before any integral when relaxed_bytes
 /// exceeds this many times Options::memory_mb, and runs with a note (verbosity >= 1) between once and that. memory_mb
 /// is a budget, not the machine: NoSpherA2 passes half of the available memory, so 2 refuses only jobs whose estimate
-/// (at most their peak, docs/CHANGES.md Y1) exceeds what the machine has, which the old route (peak 1.2-1.6 times
+/// (within the process overhead of their peak, docs/CHANGES.md Y1) exceeds what the machine has, which the old route (peak 1.2-1.7 times
 /// higher) could not run either.
 inline constexpr double kRelaxedOverMemory = 2.0;
 

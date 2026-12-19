@@ -34,7 +34,7 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
 - Relaxed CC density (Y1, 2026-12-19): `relaxed_density` always runs the spin-orbital equations (integral blocks
   (2 nmo)^4 in size, plus their derivatives from the reverse pass with the integrals on, plus all nmo^4 MO integrals);
   since Y1 it never forms the dense (2 nmo)^4 two-particle derivative or <tq||rs> (chunks of q), and a job that cannot
-  fit `memory_mb` is refused up front with the memory it needs (an exception to the rule above until the closed-shell
+  fit twice `memory_mb` is refused up front with the memory it needs (an exception to the rule above until the closed-shell
   route exists). Plan for the closed-shell relaxed route (size L, not started):
   1. cc_rhf.cpp: one more reverse pass over the closed-shell tape with the integral leaves differentiable, as cc.cpp
      does; the streamed leaves ((ia|bc), (ac|bd): `Tape::ein_streamed` / `stream_leaf`) hand their derivative slices to
