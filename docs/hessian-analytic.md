@@ -149,9 +149,13 @@ status line below would need.
 * Stage 3 (done): RKS with LDA and GGA functionals and hybrids, `dft::XC::hessian` (src/dft/xc.cpp), grid fixed.
   Against pyscf `hessian.rks` on DUSK's grid (def2-SVP): grid level 3 water LDA 6.2e-10, PBE 8.9e-10, B3LYP 7.9e-10,
   wB97X (exact integrals) 3.8e-9; grid level 5 water PBE 5.3e-7, NH3 PBE 2.3e-7, water PBE with RI-J 5.3e-7 (at
-  level 5 the energies of the two programs already differ by 2-3e-10, at level 3 by < 1e-12; the cause was not
-  investigated - a guess is a small difference between DUSK's level-5 grid and its mirror in
-  tools/gen_pyscf_gradient_refs.py, which the finite-difference tests at 1e-5 could not resolve).
+  level 5 the energies of the two programs already differ by 2-3e-10, at level 3 by < 1e-12). Cause (review,
+  2026-12-19): the reference grid, not the Hessian. DUSK drops grid points of Becke weight < 1e-15, the pyscf mirror
+  of its grid (`dusk_grid` of tools/gen_pyscf_gradient_refs.py) keeps them: water level 5 has 16658 such points
+  (level 3: 306), all near the nuclei, where the second derivatives of the tight functions are largest. With them
+  removed from pyscf's grid (same SCF and Hessian otherwise) water level 5 agrees to 1.6e-9 (energy 6e-14), NH3
+  level 5 to 2.3e-10, water level 3 to 7.4e-10. The test references were left as generated (the grid-5 tolerance
+  1e-6 covers the difference).
   Against DUSK's finite-difference Hessian with grid response, water PBE0: 2.9e-4 / 0.09 cm^-1 at level 3, 5.4e-7 /
   0.003 cm^-1 at level 5 (the fixed-grid error; most of it is in the translations and rotations).
 * Stage 4 (done): `dusk_cli freq_method=analytic` (`task=freq`, `opt+freq`; D3 by differences of its gradient).

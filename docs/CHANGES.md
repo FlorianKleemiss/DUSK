@@ -5,6 +5,15 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Analytic Hessian (review): the coupled-perturbed equations work on unit-scaled trial densities, so the
+  absolute integral screening of the J/K builders no longer stalls them. Before, `dusk_cli task=freq
+  freq_method=analytic` on alanine def2-TZVP HF failed after 60 CPHF iterations (residual stuck at 1.3e-8) both with
+  the default `memory_mb` and with 1000 (recomputed integrals); now 17 iterations. Water with `jk=direct` stalled at
+  `integral_threshold` 1e-10 and 1e-8, now 12 iterations. The Hessian is also the same to the bit from run to run
+  (static block -> thread map in `XC::hessian` and the derivative Fock build; was up to 3e-14 apart). Test "hessian:
+  analytic CPHF converges with integral-direct J/K at a loose threshold; same bits every run". The grid-level-5
+  differences to pyscf (5.3e-7) are the reference grid's: pyscf's mirror of DUSK's grid keeps the points of Becke
+  weight < 1e-15 that DUSK drops (docs/hessian-analytic.md, stage 3). [f7-analytic-hessian]
 - `dusk_cli freq_method=analytic` (S10, stage 4): `task=freq` and `opt+freq` take the Hessian from
   `dusk::hessian_analytic` instead of 6N displaced gradients (`freq_method=fd`, still the default). New key
   `freq_cphf_tolerance`; JSON `frequencies` gains `method`, `cphf_iterations` and `seconds` (wall time of the Hessian,
