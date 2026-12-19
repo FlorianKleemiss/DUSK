@@ -671,6 +671,19 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   if (opt.relaxed_density && !opt.density) throw std::invalid_argument("cc: relaxed_density needs density");
   if (opt.relaxed_density && opt.frozen_orbital_perturbation)
     throw std::invalid_argument("cc: relaxed_density cannot be combined with frozen_orbital_perturbation");
+  if (opt.relaxed_density) {  // the spin-orbital route of the relaxed density: refused before any integral when it cannot fit
+    const std::size_t o = static_cast<std::size_t>(w.nalpha + w.nbeta - 2 * nfc), v = 2 * w.nmo - static_cast<std::size_t>(w.nalpha + w.nbeta);
+    const double need = ccrelax::relaxed_bytes(w.nmo, w.unrestricted, o, v, static_cast<std::size_t>(nfc), opt.triples_density);
+    if (need > scf.options().memory_mb * 1048576.0) {
+      char msg[400];
+      std::snprintf(msg, sizeof msg,
+                    "cc: the orbital-relaxed density needs about %.0f MB (spin-orbital equations: %zu occupied and %zu virtual "
+                    "spin orbitals, integrals and their derivatives in memory), more than memory_mb = %g; set memory_mb to at "
+                    "least %.0f or use the unrelaxed density",
+                    std::ceil(need / 1048576.0), o, v, scf.options().memory_mb, std::ceil(need / 1048576.0));
+      throw std::runtime_error(msg);
+    }
+  }
   // V in the MO basis of each spin; the orbitals are not relaxed
   std::array<Matrix, 2> vmo;
   if (const Matrix* V = opt.frozen_orbital_perturbation) {
@@ -737,6 +750,8 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   {  // the tape's buffer pool: half of what memory_mb leaves after the blocks, the denominators and mo (relaxed density)
     double held = T.bytes() + 8.0 * double(D1.size() + D2.size());
     for (const auto& x : mo.v) held += 8.0 * double(x.size());
+    // relaxed: the last reverse pass adds the integrals' derivatives (as large as the blocks), then relaxed_density's chunks
+    if (opt.relaxed_density) held += T.bytes() + ccrelax::relaxed_slice_bytes(nso, nso + 2 * static_cast<std::size_t>(nfc));
     tn::pool_budget(scf.options().memory_mb * 1048576.0, held);
   }
 

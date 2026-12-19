@@ -34,6 +34,10 @@ using Vec = std::vector<double>;
 
 constexpr double kDegenerate = 1e-6;   // Eh: orbital-energy difference below which a rotation cannot be resolved
 constexpr double kStationary = 1e-7;   // largest gradient of L for the rotation of such a pair that still counts as zero
+// o^2 v^2 tensors cc() holds beside the integrals at the peak of the relaxed density: amplitudes and multipliers (4),
+// denominators (1), the Lambda DIIS history (up to 18), its work vectors (4), the residual's intermediates on the tape (about
+// 25) and the derivatives in flight; checked against the measured peaks (Y1, docs/CHANGES.md)
+constexpr double kTapeOOVV = 56;
 
 }  // namespace
 
@@ -47,6 +51,14 @@ std::size_t relaxed_chunk(std::size_t nso, std::size_t ng) {
 
 double relaxed_slice_bytes(std::size_t nso, std::size_t ng) {
   return 8.0 * double(relaxed_chunk(nso, ng) * (nso + ng) * nso * nso);
+}
+
+double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::size_t v, std::size_t nfc, bool triples_density) {
+  const double O = double(o), V = double(v), N = double(nmo);
+  const double blocks = V * V * V * V + 3 * O * V * V * V + 3 * O * O * V * V + 3 * O * O * O * V + O * O * O * O;
+  double d = (unrestricted ? 3.0 : 1.0) * N * N * N * N + 2 * blocks + kTapeOOVV * O * O * V * V;
+  if (triples_density) d += O * V * V * V + O * O * O * V + 3 * O * O * V * V;  // the (T) derivatives (vovv, ovoo, oovv, t1, t2)
+  return 8.0 * d + relaxed_slice_bytes(o + v, o + v + 2 * nfc);
 }
 
 std::array<Matrix, 2> relaxed_density(const Input& in) {

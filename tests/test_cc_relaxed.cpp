@@ -198,6 +198,38 @@ TEST_CASE("cc: relaxed-density options that do not fit are refused") {
   CHECK(cc(scf, r, {}).D_relaxed[0].a.empty());
 }
 
+// The relaxed density runs the spin-orbital equations: integral blocks of (2 nmo)^4 size and their derivatives. One that
+// cannot fit memory_mb is refused with the memory it needs before the integrals and the CC iterations (with max_iter = 1
+// the iterations would end in "did not converge"); with that much memory_mb the check lets it through.
+TEST_CASE("cc: relaxed density that exceeds memory_mb is refused before the CC iterations") {
+  const Molecule mol = water_mol();
+  const auto basis = load_basis(mol, "sto-3g");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const CCOptions o{.max_iter = 1, .triples_density = true, .relaxed_density = true};
+  auto message = [&] {
+    try {
+      cc(scf, r, o);
+    } catch (const std::runtime_error& e) {
+      return std::string(e.what());
+    }
+    return std::string("no exception");
+  };
+  scf.options().memory_mb = 0.5;
+  const std::string refused = message();
+  INFO(refused);
+  const std::string key = "set memory_mb to at least ";
+  const std::size_t at = refused.find(key);
+  REQUIRE(at != std::string::npos);
+  CHECK(refused.find("orbital-relaxed density") != std::string::npos);
+  const double need = std::stod(refused.substr(at + key.size()));
+  CHECK(need > 0.5);
+  CHECK(need < 100);  // water STO-3G: 14 spin orbitals, the 256 MB chunk cap is not reached
+  scf.options().memory_mb = need;
+  CHECK(message() == "cc: the CCSD amplitude equations did not converge");
+}
+
 TEST_CASE("slow-cc: relaxed-density water RHF is the field derivative of the CCSD and CCSD(T) energies") {
   field_check("water", water_mol(), "def2-svp", false, 0, true, true, true);
 }
