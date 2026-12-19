@@ -1142,7 +1142,7 @@ TEST_CASE("slow-solver: second-order meta-GGA and GGA on alanine reach the DIIS 
   // the solver's response builds before U10 (memory refinement with an XC kernel): 41 (r2SCAN) and 50 (PBE) on the
   // benchmark's alanine, 24 and 27 after; Result::response_builds also counts the lowest-eigenvalue check after the run,
   // which took its 60 products unconverged before U10 (reported eigenvalue ~4 where stability_check's Davidson finds
-  // ~0.3). Counts, no timings.
+  // 0.51 and 0.40). Counts, no timings.
   const Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom" / "alanine.xyz");
   const auto basis = load_basis(mol, "def2-svp");
   const auto aux = load_basis(mol, "def2-universal-jkfit");

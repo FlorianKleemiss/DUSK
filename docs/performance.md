@@ -56,6 +56,21 @@ next to the Vxc assembly (not separately timed). The DIIS path is untouched (no 
 328.6 s (this branch) summed ctest times, no slowdown; XCW is HF with a perturbation response, so its products are
 unchanged apart from the eigenvalue check after a cold second-order run.
 
+Review (2026-12-19, base 7d80b7d against 65e8e45, `dusk_cli`, 16 threads, AKL006). Lowest Hessian eigenvalue after
+the run against the first Davidson of `stability_check` (both with 65e8e45): equal to the printed digits for water
+HF/r2SCAN/B3LYP, alanine HF/r2SCAN/B3LYP, AuH PBE, stretched I2 (4.5 A) RKS PBE, N2 at 2.2 A RKS PBE, water4/TZVP TPSS,
+TiO triplet UKS PBE and r2SCAN, and the saddles stretched H2 UB3LYP (-0.2935) and stretched I2 UKS PBE (-0.0723). The
+base had reported 0.668 for that I2 saddle (a minimum), 0.321 for N2 (0.139), 7.40 for water4 (0.880), 0.183 for TiO
+PBE (6.1e-5). Where `stability_check` stops at its first negative Ritz value (stretched water UHF/UKS, O2 singlet, N2
+UB3LYP) the check after the run is lower, as a converged lowest eigenvalue must be. Nothing in DUSK acts on the value
+(Result, JSON, C API only). HF runs and DFT with PCM (water PBE/B3LYP/r2SCAN, alanine HF) bit-identical to the base;
+NoSpherA2 gate P1 XCW outputs (wfn, fchk, tscb of all six points) byte-identical. Hard DFT cases, `second_order` on /
+auto, macro iterations base -> new: stretched water UKS PBE 7 -> 6, N2 2.2 A RKS PBE 4 -> 5, water4 TPSS 5 -> 6, TiO
+UKS PBE 14 -> 12, TiO UKS r2SCAN (auto) 14 -> 10, the rest equal (AuH, AgH, I2 RKS/UKS, N2 UB3LYP, HI, stretched water
+UKS r2SCAN); all converge. TiO UKS r2SCAN reaches a different local minimum 1.5e-5 Eh lower than the base's (both
+minima by `stability_check`), so "within 1e-10 of the base" holds for single-solution cases only. slow-solver,
+slow-hard, slow-convergence: same messages as the base apart from the eigenvalue check's product counts.
+
 Not changed: the per-product Vxc assembly (phi^T Z, nb^2 per point row), GGA densities (the factored form needs the
 gradient rows too and is not cheaper there), the micro-iteration tolerance. Still open: second order stays slower than
 DIIS on these easy cases (a response build costs about one XC evaluation, DIIS needs 15 evaluations, TRAH 7 + ~24).
