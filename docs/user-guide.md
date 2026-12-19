@@ -807,10 +807,22 @@ the same either way (test "cc: relaxed-density triples is the same for the invar
 With `.triples_semicanonical = false`, two orbitals of one spin that are degenerate within 1e-6 Eh are only accepted
 when the (T) energy is stationary for their rotation (degeneracy by symmetry in a totally symmetric state); otherwise
 `std::runtime_error`. The default has no such limit.
-Cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals,
-and two dense arrays of (2 nmo)^4 numbers (the symmetrised two-particle derivative and the integrals with one general
-index) next to the ones `cc` already holds, plus a Z-vector solve. Time and memory of this step were not measured
-separately (the water def2-SVP test, four energy and two relaxed-density runs, takes 8 s on 2 threads). For a degenerate open-shell state (OH is 2-Pi) only a field that keeps the state apart from
+Cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
+(derivatives as large as the spin-orbital integral blocks), plus a Z-vector solve; the symmetrised two-particle
+derivative and the integrals with one general index are built for a few indices at a time (at most 256 MB, never as
+(2 nmo)^4 arrays, since 2026-12-19). Memory: with o, v the active occupied and virtual spin orbitals, about
+8 (nmo^4 [3 nmo^4 for UHF] + 2 (v^4 + 3 o v^3 + 3 o^2 v^2 + 3 o^3 v + o^4) + 56 o^2 v^2) bytes, for CCSD(T) plus
+8 (4 o v^3 + 2 o^3 v + 4 o^2 v^2 + o^3); what the SCF object holds and about 0.3 GB of process overhead come on top
+(measured peaks at memory_mb = estimate: within that, docs/CHANGES.md). When that exceeds twice `Options::memory_mb`,
+`cc` throws `std::runtime_error` before any integral, naming the `memory_mb` it needs; between once and twice it runs
+with a note (verbosity >= 1), the tape's buffer pool off and the (T) part on fewer threads, so `memory_mb` is a budget the
+relaxed route may overrun up to twice, not a hard limit (NoSpherA2 passes half of the available memory as `memory_mb`;
+test "cc: relaxed density that exceeds memory_mb is refused before the CC iterations"). Earlier measured peak RSS (def2-SVP,
+chemical core frozen, 16 threads, `dusk_post ... cc <nfc> new r|Tr`): CH3CHO CCSD 7.8 -> 5.0 GB (estimate 4.2 GB), CCSD(T)
+8.5 -> 6.9 GB (estimate 4.5 GB; the (T) threads use what memory_mb leaves), benzene CCSD 74.0 -> 45.2 GB at memory_mb
+40000 (estimate 43.5 GB; default 8000: refused after the SCF), alanine CCSD 90.6 -> 57.4 GB at memory_mb 55500
+(estimate 55.5 GB; the pool takes up to half of what memory_mb leaves); densities unchanged
+(<= 2.2e-16). The water def2-SVP test (four energy and two relaxed-density runs) takes 8 s on 2 threads. For a degenerate open-shell state (OH is 2-Pi) only a field that keeps the state apart from
 its partner gives a derivative at all (along the bond).
 
 All MO integrals are kept in memory (nmo^4 numbers), so these are for small molecules. A restricted reference runs
