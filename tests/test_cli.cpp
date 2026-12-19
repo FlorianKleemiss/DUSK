@@ -18,6 +18,7 @@
 #include "doctest.h"
 
 #include "common.hpp"
+#include "dusk/ecp.hpp"
 #include "dusk/hessian.hpp"
 #include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
@@ -306,6 +307,49 @@ TEST_CASE("cli: freq_method=analytic gives dusk::hessian_analytic's frequencies 
     const Run cr = cli(a, "freqbad");
     CHECK(cr.exit == 2);
     CHECK(cr.json.find("\"error\"") != std::string::npos);
+  }
+}
+
+TEST_CASE("cli: an ECP (HI, def2-SVP: ecp = auto) and VV10 (wB97X-V water) equal the C++ API in energy and gradient (<= 1e-12)") {
+  struct Case {
+    const char* name;
+    std::string xyz, basis, method;
+    bool ecp;
+  };
+  const std::string hi = std::string(DUSK_TEST_DIR) + "/ref/geom/hi.xyz";
+  for (const Case& c : {Case{"HI HF with its ECP", hi, "def2-svp", "hf", true}, Case{"HI PBE with its ECP", hi, "def2-svp", "pbe", true},
+                        Case{"water wB97X-V", geom_water(), "def2-svp", "wb97x-v", false}}) {
+    CAPTURE(c.name);
+    const Molecule m = read_xyz(c.xyz);
+    Options o = tight();
+    o.threads = 1;
+    o.method = c.method;
+    SCF scf(m, load_basis(m, c.basis), o);
+    if (c.ecp) scf.set_ecp(load_ecp(m, c.basis));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const Matrix g = scf.gradient(r);
+    std::vector<std::string> args = {"xyz=" + c.xyz, "basis=" + c.basis, "method=" + c.method, "convergence=tight",
+                                     "integral_threshold=1e-14", "gradient=true"};
+    const Run cl = cli(args, "ecpvv");
+    CHECK(cl.exit == 0);
+    CHECK(cl.json.find("\"error\"") == std::string::npos);
+    const double e = numbers(cl.json, "\"scf\"", "energy", 1)[0];
+    const std::size_t from = cl.json.rfind("\"gradient\": [[");
+    REQUIRE(from != std::string::npos);
+    const std::vector<double> gv = numbers(cl.json.substr(from), "", "gradient", static_cast<int>(3 * m.atoms.size()));
+    double dg = 0;
+    for (std::size_t a = 0; a < m.atoms.size(); ++a)
+      for (int k = 0; k < 3; ++k) dg = std::max(dg, std::abs(gv[3 * a + k] - g(a, k)));
+    MESSAGE(std::string(c.name), ": E - C++ ", e - r.energy, ", max gradient deviation ", dg);
+    CHECK(std::abs(e - r.energy) < 1e-12);
+    CHECK(dg < 1e-12);
+    if (c.ecp) {  // the ECP is in effect in the cli: without it the def2-SVP iodine basis is refused (too few functions for the full atom)
+      auto none = args;
+      none.push_back("ecp=none");
+      const Run cn = cli(none, "ecpnone");
+      CHECK(cn.exit == 2);
+    }
   }
 }
 

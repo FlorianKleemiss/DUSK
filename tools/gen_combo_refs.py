@@ -425,9 +425,50 @@ def cosx_rows(only):
         print('    {"hbr_x2c_hf_cosx", %.12f, 0.0},' % e)
     sys.stdout.flush()
 
+# ================================================================ V4 (2026-12-19): TDDFT with a field and point charges
+# water (the distorted geometry of gen_pcm_refs.py), def2-SVP, singlets, four lowest roots; the field (FIELD) and the point
+# charges (PCHARGES, bohr) enter the hcore of the SCF; DFT on DUSK's grid 3 with the weight cut-off (make_ks).
+PCHARGES = [(0.5, (0.0, 0.0, 5.0)), (-0.3, (2.0, -1.0, -4.0))]
+
+
+def add_point_charges(mf, mol, charges=PCHARGES):
+    import numpy as np
+    h, enuc = mf.get_hcore(), mol.energy_nuc()
+    q, R = mol.atom_charges().astype(float), mol.atom_coords()
+    for c, pos in charges:
+        v = mol.intor("int1e_grids", grids=np.array([pos]))[0]
+        h = h - c * v
+        enuc += c * sum(q[i] / np.linalg.norm(R[i] - np.array(pos)) for i in range(len(q)))
+    mf.get_hcore = lambda *a, **k: h
+    mf.energy_nuc = lambda *a, **k: enuc
+
+
+def tdf_rows(only):
+    for cid, method, field, pc in [("water_hf_field", "hf", True, False), ("water_hf_pc", "hf", False, True),
+                                   ("water_pbe_field_pc", "pbe", True, True)]:
+        if only not in cid:
+            continue
+        mol = build("water", ecp=False)
+        mf = make_mf(mol, "hf") if method == "hf" else make_ks(mol, "pbe")
+        if field:
+            add_field(mf, mol)
+        if pc:
+            add_point_charges(mf, mol)
+        mf.kernel()
+        assert mf.converged, cid
+        out = []
+        for kind in ("TDA", "TDHF" if method == "hf" else "TDDFT"):
+            td = getattr(mf, kind)()
+            td.nstates, td.conv_tol, td.max_cycle, td.singlet = 4, 1e-10, 200, True
+            td.kernel()
+            assert all(td.converged[:4]), (cid, kind)
+            out.append("{" + ", ".join("%.12f" % x for x in td.e[:4]) + "}")
+        print('    {"%s", %s, %s},' % (cid, out[0], out[1]))
+        sys.stdout.flush()
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=["pcm", "opt", "hess", "td", "x2c", "vv", "x2cx", "cosx"])
+    ap.add_argument("kind", choices=["pcm", "opt", "hess", "td", "x2c", "vv", "x2cx", "cosx", "tdf"])
     ap.add_argument("--only", default="")
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args()
@@ -435,4 +476,4 @@ if __name__ == "__main__":
     from pyscf import lib
     lib.num_threads(a.threads)
     print("// tools/gen_combo_refs.py %s: pyscf %s; bohr, hartree" % (a.kind, pyscf.__version__))
-    {"pcm": pcm_rows, "opt": opt_rows, "hess": hess_rows, "td": td_rows, "x2c": x2c_rows, "vv": vv_rows, "x2cx": x2cx_rows, "cosx": cosx_rows}[a.kind](a.only)
+    {"pcm": pcm_rows, "opt": opt_rows, "hess": hess_rows, "td": td_rows, "x2c": x2c_rows, "vv": vv_rows, "x2cx": x2cx_rows, "cosx": cosx_rows, "tdf": tdf_rows}[a.kind](a.only)
