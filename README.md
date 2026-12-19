@@ -18,10 +18,41 @@ come from the integral library [BITE](https://github.com/RealUranar/BITE), funct
 - **External terms**: electric fields, point charges, one-electron operators, or any user-defined functional of
   the density, with a continuation scan in their strength (for example X-ray constrained wavefunction fitting).
 - **Correlated methods** on RHF/UHF: MP2 energy with unrelaxed and relaxed density; CCSD, CCSD(T) and the
-  unrelaxed CCSD and CCSD(T) densities. Plain in-memory implementations for small molecules.
-- **Output**: Molden and JSON files. **C interface** for C, Fortran and others.
+  unrelaxed and relaxed CCSD and CCSD(T) densities; MP3, MP4, double hybrids, local and density-fitted correlation,
+  CASCI/FCI. In-memory implementations with disk spill for small and medium molecules.
+- **Nuclear derivatives**: analytic gradients (RHF, UHF, RKS, UKS with exact or RI integrals, ECPs, fields and point
+  charges, VV10, C-PCM, X2C by finite differences of the X2C term, COSX without the overlap fit); geometry
+  optimiser (BFGS/RFO in redundant internals); Hessians by finite differences of gradients or analytic (RHF, RKS,
+  UHF, UKS, RI-JK, range-separated hybrids, point charges); harmonic frequencies and RRHO thermochemistry.
+- **Relativity and solvent**: spin-free X2C-1e for all-electron bases (energy, gradient, optimisation, finite-difference
+  Hessian); implicit solvent (C-PCM, IEF-PCM, COSMO) for SCF, TDDFT, MP2/CCSD on the solvated reference and
+  gradients. Semi-numerical exchange (COSX) as an opt-in K builder.
+- **Excited states and response**: TDA/RPA TDDFT and TDHF, CPKS products.
+- **Output**: Molden and JSON files. **C interface** for C, Fortran and others (also as a shared library for Python ctypes), `find_package(dusk)` after `cmake --install`, `dusk_cli` for scripted runs, occ-style `.toml` input files (`dusk::read_occ_input`).
 
-Energies are checked against pyscf, ORCA and occ (`docs/crosscheck.md`).
+Energies and derivatives are checked against pyscf, ORCA and occ (`docs/crosscheck.md`).
+
+### What is supported
+
+Y = supported and tested, F = by finite differences of analytic gradients, - = refused (the refusal names the reason). The
+cell-by-cell matrix with test names is in [docs/user-guide.md](docs/user-guide.md), section 3 ("What is supported" and
+"What combines with what").
+
+| Method | Energy | Gradient / optimisation | Hessian, frequencies | Properties |
+|---|---|---|---|---|
+| RHF, UHF (exact, RI-JK) | Y | Y | analytic (exact, RI-JK) | TDHF/CIS, MP2, CC densities, CPKS |
+| RKS, UKS: LDA, GGA, global and range-separated hybrids | Y | Y | analytic (exact, RI-JK) | TDDFT |
+| meta-GGA (tau) | Y | Y | F | TDDFT |
+| VV10 functionals | Y | Y | F | TDDFT |
+| laplacian meta-GGA | Y | - | - | TDDFT |
+| double hybrids | Y | - | - | MP2 part only |
+| COSX exchange | Y | Y (`cosx_overlap_fit = false`) | F (`cosx_overlap_fit = false`) | TDDFT |
+| X2C (all-electron bases) | Y | Y (X2C term by differences) | F | MP2, CCSD, TDDFT |
+| ECP | Y | Y | Y | TDDFT, MP2 |
+| C-PCM, IEF-PCM, COSMO | Y | Y | F | TDDFT, MP2/CCSD without reaction-field relaxation |
+| ROHF / ROKS (experimental) | Y | - | - | ROHF-MP2, CI |
+| host J/K builder (`set_jk_builder`) | Y | - | - | TDDFT, MP2, CCSD |
+
 
 ## Platforms
 
@@ -77,7 +108,7 @@ Built with the library (option `DUSK_BUILD_PROGRAMS`, on by default) into the bu
 | Program | What it does |
 |---|---|
 | `tour <xyz>` | the main features in one run (`examples/tour.cpp`) |
-| `dusk_cli [input file] key=value ...` | any calculation of the library (SCF, DFT, D4, gradient, MP2 to CCSD(T), DF and local correlation, densities) without C++, one JSON object out; every key in [docs/user-guide.md](docs/user-guide.md), section 13 |
+| `dusk_cli [input file] key=value ...` | any calculation of the library (SCF, DFT, D3/D4, gradient, `task=opt`/`freq`, TDDFT, MP2 to CCSD(T), DF and local correlation, densities) without C++, one JSON object out; every key in [docs/user-guide.md](docs/user-guide.md), section 13 |
 | `run_scf <xyz> <basis> [uhf] [charge] [mult]` | one SCF; `DUSK_METHOD`, `DUSK_AUX`, `DUSK_THREADS`, `DUSK_GRID`, `DUSK_VERBOSITY` in the environment set the options |
 | `field_scan <xyz> <basis> <Fmax> <nsteps> [molden]` | RHF in a growing electric field along z |
 | `c_api_demo` | the C interface, water with a user-defined energy term |
@@ -96,6 +127,8 @@ For users:
 - [docs/building.md](docs/building.md): requirements, building on each platform, CMake options, use as a subproject, tests
 - [docs/user-guide.md](docs/user-guide.md): the API with examples
 - [docs/conventions.md](docs/conventions.md): units, basis-function order, spin storage, every option, what is not supported
+- [docs/geomopt.md](docs/geomopt.md), [docs/hessian.md](docs/hessian.md), [docs/hessian-analytic.md](docs/hessian-analytic.md): optimiser, frequencies, analytic Hessian
+- [docs/x2c.md](docs/x2c.md), [docs/pcm.md](docs/pcm.md), [docs/cosx.md](docs/cosx.md), [docs/double-hybrids.md](docs/double-hybrids.md): relativity, solvent, semi-numerical exchange, double hybrids
 - [docs/crosscheck.md](docs/crosscheck.md): agreement with pyscf and ORCA, case by case
 - [docs/performance.md](docs/performance.md): timings against occ
 
@@ -106,9 +139,10 @@ For developers:
 
 ## Not supported
 
-Gradients and geometry optimisation, cartesian basis functions, point-group symmetry, solvent models, relativistic
-Hamiltonians beyond ECPs, double hybrids, ROHF/ROKS (experimental only), a shared-library build. The full list is
-at the end of [docs/conventions.md](docs/conventions.md).
+Cartesian basis functions, point-group symmetry, ROHF/ROKS beyond the experimental `RestrictedOpen`, relativistic
+Hamiltonians beyond ECPs and spin-free X2C-1e, solvent models beyond the electrostatic PCM family, gradients of double hybrids,
+laplacian meta-GGAs and runs with a host J/K builder, analytic Hessians of meta-GGA, VV10, X2C, PCM, COSX and a uniform field, transition-state
+searches. Every refusal throws with its reason; the full list is at the end of [docs/conventions.md](docs/conventions.md).
 
 ## Licence
 

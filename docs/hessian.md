@@ -79,8 +79,11 @@ reference one, then H = (H + H^T) / 2; `asymmetry` is the largest |H_ij - H_ji| 
 numerical error. With the SCF overloads every geometry is a new `SCF` object (from the factory, so the basis, the ECP,
 the auxiliary basis and the DFT grid move with the atoms), its `run()` started from the reference orbitals made
 orthonormal in the displaced overlap, C (C^T S C)^-1/2 (`opt::reorthonormalise`, shared with the optimiser). The reference
-is always run first, so a method without a gradient (ROHF, COSX with the overlap fit, a J/K callback) throws before any displacement;
-COSX without the fit has a gradient but no tested Hessian and is refused there too.
+is always run first, so a method without a gradient (ROHF, COSX with the overlap fit, a J/K callback) throws before any displacement.
+COSX without the fit is differenced like any other gradient (since 2026-12-19; its grid moves with the atoms and the
+gradient carries the grid response): docs/cosx.md "Frequencies" has the step study and the comparison with exact K; use
+`cosx_grid_level = 2` or higher. COSX frequencies are slower than exact-K differences (alanine 4x) and than the analytic
+Hessian (30x): prefer the analytic Hessian without COSX; COSX only where exact K and RI-K are not an option.
 The displacements run one after the other; each SCF uses `Options::threads`. Running displacements in parallel was not
 done: one SCF already uses all threads for molecules where the Hessian costs anything, and the SCF objects' thread
 safety against each other (MKL/OpenMP nesting, the integral caches) is not established.
@@ -178,7 +181,9 @@ above is that constant; the Hessian's own share is below 1e-8 Eh.
   extrapolation, `on_evaluation`, exceptions.
 - "hessian: water HF/def2-SVP finite-difference Hessian and frequencies against pyscf" (the table's first row; plus
   translational invariance of the rows and the asymmetry).
-- "hessian: methods without gradients throw at the reference geometry" (COSX; no displacement evaluated). X2C: test_x2c
+- "hessian: methods without gradients throw at the reference geometry" (COSX with its default overlap fit; no displacement
+  evaluated). COSX without the fit: test_cosx_gradient "cosx: finite-difference frequencies (fit off) agree with exact
+  exchange within the COSX error", "slow-cosx: finite-difference frequencies, water B3LYP and CH3 UHF ...". X2C: test_x2c
   "slow-x2c: finite-difference Hessian at pyscf's minimum (HBr HF/def2-SVP); the analytic Hessian is refused".
 - "slow-hessian: NH3 HF, CO2 HF (linear), water and NH3 PBE (grid 5) against pyscf" (the other rows).
 - "slow-hessian: step study, water HF and PBE/def2-SVP, two SCF convergences" (the step table).

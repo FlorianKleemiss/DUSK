@@ -71,7 +71,8 @@ struct HessianResult {
 HessianResult hessian_fd(const Molecule& m, const EnergyGradientFunction& f, const HessianOptions& ho = {});
 /// The SCF energy: make(m) for the reference and for every displaced geometry, each displaced run() started from the
 /// reference orbitals, then SCF::gradient(r, ho.grid_response). Every case SCF::gradient refuses (ROHF, COSX with the overlap
-/// fit, a J/K callback, an unconverged SCF, ...) and COSX (no tested Hessian) throw from the reference geometry, before any displacement. `add`, if given, is
+/// fit, a J/K callback, an unconverged SCF, ...) throw from the reference geometry, before any displacement; COSX without
+/// the fit is differenced like any other gradient (docs/cosx.md "Frequencies": use cosx_grid_level >= 2). `add`, if given, is
 /// added to the energy and gradient (a dispersion correction); HessianResult::scf->energy does not include it.
 HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const HessianOptions& ho = {},
                              const EnergyGradientFunction& add = {});
@@ -105,7 +106,8 @@ struct HessianAnalyticOptions {
 /// with exact four-index integrals (JKMethod::Direct, Stored, or Auto without an auxiliary basis) or with
 /// density fitting (JKMethod::RI, or Auto with an auxiliary basis: J and K fitted, the exact second derivative of the
 /// fitted energy with the auxiliary functions moving, as SCF::gradient; the short-range exchange of a range-separated hybrid
-/// fitted in the erfc metric as in the SCF), with or without ECPs. Density fitting uses
+/// fitted in the erfc metric as in the SCF), with or without ECPs, in point charges (`point_charges`, held fixed: no derivatives
+/// with respect to their positions). Density fitting uses
 /// dense derivative tensors (6 nbf^2 naux doubles and 3N nocc^2 naux more) and nocc (nocc + 1) / 2 passes over the
 /// three-index second derivatives: small and medium molecules. Kohn-Sham: the grid is held fixed (weights and points
 /// do not move with the atoms, as pyscf's Hessian and SCF::gradient(r, false)), so the Hessian carries the grid's
@@ -114,7 +116,7 @@ struct HessianAnalyticOptions {
 /// 0.003 cm^-1 at level 5 (frequencies() projects translations and rotations out). The error follows the SCF's residual: water HF/def2-SVP against pyscf 3e-7 hartree/bohr^2 with the
 /// default Convergence, 2e-9 with Convergence::tight() (finite differences need tight() and more for 4e-7).
 /// Throws std::invalid_argument for everything SCF::gradient refuses (same conditions, messages start with
-/// "hessian_analytic:"; ROHF among them), meta-GGA and VV10 functionals, a perturbation or Options::solvent with a non-zero strength, a linearly dependent auxiliary basis (also in the short-range erfc metric), options out of range, and derivative Fock matrices (3N nbf^2
+/// "hessian_analytic:"; ROHF among them), meta-GGA and VV10 functionals, a perturbation other than point_charges (Perturbation::nuclear_hessian false: electric_field, one-electron, callback) or Options::solvent with a non-zero strength, a linearly dependent auxiliary basis (also in the short-range erfc metric), options out of range, and derivative Fock matrices (3N nbf^2
 /// doubles per thread, at least one thread) beyond 3/4 of Options::memory_mb or the density-fitting tensors beyond 3/4 of what
 /// memory_mb leaves beside the SCF object's own memory; std::logic_error / std::runtime_error as SCF::gradient, and
 /// std::runtime_error when the coupled-perturbed equations do not converge or the orbital Hessian is not positive

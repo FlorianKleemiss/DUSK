@@ -197,6 +197,88 @@ Amplitudes solve_amplitudes(Tape& T, const Consts& c, std::size_t base, const Ve
   return r;
 }
 
+struct LambdaDensity {
+  int L = 0;           // tape variable of the Lagrangian L = E + lam1 . Om1 + 1/4 lam2 . Om2 (its last reverse pass is in T.g)
+  int iterations = 0;  // Lambda iterations
+  Matrix gam;          // gamma_pq = dL/df_pq over the no + nv spin orbitals (not symmetrised)
+};
+
+// Lambda: stationarity of L in t by Jacobi + DIIS on lam = lam + dL/dt / D from lam = t, at the converged amplitudes of
+// solve_amplitudes; then gamma = dL/df from the last reverse pass. `tg` (CCSD(T) density, else nullptr): dE_(T)/dt is a
+// constant source of the Lambda equations and dE_(T)/df adds to gamma (full occupied-occupied and virtual-virtual blocks
+// with opt.triples_semicanonical, else the diagonal denominators only; and f_ia).
+LambdaDensity solve_lambda_density(Tape& T, const Consts& c, const Amplitudes& amp, const Vec& D1, const Vec& D2, std::size_t no,
+                                   std::size_t nv, const CCOptions& opt, const ccdetail::TriplesGrad* tg) {
+  const Tensor &t1 = amp.t1, &t2 = amp.t2;
+  const int a1 = amp.a1, a2 = amp.a2;
+  const Res& out = amp.out;
+  LambdaDensity r;
+  Tensor l1 = t1, l2 = t2;
+  const int vl1 = T.leaf(l1, false), vl2 = T.leaf(l2, false);
+  r.L = T.add({{out.E, 1}, {T.ein("ia,ia->", vl1, out.Om1), 1}, {T.ein("ijab,ijab->", vl2, out.Om2), 0.25}});
+  {
+    Timer tm("cc_lambda");
+    Diis diis;
+    bool ok = false;
+    for (int it = 1; it <= opt.max_iter; ++it) {
+      T.v[vl1] = l1, T.v[vl2] = l2;
+      T.backward(r.L);
+      if (tg) {  // L = E_CCSD + E_(T) + lam * Omega: dE_(T)/dt is a constant source
+        for (std::size_t m = 0; m < tg->t1.d.size(); ++m) T.g[a1].d[m] += tg->t1.d[m];
+        for (std::size_t m = 0; m < tg->t2.d.size(); ++m) T.g[a2].d[m] += tg->t2.d[m];
+      }
+      const Tensor &g1 = T.g[a1], &g2 = T.g[a2];
+      Tensor r1 = g1, r2 = tn::make(t2.dim);  // r2 = 4 * antisymmetrised g2
+      for (std::size_t i = 0; i < no; ++i)
+        for (std::size_t j = 0; j < no; ++j)
+          for (std::size_t a = 0; a < nv; ++a)
+            for (std::size_t b = 0; b < nv; ++b)
+              r2.d[((i * no + j) * nv + a) * nv + b] = g2.d[((i * no + j) * nv + a) * nv + b] - g2.d[((j * no + i) * nv + a) * nv + b] -
+                                                       g2.d[((i * no + j) * nv + b) * nv + a] + g2.d[((j * no + i) * nv + b) * nv + a];
+      r.iterations = it;
+      if (std::max(max_abs(r1), max_abs(r2)) < opt.conv_residual) {
+        ok = true;
+        break;
+      }
+      Vec x = flat(l1, l2), err(x.size());
+      for (std::size_t m = 0; m < r1.d.size(); ++m) err[m] = r1.d[m] / D1[m];
+      for (std::size_t m = 0; m < r2.d.size(); ++m) err[r1.d.size() + m] = r2.d[m] / D2[m];
+      for (std::size_t m = 0; m < x.size(); ++m) x[m] += err[m];
+      unflat(diis.next(x, err), l1, l2);
+    }
+    if (!ok) throw std::runtime_error("cc: the CCSD Lambda equations did not converge");
+  }
+
+  // ---- density: gamma_pq = dL/df_pq at the converged t and lam (T.g holds it from the last backward pass) ----
+  Timer tm_density("cc_density");
+  Matrix& gam = r.gam;
+  gam = Matrix(no + nv, no + nv);
+  const Tensor &goo = T.g[c.foo], &gvv = T.g[c.fvv], &gov = T.g[c.fov], &gvo = T.g[c.f1];
+  for (std::size_t i = 0; i < no; ++i)
+    for (std::size_t j = 0; j < no; ++j) gam(i, j) = goo.d[i * no + j];
+  for (std::size_t a = 0; a < nv; ++a)
+    for (std::size_t b = 0; b < nv; ++b) gam(no + a, no + b) = gvv.d[a * nv + b];
+  for (std::size_t i = 0; i < no; ++i)
+    for (std::size_t a = 0; a < nv; ++a) {
+      gam(i, no + a) = gov.d[i * nv + a];
+      gam(no + a, i) = gvo.d[i * nv + a];
+    }
+  if (tg && opt.triples_semicanonical) {  // dE_(T)/df: full occupied-occupied and virtual-virtual blocks
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t j = 0; j < no; ++j) gam(i, j) += tg->foo.d[i * no + j];
+    for (std::size_t a = 0; a < nv; ++a)
+      for (std::size_t b = 0; b < nv; ++b) gam(no + a, no + b) += tg->fvv.d[a * nv + b];
+  } else if (tg) {  // canonical formula: diagonal elements (denominator) only
+    for (std::size_t i = 0; i < no; ++i) gam(i, i) += tg->eo[i];
+    for (std::size_t a = 0; a < nv; ++a) gam(no + a, no + a) += tg->ev[a];
+  }
+  if (tg) {  // and f_ia (disconnected triples)
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t a = 0; a < nv; ++a) gam(i, no + a) += tg->fov.d[i * nv + a];
+  }
+  return r;
+}
+
 // Slices of the (T) inputs, cut once: Vi[i] (v x v^2) = <ei||bc> [e][bc], Ti[i] (o x v^2) = t2 [i][m][bc],
 // Y[j o + k] (o x v) = <ma||jk> [m][a].
 struct TriplesSlices {
@@ -826,71 +908,11 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   }
   if (!opt.density) return res;
 
-  // ---- Lambda: stationarity of L in t, Jacobi + DIIS on lam = lam + dL/dt / D ----
-  Tensor l1 = t1, l2 = t2;
-  const int vl1 = T.leaf(l1, false), vl2 = T.leaf(l2, false);
-  const int L = T.add({{out.E, 1}, {T.ein("ia,ia->", vl1, out.Om1), 1}, {T.ein("ijab,ijab->", vl2, out.Om2), 0.25}});
-  {
-    Timer tm("cc_lambda");
-    Diis diis;
-    bool ok = false;
-    for (int it = 1; it <= opt.max_iter; ++it) {
-      T.v[vl1] = l1, T.v[vl2] = l2;
-      T.backward(L);
-      if (opt.triples_density) {  // L = E_CCSD + E_(T) + lam * Omega: dE_(T)/dt is a constant source
-        for (std::size_t m = 0; m < tg.t1.d.size(); ++m) T.g[a1].d[m] += tg.t1.d[m];
-        for (std::size_t m = 0; m < tg.t2.d.size(); ++m) T.g[a2].d[m] += tg.t2.d[m];
-      }
-      const Tensor &g1 = T.g[a1], &g2 = T.g[a2];
-      Tensor r1 = g1, r2 = tn::make(t2.dim);  // r2 = 4 * antisymmetrised g2
-      for (std::size_t i = 0; i < no; ++i)
-        for (std::size_t j = 0; j < no; ++j)
-          for (std::size_t a = 0; a < nv; ++a)
-            for (std::size_t b = 0; b < nv; ++b)
-              r2.d[((i * no + j) * nv + a) * nv + b] = g2.d[((i * no + j) * nv + a) * nv + b] - g2.d[((j * no + i) * nv + a) * nv + b] -
-                                                       g2.d[((i * no + j) * nv + b) * nv + a] + g2.d[((j * no + i) * nv + b) * nv + a];
-      res.iterations_lambda = it;
-      if (std::max(max_abs(r1), max_abs(r2)) < opt.conv_residual) {
-        ok = true;
-        break;
-      }
-      Vec x = flat(l1, l2), err(x.size());
-      for (std::size_t m = 0; m < r1.d.size(); ++m) err[m] = r1.d[m] / D1[m];
-      for (std::size_t m = 0; m < r2.d.size(); ++m) err[r1.d.size() + m] = r2.d[m] / D2[m];
-      for (std::size_t m = 0; m < x.size(); ++m) x[m] += err[m];
-      unflat(diis.next(x, err), l1, l2);
-    }
-    if (!ok) throw std::runtime_error("cc: the CCSD Lambda equations did not converge");
-  }
-
-  // ---- density: gamma_pq = dL/df_pq at the converged t and lam (T.g holds it from the last backward pass) ----
-  Timer tm_density("cc_density");
-  Matrix gam(nso, nso);
-  {
-    const Tensor &goo = T.g[c.foo], &gvv = T.g[c.fvv], &gov = T.g[c.fov], &gvo = T.g[c.f1];
-    for (std::size_t i = 0; i < no; ++i)
-      for (std::size_t j = 0; j < no; ++j) gam(i, j) = goo.d[i * no + j];
-    for (std::size_t a = 0; a < nv; ++a)
-      for (std::size_t b = 0; b < nv; ++b) gam(no + a, no + b) = gvv.d[a * nv + b];
-    for (std::size_t i = 0; i < no; ++i)
-      for (std::size_t a = 0; a < nv; ++a) {
-        gam(i, no + a) = gov.d[i * nv + a];
-        gam(no + a, i) = gvo.d[i * nv + a];
-      }
-    if (opt.triples_density && opt.triples_semicanonical) {  // dE_(T)/df: full occupied-occupied and virtual-virtual blocks
-      for (std::size_t i = 0; i < no; ++i)
-        for (std::size_t j = 0; j < no; ++j) gam(i, j) += tg.foo.d[i * no + j];
-      for (std::size_t a = 0; a < nv; ++a)
-        for (std::size_t b = 0; b < nv; ++b) gam(no + a, no + b) += tg.fvv.d[a * nv + b];
-    } else if (opt.triples_density) {  // canonical formula: diagonal elements (denominator) only
-      for (std::size_t i = 0; i < no; ++i) gam(i, i) += tg.eo[i];
-      for (std::size_t a = 0; a < nv; ++a) gam(no + a, no + a) += tg.ev[a];
-    }
-    if (opt.triples_density) {  // and f_ia (disconnected triples)
-      for (std::size_t i = 0; i < no; ++i)
-        for (std::size_t a = 0; a < nv; ++a) gam(i, no + a) += tg.fov.d[i * nv + a];
-    }
-  }
+  // ---- Lambda and the density gamma_pq = dL/df_pq (spin orbitals) ----
+  const LambdaDensity ld = solve_lambda_density(T, c, amp, D1, D2, no, nv, opt, opt.triples_density ? &tg : nullptr);
+  const int L = ld.L;
+  res.iterations_lambda = ld.iterations;
+  const Matrix& gam = ld.gam;
   for (int s = 0; s < 2; ++s) {
     Matrix M(n, n);
     for (int p = 0; p < nocc[s]; ++p) M(p, p) = 1.0;  // HF occupations, frozen core included
@@ -927,7 +949,8 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
 namespace ccdetail {
 
 SpinOrbitalAmplitudes ccsd_spin_orbital_amplitudes(const std::vector<double>& G, std::size_t no, std::size_t nv, const Matrix& foo,
-                                                   const Matrix& fvv, const CCOptions& opt, const std::vector<double>* central) {
+                                                   const Matrix& fvv, const CCOptions& opt, const std::vector<double>* central,
+                                                   bool want_density) {
   if (no == 0 || nv == 0) throw std::invalid_argument("cc: no correlated electrons or no virtual orbitals");
   const std::size_t n = no + nv;
   if (G.size() != n * n * n * n || foo.rows != no || foo.cols != no || fvv.rows != nv || fvv.cols != nv)
@@ -960,6 +983,13 @@ SpinOrbitalAmplitudes ccsd_spin_orbital_amplitudes(const std::vector<double>& G,
     r.e_triples_central = triples_central(a.t1, a.t2, T.v[c.vovv], T.v[c.ovoo], T.v[c.oovv], T.v[c.fov], eo, ev, *central);
   else if (opt.triples)
     r.e_triples = triples_energy(a.t1, a.t2, T.v[c.vovv], T.v[c.ovoo], T.v[c.oovv], T.v[c.fov], eo, ev);
+  if (want_density) {
+    LambdaDensity ld = solve_lambda_density(T, c, a, D1, D2, no, nv, opt, nullptr);
+    r.iterations_lambda = ld.iterations;
+    r.gamma = std::move(ld.gam);
+    for (std::size_t p = 0; p < no + nv; ++p)  // symmetrise
+      for (std::size_t q = 0; q < p; ++q) r.gamma(p, q) = r.gamma(q, p) = 0.5 * (r.gamma(p, q) + r.gamma(q, p));
+  }
   r.t1 = std::move(a.t1.d), r.t2 = std::move(a.t2.d);
   r.e = a.e;
   r.iterations = a.iterations;

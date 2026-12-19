@@ -10,6 +10,10 @@
 #include <map>
 #include <random>
 #include <sstream>
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <bite/drivers.hpp>
 
@@ -155,6 +159,60 @@ TEST_CASE("jk: stored is bit-identical for 1 and 4 threads, save/load round trip
   std::filesystem::resize_file(file, std::filesystem::file_size(file) - 8);
   CHECK_THROWS_AS(StoredJK(basis, o1, file), std::runtime_error);
   std::filesystem::remove(file);
+}
+
+// A background save whose builder goes before anyone collects it (direct use, exception path): the destructor must not
+// throw or terminate; it removes the file and warns on stderr, and no entry stays behind.
+TEST_CASE("jk: a background integral save whose builder goes first reports its error and leaves no pending entry") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const Options o = with(JKMethod::Stored);
+  const auto dir = testing_dusk::temp_dir() / "dusk_z5_no_such_dir";
+  std::filesystem::remove_all(dir);
+  const auto bad = dir / "eri.bin";
+  const auto good = testing_dusk::temp_dir() / "dusk_z5_eri.bin";
+  std::filesystem::remove(good);
+  const auto err_file = testing_dusk::temp_dir() / "dusk_z5_stderr.txt";
+  std::string warning;
+#if defined(__unix__) || defined(__APPLE__)
+  std::fflush(stderr);
+  const int saved = dup(2);
+  const int fd = open(err_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  REQUIRE(fd >= 0);
+  dup2(fd, 2);
+  close(fd);
+#endif
+  CHECK_NOTHROW([&] {
+    StoredJK s(basis, o);
+    s.save_background(bad);
+  }());  // destroyed uncollected
+#if defined(__unix__) || defined(__APPLE__)
+  std::fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  std::ifstream in(err_file);
+  warning.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  std::filesystem::remove(err_file);
+  CHECK(warning.find("not written") != std::string::npos);
+  CHECK(warning.find(bad.string()) != std::string::npos);
+#endif
+  CHECK(!std::filesystem::exists(bad));
+  CHECK(!std::filesystem::exists(bad.string() + ".tmp"));
+  CHECK(finish_eri_save(bad) == -1);  // no entry outlives its builder
+
+  {  // a good save collected by nobody: complete file, the entry is gone, a later save of the path works
+    StoredJK s(basis, o);
+    s.save_background(good);
+  }
+  CHECK(std::filesystem::exists(good));
+  CHECK(finish_eri_save(good) == -1);
+  {
+    StoredJK loaded(basis, o, good);
+    StoredJK s(basis, o);
+    s.save_background(good);
+    CHECK(finish_eri_save(good) >= 0);  // collected by the owner: unchanged behaviour
+  }
+  std::filesystem::remove(good);
 }
 
 // Stored over memory_mb never fails through make_jk: on disk (spill Auto / Always) or integral-direct (Never). The
@@ -1902,6 +1960,67 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
     CHECK(flagged[1] > 0);
     CHECK_FALSE(last_flagged);
   }
+}
+
+// Y6: the float paths of RI are as reproducible as the double one (test above). Single-precision B (Options::ri_single_precision):
+// J's gamma summed in fixed row blocks, so J is also the same for every thread count (it used to merge per-thread partials
+// under omp critical, in arrival order: energies differed from run to run). Single-precision K (set_low_precision,
+// Options::ri_mixed_precision): fixed slice-to-thread rule and fixed-order fold as in double, bit-identical for a fixed
+// thread count; K differs in rounding between thread counts (the slices depend on it, as in double).
+TEST_CASE("jk: RI with single-precision B / mixed-precision K is bit-identical over repeated builds at several threads") {
+  const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/ethane.xyz");
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::vector<Matrix> D = {random_symmetric(basis.nbf(), 7)};
+  Options o = with(JKMethod::RI);
+  o.threads = 8;
+  {  // float B: J and K of repeated builds, and J at 3 threads
+    Options o3 = o;
+    o3.threads = 3;
+    RIBuilder ri(basis, aux, o, 0.0, true), ri3(basis, aux, o3, 0.0, true);
+    REQUIRE(ri.in_core());
+    const Built first = build(ri, D), three = build(ri3, D);
+    for (int i = 0; i < 8; ++i) {
+      const Built again = build(ri, D);
+      CHECK(identical(first.J, again.J));
+      CHECK(identical(first.K, again.K));
+    }
+    CHECK(identical(first.J, three.J));
+    RIBuilder dbl(basis, aux, o, 0.0);
+    CHECK_FALSE(identical(first.J, build(dbl, D).J));  // the float B is in use
+    MESSAGE("float B: K 3 - 8 threads ", max_diff(first.K, three.K));
+  }
+  {  // double B, single-precision K
+    RIBuilder ri(basis, aux, o, 0.0);
+    REQUIRE(ri.set_low_precision(true));
+    const Built first = build(ri, D);
+    for (int i = 0; i < 4; ++i) CHECK(identical(first.K, build(ri, D).K));
+  }
+  // whole SCF with ri_mixed_precision (and with ri_single_precision): energy and density bit for bit, RHF HF, RKS PBE0, UHF
+  for (const bool uhf : {false, true})
+    for (const char* method : {"hf", "pbe0"}) {
+      if (uhf && std::string(method) == "pbe0") continue;
+      for (const bool single : {false, true}) {
+        const Molecule m = uhf ? methyl() : mol;
+        const bite::Basis b = uhf ? load_basis(m, "def2-svp") : basis, a = uhf ? load_basis(m, "def2-universal-jkfit") : aux;
+        double e[2];
+        Matrix d[2];
+        long low = 0;
+        for (int run = 0; run < 2; ++run) {
+          Options so = with(JKMethod::RI, uhf);
+          so.method = method, so.threads = 8, so.grid_level = 2;
+          so.ri_mixed_precision = !single, so.ri_single_precision = single;
+          SCF scf(m, b, so);
+          scf.set_aux_basis(a);
+          const Result r = scf.run();
+          REQUIRE(r.converged);
+          e[run] = r.energy, d[run] = r.wfn.total_density(), low += timer_calls("ri_k_single");
+        }
+        MESSAGE((uhf ? "methyl UHF " : "ethane RHF "), std::string(method), single ? " float B" : " mixed K", ": runs differ by ", e[1] - e[0]);
+        CHECK(std::memcmp(&e[0], &e[1], sizeof(double)) == 0);
+        CHECK(identical({d[0]}, {d[1]}));
+        if (!single) CHECK(low > 0);  // the single-precision K was in use
+      }
+    }
 }
 
 #if defined(DUSK_OPENBLAS_CALLBACK)

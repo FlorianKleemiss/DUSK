@@ -8,11 +8,17 @@
 // one-electron perturbation h' only its orbital dependence is needed. dJ/dh' = P.h' + g.kappa (kappa = orbital rotations).
 // HF stationarity gives A kappa = -h' (A = orbital Hessian), hence kappa = -A^-1 h' and dJ/dh' = (P - z/2 at ov).h' with
 // A z = g. With a frozen core the active-core rotations are fixed by f_ic = 0 and add a term s_ic to P and to g.
+// RI-MP2 (MP2Options::aux_basis): every (pq|rs) of the amplitudes and of L is sum_P B_pq^P B_rs^P (post/df_ints.hpp), so
+// the same functional with fitted integrals: the rows (ia|jb) of the sweep come from B^s_ia B^o_jb^T, and L from
+// Gamma^s_ia^P = sum_jb t_ij^ab B^o_jb^P after the sweep (L[q][i] = 2 sum_aP B_qa^P Gamma_ia^P, L[q][a] = 2 sum_iP
+// B_qi^P Gamma_ia^P; Weigend and Haeser, Theor. Chem. Acc. 97, 331 (1997)). P, the frozen-core term and the Z-vector
+// are those of the exact route; A and G[P] are the exact-integral SCF's (the reference has exact J/K).
 #include "dusk/mp2.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -27,6 +33,7 @@
 #include "dusk/d4.hpp"
 #include "dusk/df_corr.hpp"
 #include "integrals/jk.hpp"
+#include "post/df_ints.hpp"
 #include "post/mo_integrals.hpp"
 #include "post/rohf_semicanonical.hpp"
 
@@ -34,6 +41,10 @@ namespace dusk {
 namespace {
 
 using Vec = std::vector<double>;
+
+// RI-MP2: refused when its estimate exceeds this many times memory_mb, runs over the limit with a note between
+// (the rule of the relaxed CC density, Y1)
+constexpr double kRiOverMemory = 2.0;
 
 struct Spin {
   int no = 0, nact = 0, nv = 0;
@@ -58,6 +69,10 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
   if (!hf.converged) throw std::invalid_argument("mp2: the SCF did not converge");
   const int n = static_cast<int>(w.nmo), nfc = opt.frozen_core;
   if (nfc < 0 || nfc > std::min(w.nalpha, w.nbeta)) throw std::invalid_argument("mp2: bad number of frozen core orbitals");
+  const bool ri = opt.aux_basis != nullptr;
+  if (ri && w.restricted_open) throw std::invalid_argument("mp2: RI-MP2 (aux_basis) on an ROHF reference is not supported");
+  if (ri && opt.aux_basis->angular() != scf.basis().angular())
+    throw std::invalid_argument("mp2: orbital and auxiliary basis differ in angular type");
   if (w.restricted_open) {  // semicanonical ROHF-MP2 (post/rohf_semicanonical.hpp): UMP2 doubles + singles
     if (opt.relaxed) throw std::invalid_argument("mp2: an ROHF reference gives the energy only: set MP2Options::relaxed = false");
     double e_singles = 0;
@@ -88,8 +103,9 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
   //      the row, go into the energy, P_s and L_s, and are dropped: no amplitudes are stored. RHF: one block, both pair
   //      types from it. UHF: (s, s) for both spins, (beta, alpha) (opposite-spin energy, alpha density and Lagrangian)
   //      and with the density also (alpha, beta) (beta density and Lagrangian). One block at a time, in memory or on disk
-  //      within memory_mb; on disk its rows are read once, in batches ----
-  const bool full = opt.relaxed;
+  //      within memory_mb; on disk its rows are read once, in batches. RI: no block, each row is made from B^s_ia and
+  //      B^o_jb by one dgemm, always in the energy layout (p = i, q = a); L comes from Gamma after the sweep ----
+  const bool full = opt.relaxed && !ri;  // rows over all orbitals
   auto cols = [](const Matrix& C, int c0, int nc) {
     Matrix M(C.rows, nc);
     for (std::size_t r = 0; r < C.rows; ++r)
@@ -111,7 +127,55 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
   std::array<Matrix, 2> Poo, Pvv, Li, La;  // per spin: P_ij, P_ab, L[q][i], L[q][a] (q any orbital)
   for (int s = 0; s < 2; ++s) {
     if (opt.density) Poo[s] = Matrix(sp[s].nact, sp[s].nact), Pvv[s] = Matrix(sp[s].nv, sp[s].nv);
-    if (full) Li[s] = Matrix(n, sp[s].nact), La[s] = Matrix(n, sp[s].nv);
+    if (opt.relaxed) Li[s] = Matrix(n, sp[s].nact), La[s] = Matrix(n, sp[s].nv);
+  }
+  // ---- RI: B^s [p][r][P] over every orbital p and r = active occupied then virtual (the relaxed density: the sweep
+  //      takes its (i a) part, the Lagrangian all of it), else B^s_ia only; Gamma^s [i][a][P] summed over the sweep ----
+  std::size_t naux = 0;
+  Matrix Jm12;
+  std::array<Vec, 2> Bia, Gam, Bfull;
+  const int nspin = w.unrestricted ? 2 : 1;
+  auto ri_full = [&](int s) {  // [p][r][P], p < n, r < n - nfc
+    return df_b_tensor(scf.basis(), *opt.aux_basis, *sp[s].C, cols(*sp[s].C, nfc, n - nfc), Jm12);
+  };
+  if (ri) {
+    std::optional<Timer> tri;
+    tri.emplace("mp2_ri_integrals");
+    naux = opt.aux_basis->nbf();
+    // estimate: the metric, bite's (mu nu|P) and one half-transformed copy while B is made, B^s_ia and Gamma^s
+    const double nbf = static_cast<double>(scf.basis().nbf());
+    double ov = 0;
+    for (int s = 0; s < nspin; ++s) ov += double(sp[s].nact) * sp[s].nv;
+    const double need = 8.0 * (double(naux) * naux + double(naux) * (2.0 * nbf * nbf + (opt.relaxed ? 2.0 : 1.0) * ov)) + held;
+    const double mb = scf.options().memory_mb, need_mb = std::ceil(need / 1048576.0);
+    if (need > kRiOverMemory * mb * 1048576.0) {
+      char msg[400];
+      std::snprintf(msg, sizeof msg,
+                    "mp2: RI-MP2 needs about %.0f MB (fitted integrals of %zu auxiliary functions in memory), more than %g "
+                    "times memory_mb = %g; it runs with memory_mb >= %.0f, or use exact integrals (aux_basis = nullptr: on disk)",
+                    need_mb, naux, kRiOverMemory, mb, std::ceil(need_mb / kRiOverMemory));
+      throw std::runtime_error(msg);
+    }
+    if (need > mb * 1048576.0 && scf.options().verbosity >= 1)
+      std::printf("     mp2: RI-MP2 needs about %.0f MB, more than memory_mb = %g: runs over the limit (refused above %g times)\n",
+                  need_mb, mb, kRiOverMemory);
+    Jm12 = df_metric_inv_sqrt(*opt.aux_basis);
+    for (int s = 0; s < nspin; ++s) {
+      const Spin& S = sp[s];
+      if (S.nact == 0 || S.nv == 0) continue;
+      if (!opt.relaxed) {
+        Bia[s] = df_b_tensor(scf.basis(), *opt.aux_basis, Co[s], Cv[s], Jm12);
+        continue;
+      }
+      Vec F = ri_full(s);
+      const std::size_t nr = static_cast<std::size_t>(n - nfc);
+      Bia[s].resize(static_cast<std::size_t>(S.nact) * S.nv * naux);
+      for (int i = 0; i < S.nact; ++i)
+        std::copy_n(F.begin() + static_cast<std::ptrdiff_t>(((nfc + i) * nr + S.nact) * naux), static_cast<std::size_t>(S.nv) * naux,
+                    Bia[s].begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(i) * S.nv * naux));
+      if (!w.unrestricted) Bfull[s] = std::move(F);  // RHF: kept for the Lagrangian; UHF: made again after the sweep
+      Gam[s].assign(Bia[s].size(), 0.0);
+    }
   }
   std::vector<std::array<int, 2>> blocks{{0, 0}};  // {o, s}
   if (w.unrestricted) {
@@ -153,8 +217,7 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
     const int ni = S.nact, va = S.nv, nj = O.nact, vb = O.nv;
     if (empty(k)) continue;
     tm.reset();
-    const std::unique_ptr<MOBlock> Bp = make(k);
-    MOBlock& B = *Bp;
+    const std::unique_ptr<MOBlock> Bp = ri ? nullptr : make(k);
     tm.emplace("mp2_amplitudes");
     const bool rhf = !w.unrestricted, same = o == s;
     const bool ss = same, os = !same || rhf;          // pair types made from this block
@@ -175,12 +238,19 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
       cblas_dgemm(CblasRowMajor, ta, tb_, m, nn, k, alpha, A, static_cast<int>(lda), Bm, static_cast<int>(ldb), 1.0, C.a.data(),
                   static_cast<int>(C.cols));
     };
-    const int nb = static_cast<int>(B.batch(budget / 2));
+    // RI: one row at a time, (ia|jb) = sum_P B^s_ia^P B^o_jb^P into rbuf [i][a][b]
+    const int nb = ri ? 1 : static_cast<int>(Bp->batch(budget / 2));
+    const std::size_t rsize = ri ? ni * abn : Bp->row_size();
+    Vec rbuf(ri ? rsize : 0);
     for (int j0 = 0; j0 < nj; j0 += nb) {
       const int m = std::min(nb, nj - j0);
-      const double* rows = B.rows_at(static_cast<std::size_t>(j0), static_cast<std::size_t>(m));
+      const double* Bj = ri ? Bia[o].data() + static_cast<std::size_t>(j0) * vb * naux : nullptr;  // B^o_jb [b][P]
+      if (ri)
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, ni * va, vb, static_cast<int>(naux), 1.0, Bia[s].data(),
+                    static_cast<int>(naux), Bj, static_cast<int>(naux), 0.0, rbuf.data(), vb);
+      const double* rows = ri ? rbuf.data() : Bp->rows_at(static_cast<std::size_t>(j0), static_cast<std::size_t>(m));
       for (int jr = 0; jr < m; ++jr) {
-        const double* R = rows + static_cast<std::size_t>(jr) * B.row_size();  // R[p][q][b] = (p q|j b)
+        const double* R = rows + static_cast<std::size_t>(jr) * rsize;  // R[p][q][b] = (p q|j b)
         const double ej = eps(o, nfc + j0 + jr);
         OmpExceptions ex;
 #pragma omp parallel for schedule(static)
@@ -223,7 +293,12 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
           // P_ij = -w sum t_ij^ab t_kj^ab (sum over rows j and a b), P_ab = w sum t_ij^ab t_ij^cb (rows j, i and b)
           gemm(CblasNoTrans, CblasTrans, ni, ni, static_cast<int>(abn), -wt, t[k].data(), abn, t[k].data(), abn, Poo[s]);
           gemm(CblasTrans, CblasNoTrans, va, va, ni * vb, wt, tb[k].data(), va, tb[k].data(), va, Pvv[s]);
-          if (!full) continue;
+          if (!opt.relaxed) continue;
+          if (ri) {  // Gamma^s [i a][P] += sum_b t_ij^ab B^o_jb^P
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, ni * va, static_cast<int>(naux), vb, 1.0, t[k].data(), vb, Bj,
+                        static_cast<int>(naux), 1.0, Gam[s].data(), static_cast<int>(naux));
+            continue;
+          }
           // L[q][i] = 2 sum_ab (q a|j b) t_ij^ab, L[q][a] = 2 sum_ib (q i|j b) t_ij^ab: one dgemm each over the row
           gemm(CblasNoTrans, CblasTrans, n, ni, static_cast<int>(abn), 2.0, R + static_cast<std::size_t>(a0) * vb, pstride, t[k].data(),
                abn, Li[s]);
@@ -233,6 +308,24 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
     }
   }
   tm.reset();
+  if (ri && opt.relaxed) {  // L[q][i] = 2 sum_aP B_qa^P Gamma_ia^P, L[q][a] = 2 sum_iP B_qi^P Gamma_ia^P
+    tm.emplace("mp2_ri_lagrangian");
+    Bia = {};
+    for (int s = 0; s < nspin; ++s) {
+      const Spin& S = sp[s];
+      if (S.nact == 0 || S.nv == 0) continue;
+      if (Bfull[s].empty()) Bfull[s] = ri_full(s);
+      const int ld = (n - nfc) * static_cast<int>(naux), A = static_cast<int>(naux);
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, S.nact, S.nv * A, 2.0, Bfull[s].data() + static_cast<std::size_t>(S.nact) * naux,
+                  ld, Gam[s].data(), S.nv * A, 1.0, Li[s].a.data(), S.nact);
+      for (int i = 0; i < S.nact; ++i)
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, S.nv, A, 2.0, Bfull[s].data() + static_cast<std::size_t>(i) * naux, ld,
+                    Gam[s].data() + static_cast<std::size_t>(i) * S.nv * naux, A, 1.0, La[s].a.data(), S.nv);
+      Bfull[s] = {};
+      Gam[s] = {};
+    }
+    tm.reset();
+  }
   if (!w.unrestricted) e_ss *= 2;  // RHF: the beta same-spin energy equals the alpha one (x + x = 2 x exactly)
   std::array<Vec, 2> P, L;
   for (int s = 0; s < 2 && opt.density; ++s) {
@@ -246,7 +339,7 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
       for (int j = 0; j < S.nact; ++j) P[s][static_cast<std::size_t>(nfc + i) * n + nfc + j] = Poo[s](i, j);
     for (int a = 0; a < S.nv; ++a)
       for (int b = 0; b < S.nv; ++b) P[s][static_cast<std::size_t>(S.no + a) * n + S.no + b] = Pvv[s](a, b);
-    if (!full) continue;
+    if (!opt.relaxed) continue;
     L[s].assign(static_cast<std::size_t>(n) * n, 0.0);
     for (int q = 0; q < n; ++q) {
       double* Lq = &L[s][static_cast<std::size_t>(q) * n];
