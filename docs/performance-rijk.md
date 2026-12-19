@@ -378,3 +378,7 @@ JSON and an md5 of the density dump; AKL002G, Xeon 8160): alanine def2-SVP RI-HF
 B3LYP, alanine HF with `ri_single_precision`, alanine PBE0 with both options: 1 distinct result of 20 in config A and in
 config B. Also gly15 HF mixed (6 runs at 16, 3 at 8 threads): one result per thread count. The double path is bit-identical
 to the base (alanine HF and PBE0). Scripts and outputs: `$D/logs/y6`.
+Speed: ab n = 5, 16 threads, shared node AKL002G, base 80629f1 vs the fix, `DUSK_RI_SINGLE=1 BENCH_OPTS=mixed=1` (float B and
+single-precision K), alanine def2-SVP/TZVP and gly15 RI-HF (`$D/bench/20261219-210735-y6-single-mixed-sh`): geometric
+mean 1.000, RESULT: 0 faster / 0 slower / 5 no difference; largest energy difference 5.9e-10 Eh (gly15, the new summation
+order of the float-B J).
