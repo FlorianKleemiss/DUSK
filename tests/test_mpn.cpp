@@ -229,6 +229,81 @@ TEST_CASE("mpn: oo and vv density blocks are the derivative of the orbital-invar
   }
 }
 
+// Same check for the open shell: OH UHF def2-SVP, a different perturbation V_s per spin, each spin rotated to its own
+// semicanonical orbitals (nalpha != nbeta), frozen core 0 and 1 (one frozen orbital per spin).
+TEST_CASE("mpn: oo and vv density blocks of UHF OH are the derivative of the orbital-invariant MPn energy") {
+  constexpr double kFdTol = 1e-8;  // a.u., same as the RHF test, fixed before the run
+  System sys(oh(), true);
+  const Wavefunction& w = sys.hf.wfn;
+  REQUIRE(w.unrestricted);
+  const std::size_t n = w.nmo;
+  const std::size_t nocc[2] = {std::size_t(w.nalpha), std::size_t(w.nbeta)};
+  Matrix C[2], SC[2];
+  for (int s = 0; s < 2; ++s) {
+    C[s] = w.C[s];
+    for (std::size_t p = 0; p < n; ++p) {
+      std::size_t big = 0;
+      for (std::size_t mu = 1; mu < C[s].rows; ++mu)
+        if (std::abs(C[s](mu, p)) > std::abs(C[s](big, p)) + 1e-10) big = mu;
+      if (C[s](big, p) < 0)
+        for (std::size_t mu = 0; mu < C[s].rows; ++mu) C[s](mu, p) = -C[s](mu, p);
+    }
+    SC[s] = la::gemm(sys.scf.overlap(), false, C[s], false);
+  }
+  for (int nfc : {0, 1}) {
+    Matrix Vmo[2], Vao[2];
+    double vhf = 0;  // Tr(D_HF V) summed over spins
+    for (int s = 0; s < 2; ++s) {
+      Vmo[s] = Matrix(n, n);
+      for (std::size_t p = nfc; p < n; ++p) {
+        Vmo[s](p, p) = 0.1 * std::cos(double(p) + 0.5 * s);
+        if (p < nocc[s]) vhf += Vmo[s](p, p);
+        for (std::size_t q = nfc; q < p; ++q)
+          if ((p < nocc[s]) == (q < nocc[s])) Vmo[s](p, q) = Vmo[s](q, p) = 0.2 * std::sin(1.7 * double(p * n + q) + 0.3 + 0.9 * s);
+      }
+      Vao[s] = la::gemm(la::gemm(SC[s], false, Vmo[s], false), false, SC[s], true);
+    }
+    auto e_corr = [&](MPnMethod m, double x) {
+      Result r = sys.hf;
+      for (int s = 0; s < 2; ++s) {
+        Matrix U(n, n);
+        std::vector<double> e(w.eps[s]);
+        for (std::size_t p = 0; p < std::size_t(nfc); ++p) U(p, p) = 1;
+        for (auto [lo, hi] : {std::pair<std::size_t, std::size_t>{std::size_t(nfc), nocc[s]}, {nocc[s], n}}) {
+          if (hi <= lo) continue;
+          Matrix F(hi - lo, hi - lo);
+          for (std::size_t p = lo; p < hi; ++p)
+            for (std::size_t q = lo; q < hi; ++q) F(p - lo, q - lo) = (p == q ? w.eps[s][p] : 0.0) + x * Vmo[s](p, q);
+          std::vector<double> ev;
+          const Matrix X = la::eigh(F, ev);
+          for (std::size_t p = lo; p < hi; ++p) {
+            e[p] = ev[p - lo];
+            for (std::size_t q = lo; q < hi; ++q) U(q, p) = X(q - lo, p - lo);
+          }
+        }
+        r.wfn.C[s] = la::gemm(C[s], false, U, false);
+        r.wfn.eps[s] = e;
+      }
+      return mpn(sys.scf, r, {.method = m, .frozen_core = nfc, .density = false}).e_corr;
+    };
+    const double h = 1e-3;
+    double fd[3];
+    int k = 0;
+    for (MPnMethod m : {MPnMethod::MP3, MPnMethod::MP4SDQ, MPnMethod::MP4}) {
+      const double d1 = (e_corr(m, h) - e_corr(m, -h)) / (2 * h), d2 = (e_corr(m, h / 2) - e_corr(m, -h / 2)) / h;
+      fd[k] = (4 * d2 - d1) / 3;
+      const MPnResult r = mpn(sys.scf, sys.hf, {.method = m, .frozen_core = nfc});
+      const double an = la::dot(r.D[0], Vao[0]) + la::dot(r.D[1], Vao[1]) - vhf;
+      std::printf("mpn PRINT UHF FD %d frozen, method %d: Tr(D_corr V) %.12f, FD(h) %.12f, FD(h/2) %.12f, Richardson %.12f, diff %.2e\n", nfc,
+                  k, an, d1, d2, fd[k], an - fd[k]);
+      CHECK(std::abs(an - fd[k]) < kFdTol);
+      ++k;
+    }
+    std::printf("mpn PRINT UHF  triples part of the derivative %.3e\n", fd[2] - fd[1]);
+    CHECK(std::abs(fd[2] - fd[1]) > 100 * kFdTol);
+  }
+}
+
 TEST_CASE("mpn: energy without density equals the energy with it; bad arguments are refused") {
   System sys(water_mol(), false);
   const MPnResult a = mpn(sys.scf, sys.hf, {.method = MPnMethod::MP4}), b = mpn(sys.scf, sys.hf, {.method = MPnMethod::MP4, .density = false});
