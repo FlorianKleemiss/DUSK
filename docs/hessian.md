@@ -82,7 +82,8 @@ orthonormal in the displaced overlap, C (C^T S C)^-1/2 (`opt::reorthonormalise`,
 is always run first, so a method without a gradient (ROHF, COSX with the overlap fit, a J/K callback) throws before any displacement.
 COSX without the fit is differenced like any other gradient (since 2026-12-19; its grid moves with the atoms and the
 gradient carries the grid response): docs/cosx.md "Frequencies" has the step study and the comparison with exact K; use
-`cosx_grid_level = 2` or higher.
+`cosx_grid_level = 2` or higher. COSX frequencies are slower than exact-K differences (alanine 4x) and than the analytic
+Hessian (30x): prefer the analytic Hessian without COSX; COSX only where exact K and RI-K are not an option.
 The displacements run one after the other; each SCF uses `Options::threads`. Running displacements in parallel was not
 done: one SCF already uses all threads for molecules where the Hessian costs anything, and the SCF objects' thread
 safety against each other (MKL/OpenMP nesting, the integral caches) is not established.

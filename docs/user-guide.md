@@ -90,7 +90,7 @@ Frequently used fields:
 | `method` | `"hf"` | Hartree-Fock or a functional (section 4) |
 | `reference` | `Restricted` | `Unrestricted` for UHF/UKS. `RestrictedOpen` is experimental, do not use it |
 | `jk` | `Auto` | `Direct`, `Stored` (integrals in memory), `RI` (density fitting), `COSX` (semi-numerical K, section 5), `Auto` picks |
-| `cosx_grid_level`, `cosx_overlap_fit`, `cosx_grid_schedule` | 1, true, true | `jk = COSX`: grid level of K (1..5), the overlap fit, coarse grid first; gradients, opt and FD frequencies need the fit off and should use level 2 or higher (docs/cosx.md "Gradient", "Frequencies") |
+| `cosx_grid_level`, `cosx_overlap_fit`, `cosx_grid_schedule` | 1, true, true | `jk = COSX`: grid level of K (1..5), the overlap fit, coarse grid first; gradients, opt and FD frequencies need the fit off and should use level 2 or higher (docs/cosx.md "Gradient", "Frequencies"); COSX frequencies are slower than exact-K FD and the analytic Hessian (alanine 4x / 30x): recommended is the analytic Hessian without COSX; `jk` is never set to COSX for `task=freq` unless asked |
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |

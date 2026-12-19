@@ -273,7 +273,10 @@ the XC grid's analytic-vs-FD gap at level 3. Alanine: step 1e-3 only.
 Cost: an FD Hessian costs 6N + 1 COSX SCF + gradient evaluations: alanine (79) 1456 s at level 2 and 2545 s at level 3
 against 361 s for exact-K differences and 48 s for the exact-K analytic Hessian (4x / 7x the exact-K FD, 30x / 53x the
 analytic Hessian; single runs, 16 threads, shared node); water 6.3 / 8.8 s against 1.4 / 0.17 s. Use it where exact K or RI-K are not an
-option, as for the energy.
+option, as for the energy. For molecules of this size COSX frequencies are slower than exact-K differences and
+much slower than the analytic Hessian, not faster: for frequencies use the analytic (non-COSX) Hessian (`jk = direct`,
+`stored` or `ri`, `freq_method = analytic`) and take COSX only when exact K and RI-K are impossible. `dusk_cli` never
+switches to COSX for `task=freq`; it is used only when the user sets `jk=cosx`.
 
 Tests: "cosx: finite-difference frequencies (fit off) agree with exact exchange within the COSX error" (water HF level 2
 against the exact-K analytic Hessian; asymmetry, translational sum), "slow-cosx: finite-difference frequencies, water
