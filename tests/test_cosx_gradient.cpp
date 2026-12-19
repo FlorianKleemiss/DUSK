@@ -277,20 +277,23 @@ FreqCheck check_freq(const char* name, const Molecule& mol, bool uhf, const std:
 
 }  // namespace
 
-// Tolerances written before the measurement (docs/cosx.md "Frequencies" has the numbers): the COSX gradient error at
-// level 2 is about 1e-4 hartree/bohr (water, alanine), so its Hessian error is of order 1e-4 .. 1e-3 hartree/bohr^2, a few
-// cm^-1; allowed: 10 cm^-1 at level 2. The FD asymmetry and the translational sum (grid response on: the energy is
-// translation invariant) measure the differences' own noise: 1e-5 hartree/bohr^2.
+// Tolerances were written before the measurement from the COSX gradient error at level 2 (about 1e-4 hartree/bohr, so a
+// Hessian error of 1e-4 .. 1e-3 hartree/bohr^2): 10 cm^-1, asymmetry and translational sum (grid response on: the energy
+// is translation invariant) 1e-5. Measured 2026-12-19 (docs/cosx.md "Frequencies"): 0.60 cm^-1, 1.4e-7, 8.1e-8; tightened
+// to 2 cm^-1 and 2e-6 (the exact-K differences have the same 1e-7 asymmetry: the SCF convergence floor).
 TEST_CASE("cosx: finite-difference frequencies (fit off) agree with exact exchange within the COSX error") {
   const FreqCheck r = check_freq("water", water(), false, "hf", 2, 1e-3);
-  CHECK(r.dfreq <= 10);
-  CHECK(r.asym <= 1e-5);
-  CHECK(r.tsum <= 1e-5);
+  CHECK(r.dfreq <= 2);
+  CHECK(r.asym <= 2e-6);
+  CHECK(r.tsum <= 2e-6);
 }
 
 // B3LYP (COSX and XC grid), an unrestricted reference, levels 2 and 3 and the step study (1e-3 .. 1e-2 bohr) of the
-// differences; tolerances written first: level 2 10 cm^-1, level 3 5 cm^-1, asymmetry and translational sum 1e-5
-// (1e-4 at the largest step, whose truncation error is h^2 larger); the step study's spread 2 cm^-1.
+// differences. Tolerances written first: level 2 10 cm^-1, level 3 5 cm^-1, asymmetry and translational sum 1e-5 (1e-4
+// at 1e-2, whose truncation error is h^2 larger), the step study's spread 2 cm^-1; tightened after the dusk_cli
+// measurement at the B3LYP minima of water and NH3 (docs/cosx.md "Frequencies": <= 0.24 cm^-1 at levels 2 and 3 at every
+// step, asymmetry 3e-7 / 6e-6 / 2.3e-5 at 1e-3 / 5e-3 / 1e-2, spread 0.17 cm^-1) to 3 and 1.5 cm^-1, 2e-6 / 2e-5 / 1e-4
+// and 1 cm^-1 (the B3LYP level-2 to exact-K comparison here includes the XC grid's analytic-vs-FD gap, 0.1 cm^-1).
 TEST_CASE("slow-cosx: finite-difference frequencies, water B3LYP and CH3 UHF at levels 2 and 3, step study") {
   const Molecule w = water();
   Options ox = fd_options(false, "b3lyp", 2);
@@ -300,27 +303,28 @@ TEST_CASE("slow-cosx: finite-difference frequencies, water B3LYP and CH3 UHF at 
   for (double h : {1e-3, 2e-3, 5e-3, 1e-2}) {
     CAPTURE(h);
     const FreqCheck r = check_freq("water", w, false, "b3lyp", 2, h, &hx);
-    CHECK(r.dfreq <= 10);
-    CHECK(r.asym <= (h > 5e-3 ? 1e-4 : 1e-5));
-    CHECK(r.tsum <= (h > 5e-3 ? 1e-4 : 1e-5));
+    const double noise = h > 5e-3 ? 1e-4 : h > 2e-3 ? 2e-5 : 2e-6;
+    CHECK(r.dfreq <= 3);
+    CHECK(r.asym <= noise);
+    CHECK(r.tsum <= noise);
     by_step.push_back(r.nu);
   }
   double spread = 0;
   for (const auto& nu : by_step)
     for (std::size_t k = 0; k < nu.size(); ++k) spread = std::max(spread, std::abs(nu[k] - by_step[0][k]));
   MESSAGE("water B3LYP level 2: largest frequency change over the steps 1e-3 .. 1e-2 bohr ", spread, " cm^-1");
-  CHECK(spread <= 2);
+  CHECK(spread <= 1);
   {
     const FreqCheck r = check_freq("water", w, false, "b3lyp", 3, 1e-3, &hx);
-    CHECK(r.dfreq <= 5);
-    CHECK(r.asym <= 1e-5);
+    CHECK(r.dfreq <= 1.5);
+    CHECK(r.asym <= 2e-6);
   }
   for (int level : {2, 3}) {
     CAPTURE(level);
     const FreqCheck r = check_freq("CH3", methyl(), true, "hf", level, 1e-3);
-    CHECK(r.dfreq <= (level == 2 ? 10 : 5));
-    CHECK(r.asym <= 1e-5);
-    CHECK(r.tsum <= 1e-5);
+    CHECK(r.dfreq <= (level == 2 ? 3 : 1.5));
+    CHECK(r.asym <= 2e-6);
+    CHECK(r.tsum <= 2e-6);
   }
 }
 
