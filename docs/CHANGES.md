@@ -5,6 +5,16 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Analytic Hessian, stage 2 (S10): `dusk::hessian_analytic` with density fitting (J and K, `SCF::set_aux_basis`):
+  the exact second derivative of the fitted energy (auxiliary functions move, M^-1 differentiated), from bite's
+  `coulomb_3c_hessian` / `coulomb_2c_hessian` (one call per occupied pair for exchange) and the dense first-derivative
+  tensors `coulomb_3c_deriv_orb` / `_aux`, `coulomb_2c_deriv`; small and medium molecules (memory checked against
+  `memory_mb`). Against pyscf `df.hessian` (auxbasis_response 2, def2-SVP / def2-universal-jkfit): water 1.1e-9, NH3
+  5.8e-10, CO2 1.3e-8 hartree/bohr^2; water against the finite-difference Hessian of RI gradients 4.0e-7. Range-
+  separated exchange with RI-K is refused. New reference rows `*_hf_ri`, `water_svp_pbe_ri` in
+  tests/ref/hessian_pyscf.inc (tools/gen_hessian_refs.py, added rows only). Tests "hessian: analytic RHF Hessian
+  against pyscf (water, NH3, CO2; exact and RI)", "hessian: analytic and finite-difference Hessians agree (with ECP:
+  HI)". [f7-analytic-hessian]
 - Analytic Hessian, stage 1 (S10): `dusk::hessian_analytic(scf, result)` / `(mol, basis, Options)` in
   `dusk/hessian.hpp` for closed-shell RHF with exact four-index integrals, with or without ECPs; the result is the
   `HessianResult` of `hessian_fd` (new field `cphf_iterations`), so `frequencies` and `thermo` work unchanged. Second

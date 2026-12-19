@@ -9,6 +9,9 @@ take it from the point group). Comparable with DUSK because pyscf reads DUSK's o
 grid (dusk_grid of tools/gen_pyscf_gradient_refs.py) at the case's grid level. pyscf's CPU RKS Hessian has no grid
 response (DUSK's finite differences of its gradient have it): the DFT cases use grid level 5, where that term is small.
 SCF: conv_tol 1e-12, conv_tol_grad 1e-9, direct_scf_tol 1e-14.
+Ids ending in _ri (for dusk::hessian_analytic with density fitting): mf.density_fit with DUSK's
+data/basis/def2-universal-jkfit.gbs for J and K, minimum of that energy, pyscf.df.hessian with auxbasis_response = 2
+(the exact second derivative of the fitted energy, the auxiliary functions moving with their atoms).
 Output: one C++ initialiser row per case, in the order of the struct HessRef in tests/test_hessian.cpp:
   {"id", "method", grid_level, sigma, {Z...}, {xyz (bohr)...}, E0, {H (3N x 3N, row-major, index 3 * atom + xyz)...},
    {frequencies (cm^-1, all of harmonic_analysis, imaginary ones negative)...},
@@ -39,7 +42,12 @@ CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number
     ("nh2_svp_upbe", "nh2", "def2-svp", "pbe", 5, 2, 2),
     ("ch2_svp_uhf", "ch2", "def2-svp", "hf", 0, 2, 3),
     ("ch2_svp_upbe", "ch2", "def2-svp", "pbe", 5, 2, 3),
+    ("water_svp_hf_ri", "water", "def2-svp", "hf", 0, 2),
+    ("nh3_svp_hf_ri", "nh3", "def2-svp", "hf", 0, 3),
+    ("co2_svp_hf_ri", "co2", "def2-svp", "hf", 0, 2),
+    ("water_svp_pbe_ri", "water", "def2-svp", "pbe", 5, 2),
 ]
+AUX = "def2-universal-jkfit"
 Z = {"H": 1, "C": 6, "N": 7, "O": 8}
 TIGHT = {"convergence_energy": 1e-9, "convergence_grms": 1e-6, "convergence_gmax": 1.5e-6,
          "convergence_drms": 1e-5, "convergence_dmax": 1.5e-5}
@@ -67,6 +75,8 @@ def make_mf(mol, case):
         mf.xc = XC.get(case[3], case[3]).upper()
         mf.small_rho_cutoff = 0
         dusk_grid(mf.grids, mol, case[4])
+    if case[0].endswith("_ri"):
+        mf = mf.density_fit(auxbasis={s: gbs(AUX, s) for s in sorted({mol.atom_symbol(i) for i in range(mol.natm)})})
     mf.conv_tol, mf.conv_tol_grad, mf.direct_scf_tol, mf.max_cycle = 1e-12, 1e-9, 1e-14, 200
     return mf
 
@@ -109,6 +119,8 @@ if __name__ == "__main__":
         mf = make_mf(m, case)
         e0 = mf.kernel()
         hobj = mf.Hessian()
+        if case[0].endswith("_ri"):
+            hobj.auxbasis_response = 2
         h = hobj.kernel()  # natm x natm x 3 x 3
         n = m.natm
         H = h.transpose(0, 2, 1, 3).reshape(3 * n, 3 * n)

@@ -185,6 +185,189 @@ void add_jk_deriv_exact(const bite::Basis& basis, const Matrix& P, double cj, do
     }
 }
 
+// Runs [first, last) of consecutive indices with atom_of[i] == atom
+std::vector<std::pair<std::size_t, std::size_t>> atom_runs(const std::vector<int>& atom_of, int atom) {
+  std::vector<std::pair<std::size_t, std::size_t>> runs;
+  for (std::size_t i = 0; i < atom_of.size();) {
+    if (atom_of[i] != atom) {
+      ++i;
+      continue;
+    }
+    std::size_t j = i;
+    while (j < atom_of.size() && atom_of[j] == atom) ++j;
+    runs.push_back({i, j});
+    i = j;
+  }
+  return runs;
+}
+
+std::vector<int> function_atoms(const bite::Basis& b) {
+  std::vector<int> a(b.nbf(), 0);
+  for (std::size_t s = 0; s < b.nshell(); ++s) {
+    const bite::ShellView sv = b.shell(s);
+    for (int f = 0; f < sv.nfunc; ++f) a[sv.offset + f] = sv.atom;
+  }
+  return a;
+}
+
+// The two-electron parts of the density-fitted energy (docs/hessian-analytic.md, "Density fitting"):
+//   E_J = 1/2 gamma M^-1 gamma, gamma_P = sum P_mn (mn|P);   E_K = -ax sum_ij b^ij M^-1 b^ij, b^ij_P = (ij|P),
+// differentiated exactly (the auxiliary functions move, M^-1 is differentiated). Adds the second derivative at fixed
+// orbitals to H (3N x 3N) and the skeleton derivative J^x - ax/2 K^x to Fmo (nmo x nocc MO blocks, one per coordinate).
+// with_k = false: the Coulomb part only. With c^pq = M^-1 b^pq and r^ij,x = b^ij,x - M^x c^ij:
+//   second derivative of q(b) = b M^-1 b:   2 c b^xy - c M^xy c + 2 r^y M^-1 r^x
+//   J^x_pj = b^pj,x c + c^pj r^x_J,   K^x_pj = 2 sum_i (b^pi,x c^ij + c^pi r^ij,x)
+// Memory: the dense ip1 tensors d(mn|P)/dA (3 nbf^2 naux doubles, two alive at a time), c^pi (nbf nocc naux) and
+// r^ij,x M^-1/2 for all coordinates (3N nocc^2 naux); std::invalid_argument when they exceed budget_bytes.
+void add_ri_parts(const bite::Basis& basis, RIBuilder& ri, const Orbitals& orb, const Matrix& P, double ax, bool with_k,
+                  int threads, double budget_bytes, std::vector<double>& H, std::vector<Matrix>& Fmo) {
+  if (ri.fit_info().ndropped != 0)
+    throw std::invalid_argument("hessian_analytic: the auxiliary basis is linearly dependent (" + std::to_string(ri.fit_info().ndropped) +
+                                " directions of the fitting metric were dropped); the Hessian of that fit is not implemented");
+  const bite::DensityFitter& fit = ri.fitter();
+  const bite::Basis& aux = fit.aux();
+  const bite::ExecOptions ef = fit.options().exec;
+  const std::size_t n = orb.n, no = orb.no, na = fit.naux(), n3 = Fmo.size(), nat = n3 / 3, noo = no * no;
+  const int natom = static_cast<int>(nat);
+  const double need = 8.0 * (2.0 * 3 * n * n * na + 6.0 * n * no * na + static_cast<double>(n3 + 3) * noo * na + 3.0 * na * na);
+  if (need > budget_bytes)
+    throw std::invalid_argument("hessian_analytic: the density-fitted derivative tensors (" +
+                                std::to_string(static_cast<long long>(need / 1048576.0)) +
+                                " MB, dense in this version) do not fit 3/4 of Options::memory_mb");
+  const int nt = threads > 0 ? threads : omp_get_max_threads();
+  const blas::ThreadScope blas_threads(threads);  // threads > 0: BLAS as the SCF
+  const std::span<const double> X = fit.inverse_root();  // X X^T = M^-1
+  const int ina = static_cast<int>(na), in = static_cast<int>(n), ino = static_cast<int>(no);
+
+  // c^pi = M^-1 (pi|.) for every MO p and occupied i, from the tensor of the energy; c^ij are its first no^2 rows
+  std::vector<double> cpi(n * no * na);
+  {
+    std::vector<double> bt;
+    ri.fitted_pairs(orb.C, bt);  // [(p n + q) naux + Q] = (pq|.) X
+    for (std::size_t p = 0; p < n; ++p)
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, ino, ina, ina, 1.0, bt.data() + p * n * na, ina, X.data(), ina, 0.0,
+                  cpi.data() + p * no * na, ina);
+  }
+  const double* coo = cpi.data();
+  std::vector<double> c(na, 0.0);  // M^-1 gamma
+  for (std::size_t i = 0; i < no; ++i)
+    for (std::size_t q = 0; q < na; ++q) c[q] += 2 * coo[(i * no + i) * na + q];
+
+  // ---- second-derivative integrals at fixed orbitals: 2 c b^xy - c M^xy c per quadratic form ----
+  std::vector<double> t(n3 * n3);
+  bite::coulomb_3c_hessian(basis, aux, P.a.data(), c.data(), natom, t.data(), ef);
+  add_scaled(H, 1.0, t);
+  bite::coulomb_2c_hessian(aux, c.data(), c.data(), natom, t.data(), ef);
+  add_scaled(H, -0.5, t);
+  if (with_k) {
+    // the weight of (mn|P)^xy is not a product D x c: one call per occupied pair i >= j, D^ij = C_i C_j^T
+    Matrix Dij(n, n);
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t j = 0; j <= i; ++j) {
+        for (std::size_t m = 0; m < n; ++m)
+          for (std::size_t l = 0; l < n; ++l) Dij(m, l) = orb.Co(m, i) * orb.Co(l, j);
+        const double w = i == j ? 1.0 : 2.0;
+        const double* cij = coo + (i * no + j) * na;
+        bite::coulomb_3c_hessian(basis, aux, Dij.a.data(), cij, natom, t.data(), ef);
+        add_scaled(H, -2 * ax * w, t);
+        bite::coulomb_2c_hessian(aux, cij, cij, natom, t.data(), ef);
+        add_scaled(H, ax * w, t);
+      }
+  }
+
+  // ---- first-derivative integrals (dense ip1 tensors), half-transformed ----
+  // O[x][mu][q][P] = sum_nu d(mu nu|P)/dA_mu C(nu, q);  Aa[x][p][i][P] = sum C(mu, p) Co(nu, i) d(mu nu|P)/dA_P
+  std::vector<double> O(3 * n * n * na), Aa(3 * n * no * na);
+  {
+    const std::vector<double> d3 = bite::coulomb_3c_deriv_orb(basis, aux, ef);  // [3][mu][nu][P]
+    for (std::size_t xm = 0; xm < 3 * n; ++xm)
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, in, ina, in, 1.0, orb.C.a.data(), in, d3.data() + xm * n * na, ina, 0.0,
+                  O.data() + xm * n * na, ina);
+  }
+  {
+    const std::vector<double> d3 = bite::coulomb_3c_deriv_aux(basis, aux, ef);  // [3][mu][nu][P]
+    std::vector<double> half(n * no * na);
+    for (int x = 0; x < 3; ++x) {
+      for (std::size_t m = 0; m < n; ++m)
+        cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, ino, ina, in, 1.0, orb.Co.a.data(), ino, d3.data() + (x * n + m) * n * na,
+                    ina, 0.0, half.data() + m * no * na, ina);
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, in, static_cast<int>(no * na), in, 1.0, orb.C.a.data(), in, half.data(),
+                  static_cast<int>(no * na), 0.0, Aa.data() + x * n * no * na, static_cast<int>(no * na));
+    }
+  }
+  const std::vector<double> dM = bite::coulomb_2c_deriv(aux, ef);  // [3][P][Q], d/dA_P
+  // T1[x][ij][P] = sum_Q c^ij_Q dM[x][P][Q]
+  std::vector<double> T1(3 * noo * na);
+  for (int x = 0; x < 3; ++x)
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, static_cast<int>(noo), ina, ina, 1.0, coo, ina, dM.data() + x * na * na, ina,
+                0.0, T1.data() + x * noo * na, ina);
+
+  const std::vector<int> ao_atom = function_atoms(basis), aux_atom = function_atoms(aux);
+  std::vector<double> bx(n * no * na), rx(noo * na), Rt(n3 * noo * na), rJt(n3 * na), rJ(na), J(n * no), K(n * no);
+  for (std::size_t a = 0; a < nat; ++a) {
+    const auto ao_runs = atom_runs(ao_atom, static_cast<int>(a)), aux_runs = atom_runs(aux_atom, static_cast<int>(a));
+    for (int x = 0; x < 3; ++x) {
+      const std::size_t k = 3 * a + x;
+      // b^pi,x = (pi|P)^x: the orbital centres of the atom through p and through i, and its auxiliary functions
+      {
+        const blas::ThreadScope serial(1);
+#pragma omp parallel for schedule(static) num_threads(nt)
+        for (std::ptrdiff_t pp = 0; pp < static_cast<std::ptrdiff_t>(n); ++pp) {
+          const std::size_t p = static_cast<std::size_t>(pp);
+          double* row = bx.data() + p * no * na;
+          std::fill(row, row + no * na, 0.0);
+          for (const auto& [m0, m1] : ao_runs)
+            for (std::size_t m = m0; m < m1; ++m) {
+              const double* om = O.data() + (x * n + m) * n * na;
+              cblas_daxpy(static_cast<int>(no * na), orb.C(m, p), om, 1, row, 1);
+              for (std::size_t i = 0; i < no; ++i) cblas_daxpy(ina, orb.Co(m, i), om + p * na, 1, row + i * na, 1);
+            }
+          const double* ap = Aa.data() + (x * n + p) * no * na;
+          for (const auto& [q0, q1] : aux_runs)
+            for (std::size_t i = 0; i < no; ++i)
+              for (std::size_t q = q0; q < q1; ++q) row[i * na + q] += ap[i * na + q];
+        }
+      }
+      // r^ij,x = b^ij,x - M^x c^ij,  (M^x c)_P = [P on the atom] sum_Q dM[P][Q] c_Q + sum_{Q on the atom} dM[Q][P] c_Q
+      std::copy(bx.begin(), bx.begin() + noo * na, rx.begin());
+      for (const auto& [q0, q1] : aux_runs) {
+        for (std::size_t ij = 0; ij < noo; ++ij)
+          for (std::size_t q = q0; q < q1; ++q) rx[ij * na + q] -= T1[(x * noo + ij) * na + q];
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, static_cast<int>(noo), ina, static_cast<int>(q1 - q0), -1.0, coo + q0, ina,
+                    dM.data() + (x * na + q0) * na, ina, 1.0, rx.data(), ina);
+      }
+      std::fill(rJ.begin(), rJ.end(), 0.0);
+      for (std::size_t i = 0; i < no; ++i)
+        for (std::size_t q = 0; q < na; ++q) rJ[q] += 2 * rx[(i * no + i) * na + q];
+      // skeleton derivative Fock matrix, MO block
+      cblas_dgemv(CblasRowMajor, CblasNoTrans, static_cast<int>(n * no), ina, 1.0, bx.data(), ina, c.data(), 1, 0.0, J.data(), 1);
+      cblas_dgemv(CblasRowMajor, CblasNoTrans, static_cast<int>(n * no), ina, 1.0, cpi.data(), ina, rJ.data(), 1, 1.0, J.data(), 1);
+      for (std::size_t i = 0; i < n * no; ++i) Fmo[k].a[i] += J[i];
+      if (with_k) {
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, in, ino, static_cast<int>(no * na), 2.0, bx.data(), static_cast<int>(no * na), coo,
+                    static_cast<int>(no * na), 0.0, K.data(), ino);
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, in, ino, static_cast<int>(no * na), 2.0, cpi.data(), static_cast<int>(no * na),
+                    rx.data(), static_cast<int>(no * na), 1.0, K.data(), ino);
+        for (std::size_t i = 0; i < n * no; ++i) Fmo[k].a[i] -= 0.5 * ax * K[i];
+      }
+      // r X for the cross terms r^y M^-1 r^x
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, static_cast<int>(noo), ina, ina, 1.0, rx.data(), ina, X.data(), ina, 0.0,
+                  Rt.data() + k * noo * na, ina);
+      cblas_dgemv(CblasRowMajor, CblasTrans, ina, ina, 1.0, X.data(), ina, rJ.data(), 1, 0.0, rJt.data() + k * na, 1);
+    }
+  }
+  // cross terms: E_J: r_J^y M^-1 r_J^x;  E_K: -2 ax sum_ij r^ij,y M^-1 r^ij,x
+  std::vector<double> gram(n3 * n3);
+  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, static_cast<int>(n3), static_cast<int>(n3), ina, 1.0, rJt.data(), ina, rJt.data(), ina,
+              0.0, gram.data(), static_cast<int>(n3));
+  add_scaled(H, 1.0, gram);
+  if (with_k) {
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, static_cast<int>(n3), static_cast<int>(n3), static_cast<int>(noo * na), 1.0, Rt.data(),
+                static_cast<int>(noo * na), Rt.data(), static_cast<int>(noo * na), 0.0, gram.data(), static_cast<int>(n3));
+    add_scaled(H, -2 * ax, gram);
+  }
+}
+
 // R[dP] = J[dP] - ax/2 K[dP] (+ fxc) of the SCF's own builders for the total density changes dP = 2 X, as nmo x nocc
 // MO blocks (response_products: restricted singlet, trial = the alpha change)
 std::vector<Matrix> mo_response(SCF& scf, const Result& r, const Orbitals& orb, const std::vector<Matrix>& X) {
@@ -220,9 +403,13 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   FockModel& model = ctx.model;
   if (mol.atoms.empty()) refuse("no atoms");
   if (model.xc()) refuse("Kohn-Sham Hessians are not implemented yet (hessian_fd)");
-  if (dynamic_cast<RIBuilder*>(model.jk()) || dynamic_cast<RIBuilder*>(model.jk_short()))
-    refuse("density-fitted J/K (jk = RI, or Auto with an auxiliary basis) is not implemented yet; use exact integrals "
-           "(jk = Direct or Stored) or hessian_fd");
+  // J and K as the builders of the run computed them (as SCF::gradient): four-index integrals, or density fitting
+  RIBuilder* ri = dynamic_cast<RIBuilder*>(model.jk());
+  RIBuilder* ri_sr = model.exchange_short() != 0 ? dynamic_cast<RIBuilder*>(model.jk_short()) : nullptr;
+  if (ri_sr && !ri_sr->exchange_was_exact())
+    refuse("density-fitted short-range exchange (a range-separated hybrid with jk = RI) is not implemented; use exact "
+           "integrals (jk = Direct or Stored) or hessian_fd");
+  const bool k_fitted = ri && model.exchange_full() != 0 && !ri->exchange_was_exact();
   const auto t_start = std::chrono::steady_clock::now();
   auto t0 = t_start;
   const auto lap = [&](const char* what) {
@@ -273,8 +460,11 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   lap("one-electron second deriv.");
   {
     const double cj = 0.5, ck = -0.25 * ax, cs = -0.25 * bx;
-    bite::coulomb_4c_hessian(basis, 1, P.a.data(), P.a.data(), &cj, ax != 0 ? &ck : nullptr, natom, t.data(), e);
-    add_scaled(H, 1.0, t);
+    const bool j4 = !ri, k4 = ax != 0 && !k_fitted;
+    if (j4 || k4) {
+      bite::coulomb_4c_hessian(basis, 1, P.a.data(), P.a.data(), j4 ? &cj : nullptr, k4 ? &ck : nullptr, natom, t.data(), e);
+      add_scaled(H, 1.0, t);
+    }
     if (bx != 0) {
       bite::ExecOptions es = e;
       es.omega = -omega;
@@ -287,11 +477,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   // ---- skeleton derivative matrices F^x = h^x + G^x[P] and S^x, as nmo x nocc MO blocks ----
   std::vector<Matrix> Fmo(n3), Smo(n3);
   {
-    std::vector<int> ao_atom(n, 0);
-    for (std::size_t s = 0; s < basis.nshell(); ++s) {
-      const bite::ShellView sv = basis.shell(s);
-      for (int f = 0; f < sv.nfunc; ++f) ao_atom[sv.offset + f] = sv.atom;
-    }
+    const std::vector<int> ao_atom = function_atoms(basis);
     std::vector<Matrix> Fx(n3, Matrix(n, n));
     {
       const std::vector<double> dS = bite::overlap_deriv(basis, e), dT = bite::kinetic_deriv(basis, e);  // [3][mu][nu], d/dA_mu
@@ -324,10 +510,15 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
         for (std::size_t i = 0; i < nn; ++i) Fx[k].a[i] += dU[k * nn + i];
     }
     lap("one-electron first deriv.");
-    add_jk_deriv_exact(basis, P, 1.0, -0.5 * ax, 0.0, ctx.opt.integral_threshold, ctx.opt.threads, budget, Fx);
+    const double cj = ri ? 0.0 : 1.0, ck = k_fitted ? 0.0 : -0.5 * ax;
+    if (cj != 0 || ck != 0) add_jk_deriv_exact(basis, P, cj, ck, 0.0, ctx.opt.integral_threshold, ctx.opt.threads, budget, Fx);
     if (bx != 0) add_jk_deriv_exact(basis, P, 0.0, -0.5 * bx, -omega, ctx.opt.integral_threshold, ctx.opt.threads, budget, Fx);
     lap("derivative Fock matrices");
     for (std::size_t k = 0; k < n3; ++k) Fmo[k] = mo_block(orb, Fx[k]);
+  }
+  if (ri) {
+    add_ri_parts(basis, *ri, orb, P, ax, k_fitted, ctx.opt.threads, budget, H, Fmo);
+    lap("density-fitted J/K parts");
   }
 
   // ---- coupled-perturbed equations, all 3N right-hand sides ----

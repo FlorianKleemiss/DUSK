@@ -118,10 +118,8 @@ void check_fd(const char* id) {
   check_analysis(r, h.hessian, h.energy, 0.5, 1e-6, 1e-8);
 }
 
-// DUSK's analytic Hessian (hessian_analytic) at pyscf's minimum against pyscf's analytic one; returns it
-dusk::HessianResult check_analytic(const char* id, double tol, const dusk::Options& o) {
-  const HessRef& r = ref(id);
-  const dusk::HessianResult h = dusk::hessian_analytic(molecule(r), "def2-svp", o);
+// An analytic Hessian (hessian_analytic) at pyscf's minimum against pyscf's analytic one
+void compare_analytic(const HessRef& r, const dusk::HessianResult& h, double tol) {
   const std::size_t n3 = 3 * r.Z.size();
   double dmax = 0, rowsum = 0;
   for (std::size_t i = 0; i < n3; ++i) {
@@ -132,7 +130,7 @@ dusk::HessianResult check_analytic(const char* id, double tol, const dusk::Optio
       rowsum = std::max(rowsum, std::abs(s));
     }
   }
-  MESSAGE(std::string(id) << " analytic: max |H - H_pyscf| = " << dmax << ", asymmetry " << h.asymmetry
+  MESSAGE(std::string(r.id) << " analytic: max |H - H_pyscf| = " << dmax << ", asymmetry " << h.asymmetry
              << ", translational residual " << rowsum << ", " << h.cphf_iterations << " CPHF iterations, E - E_pyscf = "
              << h.energy - r.e0);
   CHECK(h.evaluations == 1);
@@ -141,7 +139,23 @@ dusk::HessianResult check_analytic(const char* id, double tol, const dusk::Optio
   CHECK(std::abs(h.energy - r.e0) < 1e-8);
   CHECK(dmax < tol);
   CHECK(h.asymmetry < tol);
-  CHECK(rowsum < tol);
+  if (r.grid_level == 0) CHECK(rowsum < tol);  // a fixed grid is not translationally invariant
+}
+
+// The SCF of a reference row; ids ending in _ri: density fitting with def2-universal-jkfit for J and K
+dusk::SCF make_scf_of(const HessRef& r, const dusk::Molecule& m, const dusk::Options& o) {
+  dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), o);
+  const std::string id = r.id;
+  if (id.size() > 3 && id.compare(id.size() - 3, 3, "_ri") == 0) scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));
+  return scf;
+}
+
+dusk::HessianResult check_analytic(const char* id, double tol, const dusk::Options& o) {
+  const HessRef& r = ref(id);
+  dusk::SCF scf = make_scf_of(r, molecule(r), o);
+  const dusk::Result res = scf.run();
+  const dusk::HessianResult h = dusk::hessian_analytic(scf, res);
+  compare_analytic(r, h, tol);
   return h;
 }
 
@@ -271,7 +285,9 @@ double max_diff(const dusk::Matrix& A, const dusk::Matrix& B) {
 }
 
 TEST_CASE("hessian: analytic RHF Hessian against pyscf (water, NH3, CO2; exact and RI)") {
-  for (const char* id : {"water_svp_hf", "nh3_svp_hf", "co2_svp_hf"}) {
+  // exact four-index integrals (pyscf hessian.rhf), and J and K fitted with def2-universal-jkfit (pyscf df.hessian
+  // with auxbasis_response = 2: the exact second derivative of the fitted energy)
+  for (const char* id : {"water_svp_hf", "nh3_svp_hf", "co2_svp_hf", "water_svp_hf_ri", "nh3_svp_hf_ri", "co2_svp_hf_ri"}) {
     const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
     check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
   }
@@ -299,6 +315,17 @@ TEST_CASE("hessian: analytic and finite-difference Hessians agree (with ECP: HI)
     CHECK(d < 2e-6);
     CHECK(dg < 1e-10);
     CHECK(a.energy == f.energy);
+  }
+  {  // density fitting: both differentiate the fitted energy
+    const HessRef& r = ref("water_svp_hf_ri");
+    const dusk::Options o = scf_options(r);
+    dusk::SCF scf = make_scf_of(r, molecule(r), o);
+    const dusk::Result res = scf.run();
+    const dusk::HessianResult a = dusk::hessian_analytic(scf, res);
+    const dusk::HessianResult f = dusk::hessian_fd_scf(molecule(r), [&](const dusk::Molecule& g) { return make_scf_of(r, g, o); });
+    const double d = max_diff(a.hessian, f.hessian);
+    MESSAGE("water HF, RI-JK: max |H_analytic - H_fd| = " << d);
+    CHECK(d < 2e-6);
   }
   {  // iodine: def2-ECP (28 core electrons), the ECP second derivatives and derivative matrices of bite
     const dusk::Molecule hi = testing_dusk::make_mol({{53, {0, 0, 0}}, {1, {0.02, -0.03, 1.62}}});

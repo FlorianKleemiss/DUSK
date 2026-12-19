@@ -126,4 +126,8 @@ status line below would need.
 * Stage 1 (done): RHF, exact four-index integrals, ECPs. def2-SVP against pyscf `hessian.rhf`: water 1.1e-9, NH3
   5.7e-10, CO2 1.4e-9 hartree/bohr^2 (very tight SCF; 1.9e-9 with `Convergence::tight()`, 3.1e-7 with the default
   convergence); against the finite-difference Hessian water 4.0e-7, HI (def2-ECP) 1.7e-7; 12 CPHF iterations.
-* Stage 2 (density fitting), stage 3 (RKS), stage 4 (`dusk_cli freq_method=analytic`): not yet.
+* Stage 2 (done): RHF with RI-JK (def2-universal-jkfit) against pyscf `df.hessian` (auxbasis_response = 2): water
+  1.1e-9, NH3 5.8e-10, CO2 1.3e-8; water against the finite-difference Hessian 4.0e-7. RI-J with exact K (the
+  builder's fallback when the fitted tensor is too large) takes the J formulas and the four-index K; range-separated
+  exchange with RI-K is refused.
+* Stage 3 (RKS), stage 4 (`dusk_cli freq_method=analytic`): not yet.

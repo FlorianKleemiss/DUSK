@@ -1572,11 +1572,13 @@ qrrho_enthalpy=True)`; plain RRHO stays the default. Thermochemistry uses CODATA
 **Analytic Hessian (2026-12-19).** `dusk::hessian_analytic(scf, result)` (or `(mol, basis name, Options)`) computes
 the same `HessianResult` from one SCF: second-derivative integrals at fixed density, the derivative Fock matrices of
 the 3N coordinates and the coupled-perturbed equations (docs/hessian-analytic.md). Covered: closed-shell RHF with exact
-four-index integrals (`jk` = Direct, Stored, or Auto without an auxiliary basis), with or without ECPs; everything else
-(unrestricted, Kohn-Sham, density fitting, solvent, perturbations, and what the gradient refuses) throws
-`std::invalid_argument` - use `hessian_fd` there. It needs no step and no extra-tight SCF: water HF/def2-SVP is 3e-7
+four-index integrals (`jk` = Direct, Stored, or Auto without an auxiliary basis) or with density fitting (`SCF::set_aux_basis`:
+J and K fitted, the exact second derivative of the fitted energy as for the gradient; dense derivative tensors, so
+small and medium molecules), with or without ECPs; everything else (unrestricted, Kohn-Sham, solvent, perturbations,
+and what the gradient refuses) throws `std::invalid_argument` - use `hessian_fd` there. It needs no step and no extra-tight SCF: water HF/def2-SVP is 3e-7
 hartree/bohr^2 from pyscf with the default convergence and 2e-9 with `Convergence::tight()` (water, NH3, CO2: <= 1.4e-9
-with the convergence of the finite-difference tests, which themselves reach 4e-7). `HessianAnalyticOptions`:
+with the convergence of the finite-difference tests, which themselves reach 4e-7; with RI-JK against pyscf
+`df.hessian` 1.1e-9, 5.8e-10, 1.3e-8). `HessianAnalyticOptions`:
 `cphf_tolerance` (1e-9, largest residual element), `cphf_max_iterations` (60), `verbosity`. `asymmetry` is here the
 asymmetry of the unsymmetrised analytic matrix (1e-10 when converged).
 
