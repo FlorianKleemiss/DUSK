@@ -11,7 +11,8 @@
 //   peak_mb  peak resident memory of the process
 //   pool_peak_mb, pool_cap_mb  most bytes the tape's buffer pool held during cc() / mpn() and its cap (-1: none)
 // Threads: OMP_NUM_THREADS / MKL_NUM_THREADS of the environment. BENCH_MEMORY_MB, BENCH_SPILL, BENCH_SCRATCH: the
-// post-HF memory limit (Options::memory_mb, spill, scratch_dir), applied after the SCF.
+// post-HF memory limit (Options::memory_mb, spill, scratch_dir), applied after the SCF. BENCH_DENSITY_OUT=<file>: cc with
+// a density writes D (alpha, then beta, row-major) there, one element per line with %.17g (old/new comparisons).
 #include "proc.hpp"
 
 #include <chrono>
@@ -121,6 +122,13 @@ int main(int argc, char** argv) {
             for (std::size_t i = 0; i < n * n; ++i) mu[x] -= r.D[s].a[i] * m[x * n * n + i];
         }
         std::printf(" trace_err=%.2e dipole=%.10f,%.10f,%.10f", tr, mu[0], mu[1], mu[2]);
+        if (const char* e = std::getenv("BENCH_DENSITY_OUT")) {
+          std::FILE* f = std::fopen(e, "w");
+          if (!f) throw std::runtime_error(std::string("cannot write ") + e);
+          for (int s = 0; s < 2; ++s)
+            for (double x : r.D[s].a) std::fprintf(f, "%.17g\n", x);
+          std::fclose(f);
+        }
       }
     }
     double ws = 0, commit = 0;

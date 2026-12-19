@@ -2,6 +2,59 @@
 
 The first section is the newest measurement (TRAH second order for DFT, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
 
+## NoSpherA2 XCW at a realistic size: where the time goes (2026-12-19, backlog V1, branch `claude/v1-xcw-realistic`)
+
+NoSpherA2 dusk-bite 9202b10 CLI built by `gate.sh` against claude/integration 5e15301, `-do_XCW` on the P1 fixture
+(C7H6ClN3O4S2, 23 atoms, all 3216 reflections of P1_test.hkl), def2-SVP (280 bf), `normal normal_conv params 177 rhf`,
+lambda 0..0.05 step 0.01 (6 SCF runs, lambda > 0 warm-started), 8 threads (`-cpus 8`), `-mem 24000` (memory_mb 12000),
+one shared Slurm node (Xeon 8160). Variants: `df_basis def2-universal-jkfit` (ri), plus `hessian_df_basis` of the same
+basis (rih), stored integrals read from `read_eri` (eri), eri plus `hessian_df_basis` (erih). DUSK's timer table
+(`-tune NOSPHERA2_DUSK_VERBOSE=2`, cumulative over the 6 runs) and gperftools. Scripts and data `$D/logs/v1/`
+(mkjob.sh, sweep.sh, summ.py, abstat.py, abtests.sh).
+
+Split of one ri run (22.5 s wall; mean of 3: 20.2 s) and one eri run (20.9 s; 19.7 s):
+
+| section | ri: calls | s | share | eri: s | share | owner |
+|---|---:|---:|---:|---:|---:|---|
+| J/K builds (40 Fock incl. 6 confirmations, 26 response) | 66 | 10.59 | 47 % | 6.28 | 30 % | DUSK (RI-K) / BITE (stored) |
+|  of which RI-K half transform / contraction / RI-J | 92/80/66 | 6.14/3.16/0.73 | | | | DUSK |
+| `perturbation_response` (XCW response) | 226 | 7.34 | 33 % | 7.23 | 35 % | NoSpherA2 |
+|  of which asked by `trah_precondition` (10 CG steps) | ~200 | 6.33 incl. | 28 % | 6.24 | 30 % | DUSK's choice |
+| `perturbation_eval` | 39 | 1.13 | 5 % | 1.08 | 5 % | NoSpherA2 |
+| TRAH algebra (`second_order` + `trah_precondition` exclusive) | | 1.3 | 6 % | 1.3 | 6 % | DUSK |
+| setup: B tensor + fitter / integral file read | | 0.43 | 2 % | 3.41 | 16 % | DUSK / BITE |
+| guess, diagonalisation, commutator, DIIS, SOSCF | | 0.7 | 3 % | 0.4 | 2 % | DUSK |
+| outside `SCF::run` (NoSpherA2 setup, grid, structure factors, files) | | ~2 | 9 % | ~2 | 10 % | NoSpherA2 |
+
+- RI-K runs near the machine: the half transform at ~250 GF/s, the contraction at ~300 GF/s on 8 cores (about 55 % of
+  AVX-512 peak); its cost is the count of builds. Lambda 0 (DIIS, then SOSCF) is 18 builds, each later lambda ~10
+  (4-5 Fock builds incl. the confirmation, ~5 responses).
+- The post-run eigenvalue check (`Trah::lowest_eigenvalue`) does not run in XCW: lambda 0 converges without second order,
+  the warm-started lambdas skip it (`warm_start_eigenvalue_check` false). It costs nothing here.
+- rih = ri (21.0 vs 22.0 s, one profile each): the Hessian builder is a second B tensor of the same basis. erih: the RI
+  response builds cost ~157 ms against ~94 ms for a stored J/K build.
+- Stored integrals (2654 MB): computed in 1.65 s, written to the file in 5.8 s on the first run, read back in 3.4 s
+  (BITE reads and checksums single-threaded; /work is NFS): reading costs twice the computation.
+- `trah_refine_steps` (scratch build with an environment override, n = 3, ratio to 10 steps): 2 steps ri 0.892
+  [0.887, 0.898], eri 0.858 [0.753, 0.976] (responses 226 -> 145, J/K builds 66 -> 69, final energies within 3e-8 Eh);
+  4 steps 1.01 [0.80, 1.28]; 0 steps 1.20 (101 J/K builds). As on the sto-3g tests (U3), 2 steps pay although a
+  response here costs a third of an RI J/K build; the default stays 10 (U3) and the setting goes to NoSpherA2
+  (`$D/logs/v1/nosphera2_patch_proposal.md`, with the integral-file and hessian_df_basis findings).
+
+**Changed in DUSK.** The confirmation iteration (`Options::confirm_convergence`, every NoSpherA2 SCF) rebuilt J/K at the
+converged density, which the last iteration had just built in full (always under second order). FockModel now keeps a
+full double-precision J/K (and a full Vxc) of a bitwise-equal density for that build (`reuse_built`); the terms are
+evaluated again, the build is still counted. One J/K build of ~10 per warm-started lambda.
+Before/after (gate builds of 5e15301 and of this branch; U10, merged in between, leaves HF with a perturbation response
+as it was; one node, alternating, n = 5, ratio new/old with 95 % interval): ri 25.0 -> 23.6 s, 0.943 [0.898, 0.991],
+J/K builds 66 -> 60, perturbation responses 226 = 226, final energy -1984.6052365242 -> ...5198 Eh (within
+normal_conv); eri 21.5 -> 20.7 s, 0.964 [0.897, 1.037], 66 -> 60, energy unchanged to 1e-10. NoSpherA2's XCW gate tests
+(sto-3g, J/K ~3 ms: little to gain): P1_test_XCW 0.989 [0.967, 1.011], P1_test_XCW_incremental 1.003 [0.942, 1.068],
+P1_F2_test_XCW 0.990 [0.927, 1.058], MethodSwitchesReachTheSameSteps 0.995 [0.973, 1.017],
+HessianVectorProductMatchesFiniteDifference 0.908 [0.901, 0.915] (many short SCFs, each with a confirmation).
+Not done (open): the first response build at each TRAH reference recomputes B C_occ, which the Fock build of the same
+orbitals had just formed (12 of 92 RI-K half transforms here, ~4 %).
+
 ## TRAH second order for DFT: where the products go (2026-12-19, backlog U10, branch `claude/u10-trah-dft-cost`)
 
 BENCH_W51 s.3 found `second_order = on` 5.5x (r2SCAN) and 5.2x (TPSS) the DIIS time on alanine. Base 7d80b7d, alanine
@@ -74,6 +127,65 @@ slow-hard, slow-convergence: same messages as the base apart from the eigenvalue
 Not changed: the per-product Vxc assembly (phi^T Z, nb^2 per point row), GGA densities (the factored form needs the
 gradient rows too and is not cheaper there), the micro-iteration tolerance. Still open: second order stays slower than
 DIIS on these easy cases (a response build costs about one XC evaluation, DIIS needs 15 evaluations, TRAH 7 + ~24).
+
+## Local CCSD density profile (2026-12-19, backlog U5, branch `claude/u5-local-ccsd-profile`)
+
+Question: where does NoSpherA2's `-occ` local CCSD density (LNO-CCSD, `density = true`, default LNO 1e-6, frozen core,
+no fitting basis; `dusk_local ... local 1e-6 0 0 D`) spend its time after U1 and U4? Config A, 8 threads,
+`OMP_PLACES=cores OMP_PROC_BIND=close`, default `memory_mb` 8000 (NoSpherA2 passes half of the free memory; at 8000
+alanine keeps its AO tensor, the C6 alkane takes BITE's mo_eri per cluster). gly3 (237 functions, ~37 clusters of up to
+~140 orbitals) takes hours, so the C6H14 alkane (154 functions, 19 clusters, LNOs 57-91) is the larger proxy. With
+`aux_basis` the density is not implemented (local_correlation refuses it), so only the exact-integral route is profiled.
+Profile: gperftools (prof.sh, main thread; libc samples attributed to their callers with a small script,
+`$D/work_u5/prof_callers.py`), `$D/bench/20261219-140015-prof-u5-local-ccsd-profile-u1-ala-dens` and
+`...-140019-...-u5-c6-dens`.
+
+### Where the time went (base 7d80b7d)
+
+| main-thread share | alanine (155 s) | C6H14 (340 s) |
+|---|---|---|
+| MKL dgemm (tape einsums, transform) | 37 % | 37 % |
+| libc memset / memcpy | 33 %: tape backward 9.5, Tape::sum 4.0, transform_eri 6.4, DIIS / flat copies ~3 | 22 % |
+| `ccdetail::Diis::next` (serial overlaps and combination) | 9.3 % | 6.1 % |
+| tape permute / axpy kernels | 11 % | 10 % |
+| BITE mo_eri (per cluster, not the AO route) | - | 26 % (t_post_mo_eri 88 s) |
+
+By timer (exclusive s, alanine): tn_gemm 48, tn_permute 23, tn_backward 19, cc_amplitudes 15, post_transform 15,
+cc_lambda 13, cc_vvvv 10, tn_add 9. Three costs had a serial cause outside the tape: (1) the CC solvers' own loops
+(cc_amplitudes + cc_lambda exclusive, 18 %): DIIS overlaps and extrapolation on one thread, copies of every vector
+into the history, the flat amplitude / Jacobi-step vectors, the Lambda residual's symmetrisation and max |r| on one
+thread in freshly zeroed vectors; (2) `transform_eri`'s quarter steps zero-filled their outputs (up to nbf^3 n doubles,
+about 2.7 GB per alanine cluster) on one thread before dgemm overwrote them; (3) the tape's own copies and zero fills
+(backward, `Tape::sum`, `take`), left alone here: U12 (tape backward memory) rewrites that code.
+
+### Changes (bit-identical: every sum keeps its serial order)
+
+- `ccdetail::Diis`: new overlaps one stored vector per thread, combination in element chunks, vectors moved into the
+  history (in memory; the disk history stays serial). Test "cc: DIIS steps of long vectors are the same on one thread,
+  on several and on disk".
+- `cc_rhf.cpp` amplitude and Lambda solvers: Jacobi step, symmetrisation, max |r| and copy-back threaded, buffers from
+  the tape pool.
+- `transform_eri`: intermediates in buffers that are not zero-filled (same dgemm calls).
+
+### Result (one run each on one shared node, AKL010, 8 threads; `$D/work_u5/phases-*`)
+
+| case | wall old -> new (s) | post_transform | cc_amplitudes | cc_lambda | peak RSS (MB) |
+|---|---|---|---|---|---|
+| water dimer | 2.39 -> 2.17 | 0.21 -> 0.10 | 0.17 -> 0.12 | 0.13 -> 0.09 | 246 -> 239 |
+| alanine | 181.0 -> 150.9 | 16.6 -> 8.2 | 17.8 -> 5.4 | 14.6 -> 4.1 | 5925 -> 5445 |
+| C6H14 | 232.4 -> 213.2 | (mo_eri route) | 18.3 -> 6.1 | 12.0 -> 3.6 | 4870 -> 4795 |
+
+A second run on a loaded node (AKL002G): alanine 211.9 -> 195.6 s, C6H14 286.0 -> 260.9 s, the same phase drops.
+Energies and the density fingerprints (`dn_`, `dw_`, %.17g) identical old/new in all runs. ab.sh n = 5 (shared
+AKL002G, load 16-31, new/old [95 %]): alanine 0.850 [0.769, 0.940], water dimer 0.929 [0.884, 0.976], alanine at
+`memory_mb` 1000 (mo_eri route) 0.961 [0.929, 0.995] (`$D/bench/20261219-144212-u5-ala-sh`, RESULT: 3 faster / 0
+slower / 0 no difference); C6H14 0.979 [0.918, 1.045], no difference within the interval on that node, whose 16
+allowed cpus were scattered hyperthreads of both sockets (`20261219-142656-u5-c6`).
+
+What is left (alanine after): tape einsum dgemm 61 s, tn_permute 25, tn_backward 21, cc_vvvv 13, tn_add 9, i.e. the
+tape (about 80 % of the run); its serial copies and zero fills (libc 13 % of the main thread before) are the next
+target once U12 has landed. At `memory_mb` 8000 the C6 alkane's clusters take BITE's mo_eri (26 % of its run);
+NoSpherA2's half of the free memory keeps the AO tensor on most machines.
 
 ## Small-molecule fixed costs at high thread counts (2026-12-19, backlog P3, branch `claude/p3-fixed-costs`)
 

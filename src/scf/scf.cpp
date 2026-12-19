@@ -700,6 +700,10 @@ Result SCF::Impl::run() {
       // shift or damping; the orbitals are canonical and every criterion is judged as an iteration from that density
       ++it;
       model.exact_terms = true;
+      // J/K of the last iteration when that was a full double-precision build at this density (second order, SOSCF,
+      // RI from orbitals): the same matrices again (an RI-K build from the occupied orbitals instead of a factored D,
+      // equal to rounding); the terms are evaluated again
+      model.reuse_built = true;
       const double E1 = model.build(D, true, F, &r.components, true, nullptr);
       measure(nullptr, comm, grad);
       const std::vector<Matrix> Dc = D;
