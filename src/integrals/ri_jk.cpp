@@ -143,22 +143,26 @@ void coulomb_rows(const double* B, std::size_t nrow, std::size_t naux, const dou
   cblas_dgemv(CblasRowMajor, CblasTrans, (int)nrow, (int)naux, 1.0, B, (int)naux, d, 1, 0.0, gamma, 1);
   cblas_dgemv(CblasRowMajor, CblasNoTrans, (int)nrow, (int)naux, 1.0, B, (int)naux, gamma, 1, 0.0, j, 1);
 }
+// float B: the rows in kJBlocks fixed blocks (a rule of nrow alone, not of the thread count), each block's partial gamma
+// summed in row order, the partials added in block order: gamma is the same bit for bit run to run and for every thread
+// count. (Per-thread partials merged under omp critical in arrival order made ri_single_precision energies differ from
+// run to run at > 1 thread, Y6.) The partials take kJBlocks x naux doubles (64 x 8 bytes per auxiliary function).
+constexpr std::size_t kJBlocks = 64;
 void coulomb_rows(const float* B, std::size_t nrow, std::size_t naux, const double* d, double* gamma, double* j, int nt) {
-  std::fill(gamma, gamma + naux, 0.0);
-  OmpExceptions ex;  // bad_alloc of a thread's gamma ends the build with the exception, not the process
-#pragma omp parallel num_threads(nt)
-  {
-    std::vector<double> g;  // empty if its allocation failed: then every body is skipped and the merge adds nothing
-    ex.run([&] { g.assign(naux, 0.0); });
-#pragma omp for schedule(static)
-    for (std::ptrdiff_t r = 0; r < (std::ptrdiff_t)nrow; ++r)
-      ex.run([&] {
-        for (std::size_t q = 0; q < naux; ++q) g[q] += d[r] * B[r * naux + q];
-      });
-#pragma omp critical
-    for (std::size_t q = 0; q < g.size(); ++q) gamma[q] += g[q];
+  const std::size_t nb = std::clamp<std::size_t>(nrow, 1, kJBlocks), per = (nrow + nb - 1) / nb;
+  std::vector<double> part(nb * naux);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nt)
+  for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)nb; ++b) {
+    double* g = part.data() + b * naux;  // zeroed by the vector
+    for (std::size_t r = b * per, e = std::min(nrow, r + per); r < e; ++r)
+      for (std::size_t q = 0; q < naux; ++q) g[q] += d[r] * B[r * naux + q];
   }
-  ex.rethrow();
+#pragma omp parallel for schedule(static) num_threads(nt)
+  for (std::ptrdiff_t q = 0; q < (std::ptrdiff_t)naux; ++q) {
+    double s = 0;
+    for (std::size_t b = 0; b < nb; ++b) s += part[b * naux + q];
+    gamma[q] = s;
+  }
 #pragma omp parallel for schedule(static) num_threads(nt)
   for (std::ptrdiff_t r = 0; r < (std::ptrdiff_t)nrow; ++r) {
     double s = 0;
