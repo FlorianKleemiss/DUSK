@@ -4,6 +4,8 @@
 #include "doctest.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -25,6 +27,10 @@
 #include "dusk/response.hpp"
 #include "dusk/solvent.hpp"
 #include "dusk/tddft.hpp"
+#include "core/linalg.hpp"
+#include "cosx/cosx.hpp"
+#include "dusk/perturbation.hpp"
+#include "integrals/jk.hpp"
 #include "integrals/jk_builders.hpp"
 
 using namespace dusk;
@@ -521,5 +527,409 @@ TEST_CASE("x2c: MP2, CCSD and TDA/RPA on the sfX2C-1e reference (HBr, DZP-DKH) a
     CHECK(std::abs(dc) < 1e-8);
     CHECK(dw[0] < 1e-7);
     CHECK(dw[1] < 1e-7);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// U7 (2026-12-19): the cells T1 left untested. References of tools/gen_combo_refs.py vv|x2cx|cosx. DFT cases run on DUSK's grids
+// reproduced in pyscf including the weight cut-off (water: grid level 3, VV10 level 1). Tolerances fixed before the comparison:
+// energies 1e-8 Eh, Hessians 1e-5 Eh/bohr^2 (as T1), minima as O5.
+// ------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+struct ERow {
+  const char* id;
+  double e, x;  // x: E_solvent (pcm rows) or the scaled MP2 term (double hybrid)
+};
+const ERow kU7E[] = {
+#include "ref/combo_u7_e.inc"
+};
+const ERow& u7e(const std::string& id) {
+  for (const ERow& r : kU7E)
+    if (id == r.id) return r;
+  FAIL("no U7 reference " << id);
+  return kU7E[0];
+}
+const HessRow kU7Hess[] = {
+#include "ref/combo_u7_hess.inc"
+};
+const OptRow kU7Opt[] = {
+#include "ref/combo_u7_opt.inc"
+};
+
+struct PointSet {
+  std::vector<double> xyz, w;
+};
+// x y z w in bohr (tools/gen_combo_refs.py cosx writes combo_cosx_hbr_grid.txt; cosx_water_grid.txt is gen_cosx_refs.py's)
+PointSet read_points(const std::string& file) {
+  std::ifstream in(ref_path(file));
+  REQUIRE(in.good());
+  PointSet g;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::istringstream s(line);
+    double x, y, z, w;
+    s >> x >> y >> z >> w;
+    REQUIRE(!s.fail());
+    g.xyz.insert(g.xyz.end(), {x, y, z});
+    g.w.push_back(w);
+  }
+  return g;
+}
+
+// COSX K on pyscf's sgX points (overlap fit as in Options), exact J, as a host J/K builder: the grid is pyscf's, so the energy is comparable
+JKCallback cosx_hook(const bite::Basis& basis, const Options& o, const PointSet& g) {
+  Options e = o;
+  e.jk = JKMethod::Direct;
+  auto jk = std::make_shared<CosxBuilder>(basis, g.xyz, g.w, o, 0.0, make_jk(basis, nullptr, e));
+  return [jk](const Matrix* D, int nd, Matrix* J, Matrix* K) {
+    std::vector<Matrix> d(D, D + nd), j, k;
+    jk->build(d, &j, K ? &k : nullptr);
+    for (int s = 0; s < nd; ++s) {
+      J[s] = j[s];
+      if (K) K[s] = k[s];
+    }
+  };
+}
+
+double max_dist_dev(const std::vector<double>& x, const std::vector<double>& y, std::size_t n) {
+  double dd = 0;
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = i + 1; j < n; ++j) {
+      double a = 0, b = 0;
+      for (int k = 0; k < 3; ++k) a += std::pow(x[3 * i + k] - x[3 * j + k], 2), b += std::pow(y[3 * i + k] - y[3 * j + k], 2);
+      dd = std::max(dd, std::abs(std::sqrt(a) - std::sqrt(b)));
+    }
+  return dd;
+}
+
+double max_abs_diff(const Matrix& A, const Matrix& B) {
+  double m = 0;
+  for (std::size_t i = 0; i < A.a.size(); ++i) m = std::max(m, std::abs(A.a[i] - B.a[i]));
+  return m;
+}
+
+Options vv_options() {
+  Options o = tight();
+  o.convergence = {1e-12, 1e-9, 1e-8, 1e-10, 1e-9};
+  o.method = "wb97x-v";
+  o.grid_level = 3;  // VV10 grid: nl_grid_default(3) = level 1
+  return o;
+}
+
+}  // namespace
+
+TEST_CASE("hessian: finite-difference Hessian with VV10 (wB97X-V water) against central differences of pyscf's analytic nlc gradients") {
+  const HessRow& c = kU7Hess[0];
+  Options o = vv_options();
+  SCFFactory make = [&](const Molecule& m) { return SCF(m, load_basis(m, "def2-svp"), o); };
+  const HessianResult h = hessian_fd_scf(from_bohr(c.Z, c.x), make);
+  double dmax = 0;
+  for (std::size_t i = 0; i < h.hessian.rows; ++i)
+    for (std::size_t j = 0; j < h.hessian.cols; ++j) dmax = std::max(dmax, std::abs(h.hessian(i, j) - c.H[i * h.hessian.cols + j]));
+  say(c.id, ": max |H - H_pyscf| ", dmax, ", E - pyscf ", h.energy - c.e0, ", asymmetry ", h.asymmetry);
+  CHECK(std::abs(h.energy - c.e0) < 1e-8);
+  CHECK(dmax < 1e-5);
+}
+
+TEST_CASE("opt: VV10 (wB97X-V water) reaches pyscf + geomeTRIC's minimum on the same grids") {
+  const OptRow& c = kU7Opt[0];
+  Options o = vv_options();
+  SCFFactory make = [&](const Molecule& m) { return SCF(m, load_basis(m, "def2-svp"), o); };
+  OptOptions oo;
+  oo.convergence = OptConvergence::tight();
+  const OptResult res = optimize_scf(from_bohr(c.Z, c.start), make, oo);
+  const double dd = max_dist_dev(flat(res.molecule), c.minimum, c.Z.size());
+  const double e_at = make(from_bohr(c.Z, c.minimum)).run().energy;
+  say(c.id, ": converged ", res.converged, ", evaluations ", res.evaluations, ", E - pyscf ", res.energy - c.e_min,
+      " Eh, E(DUSK at pyscf's minimum) - pyscf ", e_at - c.e_min, ", max distance deviation ", dd, " bohr");
+  CHECK(res.converged);
+  CHECK(std::abs(e_at - c.e_min) < 1e-8);
+  // DFT grids are not rotation invariant and geomeTRIC returns its own orientation: test_opt's check_case allows 1e-5
+  CHECK(std::abs(res.energy - c.e_min) < 1e-6);  // measured 9e-12: the grids are matched, the orientation effect is not seen here
+  CHECK(dd < 2e-3);
+}
+
+TEST_CASE("pcm: C-PCM with VV10 (wB97X-V water) against pyscf") {
+  const ERow& c = u7e("water_wb97xv_pcm");
+  const Molecule mol = water_pcm();
+  Options o = vv_options();
+  o.solvent = water_solvent();
+  Run k(mol, "def2-svp", o);
+  const double de = k.r.energy - c.e, ds = k.r.components.at("solvent") - c.x;
+  say("water wB97X-V C-PCM: E - pyscf ", de, ", E_solvent ", ds);
+  CHECK(std::abs(c.x) > 1e-3);  // the solvent term is there
+  CHECK(std::abs(de) < 1e-8);
+  CHECK(std::abs(ds) < 1e-8);
+}
+
+TEST_CASE("x2c: RI-JK, wB97X-V and an electric field on the sfX2C-1e reference (HBr, DZP-DKH) against pyscf") {
+  const Molecule mol = hbr_mol();
+  const bite::Basis basis = load_basis(mol, ref_path("dzp-dkh.gbs"));
+  for (const char* kind : {"ri", "field", "wb97xv"}) {
+    const std::string id = std::string("hbr_x2c_") + kind;
+    CAPTURE(id);
+    Options o = tight();
+    o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+    o.relativity = Relativity::X2C;
+    if (std::string(kind) == "ri") o.jk = JKMethod::RI;
+    if (std::string(kind) == "wb97xv") o.method = "wb97x-v", o.grid_level = 3;
+    SCF scf(mol, basis, o);
+    if (std::string(kind) == "ri") scf.set_aux_basis(load_basis(mol, kAuxName));
+    if (std::string(kind) == "field") scf.add_perturbation(electric_field(scf, {1.0, 0.0, 2.0}), 0.01);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    // the same run without X2C is far away: the combination is in effect
+    Options nr = o;
+    nr.relativity = Relativity::None;
+    SCF scf0(mol, basis, nr);
+    if (std::string(kind) == "ri") scf0.set_aux_basis(load_basis(mol, kAuxName));
+    if (std::string(kind) == "field") scf0.add_perturbation(electric_field(scf0, {1.0, 0.0, 2.0}), 0.01);
+    const double rel = r.energy - scf0.run().energy;
+    const double de = r.energy - u7e(id).e;
+    say(id, ": E - pyscf ", de, ", relativistic shift ", rel);
+    CHECK(std::abs(rel) > 1.0);
+    CHECK(std::abs(de) < 1e-8);
+  }
+}
+
+TEST_CASE("pcm: C-PCM with COSX (water HF): sgX grid against pyscf sgx + PCM; the jk = COSX route keeps the solvation") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const ERow& c = u7e("water_hf_pcm_cosx");
+  Options o = tight();
+  o.convergence = {1e-11, 1e-9, 1e-9, 1e-10, 1e-9};
+  o.solvent = water_solvent();
+  {  // pyscf's grid: energy comparable to 1e-8
+    SCF scf(mol, basis, o);
+    scf.set_jk_builder(cosx_hook(basis, o, read_points("cosx_water_grid.txt")));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const double de = r.energy - c.e, ds = r.components.at("solvent") - c.x;
+    say("water HF C-PCM with COSX on pyscf's grid: E - pyscf ", de, ", E_solvent ", ds);
+    CHECK(std::abs(c.x) > 1e-3);
+    CHECK(std::abs(de) < 1e-8);
+    CHECK(std::abs(ds) < 1e-8);
+  }
+  {  // DUSK's own COSX route (its grid): COSX with PCM against exact K with PCM and the two without PCM
+    double e[2][2], es[2];  // [exact, cosx][pcm, vacuum]
+    for (int cosx = 0; cosx < 2; ++cosx)
+      for (int pcm = 0; pcm < 2; ++pcm) {
+        Options p = o;
+        p.jk = cosx ? JKMethod::COSX : JKMethod::Direct;
+        p.cosx_grid_level = 3;
+        if (!pcm) p.solvent = Solvent{};
+        Run k(mol, "def2-svp", p);
+        e[cosx][pcm] = k.r.energy;
+        if (pcm) es[cosx] = k.r.components.at("solvent");
+      }
+    const double dsolv = (e[1][0] - e[1][1]) - (e[0][0] - e[0][1]);
+    say("jk = COSX level 3: E_solvent ", es[1], " (exact K ", es[0], "), total solvation shift minus the exact-K one ", dsolv);
+    CHECK(es[1] < -1e-3);
+    CHECK(std::abs(es[1] - es[0]) < 2e-5);
+    CHECK(std::abs(dsolv) < 2e-5);
+  }
+}
+
+TEST_CASE("x2c: COSX (HBr HF, DZP-DKH): sgX grid against pyscf sfx2c1e + sgx; the jk = COSX route keeps the relativistic shift") {
+  const Molecule mol = hbr_mol();
+  const bite::Basis basis = load_basis(mol, ref_path("dzp-dkh.gbs"));
+  Options o = tight();
+  o.convergence = {1e-11, 1e-9, 1e-9, 1e-10, 1e-9};
+  o.relativity = Relativity::X2C;
+  {
+    SCF scf(mol, basis, o);
+    scf.set_jk_builder(cosx_hook(basis, o, read_points("combo_cosx_hbr_grid.txt")));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const double de = r.energy - u7e("hbr_x2c_hf_cosx").e;
+    say("HBr X2C HF with COSX on pyscf's grid: E - pyscf ", de);
+    CHECK(std::abs(de) < 1e-8);
+  }
+  {
+    double e[2][2];  // [cosx][x2c]
+    for (int cosx = 0; cosx < 2; ++cosx)
+      for (int x2c = 0; x2c < 2; ++x2c) {
+        Options p = o;
+        p.jk = cosx ? JKMethod::COSX : JKMethod::Direct;
+        p.cosx_grid_level = 3;
+        p.relativity = x2c ? Relativity::X2C : Relativity::None;
+        SCF scf(mol, basis, p);
+        const Result r = scf.run();
+        REQUIRE(r.converged);
+        e[cosx][x2c] = r.energy;
+      }
+    const double shift_c = e[1][1] - e[1][0], shift_x = e[0][1] - e[0][0];
+    say("jk = COSX level 3: relativistic shift ", shift_c, " (exact K ", shift_x, "), COSX - exact K with X2C ", e[1][1] - e[0][1]);
+    CHECK(std::abs(shift_x) > 1.0);
+    CHECK(std::abs(shift_c - shift_x) < 2e-4);
+    CHECK(std::abs(e[1][1] - e[0][1]) < 2e-3);
+  }
+}
+
+TEST_CASE("dh: B2PLYP with COSX exchange in the SCF part: sgX grid against pyscf (SCF + 0.27 MP2 on its orbitals); the jk = COSX route is supported") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const ERow& c = u7e("water_b2plyp_cosx");
+  Options o = tight();
+  o.convergence = {1e-11, 1e-9, 1e-9, 1e-10, 1e-9};
+  o.method = "b2plyp";
+  o.grid_level = 3;
+  {
+    SCF scf(mol, basis, o);
+    scf.set_jk_builder(cosx_hook(basis, o, read_points("cosx_water_grid.txt")));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const DoubleHybridResult x = double_hybrid(scf, r);
+    say("water B2PLYP, COSX on pyscf's grid: E_scf - pyscf ", r.energy - c.e, ", 0.27 MP2 ", x.e_pt2 - c.x);
+    CHECK(std::abs(r.energy - c.e) < 1e-8);
+    CHECK(std::abs(x.e_pt2 - c.x) < 1e-8);
+  }
+  {  // jk = COSX: mp2.cpp's exemption for double hybrids lets the MP2 part run on the COSX orbitals
+    double e_scf[2], pt2[2];
+    for (int cosx = 0; cosx < 2; ++cosx) {
+      Options p = o;
+      p.jk = cosx ? JKMethod::COSX : JKMethod::Direct;
+      p.cosx_grid_level = 1;  // coarse: the COSX orbitals differ visibly from the exact-K ones
+      Run k(mol, "def2-svp", p);
+      const DoubleHybridResult x = double_hybrid(k.scf, k.r);
+      e_scf[cosx] = x.e_scf;
+      pt2[cosx] = x.e_pt2;
+      CHECK(x.e_total == doctest::Approx(x.e_scf + x.e_pt2).epsilon(1e-14));
+    }
+    say("jk = COSX level 1: E_scf - exact K ", e_scf[1] - e_scf[0], ", E_pt2 - exact K ", pt2[1] - pt2[0]);
+    CHECK(std::abs(e_scf[1] - e_scf[0]) < 5e-4);
+    CHECK(std::abs(e_scf[1] - e_scf[0]) > 1e-9);  // the COSX exchange is in effect
+    CHECK(std::abs(pt2[1] - pt2[0]) < 5e-5);
+    CHECK(std::abs(pt2[1] - pt2[0]) > 1e-10);  // the MP2 part runs on the COSX orbitals
+  }
+}
+
+TEST_CASE("opt: ri_mixed_precision ends at the double-precision minimum, and its finite-difference Hessian equals the double one (water RHF, RI-JK)") {
+  struct Out {
+    OptResult opt;
+    HessianResult hess;
+    int low = 0;
+  } out[2];
+  for (int mixed = 0; mixed < 2; ++mixed) {
+    int* low = &out[mixed].low;
+    Options o = tight();
+    o.jk = JKMethod::RI;
+    o.convergence = {1e-12, 1e-9, 1e-8, 1e-10, 1e-9};
+    o.ri_mixed_precision = mixed;
+    SCFFactory make = [&](const Molecule& m) {
+      SCF scf(m, load_basis(m, "def2-svp"), o);
+      scf.set_aux_basis(load_basis(m, kAuxName));
+      scf.set_iteration_callback([low](const IterationInfo& i) { *low += i.low_precision; });
+      return scf;
+    };
+    OptOptions oo;
+    oo.convergence = OptConvergence::tight();
+    out[mixed].opt = optimize_scf(water_start(), make, oo);
+    REQUIRE(out[mixed].opt.converged);
+    out[mixed].hess = hessian_fd_scf(water_start(), make);
+  }
+  CHECK(out[0].low == 0);
+  CHECK(out[1].low > 0);  // single-precision K iterations ran: the option took effect in opt and hessian
+  const double de = out[1].opt.energy - out[0].opt.energy;
+  const double dd = max_dist_dev(flat(out[1].opt.molecule), flat(out[0].opt.molecule), 3);
+  const double dh = max_abs_diff(out[1].hess.hessian, out[0].hess.hessian);
+  say("ri_mixed_precision: opt E mixed - double ", de, " Eh, distances ", dd, " bohr; Hessian ", dh, " Eh/bohr^2; low-precision iterations ", out[1].low);
+  CHECK(std::abs(de) < 1e-8);
+  CHECK(dd < 1e-4);
+  CHECK(dh < 1e-5);
+}
+
+TEST_CASE("hessian: finite-difference Hessian in a uniform electric field (library) equals second differences of the energy (water HF)") {
+  const std::vector<int> Z = {8, 1, 1};
+  const std::vector<double> x0 = flat(water_start());
+  auto energy_at = [&](const std::vector<double>& x, double strength) {
+    Options o = tight();
+    o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+    const Molecule m = from_bohr(Z, x);
+    SCF scf(m, load_basis(m, "def2-svp"), o);
+    if (strength != 0) scf.add_perturbation(electric_field(scf, {1.0, 0.0, 2.0}), strength);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    return r.energy;
+  };
+  const double F = 0.01;
+  Options oh = tight();
+  oh.convergence = {1e-12, 1e-9, 1e-8, 1e-10, 1e-9};
+  HessianResult hf[2];
+  for (int fld = 0; fld < 2; ++fld) {
+    SCFFactory make = [&](const Molecule& m) {
+      SCF scf(m, load_basis(m, "def2-svp"), oh);
+      if (fld) scf.add_perturbation(electric_field(scf, {1.0, 0.0, 2.0}), F);
+      return scf;
+    };
+    hf[fld] = hessian_fd_scf(from_bohr(Z, x0), make);
+  }
+  // second differences of the field energy, Richardson over h = 0.02 and 0.01 bohr
+  const std::size_t n = x0.size();
+  auto second = [&](double h) {
+    Matrix H(n, n);
+    const double e0 = energy_at(x0, F);
+    for (std::size_t i = 0; i < n; ++i) {
+      auto at = [&](std::size_t a, double da, std::size_t b, double db) {
+        std::vector<double> x = x0;
+        x[a] += da;
+        x[b] += db;
+        return energy_at(x, F);
+      };
+      H(i, i) = (at(i, h, i, 0) - 2 * e0 + at(i, -h, i, 0)) / (h * h);
+      for (std::size_t j = i + 1; j < n; ++j)
+        H(i, j) = H(j, i) = (at(i, h, j, h) - at(i, h, j, -h) - at(i, -h, j, h) + at(i, -h, j, -h)) / (4 * h * h);
+    }
+    return H;
+  };
+  const Matrix A = second(0.02), B = second(0.01);
+  Matrix R(n, n);
+  for (std::size_t i = 0; i < R.a.size(); ++i) R.a[i] = (4 * B.a[i] - A.a[i]) / 3;
+  const double dev = max_abs_diff(hf[1].hessian, R), field_effect = max_abs_diff(hf[1].hessian, hf[0].hessian);
+  say("water HF in a field of ", F, " au: |H_FD(gradient) - H(energy second differences)| ", dev, ", effect of the field on H ", field_effect);
+  CHECK(field_effect > 1e-4);  // the field is in the Hessian run
+  CHECK(dev < 1e-5);
+}
+
+TEST_CASE("tddft: z_vector polarisability with laplacian meta-GGAs (SCAN-L, r2SCAN-L water) against the finite field") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const auto m = bite::multipole(basis, {0, 0, 0}, 1);
+  const std::size_t nb = basis.nbf();
+  Matrix Z(nb, nb);
+  std::copy(m.begin() + 2 * nb * nb, m.begin() + 3 * nb * nb, Z.a.begin());
+  for (const char* method : {"scan-l", "r2scan-l"}) {
+    CAPTURE(std::string(method));
+    Options o = tight();
+    o.convergence = {1e-12, 1e-9, 1e-8, 1e-10, 1e-9};
+    o.method = method;
+    o.grid_level = 3;
+    SCF scf(mol, basis, o);
+    const std::size_t p = scf.add_perturbation(electric_field(scf, {0, 0, 1}), 0.0);
+    auto zz = [&](double f) {
+      scf.set_strength(p, f);
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      return la::dot(r.wfn.total_density(), Z);
+    };
+    auto central = [&](double h) { return (zz(h) - zz(-h)) / (2 * h); };
+    const double d1 = central(1e-3), d2 = central(5e-4), fd = (4 * d2 - d1) / 3;
+    scf.set_strength(p, 0.0);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const Wavefunction& w = r.wfn;
+    const std::size_t no = w.nalpha, nv = w.nmo - no;
+    const Matrix G = la::gemm(la::gemm(w.C[0], true, Z, false), false, w.C[0], false);
+    Matrix b(no, nv);
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t a = 0; a < nv; ++a) b(i, a) = -G(i, no + a);
+    const std::vector<Matrix> x = z_vector(scf, r, std::vector<Matrix>{b}, ResponseSpin::Singlet);
+    const double an = -4 * la::dot(x[0], b);
+    say(method, ": d<z>/dF Z-vector ", an, ", finite field ", fd, ", diff ", std::abs(an - fd), " au");
+    CHECK(std::abs(an) > 1.0);
+    CHECK(std::abs(an - fd) < 1e-5);  // test_tddft's kPolarTol
   }
 }

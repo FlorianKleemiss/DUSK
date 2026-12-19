@@ -17,6 +17,49 @@ covers it. Commits and branches in brackets.
   CCSD iterations: a run without density peaks within 5 MB of these. Tests "cc: backward keeps only the leaves'
   gradients, and they match finite differences" and "cc: release_unread_values keeps the gradients and stops
   recording" (tests/test_tape.cpp), plus the cc and local density tests. [u12-tape-backward-memory]
+- Analytic Hessian frees the SCF's XC AO cache while it runs when the cache crowds `memory_mb` (U9 review): when
+  what the SCF object keeps, cache included, leaves less than 1/4 of `memory_mb`, `hessian_analytic` switches the cache
+  off (`dft::XC::suspend_ao_cache`; the response products evaluate the AO values per call, the next SCF call fills it
+  again) and computes its work budget without it. Alanine/def2-TZVP PBE, 16 threads, peak resident memory at
+  `memory_mb` 1000 / 4000: 1.31 / 3.52 GB (was 1.62 / 4.26), Hessian 151 / 121 s, frequencies bit-identical. At 300
+  the cache is empty and the peak stays 0.95 GB (0.14 GB above `memory_mb` + 0.5 GB): the RKS SCF object's
+  uncounted ~0.3 GB and BITE's per-thread scratch in the four-index second derivatives, not the cache
+  (docs/hessian-analytic.md, stage 5). Tests "dft: AO cache and thread count do not change E_xc, Vxc or the
+  response" (suspended and refilled cache) and "hessian: analytic Hessian, what is refused and the options" (now
+  also UHF / UKS with VV10, C-PCM, COSX and RI short-range exchange). [u9-uhf-analytic-hessian]
+- Analytic Hessian for unrestricted references (U9): `dusk::hessian_analytic` and `dusk_cli freq_method=analytic` now
+  take UHF (exact integrals and RI-JK) and UKS (LDA, GGA, hybrids; the grid held fixed as for RKS) and return the same
+  `HessianResult`. Against pyscf 2.15.1 `hessian.uhf` / `df.hessian.uhf` (auxbasis_response = 2): NH2, CH2 triplet,
+  CH3, allyl def2-SVP <= 1.0e-9 hartree/bohr^2; UKS PBE (CH2 triplet, NH2) and B3LYP (CH2 triplet) against
+  `hessian.uks` on DUSK's level-3 grid (pyscf's points of weight < 1e-15 removed, as DUSK drops them) <= 7e-10; CH2
+  triplet against DUSK's finite-difference Hessian 5.2e-7 (exact and RI). Alanine cation UHF/def2-SVP, 16 threads: 43 s
+  against 137 s for the 79 gradients (RI-JK 55 s against 69 s), frequencies within 0.004 cm^-1. ROHF / ROKS stay
+  refused (`reference=rohf` ends `freq_method=analytic` with exit code 2; `reference=uhf` now runs). NO was dropped from
+  the planned test set: pyscf's UHF did not converge along geomeTRIC's path. Tests "hessian: analytic UHF Hessian
+  against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)", "hessian: analytic UKS Hessian against pyscf (PBE: CH2
+  triplet, NH2; B3LYP: CH2 triplet)", "hessian: analytic and finite-difference UHF Hessians agree (CH2 triplet; exact
+  and RI)", "hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP,
+  wB97X; RI; ECP)" (<= 7.6e-13), "slow-hessian: analytic UKS PBE Hessians at grid level 5 against pyscf and finite
+  differences (CH2 triplet, NH2)" (FD with grid response 6.6e-7); references from `tools/gen_hessian_refs.py`. [u9-uhf-analytic-hessian]
+- Analytic Hessian honours `memory_mb` (U11, F7 review): the 3N coupled-perturbed right-hand sides go through the
+  response products in batches that fit 1/4 of `memory_mb` (`HessianAnalyticOptions::cphf_batch` sets the size), the
+  per-thread derivative Fock and XC accumulators and BITE's pair views of the four-index second derivatives
+  (`ExecOptions::buffer_bytes`, before the 4 GiB default) are bounded by 3/4 of what `memory_mb` leaves beside the
+  SCF object's own memory, and free heap pages go back to the system after every part and CPHF batch. Alanine/def2-TZVP, 16
+  threads, peak resident memory (whole process) at `memory_mb` 300 / 1000 / 4000: HF 0.66-0.70 / 1.42 / 3.45 GB (before 1.40 / 2.11 / 3.62), PBE 0.98 / 1.62 / 4.26 GB (before 1.47 / 2.14 at 300 / 1000; the RKS SCF alone holds 0.67 / 0.93 GB there, so PBE stays 0.1-0.2 GB above `memory_mb` + 0.5 GB); wall time 1-15 % longer, PBE at 300 41 %. The batched Hessian equals the unbatched one to rounding (water HF / PBE:
+  2.8e-16 / 1.0e-14). `verbosity = 1` prints the resident memory of every part. The refusals that hessian_analytic shares
+  with SCF::gradient (ROHF, COSX, X2C, double hybrids, host J/K) now say "analytic Hessian" instead of "gradient". Test
+  "hessian: analytic CPHF in batches (memory_mb) gives the unbatched Hessian; refusals name the Hessian".
+  [u9-uhf-analytic-hessian]
+- More feature-combination tests (U7, tests only, no code change): X2C with RI-JK, wB97X-V, an electric field and COSX, C-PCM
+  with COSX and with VV10, a double hybrid with COSX in the SCF part (supported), opt and finite-difference Hessian with VV10
+  and with `ri_mixed_precision`, a finite-difference Hessian in a field, and the TDDFT polarisability with laplacian
+  meta-GGAs, all against pyscf 2.15.1 or finite differences (<= 2.8e-7 Eh/bohr^2 for Hessians, <= 1e-10 Eh for energies;
+  grids matched including DUSK's weight cut-off, tools/gen_combo_refs.py `vv|x2cx|cosx`). Tests: the "combo" cases
+  at the end of tests/test_combo.cpp ("x2c: RI-JK, wB97X-V ...", "x2c: COSX ...", "pcm: C-PCM with COSX ...", "pcm: C-PCM
+  with VV10 ...", "dh: B2PLYP with COSX ...", "opt: ri_mixed_precision ...", "opt: VV10 ...", "hessian: ... with VV10 ...",
+  "hessian: ... in a uniform electric field ...", "tddft: z_vector polarisability with laplacian meta-GGAs ..."); matrix
+  cells in docs/user-guide.md section 3. [u7-combo-tests-2]
 - Closed-shell CC on the per-block route (all nmo^4 does not fit `memory_mb`; alanine def2-SVP already at the default
   8000) makes fewer integral passes (U4): ovov, ovoo and oooo come from one bite pass over (o act|o act), ovvo is ovov
   with its last pair swapped, the (vv) blocks held in memory (oovv, ovvv, vvvv) from one pass over the union of their

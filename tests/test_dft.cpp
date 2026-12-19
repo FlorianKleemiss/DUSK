@@ -310,6 +310,28 @@ TEST_CASE("dft: AO cache and thread count do not change E_xc, Vxc or the respons
         xc.evaluate(D, V[k]);  // a first call fills the cache, the second reads it
         E[k] = xc.evaluate(D, V[k]);
         xc.response(D, dD, R[k]);
+        if (k == 2) {  // XC::suspend_ao_cache (hessian_analytic) frees the cache and changes nothing; switched on, it fills again
+          const std::size_t kept = xc.ao_cache_bytes();
+          std::vector<Matrix> Vs, Rs, Va, Ra;
+          xc.suspend_ao_cache(true);
+          CHECK(xc.ao_cache_bytes() == 0);
+          const double es = xc.evaluate(D, Vs);
+          xc.response(D, dD, Rs);
+          xc.suspend_ao_cache(false);
+          CHECK(xc.ao_cache_bytes() == kept);
+          xc.evaluate(D, Va);  // fills the cache again, the next call reads it
+          const double ea = xc.evaluate(D, Va);
+          xc.response(D, dD, Ra);
+          CHECK(std::abs(es - E[k]) < 1e-10);
+          CHECK(std::abs(ea - E[k]) < 1e-10);
+          double sv = 0, sr = 0;
+          for (int s = 0; s < ns; ++s)
+            for (std::size_t i = 0; i < V[k][s].a.size(); ++i)
+              sv = std::max({sv, std::abs(Vs[s].a[i] - V[k][s].a[i]), std::abs(Va[s].a[i] - V[k][s].a[i])}),
+              sr = std::max({sr, std::abs(Rs[s].a[i] - R[k][s].a[i]), std::abs(Ra[s].a[i] - R[k][s].a[i])});
+          CHECK(sv < 1e-10);
+          CHECK(sr < 1e-8);
+        }
       }
       for (int k = 1; k < 4; ++k)
         for (int s = 0; s < ns; ++s)
