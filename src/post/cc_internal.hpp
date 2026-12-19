@@ -143,30 +143,32 @@ double triples_energy(const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tens
                       const std::vector<double>& ev, TriplesGrad* grad = nullptr, std::vector<std::vector<double>>* t3 = nullptr);
 
 // Pulay DIIS on flat vectors; the error vector is the Jacobi step. The overlaps <e_i|e_j> are kept, so a step reads each
-// stored vector once: the error vectors for the new overlaps, the amplitudes for the combination.
+// stored vector once: the error vectors for the new overlaps, the amplitudes for the combination. With the history in
+// memory the new overlaps run one stored vector per thread and the combination in chunks of elements; every sum keeps
+// the serial order, so the results do not depend on the thread count (local CCSD, many small clusters: the serial
+// version was 6-9 % of the run, U5).
 struct Diis {
   using Vec = std::vector<double>;
   /// set before the first next(): the history in scratch files there instead of in memory (Options::scratch_dir; no
   /// room on disk: in memory)
   std::optional<std::string> disk_dir;
 
-  Vec next(const Vec& xn, const Vec& en) {
-    x.push_back(store(xn));
-    e.push_back(store(en));
+  Vec next(Vec xn, Vec en) {
+    x.push_back(store(std::move(xn)));
+    e.push_back(store(std::move(en)));
     Vec buf;  // what a vector on disk is read into
-    for (std::size_t i = 0; i + 1 < e.size(); ++i) {  // the new row of overlaps
-      const Vec& ei = load(e[i], buf);
-      double s = 0;
-      for (std::size_t k = 0; k < en.size(); ++k) s += ei[k] * en[k];
-      ov[i].push_back(s);
+    const std::size_t m = e.size();
+    const Vec& enew = e.back().file ? en : e.back().mem;  // store() moved it only into memory
+    Vec s(m, 0.0);  // the new row of overlaps <e_i|e_new>, the last the norm
+    if (in_memory()) {
+#pragma omp parallel for schedule(dynamic, 1) if (m > 1 && enew.size() >= kParallelMin)
+      for (std::ptrdiff_t i = 0; i < (std::ptrdiff_t)m; ++i) s[i] = dot(e[i].mem, enew);
+    } else {
+      for (std::size_t i = 0; i + 1 < m; ++i) s[i] = dot(load(e[i], buf), enew);
+      s[m - 1] = dot(enew, enew);
     }
-    {
-      double s = 0;
-      for (std::size_t k = 0; k < en.size(); ++k) s += en[k] * en[k];
-      ov.push_back(Vec(e.size() - 1, 0.0));
-      for (std::size_t i = 0; i + 1 < e.size(); ++i) ov.back()[i] = ov[i].back();
-      ov.back().push_back(s);
-    }
+    for (std::size_t i = 0; i + 1 < m; ++i) ov[i].push_back(s[i]);
+    ov.push_back(Vec(s.begin(), s.end()));
     if (x.size() > 8) drop();
     while (x.size() >= 2) {
       const std::size_t n = x.size();
@@ -202,17 +204,31 @@ struct Diis {
         double sum = 0;
         for (std::size_t i = 0; i < n; ++i) sum += c[i];
         if (std::isfinite(sum) && std::abs(sum - 1.0) < 1e-8) {
-          Vec out(xn.size(), 0.0);
-          for (std::size_t i = 0; i < n; ++i) {
-            const Vec& xi = load(x[i], buf);
-            for (std::size_t k = 0; k < out.size(); ++k) out[k] += c[i] * xi[k];
+          Vec out = tn::take(x.back().n, false);  // zeroed below (by the threads in memory)
+          if (in_memory()) {
+            const std::ptrdiff_t len = (std::ptrdiff_t)out.size(), chunks = (len + kParallelMin - 1) / kParallelMin;
+#pragma omp parallel for schedule(static) if (chunks > 1)
+            for (std::ptrdiff_t ch = 0; ch < chunks; ++ch) {
+              const std::size_t k0 = std::size_t(ch) * kParallelMin, k1 = std::min<std::size_t>(out.size(), k0 + kParallelMin);
+              std::fill(out.begin() + k0, out.begin() + k1, 0.0);
+              for (std::size_t i = 0; i < n; ++i) {
+                const double* xi = x[i].mem.data();
+                for (std::size_t k = k0; k < k1; ++k) out[k] += c[i] * xi[k];
+              }
+            }
+          } else {
+            std::fill(out.begin(), out.end(), 0.0);
+            for (std::size_t i = 0; i < n; ++i) {
+              const Vec& xi = load(x[i], buf);
+              for (std::size_t k = 0; k < out.size(); ++k) out[k] += c[i] * xi[k];
+            }
           }
           return out;
         }
       }
       drop();  // drop the oldest vector and try again
     }
-    return xn;
+    return load(x.back(), buf);  // the newest vector (drop() removes the oldest)
   }
 
  private:
@@ -223,8 +239,20 @@ struct Diis {
   };
   std::vector<Slot> x, e;
   std::vector<Vec> ov;  // ov[i][j] = <e_i|e_j>
+  static constexpr std::size_t kParallelMin = 32768;  // elements: smaller vectors (and chunks) stay on one thread
 
-  Slot store(const Vec& v) {
+  static double dot(const Vec& a, const Vec& b) {
+    double s = 0;
+    for (std::size_t k = 0; k < b.size(); ++k) s += a[k] * b[k];
+    return s;
+  }
+  bool in_memory() const {
+    for (const Slot& s : x) if (s.file) return false;
+    for (const Slot& s : e) if (s.file) return false;
+    return true;
+  }
+  // on disk: written from v (v is left as it is); in memory: v moved in
+  Slot store(Vec&& v) {
     Slot s;
     s.n = v.size();
     if (disk_dir) try {
@@ -234,7 +262,7 @@ struct Diis {
       } catch (const std::runtime_error&) {  // no room: in memory
         s.file.reset();
       }
-    s.mem = v;
+    s.mem = std::move(v);
     return s;
   }
   // the stored vector itself in memory (no copy), else read into buf
