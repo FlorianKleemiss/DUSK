@@ -363,7 +363,8 @@ TEST_CASE("hessian: unrestricted analytic Hessian of a closed shell equals the r
       h[u] = dusk::hessian_analytic(scf, r);
     }
     const double d = max_diff(h[0].hessian, h[1].hessian);
-    MESSAGE(std::string(c.method) + (c.ri ? " RI" : "") + (c.hi ? " HI (ECP)" : " water") << ": max |H_UHF/UKS - H_RHF/RKS| = " << d
+    const std::string name = std::string(c.method) + (c.ri ? " RI" : "") + (c.hi ? " HI (ECP)" : " water");
+    MESSAGE(name << ": max |H_UHF/UKS - H_RHF/RKS| = " << d
                                   << ", CPHF iterations " << h[0].cphf_iterations << " / " << h[1].cphf_iterations);
     CHECK(d < 1e-8);
   }
