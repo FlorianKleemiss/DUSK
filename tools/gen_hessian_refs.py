@@ -1,0 +1,116 @@
+"""pyscf analytic Hessians, harmonic analysis and RRHO thermochemistry for tests/test_hessian.cpp
+(Linux, pyscf 2.15.1, geomeTRIC 1.1.1 were used).
+    python -I tools/gen_hessian_refs.py [--only <part of an id>] [--threads 4] --out tests/ref/hessian_pyscf.inc
+
+Per case: the minimum of pyscf + geomeTRIC (tight criteria of tools/gen_opt_refs.py), there the analytic Hessian
+(pyscf.hessian.rhf / rks), pyscf.hessian.thermo.harmonic_analysis (isotope-averaged masses, translations and rotations
+projected out) and pyscf.hessian.thermo.thermo at two (T, p) with the rotational symmetry number given here (pyscf would
+take it from the point group). Comparable with DUSK because pyscf reads DUSK's own data/basis/*.gbs; DFT runs on DUSK's
+grid (dusk_grid of tools/gen_pyscf_gradient_refs.py) at the case's grid level. pyscf's CPU RKS Hessian has no grid
+response (DUSK's finite differences of its gradient have it): the DFT cases use grid level 5, where that term is small.
+SCF: conv_tol 1e-12, conv_tol_grad 1e-9, direct_scf_tol 1e-14.
+Output: one C++ initialiser row per case, in the order of the struct HessRef in tests/test_hessian.cpp:
+  {"id", "method", grid_level, sigma, {Z...}, {xyz (bohr)...}, E0, {H (3N x 3N, row-major, index 3 * atom + xyz)...},
+   {frequencies (cm^-1, all of harmonic_analysis, imaginary ones negative)...},
+   {T, p, ZPE, E_tot, H_tot, S_tot, G_tot} at 298.15 K / 101325 Pa, {the same} at 500 K / 2e5 Pa},
+"""
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gen_pyscf_orca_refs import BOHR_PER_ANGSTROM, XC, gbs  # noqa: E402
+from gen_pyscf_gradient_refs import dusk_grid  # noqa: E402
+
+GEOM = {  # starting geometries, angstrom
+    "water": [("O", (0, 0, 0.12)), ("H", (0.02, 0.80, -0.50)), ("H", (0, -0.78, -0.47))],
+    "nh3": [("N", (0.0, 0.0, 0.12)), ("H", (0.0, 0.95, -0.25)), ("H", (0.82, -0.47, -0.26)), ("H", (-0.80, -0.48, -0.27))],
+    "co2": [("C", (0.0, 0.0, 0.0)), ("O", (0.0, 0.0, 1.17)), ("O", (0.0, 0.0, -1.15))],
+}
+CASES = [  # id, geometry, basis, method, grid level, rotational symmetry number
+    ("water_svp_hf", "water", "def2-svp", "hf", 0, 2),
+    ("nh3_svp_hf", "nh3", "def2-svp", "hf", 0, 3),
+    ("co2_svp_hf", "co2", "def2-svp", "hf", 0, 2),
+    ("water_svp_pbe", "water", "def2-svp", "pbe", 5, 2),
+    ("nh3_svp_pbe", "nh3", "def2-svp", "pbe", 5, 3),
+]
+Z = {"H": 1, "C": 6, "N": 7, "O": 8}
+TIGHT = {"convergence_energy": 1e-9, "convergence_grms": 1e-6, "convergence_gmax": 1.5e-6,
+         "convergence_drms": 1e-5, "convergence_dmax": 1.5e-5}
+STATES = [(298.15, 101325.0), (500.0, 2.0e5)]
+
+
+def start_mol(case):
+    from pyscf import gto
+    cid, geom, basis, method, level, sigma = case
+    atoms = [(s, tuple(x * BOHR_PER_ANGSTROM for x in p)) for s, p in GEOM[geom]]
+    syms = sorted({s for s, _ in atoms})
+    return gto.M(atom=atoms, unit="Bohr", basis={s: gbs(basis, s) for s in syms}, cart=False, verbose=0)
+
+
+def make_mf(mol, case):
+    from pyscf import dft, scf
+    if case[3] == "hf":
+        mf = scf.RHF(mol)
+    else:
+        mf = dft.RKS(mol)
+        mf.xc = XC.get(case[3], case[3]).upper()
+        mf.small_rho_cutoff = 0
+        dusk_grid(mf.grids, mol, case[4])
+    mf.conv_tol, mf.conv_tol_grad, mf.direct_scf_tol, mf.max_cycle = 1e-12, 1e-9, 1e-14, 200
+    return mf
+
+
+def minimum(case):
+    from pyscf.geomopt.geometric_solver import kernel
+    g = make_mf(start_mol(case), case).nuc_grad_method()
+    if case[3] != "hf":
+        g.grid_response = True
+    conv, m = kernel(g, maxsteps=200, **TIGHT)
+    if not conv:
+        raise RuntimeError(case[0] + ": geomeTRIC did not converge")
+    m.verbose = 0
+    return m
+
+
+def fmt(v):
+    return "{" + ", ".join("%.12g" % x for x in v) + "}"
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", default="")
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--out", required=True, help="the .inc file (geomeTRIC logs to stdout)")
+    a = ap.parse_args()
+    import geometric
+    import numpy as np
+    import pyscf
+    from pyscf import lib
+    from pyscf.hessian import thermo
+    lib.num_threads(a.threads)
+    out = open(a.out, "w")
+    out.write("// tools/gen_hessian_refs.py: pyscf %s, geomeTRIC %s; bohr, hartree, cm^-1, K, Pa\n"
+              % (pyscf.__version__, geometric.__version__))
+    for case in CASES:
+        if a.only not in case[0]:
+            continue
+        m = minimum(case)
+        mf = make_mf(m, case)
+        e0 = mf.kernel()
+        hobj = mf.Hessian()
+        h = hobj.kernel()  # natm x natm x 3 x 3
+        n = m.natm
+        H = h.transpose(0, 2, 1, 3).reshape(3 * n, 3 * n)
+        ha = thermo.harmonic_analysis(m, h, imaginary_freq=False)
+        thermo.rotational_symmetry_number = lambda mol, s=case[5]: s
+        th = []
+        for T, p in STATES:
+            t = thermo.thermo(mf, ha["freq_au"], T, p)
+            th.append(fmt([T, p, t["ZPE"][0], t["E_tot"][0], t["H_tot"][0], t["S_tot"][0], t["G_tot"][0]]))
+        zs = [Z[m.atom_symbol(i)] for i in range(n)]
+        out.write('    {"%s", "%s", %d, %d, {%s}, %s, %.12f, %s, %s, %s, %s},\n' % (
+            case[0], case[3], case[4], case[5], ", ".join(map(str, zs)), fmt(m.atom_coords().ravel()), e0,
+            fmt(H.ravel()), fmt(np.asarray(ha["freq_wavenumber"]).real), th[0], th[1]))
+        out.flush()
+        print(case[0], "done", "freq", ha["freq_wavenumber"], file=sys.stderr)

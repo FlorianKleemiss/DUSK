@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "doctest.h"
 
 #include "common.hpp"
+#include "dusk/hessian.hpp"
 #include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 
@@ -150,6 +152,60 @@ TEST_CASE("cli: task=opt gives the minimum of dusk::optimize") {
   const std::vector<double> xyz = numbers(c.json, "\"optimization\"", "final_geometry", static_cast<int>(3 * w.atoms.size()));
   for (std::size_t a = 0; a < w.atoms.size(); ++a)
     for (int k = 0; k < 3; ++k) CHECK(std::abs(xyz[3 * a + k] * bite::bohr_per_angstrom - r.molecule.atoms[a].position[k]) < 1e-8);
+}
+
+TEST_CASE("cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry") {
+  const Molecule w = read_xyz(geom_water());
+  Options o = tight();
+  o.threads = 1;
+  const HessianResult h = hessian_fd(w, "sto-3g", o);
+  const Frequencies f = frequencies(h.molecule, h.hessian);
+  const Thermo t = thermo(h.molecule, f, h.energy, 400.0, 101325.0, 2);
+  auto args = base("hf", "sto-3g");
+  args.push_back("task=freq");
+  args.push_back("freq_temperature=400");
+  args.push_back("freq_symmetry=2");
+  const Run c = cli(args, "freq");
+  CHECK(c.exit == 0);
+  CHECK(static_cast<int>(numbers(c.json, "\"frequencies\"", "evaluations", 1)[0]) == 19);
+  const std::vector<double> nu = numbers(c.json, "\"imaginary\"", "frequencies", 3);  // after the object key
+  // the reference SCF of dusk_cli starts from the orbitals of its own SCF, the API's from the guess: same minimum,
+  // differences at the level of the SCF convergence
+  for (int k = 0; k < 3; ++k) CHECK(std::abs(nu[k] - f.frequencies[k]) < 1e-3);
+  CHECK(std::abs(numbers(c.json, "\"thermo\"", "zpe", 1)[0] - t.zpe) < 1e-8);
+  CHECK(std::abs(numbers(c.json, "\"thermo\"", "g", 1)[0] - t.g) < 1e-8);
+  CHECK(std::abs(numbers(c.json, "\"thermo\"", "temperature", 1)[0] - 400.0) < kTol);
+  // opt+freq: the frequencies at the minimum of task=opt, all real
+  auto a2 = base("hf", "sto-3g");
+  a2.push_back("task=opt+freq");
+  a2.push_back("opt_convergence=tight");
+  const Run c2 = cli(a2, "optfreq");
+  CHECK(c2.exit == 0);
+  CHECK(c2.json.find("\"converged\": true", c2.json.find("\"optimization\"")) != std::string::npos);
+  CHECK(numbers(c2.json, "\"frequencies\"", "imaginary", 1)[0] == 0);
+  CHECK(std::abs(numbers(c2.json, "\"frequencies\"", "energy", 1)[0] - numbers(c2.json, "\"optimization\"", "energy", 1)[0]) < 1e-9);
+  // a saddle point (planar NH3): the imaginary mode is reported negative, counted, warned about on stderr
+  const std::string planar = (temp_dir() / "nh3_planar.xyz").string();
+  std::ofstream(planar) << "4\n\nN 0 0 0\nH 0 1.0 0\nH 0.866025403784 -0.5 0\nH -0.866025403784 -0.5 0\n";
+  auto a5 = base("hf", "sto-3g");
+  for (auto& a : a5)
+    if (a.rfind("xyz=", 0) == 0) a = "xyz=" + planar;
+  a5.push_back("task=freq");
+  const Run c5 = cli(a5, "freqsaddle");
+  CHECK(c5.exit == 0);
+  CHECK(numbers(c5.json, "\"frequencies\"", "imaginary", 1)[0] == 1);
+  CHECK(numbers(c5.json, "\"imaginary\"", "frequencies", 1)[0] < 0);
+  std::ifstream so(temp_dir() / "stdout.txt");
+  const std::string out5((std::istreambuf_iterator<char>(so)), std::istreambuf_iterator<char>());
+  CHECK(out5.find("warning: 1 imaginary frequency") != std::string::npos);
+  // refused: freq_ keys without the task, a field
+  auto a3 = base("hf", "sto-3g");
+  a3.push_back("freq_step=0.01");
+  CHECK(cli(a3, "freqkey").exit == 2);
+  auto a4 = base("hf", "sto-3g");
+  a4.push_back("task=freq");
+  a4.push_back("field=0,0,0.01");
+  CHECK(cli(a4, "freqfield").exit == 2);
 }
 
 TEST_CASE("cli: error paths give exit code 2 and an error message") {

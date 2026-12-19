@@ -30,6 +30,7 @@
 #include "dusk/df_corr.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/eeq.hpp"
+#include "dusk/hessian.hpp"
 #include "dusk/io.hpp"
 #include "dusk/local.hpp"
 #include "dusk/mp2.hpp"
@@ -405,7 +406,8 @@ int run(Keys& K) {
   tdo.relaxed = td_dens == "relaxed" || td_dens == "both";
 
   // geometry optimisation (dusk/opt.hpp, docs/geomopt.md)
-  const bool optimise = K.choice("task", "energy", {"energy", "opt"}) == "opt";
+  const std::string task = K.choice("task", "energy", {"energy", "opt", "freq", "opt+freq"});
+  const bool optimise = task == "opt" || task == "opt+freq";
   dusk::OptOptions oo;
   const std::string opt_conv = K.choice("opt_convergence", "normal", {"normal", "tight", "loose"});
   if (opt_conv == "tight") oo.convergence = dusk::OptConvergence::tight();
@@ -424,10 +426,33 @@ int run(Keys& K) {
   oo.verbosity = o.verbosity;
   const std::string opt_xyz = K.s("opt_xyz"), opt_trajectory = K.s("opt_trajectory");
 
+  // harmonic frequencies and thermochemistry (dusk/hessian.hpp, docs/hessian.md)
+  const bool want_freq = task == "freq" || task == "opt+freq";
+  dusk::HessianOptions ho;
+  ho.step = K.d("freq_step", ho.step);
+  ho.grid_response = grid_response;
+  ho.verbosity = o.verbosity;
+  const double freq_T = K.d("freq_temperature", 298.15), freq_p = K.d("freq_pressure", 101325.0);
+  const int freq_sigma = K.i("freq_symmetry", 1);
+  const bool freq_hessian = K.b("freq_hessian", false);
+  // finite differences of gradients need tightly converged SCFs (docs/hessian.md, step study): unless the convergence
+  // is given, tight with the commutator and the density converged 100x further
+  if (want_freq && !K.kv.count("convergence") &&
+      std::none_of(K.kv.begin(), K.kv.end(), [](const auto& kv) { return kv.first.rfind("conv_", 0) == 0; })) {
+    o.convergence = dusk::Convergence::tight();
+    o.convergence.commutator = 1e-9, o.convergence.gradient = 1e-8;
+    o.convergence.density_rms = 1e-10, o.convergence.density_max = 1e-9;
+  }
+
   for (const auto& [k, v] : K.kv)
     if (k.rfind("td_", 0) == 0 && td == "none") fail("'" + k + "' needs td=tda or td=rpa");
   for (const auto& [k, v] : K.kv)
-    if (k.rfind("opt_", 0) == 0 && !optimise) fail("'" + k + "' needs task=opt");
+    if (k.rfind("opt_", 0) == 0 && !optimise) fail("'" + k + "' needs task=opt or task=opt+freq");
+  for (const auto& [k, v] : K.kv)
+    if (k.rfind("freq_", 0) == 0 && !want_freq) fail("'" + k + "' needs task=freq or task=opt+freq");
+  if (want_freq && (!field.empty() || !pc_inline.empty() || !pc_file.empty()))
+    fail("task=freq: no field or point charges (the frequencies project out translations and rotations of a free molecule)");
+  if (want_freq && dispersion == "d4") fail("task=freq: D4 has no gradient here (dispersion=d3bj or d3zero)");
   for (const auto& [k, v] : K.kv)
     if (k.rfind("solvent_", 0) == 0 && k != "solvent_name" && k != "solvent_eps" && !o.solvent.active())
       fail("'" + k + "' needs solvent_name= or solvent_eps=");
@@ -445,8 +470,8 @@ int run(Keys& K) {
   if (dusk::is_double_hybrid(o.method)) {
     // shortcut: no post methods, densities or gradient on a double hybrid (post=mp2 would be the unscaled KS-MP2),
     // add them with double-hybrid gradients and relaxed densities
-    if (!post.empty() || want_gradient || dens != "none" || optimise)
-      fail(o.method + ": a double hybrid takes no post methods, densities, gradient or task=opt here");
+    if (!post.empty() || want_gradient || dens != "none" || optimise || want_freq)
+      fail(o.method + ": a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here");
     std::string bare = lower(o.method);
     std::erase_if(bare, [](char c) { return c == '-' || c == '_'; });
     if (dispersion != "none" && bare == "revdsdpbep86d4") fail(o.method + " includes its D4 already (dispersion=none)");
@@ -500,6 +525,12 @@ int run(Keys& K) {
   };
 
   // ---- geometry optimisation: everything below runs at the final geometry ----
+  dusk::EnergyGradientFunction add;  // D3 is added to the energy and gradient that the optimiser and the Hessian see
+  if (dispersion == "d3bj" || dispersion == "d3zero")
+    add = [&](const dusk::Molecule& at) {
+      const dusk::D3Result d = dusk::d3_dispersion(at, d3_params, true);
+      return dusk::EnergyGradient{d.energy, d.gradient};
+    };
   Obj opt_out;
   bool opt_converged = true;
   std::optional<dusk::Wavefunction> opt_wfn;
@@ -516,12 +547,6 @@ int run(Keys& K) {
                     st.rejected ? " rejected" : "");
       traj << xyz_text(st.molecule, c) << std::flush;
     };
-    dusk::EnergyGradientFunction add;
-    if (dispersion == "d3bj" || dispersion == "d3zero")
-      add = [&](const dusk::Molecule& at) {
-        const dusk::D3Result d = dusk::d3_dispersion(at, d3_params, true);
-        return dusk::EnergyGradient{d.energy, d.gradient};
-      };
     const dusk::OptResult opt = dusk::optimize_scf(mol, build, oo, add);
     opt_converged = opt.converged;
     mol = opt.molecule;
@@ -596,6 +621,38 @@ int run(Keys& K) {
              {"nmo", num(r.wfn.nmo)},
              {"scf", obj(scf_out)}};
   if (optimise) res.push_back({"optimization", obj(opt_out)});
+  if (want_freq) {  // at the final geometry; the reference SCF starts from the orbitals of the SCF above
+    bool first = true;
+    const dusk::HessianResult h = dusk::hessian_fd_scf(mol, [&](const dusk::Molecule& at) {
+      dusk::SCF s = build(at);
+      if (first) s.set_guess(r.wfn);
+      first = false;
+      return s;
+    }, ho, add);
+    const dusk::Frequencies f = dusk::frequencies(h.molecule, h.hessian);
+    if (f.imaginary > 0)  // a saddle point or an unconverged optimisation: the thermochemistry leaves those modes out
+      std::fprintf(stderr, "dusk_cli: warning: %d imaginary frequenc%s (not a minimum), left out of the thermochemistry\n",
+                   f.imaginary, f.imaginary == 1 ? "y" : "ies");
+    const dusk::Thermo t = dusk::thermo(h.molecule, f, h.energy, freq_T, freq_p, freq_sigma);
+    const Obj th = {{"temperature", num(t.temperature)}, {"pressure", num(t.pressure)},
+                    {"symmetry_number", num(t.symmetry_number)}, {"rotational_constants", arr3(t.rotational_constants)},
+                    {"energy", num(t.energy)}, {"zpe", num(t.zpe)}, {"e_trans", num(t.e_trans)}, {"e_rot", num(t.e_rot)},
+                    {"e_vib", num(t.e_vib)}, {"s_elec", num(t.s_elec)}, {"s_trans", num(t.s_trans)},
+                    {"s_rot", num(t.s_rot)}, {"s_vib", num(t.s_vib)}, {"cv", num(t.cv)}, {"u", num(t.u)},
+                    {"h", num(t.h)}, {"s", num(t.s)}, {"g", num(t.g)}};
+    Obj fo = {{"step", num(ho.step)}, {"evaluations", num(h.evaluations)}, {"asymmetry", num(h.asymmetry)},
+              {"energy", num(h.energy)}, {"linear", boolean(f.linear)}, {"imaginary", num(f.imaginary)},
+              {"frequencies", arr(f.frequencies)}, {"reduced_masses", arr(f.reduced_masses)},
+              {"masses", arr(f.masses)}, {"thermo", obj(th)}};
+    if (freq_hessian) {
+      std::string rows = "[";
+      for (std::size_t i = 0; i < h.hessian.rows; ++i)
+        rows += (i ? ", " : "") + arr(std::vector<double>(h.hessian.a.begin() + i * h.hessian.cols,
+                                                          h.hessian.a.begin() + (i + 1) * h.hessian.cols));
+      fo.push_back({"hessian", rows + "]"});
+    }
+    res.push_back({"frequencies", obj(fo)});
+  }
 
   double e_method = r.energy;  // the SCF energy, or the double-hybrid total
   if (dusk::is_double_hybrid(o.method)) {
