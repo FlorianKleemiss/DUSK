@@ -14,7 +14,12 @@ covers it. Commits and branches in brackets.
   109.7 s for `hessian_fd`, UKS cation 156 s against 274 s. A short-range fitting metric with dropped directions is
   refused. Tests "hessian: analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP;
   restricted, unrestricted)", "hessian: analytic Hessian of a range-separated hybrid with RI-K against finite
-  differences (restricted, unrestricted)". [v8-hessian-rsh-ri]
+  differences (restricted, unrestricted)", and (review, independent of pyscf) "slow-hessian: RI-K range-separated
+  Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet; step study; grid 3 and 5)":
+  H_RI - H_exact within 1.5e-7 (grid 3) / 2.7e-9 (grid 5) at every step. wB97X-V, M11 and COSX stay refused with an
+  auxiliary basis ("hessian: analytic Hessian, what is refused and the options"). Analytic frequencies hold the grid
+  fixed: alanine wB97X differs from `hessian_fd` by 4.8 / 5.7 / 0.14 cm^-1 at grid 3 / 4 / 5 (RI and exact integrals
+  alike), so `dusk_cli`'s advice for analytic frequencies is now grid 5 (was 4 or 5). [v8-hessian-rsh-ri]
 - X2C gradients: `SCF::gradient`, `optimize` and `hessian_fd` (and `dusk_cli` gradient / opt / freq) work with
   `Relativity::X2C` (V6); they threw before. The X2C correction h_X2C - T - V of the one-electron Hamiltonian is
   differentiated by central differences (step 1e-2 bohr; 6 natom rebuilds of the decoupling, one per thread), the rest

@@ -183,6 +183,9 @@ stage listed as missing in the status line below would need.
   weight < 1e-15).
 * "hessian: analytic Hessian of a range-separated hybrid with RI-K against finite differences (restricted,
   unrestricted)", 2e-6 on H_RI - H_exact (V8; the grid-response error cancels in that difference).
+* "slow-hessian: RI-K range-separated Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet;
+  step study; grid 3 and 5)" (V8 review): independent of pyscf. 1e-6 (grid 3) / 2e-8 (grid 5) on H_RI - H_exact
+  against (4 H(h) - H(2h)) / 3 for h = 5e-4, 1e-3, 2e-3; the whole RI Hessian 3e-3 / 3e-5 (fixed-grid error).
 
 ## Status
 
@@ -290,7 +293,9 @@ stage listed as missing in the status line below would need.
   holds all of the fitted short-range exchange and in which that error cancels: 9.6e-8 / 1.5e-7. Closed-shell water
   unrestricted = restricted to 1.5e-12. The erfc metric of def2-universal-jkfit took the Cholesky path on these
   molecules (nothing dropped; the code refuses otherwise). Timing, alanine def2-SVP wB97X RI-JK, grid level 3, 16
-  threads, `dusk_cli task=freq` `frequencies.seconds`, one run each (two for the RKS analytic: 54.6 and 40.5 s):
+  threads, `dusk_cli task=freq` `frequencies.seconds`, one run each (two for the RKS analytic: 54.6 s while the
+  same build tree was being rebuilt - that process ended with SIGBUS after writing its output, its executable having
+  been replaced - and 40.5 s):
 
   | case | analytic | finite differences (79 gradients) | ratio | largest frequency difference |
   |---|---|---|---|---|
@@ -301,6 +306,37 @@ stage listed as missing in the status line below would need.
   geometry is not a wB97X minimum: 2 and 3 imaginary modes in both). Of the RKS 40.5 s (first run's split), the
   Coulomb-metric J/K part took 13.9 s, the erfc K part 15.4 s (the per-occupied-pair `coulomb_3c_hessian` calls and
   the dense derivative tensors a second time; BITE requests 2 and 3 above), the CPHF 23.9 s (UKS: 30.6, 38.0, 84.8 s).
+
+  Review (independent checks; the pyscf references come from a generator altered to fit as DUSK). `dusk_rsh` swaps
+  what `rsh_and_hybrid_coeff` returns, (omega, alpha, hyb) -> (-omega, hyb, alpha), so pyscf's exchange
+  hyb' K + (alpha' - hyb') K(omega') becomes alpha K + (hyb - alpha) K(-omega) = ax K + bx K(erfc): in pyscf a negative
+  omega is the erfc operator, and `df.DF.range_coulomb` sets it on mol AND auxmol, so the short-range exchange is
+  fitted with erfc in the three-index integrals and the metric - DUSK's fit (its energies agree to 1e-8). Only the
+  choice of approximation is shared; the derivative code is pyscf's. Without pyscf: five-point differences of DUSK's
+  own RI gradients (grid response) against the analytic Hessian, test "slow-hessian: RI-K range-separated Hessians
+  against 5-point differences ...": H_RI - H_exact agrees to 9.6e-8 (water) / 1.5e-7 (CH2 triplet UKS) at grid 3 and
+  2.7e-9 / 1.8e-9 at grid 5, the same for h = 5e-4, 1e-3 and 2e-3 (and the 3-point values): what is left is grid
+  error that does not cancel, not truncation. The whole RI Hessian against the differences: 5.2e-4 / 9.1e-4 at grid
+  3, 9.9e-6 / 2.8e-6 at grid 5 (PBE0 water 5.4e-7 at grid 5: wB97X is the more grid-sensitive functional). The
+  exact-integral wB97X Hessian is checked against pyscf's non-DF `hessian.rks` (unmodified) in "slow-hessian:
+  analytic RKS Hessians against pyscf" (3.8e-9).
+  Alanine frequencies, analytic (fixed grid) against `hessian_fd` (grid response), largest difference (cm^-1), at a
+  geometry optimised with wB97X/RI-JK at grid 3 (`opt_convergence=tight`, converged; the grid-4, PBE and UKS
+  optimisations stopped at 100 steps with grms 1-2e-4):
+
+  | case | grid 3 | grid 4 | grid 5 |
+  |---|---|---|---|
+  | RKS wB97X RI-JK, same geometry | 4.8 (lowest mode 59.6 / 54.8) | 5.7 (48.6 / 54.2) | 0.14 (53.9 / 53.8) |
+  | RKS wB97X exact integrals, own grid's geometry | 4.8 | 8.2 | |
+  | RKS wB97X RI-JK, own grid's geometry | 4.8 | 8.2 | |
+  | UKS cation wB97X RI-JK / exact, own grid's geometry | 9.4 / 9.4 | 9.6 / 9.6 | |
+  | RKS PBE (exact), own grid's geometry | 3.2 | 3.7 | |
+
+  RI-JK and exact integrals give the same gap to 0.01 cm^-1, and the RI - exact shift of every frequency is the same
+  analytic and by differences (largest RKS 0.661, UKS 0.637 cm^-1, both ways, grids 3 and 4): the gap is not in the fitted exchange. It is the fixed grid:
+  the differences (grid response) hardly move with the grid (lowest mode 54.8, 54.2, 53.8), the analytic Hessian
+  does (59.6, 48.6, 53.9), and at grid 5 the two agree to 0.14 cm^-1. Grid 4 is no better than grid 3 for the low
+  modes, for PBE too (3.2 -> 3.7 cm^-1): analytic frequencies want grid 5 (or `freq_method=fd`).
 
 Not done (what remains): ROHF / ROKS; meta-GGA and VV10 functionals; grid response of the
 Kohn-Sham Hessian (weight derivatives); COSX; solvent and external-field terms;
