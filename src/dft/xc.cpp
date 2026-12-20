@@ -445,7 +445,11 @@ struct Block {
   const double* w;
   int deriv;
   bool lapl = false;
+  // laplacian components when they are not phi(4) (XC::gradient: bite's order 3 in ao): lap chi, then lap d_x chi,
+  // lap d_y chi, lap d_z chi (np x nb each); null: lphi(0) = phi(4)
+  const double* lp = nullptr;
   const double* phi(int c) const { return ao + c * np * nb; }
+  const double* lphi(int c) const { return (lp ? lp : ao + 4 * np * nb) + c * np * nb; }
 };
 
 // rho[s][p], grad[s][c][p] and (with_tau) tau[s][p] of the matrices M[s] scaled by fac; returns max_p of the total rho.
@@ -492,7 +496,7 @@ double densities(const Block& B, const std::vector<Matrix>& M, double fac, bool 
     }
     // lap rho = sum_ij D_ij (2 phi_i lap phi_j + 2 grad phi_i . grad phi_j) = 2 X_0 . lap phi + 4 tau
     for (std::size_t p = 0; lap && p < np; ++p) {
-      const double *x = &X[p * nb], *fl = B.phi(4) + p * nb;
+      const double *x = &X[p * nb], *fl = B.lphi(0) + p * nb;
       double l = 0;
 #pragma omp simd reduction(+ : l)
       for (std::size_t j = 0; j < nb; ++j) l += x[j] * fl[j];
@@ -604,15 +608,19 @@ void libxc_input(std::size_t np, std::size_t ns, const std::vector<double>& rho,
 //   -2 sum_p w sum_nu D_mu,nu [ vrho d_x chi_mu chi_nu + g . grad(d_x chi_mu chi_nu) + vtau/2 grad d_x chi_mu . grad chi_nu ]
 // goes to gk[3 bf_atom[mu] + x]. atom (per point of the block; null: points held fixed): the point moves with its
 // atom, grad_r of the integrand is minus the sum of its centre derivatives, subtracted from gk[3 atom[p] + x].
+// vlap[p][s] (null without the laplacian; needs vtau and B.lp): lap rho_s = 2 sum D (chi lap chi + grad chi . grad chi)
+// adds to the bracket vlap [ d_x chi_mu lap chi_nu + lap(d_x chi_mu) chi_nu + 2 grad d_x chi_mu . grad chi_nu ], the
+// last part riding with the tau term (vtau/2 + 2 vlap), the first two from Y_l = lap phi D and the third derivatives.
 void pulay_block(const Block& B, const std::vector<Matrix>& D, double fac, const double* vrho, const double* gv,
                  const double* vtau, const std::vector<int>& bf_atom, const int* atom, double* gk, std::vector<double>& Dl,
-                 std::vector<double>& X, std::vector<double>& fj) {
+                 std::vector<double>& X, std::vector<double>& fj, const double* vlap = nullptr) {
   static constexpr int hess[3][3] = {{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};  // bite's order of the second derivatives
   const std::size_t np = B.np, nb = B.nb, ns = D.size();
   const int deriv = B.deriv;
   // Y_c[p][mu] = sum_nu D_mu,nu d_c chi_nu(p) (c = 0: the value) is the row block c of X = phi D
   const std::size_t rows = deriv ? 4 * np : np;
-  fj.assign(3 * nb, 0.0), Dl.resize(nb * nb), X.resize(rows * nb);
+  if (vlap && (!vtau || !B.lp || !deriv)) throw std::logic_error("pulay_block: the laplacian term needs tau and B.lp");
+  fj.assign(3 * nb, 0.0), Dl.resize(nb * nb), X.resize((rows + (vlap ? np : 0)) * nb);
   for (std::size_t s = 0; s < ns; ++s) {
     for (std::size_t i = 0; i < nb; ++i) {
       const double* src = D[s].a.data() + B.bf[i] * D[s].cols;
@@ -620,8 +628,12 @@ void pulay_block(const Block& B, const std::vector<Matrix>& D, double fac, const
     }
     cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)nb, (int)nb, 1.0, B.ao, (int)nb, Dl.data(),
                 (int)nb, 0.0, X.data(), (int)nb);
+    if (vlap)  // Y_l = lap phi D, the rows after the four of X
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)np, (int)nb, (int)nb, 1.0, B.lphi(0), (int)nb,
+                  Dl.data(), (int)nb, 0.0, X.data() + rows * nb, (int)nb);
     for (std::size_t p = 0; p < np; ++p) {
-      const double w2 = -2 * B.w[p], vr = vrho[p * ns + s], vt = vtau ? 0.5 * vtau[p * ns + s] : 0.0;
+      const double w2 = -2 * B.w[p], vr = vrho[p * ns + s], vl = vlap ? vlap[p * ns + s] : 0.0;
+      const double vt = (vtau ? 0.5 * vtau[p * ns + s] : 0.0) + 2 * vl;
       const double g[3] = {gv[(s * 3 + 0) * np + p], gv[(s * 3 + 1) * np + p], gv[(s * 3 + 2) * np + p]};
       const double* y0 = &X[p * nb];
       double tot[3] = {0, 0, 0};
@@ -640,6 +652,15 @@ void pulay_block(const Block& B, const std::vector<Matrix>& D, double fac, const
             const double gh = g[0] * h1[j] + g[1] * h2[j] + g[2] * h3[j], gy = g[0] * y1[j] + g[1] * y2[j] + g[2] * y3[j];
             const double v = w2 * (dx[j] * (vr * y0[j] + gy) + gh * y0[j] + vt * (h1[j] * y1[j] + h2[j] * y2[j] + h3[j] * y3[j]));
             fj[3 * j + x] += v, t += v;
+          }
+          if (vlap) {
+            const double *yl = &X[(rows + p) * nb], *lx = B.lphi(1 + x) + p * nb;
+            double tl = 0;
+            for (std::size_t j = 0; j < nb; ++j) {
+              const double v = w2 * vl * (dx[j] * yl[j] + lx[j] * y0[j]);
+              fj[3 * j + x] += v, tl += v;
+            }
+            t += tl;
           }
         }
         tot[x] = t;
@@ -930,11 +951,10 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
   Impl& I = *impl_;
   const int ns = (int)D.size();
   if (ns != 1 && ns != 2) throw std::invalid_argument("XC::gradient: one or two spin densities");
-  // not differentiated below: the gradient would silently miss it
-  if (I.f.laplacian) throw std::invalid_argument("XC::gradient: functionals of the density laplacian have no gradient");
-  const bool pol = ns == 2;
-  // one derivative more than the energy: d/dR of chi (LDA), of grad chi (GGA, meta-GGA)
-  const int fam = I.f.family, deriv = I.deriv, nc2 = bite::ao_ncomp(deriv + 1), nsig = pol ? 3 : 1;
+  const bool pol = ns == 2, lap = I.lapl;
+  // one derivative more than the energy: d/dR of chi (LDA), of grad chi (GGA, meta-GGA), of lap chi (bite's order 3)
+  const int fam = I.f.family, deriv = I.deriv, order = lap ? 3 : deriv + 1, nc2 = bite::ao_ncomp(order);
+  const int nsig = pol ? 3 : 1;
   const int nt = I.threads > 0 ? I.threads : omp_get_max_threads();
   const Grid& G = I.grid;
   const std::size_t na = mol.atoms.size(), nblk = G.nblocks(), nbf = I.basis.nbf();
@@ -955,19 +975,33 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);
-    std::vector<double> ao, Dl, X, rho, grad, tau, rin, sigma, tin, lapl, zk, vrho, vsigma, vtau, gv, z1, vr1, vs1, vl1, vt1, fj;
+    std::vector<double> ao, Dl, X, rho, grad, tau, rin, sigma, tin, lapl, zk, vrho, vsigma, vtau, gv, z1, vr1, vs1, vl1, vt1, fj,
+        lao, lp, vlapl;
 #pragma omp for schedule(dynamic, 1)
     for (std::ptrdiff_t kk = 0; kk < (std::ptrdiff_t)nblk; ++kk)
       ex.run([&] {
         const std::size_t k = (std::size_t)kk, p0 = G.block[k], np = G.block[k + 1] - p0, nb = I.bfs[k].size();
         if (nb == 0) return;
         ao.resize(nc2 * np * nb);
-        bite::ao_values(I.basis, I.shells[k], np, &G.xyz[3 * p0], deriv + 1, ao.data());
-        const Block B{ao.data(), np, nb, I.bfs[k], &G.w[p0], deriv};
-        if (densities(B, D, fac, fam == 2, Dl, X, rho, grad, tau) < cut) return;  // libxc returns zeros (exact)
+        bite::ao_values(I.basis, I.shells[k], np, &G.xyz[3 * p0], order, ao.data());
+        Block B{ao.data(), np, nb, I.bfs[k], &G.w[p0], deriv, lap};
+        if (lap) {  // lap chi = xx + yy + zz; lap d_x chi = xxx + xyy + xzz, d_y: xxy + yyy + yzz, d_z: xxz + yyz + zzz
+          static constexpr int terms[4][3] = {{4, 7, 9}, {10, 13, 15}, {11, 16, 18}, {12, 17, 19}};
+          const std::size_t n = np * nb;
+          lao.resize(4 * n);
+          for (int c = 0; c < 4; ++c) {
+            const double *a = B.phi(terms[c][0]), *b = B.phi(terms[c][1]), *d = B.phi(terms[c][2]);
+            double* o = &lao[c * n];
+            for (std::size_t i = 0; i < n; ++i) o[i] = a[i] + b[i] + d[i];
+          }
+          B.lp = lao.data();
+        }
+        if (densities(B, D, fac, fam == 2, Dl, X, rho, grad, tau, lap ? &lp : nullptr) < cut) return;  // libxc: zeros
         libxc_input(np, ns, rho, grad, tau, rin, sigma, tin);
         zk.assign(np, 0.0), vrho.assign(ns * np, 0.0), vsigma.assign(nsig * np, 0.0), vtau.assign(ns * np, 0.0);
-        lapl.assign(ns * np, 0.0), vl1.resize(ns * np);
+        lapl.assign(ns * np, 0.0), vl1.assign(ns * np, 0.0), vlapl.assign(lap ? ns * np : 0, 0.0);
+        for (std::size_t p = 0; lap && p < np; ++p)
+          for (int s = 0; s < ns; ++s) lapl[p * ns + s] = lp[s * np + p];  // libxc's layout
         z1.resize(np), vr1.resize(ns * np), vs1.resize(nsig * np), vt1.resize(ns * np);
         for (std::size_t q = 0; q < funcs.size(); ++q) {
           const auto& fn = funcs[q];
@@ -982,6 +1016,9 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
           for (std::size_t i = 0; i < ns * np; ++i) vrho[i] += wq * vr1[i];
           for (std::size_t i = 0; ff > 0 && i < nsig * np; ++i) vsigma[i] += wq * vs1[i];
           for (std::size_t i = 0; ff == 2 && i < ns * np; ++i) vtau[i] += wq * vt1[i];
+          // libxc writes vlapl only for the functionals that use the laplacian
+          if (lap && ff == 2 && (fn.info->flags & XC_FLAGS_NEEDS_LAPLACIAN))
+            for (std::size_t i = 0; i < ns * np; ++i) vlapl[i] += wq * vl1[i];
         }
         for (std::size_t p = 0; grid_response && p < np; ++p) eg[p0 + p] = zk[p] * (pol ? rho[p] + rho[np + p] : rho[p]);
         // g_s = 2 vsigma_ss grad rho_s + vsigma_ab grad rho_other, as in evaluate
@@ -993,7 +1030,7 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
                                                    vsigma[3 * p + 1] * grad[((1 - s) * 3 + c) * np + p]
                                              : 2 * vsigma[p] * grad[c * np + p];
         pulay_block(B, D, fac, vrho.data(), gv.data(), fam == 2 ? vtau.data() : nullptr, bf_atom,
-                    grid_response ? &G.atom[p0] : nullptr, &gb[k * 3 * na], Dl, X, fj);
+                    grid_response ? &G.atom[p0] : nullptr, &gb[k * 3 * na], Dl, X, fj, lap ? vlapl.data() : nullptr);
       });
     blas::set_num_threads_local(saved);
   }

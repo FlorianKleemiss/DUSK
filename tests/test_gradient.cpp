@@ -15,6 +15,8 @@
 
 #include "common.hpp"
 #include "dusk/ecp.hpp"
+#include "dusk/hessian.hpp"
+#include "dusk/opt.hpp"
 #include "dusk/perturbation.hpp"
 #include "dft/grid.hpp"
 #include "dft/xc.hpp"
@@ -514,6 +516,97 @@ TEST_CASE("gradient: VV10 functionals against pyscf and finite differences") {
 }
 
 namespace {
+Molecule nh3_d() { return make_mol({{7, {0, 0, 0.10}}, {1, {0.94, 0, -0.25}}, {1, {-0.47, 0.82, -0.30}}, {1, {-0.50, -0.80, -0.22}}}); }
+Molecule ch2_d() { return make_mol({{6, {0, 0, 0.10}}, {1, {0, 0.99, -0.45}}, {1, {0.05, -1.00, -0.50}}}, 0, 3); }
+}  // namespace
+
+// Laplacian meta-GGAs: lap rho = 2 sum D (chi lap chi + grad chi . grad chi) adds lap(d_x chi) (AO third derivatives)
+// to the Pulay term. pyscf 2.15.1 evaluates no laplacian functional at all (libxc._eval_xc: NotImplementedError
+// "laplacian in meta-GGA method"), so the references are five-point differences of DUSK's own energies, with the grid
+// response (the derivative of the quadrature on any grid).
+// Tolerances, written before the runs: fixed density 1e-8 Eh/bohr (VV10's), SCF 3e-7 (the other meta-GGA FD checks).
+// SCAN-L and r2SCAN-L: libxc 6.2.2's energy density is discontinuous. Both take tau from mgga_k_pc07_opt, whose switching
+// function fab(z) is cut to 0 below z = a/40 (maple/mgga_exc/mgga_k_pc07.mpl: "pc07_fab0(a/40) ~ 1.6e-17", true for
+// PC07's b = 3); with PC07-OPT's a = 1.78472, b = 0.258304 fab0(a/40) = 4.6e-5, so F_s jumps by 2.05e-6 there and
+// e_xc by 1e-7 - 1e-6 relative (measured on libxc alone; with b = 1 no jump is found). Points that cross z = a/40 inside
+// the difference stencil add jump / step to the difference: at steps 1e-3 ... 1.25e-4 that left 1e-8 - 1e-6 (2026-12-20
+// review, grid held fixed: 9.9e-7, 5.2e-8, 3.0e-8 at 1e-3, 5e-4, 2.5e-4, 4e-11 at 6.25e-5; with b = 1 the rest falls
+// as h^4 to 1.4e-9), the analytic gradient is the derivative of the smooth pieces. Hence step 6.25e-5 for these two
+// (no crossing; measured 2026-12-20: SCAN-L 3.3e-9 water, 2.0e-10 CH3, r2SCAN-L 2.2e-10, 3.6e-10), 5e-4 for BR89
+// (smooth; 6.7e-11). Grid 2 (grid 3 took 29 s on 4 threads): 10 s on 4 threads.
+TEST_CASE("gradient: laplacian meta-GGA (SCAN-L, r2SCAN-L) gradient equals finite differences (RKS, UKS)") {
+  // XC::gradient at a fixed density (PBE densities of water and CH3, def2-SVP) against the difference of XC::evaluate
+  // with basis and grid moving, grid 2 (the derivative of the quadrature on any grid; the SCF gradients against
+  // differences of the SCF energy on grids 3 and 5 are the slow case below)
+  const Job w{water_d(), "def2-svp", gopt("pbe", false, 2)}, c{ch3_d(), "def2-svp", gopt("pbe", true, 2)};
+  SCF sw = make(w), sc = make(c);
+  const Result rw = sw.run(), rc = sc.run();
+  REQUIRE(rw.converged);
+  REQUIRE(rc.converged);
+  for (const char* m : {"scan-l", "r2scan-l", "mgga_x_br89,gga_c_pbe"}) {
+    const bool br89 = std::string(m).find("br89") != std::string::npos;
+    const double tol = br89 ? 1e-9 : 1e-8, h = br89 ? 5e-4 : 6.25e-5;
+    CHECK(xc_fixed_density(std::string("water ") + m + ", fixed D, grid 2", w.mol, m, {rw.wfn.D[0]}, 2, nullptr, h) < tol);
+    if (!br89)
+      CHECK(xc_fixed_density(std::string("CH3 UKS ") + m + ", fixed D, grid 2", c.mol, m, {rc.wfn.D[0], rc.wfn.D[1]}, 2,
+                             nullptr, h) < tol);
+  }
+}
+
+TEST_CASE("slow-gradient: laplacian meta-GGA SCF gradients against finite differences (SCAN-L, r2SCAN-L, BR89; water, NH3, CH3 and CH2 triplet UKS; grids 3 and 5)") {
+  struct C {
+    const char* what;
+    Job j;
+  };
+  std::vector<C> cases;
+  for (int grid : {3, 5}) {
+    cases.push_back({"water SCAN-L", {water_d(), "def2-svp", gopt("scan-l", false, grid)}});
+    cases.push_back({"water r2SCAN-L", {water_d(), "def2-svp", gopt("r2scan-l", false, grid)}});
+    cases.push_back({"NH3 SCAN-L", {nh3_d(), "def2-svp", gopt("scan-l", false, grid)}});
+    cases.push_back({"NH3 r2SCAN-L", {nh3_d(), "def2-svp", gopt("r2scan-l", false, grid)}});
+    cases.push_back({"CH3 UKS SCAN-L", {ch3_d(), "def2-svp", gopt("scan-l", true, grid)}});
+    cases.push_back({"CH3 UKS r2SCAN-L", {ch3_d(), "def2-svp", gopt("r2scan-l", true, grid)}});
+    cases.push_back({"CH2 triplet UKS SCAN-L", {ch2_d(), "def2-svp", gopt("scan-l", true, grid)}});
+    cases.push_back({"CH2 triplet UKS r2SCAN-L", {ch2_d(), "def2-svp", gopt("r2scan-l", true, grid)}});
+  }
+  cases.push_back({"water BR89 + PBE correlation", {water_d(), "def2-svp", gopt("mgga_x_br89,gga_c_pbe", false, 3)}});
+  // measured 2026-12-20: r2SCAN-L <= 1.9e-8, BR89 2.7e-10, SCAN-L <= 2.4e-7 (CH3 grid 3; water grid 5 2.2e-7); the
+  // SCAN-L rest is libxc's PC07-OPT jump picked up by the step 5e-3 (see the fast case above)
+  for (const C& c : cases) {
+    const std::string what = std::string(c.what) + "/def2-SVP, grid " + std::to_string(c.j.opt.grid_level);
+    const double tol = 3e-7;
+    const Matrix g = gradient(c.j);
+    CHECK(std::abs(fd_check(what, c.j, g, 1)) < tol);
+    CHECK(std::abs(fd_check(what, c.j, g, 2)) < tol);
+    const double fs = force_sum(g);
+    MESSAGE(what, ": |sum of forces| with grid response ", fs);
+    CHECK(fs < 1e-8);
+  }
+}
+
+// optimize and hessian_fd take the laplacian gradient like any other (they refused it before, R10 of the user guide)
+TEST_CASE("slow-gradient: laplacian meta-GGA optimisation and finite-difference Hessian (water r2SCAN-L, grid 3)") {
+  const Options o = gopt("r2scan-l", false, 3);
+  const OptResult r = optimize(water_d(), "def2-svp", o);
+  CHECK(r.converged);
+  double gmax = 0;
+  for (const double x : r.gradient.a) gmax = std::max(gmax, std::abs(x));
+  MESSAGE("water r2SCAN-L/def2-SVP: ", r.evaluations, " evaluations, E = ", r.energy, ", max |g| = ", gmax);
+  CHECK(gmax < 4.5e-4);
+  const HessianResult h = hessian_fd(r.molecule, "def2-svp", o);
+  double asum = 0;
+  for (std::size_t i = 0; i < 9; ++i)
+    for (std::size_t x = 0; x < 3; ++x) {
+      double s = 0;
+      for (std::size_t a = 0; a < 3; ++a) s += h.hessian(i, 3 * a + x);
+      asum = std::max(asum, std::abs(s));
+    }
+  MESSAGE("FD Hessian: asymmetry ", h.asymmetry, ", max |translation sum| ", asum);
+  CHECK(h.asymmetry < 1e-5);
+  CHECK(asum < 1e-5);
+}
+
+namespace {
 // f on the grid: an LDA-exchange-like energy density -0.7386 rho^(4/3) of a promolecule rho = sum_a Z_a e^(-r_a) / (8 pi)
 // (slow decay: far points, where the screened cells are, keep a weight)
 std::vector<double> promolecular_exchange(const Molecule& mol, const dft::Grid& G) {
@@ -648,12 +741,6 @@ TEST_CASE("gradient: unsupported combinations throw") {
         if (K) K[s] = k[s];
       }
     });
-    const Result r = scf.run();
-    REQUIRE(r.converged);
-    CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);
-  }
-  {  // laplacian functionals: a term the XC gradient does not have (VV10 has one: "gradient: VV10 functionals ...")
-    SCF scf(mol, load_basis(mol, "sto-3g"), gopt("scan-l"));
     const Result r = scf.run();
     REQUIRE(r.converged);
     CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);

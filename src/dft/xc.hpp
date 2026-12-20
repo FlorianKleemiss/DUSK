@@ -89,9 +89,9 @@ class XC {
   bool analytic_kernel() const;
   /// dE_xc/dR at fixed density matrices (the Pulay term of the nuclear gradient): 3 * natom, [atom][xyz]. D as for
   /// evaluate; `mol` is the molecule the grid was made for, the basis shells must carry their atom index. LDA needs
-  /// first, GGA and meta-GGA second AO derivatives on the grid (not cached). VV10: its double integral on the VV10
-  /// grid is differentiated as well (one more pass over the pairs of points, as in evaluate). Laplacian functionals
-  /// throw std::invalid_argument.
+  /// first, GGA and meta-GGA second, laplacian meta-GGAs third AO derivatives on the grid (not cached). VV10: its
+  /// double integral on the VV10 grid is differentiated as well (one more pass over the pairs of points, as in
+  /// evaluate).
   /// grid_response true: the exact derivative of the quadrature - the Becke weights depend on the geometry and every
   /// point moves with its atom (the sum over atoms then vanishes to rounding); for VV10 on both grids, including the
   /// distances in its kernel. false: weights and points held fixed (pyscf's default, grid_response = False); the error
