@@ -6,10 +6,9 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <omp.h>
 #include <stdexcept>
 #include <string>
-#include <omp.h>
-
 #include <vector>
 
 #include "doctest.h"
