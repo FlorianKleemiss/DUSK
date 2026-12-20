@@ -30,7 +30,8 @@ covers it. Commits and branches in brackets.
   density to the printed digits); benzene at 3000 peaks at 3.3 GB (CCSD density + (T) energy: 2.7 GB), at 1500 at 2.5
   GB (2.3 GB; the CCSD part alone is over memory_mb there, so the (T) part runs on one thread: 135 s). Tests "cc: closed-shell (T)
   derivatives are the finite differences of its energy; kept equals recomputed", "cc: closed-shell CCSD(T) unrelaxed
-  density equals the spin-orbital route (frozen core too)", slow-cc CH3CHO; "cc: triples density with the triples kept
+  density equals the spin-orbital route (frozen core too)", "cc: closed-shell CCSD(T) density with the blocks on disk
+  equals the in-memory run", slow-cc CH3CHO; "cc: triples density with the triples kept
   equals the recomputed one" asks for the spin-orbital route explicitly now. [claude/aa1-cc-rhf-triples-density]
 - Closed-shell relaxed CCSD density within `memory_mb` (review of Z2): at memory_mb = the estimate the peak was 1.2-1.7
   GB above it, since the CCSD part planned (ac|bd) / (ia|bc) in memory and its pool within all of memory_mb and kept
