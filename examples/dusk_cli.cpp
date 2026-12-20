@@ -507,10 +507,12 @@ int run(Keys& K) {
     fail("df-* methods need corr_aux= (an auxiliary basis name or autoaux)");
   if (lower(dh_aux) != "none" && !dusk::is_double_hybrid(o.method)) fail("dh_aux is used by double-hybrid methods only");
   if (dusk::is_double_hybrid(o.method)) {
-    // shortcut: no post methods, densities or gradient on a double hybrid (post=mp2 would be the unscaled KS-MP2),
-    // add them with double-hybrid gradients and relaxed densities
-    if (!post.empty() || want_gradient || dens != "none" || optimise || want_freq)
-      fail(o.method + ": a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here");
+    // shortcut: no post methods, unrelaxed densities or gradient on a double hybrid (post=mp2 would be the unscaled
+    // KS-MP2); density=relaxed gives its relaxed density (double_hybrid, relaxed_density); add the rest with
+    // double-hybrid gradients
+    if (!post.empty() || want_gradient || want_unrelaxed || optimise || want_freq)
+      fail(o.method + ": a double hybrid takes no post methods, unrelaxed densities, gradient, task=opt or task=freq here "
+                      "(density=relaxed only)");
     std::string bare = lower(o.method);
     std::erase_if(bare, [](char c) { return c == '-' || c == '_'; });
     if (dispersion != "none" && bare == "revdsdpbep86d4") fail(o.method + " includes its D4 already (dispersion=none)");
@@ -728,12 +730,18 @@ int run(Keys& K) {
   if (dusk::is_double_hybrid(o.method)) {
     std::unique_ptr<bite::Basis> ri;
     if (lower(dh_aux) != "none") ri = std::make_unique<bite::Basis>(aux_by_name(mol, basis, dh_aux));
-    const auto x = dusk::double_hybrid(scf, r, {.aux_basis = ri.get(), .frozen_core = frozen_core_in});
+    const auto x =
+        dusk::double_hybrid(scf, r, {.aux_basis = ri.get(), .frozen_core = frozen_core_in, .relaxed_density = want_relaxed});
     e_method = x.e_total;
-    res.push_back({"double_hybrid", obj({{"e_scf", num(x.e_scf)}, {"e_mp2_os", num(x.e_mp2_os)}, {"e_mp2_ss", num(x.e_mp2_ss)},
-                                         {"c_os", num(x.c_os)}, {"c_ss", num(x.c_ss)}, {"e_pt2", num(x.e_pt2)},
-                                         {"e_dispersion", num(x.e_dispersion)}, {"e_total", num(x.e_total)},
-                                         {"frozen_core", num(x.frozen_core)}, {"aux_basis", str(dh_aux)}})});
+    Obj dh = {{"e_scf", num(x.e_scf)}, {"e_mp2_os", num(x.e_mp2_os)}, {"e_mp2_ss", num(x.e_mp2_ss)},
+              {"c_os", num(x.c_os)}, {"c_ss", num(x.c_ss)}, {"e_pt2", num(x.e_pt2)},
+              {"e_dispersion", num(x.e_dispersion)}, {"e_total", num(x.e_total)},
+              {"frozen_core", num(x.frozen_core)}, {"aux_basis", str(dh_aux)}};
+    if (want_relaxed) {
+      dh.push_back({"densities", obj({{"relaxed", P.density(sum(x.D_relaxed))}})});
+      dump.add("double_hybrid_relaxed", x.D_relaxed);
+    }
+    res.push_back({"double_hybrid", obj(dh)});
   }
   if (dispersion == "d4") {
     const dusk::D4Result d4 = dusk::d4_dispersion(m, d4_params, m.charge);
