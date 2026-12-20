@@ -885,6 +885,15 @@ static std::vector<Matrix> over_blocks(std::vector<std::vector<double>>& buf, co
   for (std::size_t i = 0, c0 = 0; i < chunk_end.size(); c0 = chunk_end[i++]) maxc = std::max(maxc, chunk_end[i] - c0);
   if (buf.size() < maxc) buf.resize(maxc);
   std::vector<const std::vector<std::size_t>*> used(maxc);
+  // processing order within each chunk: the largest blocks first (cost ~ nb^2), so the dynamic schedule does not end
+  // a chunk on a large block while the other threads wait at its barrier. Which thread computes a block changes no sum
+  // (each block writes its own buffer; the scatter adds them in block order)
+  std::vector<std::size_t> order(bfs.size());
+  for (std::size_t i = 0, c0 = 0; i < chunk_end.size(); c0 = chunk_end[i++]) {
+    for (std::size_t k = c0; k < chunk_end[i]; ++k) order[k] = k;
+    std::stable_sort(order.begin() + c0, order.begin() + chunk_end[i],
+                     [&](std::size_t a, std::size_t b) { return bfs[a].size() > bfs[b].size(); });
+  }
   talloc.reset();
   std::optional<Timer> tblocks(std::in_place, "xc_blocks");  // the parallel region, from outside
   OmpExceptions ex;  // bad_alloc of a block buffer, or a throwing body, ends the build with the exception, not the process
@@ -897,7 +906,8 @@ static std::vector<Matrix> over_blocks(std::vector<std::vector<double>>& buf, co
     std::size_t c0 = 0;
     for (const std::size_t c1 : chunk_end) {
 #pragma omp for schedule(dynamic, 1)
-      for (std::ptrdiff_t k = (std::ptrdiff_t)c0; k < (std::ptrdiff_t)c1; ++k) {
+      for (std::ptrdiff_t kk = (std::ptrdiff_t)c0; kk < (std::ptrdiff_t)c1; ++kk) {
+        const std::size_t k = order[kk];
         std::vector<double>& b = buf[k - c0];
         used[k - c0] = nullptr;
         ex.run([&] {
