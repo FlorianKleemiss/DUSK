@@ -100,6 +100,7 @@ Frequently used fields:
 | `broken_symmetry` | 0 | degrees of HOMO-LUMO mixing in the UHF guess, to reach broken-symmetry solutions |
 | `grid_level` | 3 | DFT grid, 1 (coarse) .. 5 (reference) |
 | `grid_radial_points` | 0 | radial points per atom instead of the level's count (0 = from the level); SCAN wants 300 to 400 where level 5 has 150 |
+| `grid_pruning` | `On` | angular pruning of levels 1-4 (level 5 is never pruned): `On` the pruned grid, `Core` finer rules in the two regions nearest each nucleus, `Off` the level's largest rule on every shell ("Angular pruning and frequencies" below) |
 | `nl_grid_level` | 0 | grid of the VV10 double integral (section 4): 0 = two levels below `grid_level`, or 1..5 |
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | one budget for the SCF stage: J/K builders (stored integrals, RI tensor), XC grid cache, SCF matrices ("Memory of the SCF" below); post-HF methods have their own rules (section 8) |
@@ -123,6 +124,49 @@ Solver and convergence options that NoSpherA2 sets (details and the NoSpherA2 ke
 
 For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points leave 2.3e-5 Eh on water, 400 points are within
 1e-8 Eh of pyscf's converged grid (r2SCAN and the GGAs do not need it).
+
+#### Angular pruning and frequencies (2026-12-20)
+
+Levels 1-4 prune the Lebedev rules by distance from each nucleus: the two regions nearest it (below 0.5 Bragg radii,
+0.4 from Na on) have 50 / 110 points on every level, the third region the rule of the level below, the fourth the level's
+largest rule, the outermost the level below again (docs/conventions.md, "Grid"); level 5 is not pruned. `grid_pruning`
+(`Options`, C `dusk_options.grid_pruning`, CLI `grid_pruning=`) chooses `On` (the default: the grid and every energy of
+before, bit for bit), `Core` (the two inner regions get the third region's rule) or `Off` (the level's largest rule on
+every shell). Energies hardly move (water PBE/def2-SVP, level 3: Core +4e-13 Eh, Off -1.0e-8 Eh); water points on
+levels 2 / 3 / 4: On 16704 / 32054 / 67372, Core 19404 / 42458 / 95672, Off 28396 / 57682 / 122616.
+
+It matters for the analytic Hessian, which holds the grid fixed (`hessian_analytic`, `freq_method=analytic`), against
+finite differences of gradients with grid response (`hessian_fd`, `freq_method=fd`). Largest |nu_analytic - nu_fd|,
+cm^-1, def2-SVP, `dusk_cli task=freq` (water and CH2 at the geometries of V9, `$D/logs/w2`; alanine at its own PBE /
+TPSS minimum, optimised on grid 5; wB97X with def2-universal-jkfit), levels 2 / 3 / 4 / 5 (level 5 has no pruning):
+
+| system | On | Core | Off |
+|---|---|---|---|
+| CH2 triplet TPSS | 10.6 / 14.5 / 10.4 / 0.15 | 2.4 / 2.7 / 1.6 | 1.8 / 3.2 / 2.4 |
+| CH2 triplet PBE | 0.42 / 0.07 / 0.04 / 0.00 | | 0.26 / 0.07 / 0.04 |
+| CH2 triplet wB97X | 0.87 / 1.23 / 0.17 / 0.00 | 1.09 / 0.98 / 0.20 | 1.28 / 0.76 / 0.11 |
+| water TPSS | 1.98 / 0.27 / 0.17 / 0.01 | 2.06 / 0.30 / 0.12 | 1.85 / 0.31 / 0.12 |
+| water PBE | 0.91 / 0.20 / 0.10 / 0.00 | | 0.79 / 0.20 / 0.10 |
+| water wB97X | 0.63 / 0.75 / 0.50 / 0.01 | 0.55 / 0.43 / 0.01 | 0.46 / 0.40 / 0.02 |
+| alanine PBE | 7.1 / 16.5 / 0.66 / 0.01 | 7.1 / 16.5 / 0.66 | 7.4 / 16.2 / 0.65 |
+| alanine TPSS | 44.8 / 12.0 / 2.1 / (level 5 `fd` not run) | 44.0 / 11.2 / 3.2 | 44.1 / 11.7 / 3.1 |
+
+Cost, alanine/def2-SVP, analytic Hessian seconds on 16 threads (each method on one node; the SCF takes 0.6-6 s more):
+
+| | level 2 | level 3 | level 4 | level 5 |
+|---|---|---|---|---|
+| PBE On / Core / Off | 10.8 / 12.9 / 15.7 | 17.4 / 18.2 / 21.8 | 25.6 / 33.0 / 42.8 | 253 |
+| TPSS On / Core / Off | 41.5 / 49.0 / 70.6 | 62.7 / 90.0 / 121.1 | 90.8 / 145.8 / 158.9 | 857 |
+
+So the near-nucleus pruning is what an open-shell meta-GGA's analytic frequencies feel (CH2 triplet TPSS: 4-6x smaller
+gap with `Core` or `Off`), but not the gaps of a closed-shell molecule such as alanine, which come from the rest of the
+grid and fall with the level (PBE 0.66 cm^-1 at level 4, 0.01 at level 5; TPSS 2.1 at level 4 with `On`, 3.2 with `Core`). Hessian and frequency runs therefore keep
+`On`; `Core` / `Off` cost 1.05-1.6x / 1.25-1.9x the Hessian time. For analytic frequencies use grid 5 (every gap
+measured there <= 0.15 cm^-1) or, for GGAs, grid 4; for an open-shell meta-GGA below grid 5 add `grid_pruning=core`. `freq_method=fd`
+has no such gap (it differentiates the moving grid). Tests "dft: grid_pruning: ...", "hessian: grid_pruning Core and
+Off shrink the analytic / finite-difference frequency gap of the pruned grid (CH2 triplet TPSS, grid 3)" (at pyscf's
+minimum: 6.6 / 3.9 / 2.9 cm^-1 On / Core / Off), "cli: grid_pruning=on|off|core ...", "capi: grid_pruning reaches
+Options and dusk_frequencies".
 
 #### Grid levels and heavy elements (2026-12-04)
 
@@ -1339,6 +1383,7 @@ and 12:
 | `solvent_lebedev_points`, `solvent_radii_scale`, `solvent_probe_radius` | `solvent.lebedev_points`, `radii_scale`, `probe_radius` | 50, 110, 194, 302, 434, 1454; > 0; >= 0 |
 | `cosx_grid_level`, `cosx_overlap_fit` | `cosx_grid_level`, `cosx_overlap_fit` | 1..5 |
 | `ri_mixed_precision` | `ri_mixed_precision` | |
+| `grid_pruning` (appended 2026-12-20; `DUSK_GRID_PRUNING_ON`, `_OFF`, `_CORE`), `reserved5` | `grid_pruning` | 0..2 |
 
 A value out of range returns `DUSK_ERR_INVALID_ARGUMENT` and leaves the options as they were. `dusk_result.e_solvent`
 is the reaction-field energy (part of `energy`).
@@ -1699,7 +1744,7 @@ positions; `SCF::source_gradient` has their first derivative) and is not transla
 2-20 charges, CH2 triplet UKS, def2-SVP: within 7e-8 hartree/bohr^2 of five-point differences of DUSK's gradients (HF;
 PBE grid 5: the charges' part). `electric_field` and the other perturbations stay refused (`hessian_fd`). Range-separated hybrids with RI-JK
 (2026-12-19, V8): against pyscf `df.hessian` fitting the same way <= 2.9e-9 (wB97X, CAM-B3LYP; water, NH3, CH2 triplet
-UKS); alanine/def2-SVP wB97X on 16 threads 41 s against 110 s for `hessian_fd` (UKS cation 156 s against 274 s). Meta-GGAs of tau (2026-12-19, V9; TPSS, r2SCAN, M06-L, M11 with RI-JK): against pyscf `hessian.rks` / `uks` on the same grid <= 1.9e-9 (water, NH3, CH2 triplet UKS, grid 5); laplacian meta-GGAs stay refused. Meta-GGAs feel the fixed grid more than GGAs (r2SCAN water 2.7e-3 hartree/bohr^2 from the differences with grid response at grid 5, 0.05 cm^-1; CH2 triplet TPSS/STO-3G 16 cm^-1 at grids 3 and 4): use `grid_level` 5. Alanine/def2-SVP TPSS RI-J at grid 5 on 16 threads: 496 s against 1452 s for `hessian_fd` (UKS cation 1147 s against 2916 s). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
+UKS); alanine/def2-SVP wB97X on 16 threads 41 s against 110 s for `hessian_fd` (UKS cation 156 s against 274 s). Meta-GGAs of tau (2026-12-19, V9; TPSS, r2SCAN, M06-L, M11 with RI-JK): against pyscf `hessian.rks` / `uks` on the same grid <= 1.9e-9 (water, NH3, CH2 triplet UKS, grid 5); laplacian meta-GGAs stay refused. Meta-GGAs feel the fixed grid more than GGAs (r2SCAN water 2.7e-3 hartree/bohr^2 from the differences with grid response at grid 5, 0.05 cm^-1; CH2 triplet TPSS/STO-3G 16 cm^-1 at grids 3 and 4): use `grid_level` 5 (section 3, "Angular pruning and frequencies": the gaps and costs per level and `grid_pruning`; an open-shell meta-GGA below level 5 gains 4-6x from `grid_pruning = Core`, alanine nothing). Alanine/def2-SVP TPSS RI-J at grid 5 on 16 threads: 496 s against 1452 s for `hessian_fd` (UKS cation 1147 s against 2916 s). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
 keeps (the coupled-perturbed products go in batches, docs/hessian-analytic.md "Memory"): alanine/def2-TZVP HF peak
 resident memory at `memory_mb` 300 / 1000 / 4000 0.70 / 1.42 / 3.45 GB (before 1.40 / 2.11 / 3.62 GB); PBE 0.98 / 1.62 / 4.26 GB (the
 RKS SCF itself keeps its grid cache, 0.67 / 0.93 GB at 300 / 1000). The Hessian equals the unbatched one to rounding.
@@ -1773,6 +1818,7 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 | `integral_threshold` (1e-12), `linear_dependence` (1e-7) | |
 | `relativity` | `none` \| `x2c` (`none`): sfX2C-1e for all-electron bases (section 6); `light_speed` (137.03599967994) |
 | `grid` (3), `radial_points` (0 = from the level), `nl_grid` (0 = two below `grid`) | DFT grids |
+| `grid_pruning` | `on` \| `off` \| `core` (`on`): `Options::grid_pruning` (section 3, "Angular pruning and frequencies") |
 | `memory_mb` (8000), `scratch_dir` (cwd), `threads` (0 = OpenMP default), `ri_single_precision` (false), `ri_mixed_precision` (false) | |
 | `solvent_name`, `solvent_eps` | name of `dusk::solvent_names()` (none), dielectric constant (0 = from the name) | implicit solvent (docs/pcm.md); either switches it on |
 | `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius` | `cpcm` \| `iefpcm` \| `cosmo` (`cpcm`), 50 \| 110 \| 194 \| 302 \| 434 \| 1454 (302), factor on the Bondi radii (1.2), angstrom (0) | need `solvent_name` or `solvent_eps` |
@@ -1797,7 +1843,7 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 
 | key | values (default) | |
 |---|---|---|
-| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / tau meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=5` for frequencies: level 4 is not better than 3 in the low modes, alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5, docs/hessian-analytic.md stage 8; levels 1-4 prune the angular grid near the nuclei to the same 50 / 110-point rules, which a fixed grid feels, stage 10; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, laplacian meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
+| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / tau meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=5` for frequencies: alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5 (docs/hessian-analytic.md stage 8), alanine PBE at its minimum 16.5 / 0.66 / 0.01; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1; `grid_pruning=core` cuts the open-shell meta-GGA gap 4-6x at levels 2-4 and leaves alanine's unchanged, section 3 "Angular pruning and frequencies"). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, laplacian meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
 | `freq_cphf_tolerance` | hartree (1e-9) | `HessianAnalyticOptions::cphf_tolerance`; needs `freq_method=analytic` |
 | `freq_step` | bohr (0.001) | `HessianOptions::step`; with `freq_method=analytic` only together with D3 |
 | `freq_temperature`, `freq_pressure` | K (298.15), Pa (101325) | of the thermochemistry |

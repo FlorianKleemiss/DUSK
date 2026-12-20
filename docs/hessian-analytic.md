@@ -443,6 +443,11 @@ stage listed as missing in the status line below would need.
   level 4 (meta-GGAs feel the near-nucleus grid much more through tau). A finer inner angular rule at levels 3-4
   would make analytic frequencies usable there, but changes every grid-level 3-4 energy (all references): not done
   here, listed as a follow-up.
+  **Follow-up W2 (2026-12-20): `Options::grid_pruning`** (`On` default, `Core` = the two inner regions on the third
+  region's rule, `Off`). It removes most of the CH2 triplet TPSS gap (def2-SVP, levels 2 / 3 / 4: 10.6 / 14.5 / 10.4
+  cm^-1 On, 2.4 / 2.7 / 1.6 Core, 1.8 / 3.2 / 2.4 Off) but none of alanine's at its own minimum (PBE 7.1 / 16.5 / 0.66
+  with all three; TPSS 44.8 / 12.0 / 2.1 On, 44.0 / 11.2 / 3.2 Core), which falls with the level instead; Core costs 1.05-1.6x the analytic Hessian.
+  The default stays On (energies unchanged); user-guide section 3 "Angular pruning and frequencies" has the table.
 
 Not done (what remains): ROHF / ROKS; laplacian meta-GGA and VV10 functionals; grid response of the
 Kohn-Sham Hessian (weight derivatives); COSX; solvent and uniform-field terms (BITE request 4); derivatives with respect
