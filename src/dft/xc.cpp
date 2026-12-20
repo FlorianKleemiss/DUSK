@@ -364,14 +364,15 @@ struct XC::Impl {
     drop_kind.assign(grid.nblocks(), 0);
     // per thread, the largest block's scratch of evaluate() and response() (both thread_local sets stay allocated):
     // two AO value arrays and the incremental pass's kept columns (ncomp np nb each), the density matrix block and
-    // its copy (nb^2 each), the X and Z products (rows nb, twice each) and the per-point arrays (64 np, both spins);
+    // its copy and the Vxc product T of potential() (nb^2 each), the X and Z products (rows nb, twice each) and the
+    // per-point arrays (64 np, both spins);
     // the VV10 blocks' four AO components and Z; times 1.5, as vector::resize grows a capacity up to twice the largest
     // request. Alanine def2-TZVP PBE, 16 threads: 6.2 MB a thread by this count and in a heap profile (docs/user-guide.md,
     // "Memory of the SCF")
     double per_thread = 0;
     for (std::size_t k = 0; k < grid.nblocks(); ++k) {
       const double np = double(grid.block[k + 1] - grid.block[k]), nb = (double)bfs[k].size(), rows = (f.family == 2 ? 4 : 1) * np;
-      per_thread = std::max(per_thread, 8.0 * (3.0 * ncomp * np * nb + 2.0 * nb * nb + 4.0 * rows * nb + 64.0 * np));
+      per_thread = std::max(per_thread, 8.0 * (3.0 * ncomp * np * nb + 3.0 * nb * nb + 4.0 * rows * nb + 64.0 * np));
     }
     for (std::size_t k = 0; k + 1 < nl_grid.block.size(); ++k) {
       const double np = double(nl_grid.block[k + 1] - nl_grid.block[k]), nb = (double)nl_bfs[k].size();
