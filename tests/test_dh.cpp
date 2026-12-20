@@ -1,21 +1,28 @@
 // Double hybrids (dusk::double_hybrid, src/dft/xc.cpp dh_table): parameters, refusals, and the energies against pyscf
 // (matched converged grids) and ORCA 6.1.1 (tools/gen_dh_refs.py, tests/ref/dh_refs.inc).
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "doctest.h"
 
+#include <bite/drivers.hpp>
+
 #include "common.hpp"
+#include "core/linalg.hpp"
 #include "dft/xc.hpp"
 #include "dusk/d4.hpp"
 #include "dusk/df_corr.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/mp2.hpp"
+#include "dusk/perturbation.hpp"
 #include "dusk/response.hpp"
 
 using namespace dusk;
@@ -144,7 +151,7 @@ TEST_CASE("dh: total, scalings and refusals (water B2PLYP, coarse grid)") {
   // fitted MP2 part close to the exact one (def2-SVP/C fitting error: well below 1 mEh)
   const bite::Basis ri = load_basis(mol, "def2-svp-rifit");
   CHECK(std::abs(double_hybrid(scf, r, {.aux_basis = &ri}).e_pt2 - x.e_pt2) < 1e-4);
-  CHECK_THROWS_AS(mp2(scf, r, {.frozen_core = 1, .relaxed = true}), std::invalid_argument);
+  CHECK(x.D_relaxed[0].rows == 0);  // only with relaxed_density (its own test below)
   CHECK_THROWS_AS(df_correlation(scf, r, {.aux_basis = &ri, .frozen_core = 1, .ccsd = true}), std::invalid_argument);
   CHECK_THROWS_AS(scf.gradient(r), std::invalid_argument);
   const std::vector<Matrix> trial(1, r.wfn.D[0]);
@@ -289,3 +296,140 @@ TEST_CASE("dh: automatic frozen core of Li-Mg compounds against pyscf (LiH, NaH)
 }
 
 TEST_CASE("slow-dh: automatic frozen core of Li-Mg compounds against pyscf (BeH2, MgH2, LiF)") { light_core(true); }
+
+// ---- relaxed double-hybrid density (AH1): D_KS + the c_ss / c_os weighted relaxed MP2 correction with the KS Z-vector.
+// Its dipole must be -dE_DH/dF; the energies of the finite difference run on the same fixed grid (the grid does not move
+// with a field), so the difference is exact up to its step error (Richardson over h = 1e-3, 5e-4) and the SCF convergence.
+namespace {
+
+// tolerances fixed before any number was seen (2026-12-20)
+constexpr double kDhDipoleTol = 1e-6;  // relaxed dipole vs the Richardson finite difference of e_total (au)
+constexpr double kDhTraceTol = 1e-10;  // tr(D S) = N
+constexpr double kDhSameTol = 1e-12;   // two routes to one density (scaled mp2 vs double_hybrid)
+
+Options dh_conv(const std::string& method, bool uks) {
+  Options o = dh_options(method, uks, 2);
+  o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+  return o;
+}
+
+double max_diff(const Matrix& A, const Matrix& B) {
+  double m = 0;
+  for (std::size_t i = 0; i < A.rows; ++i)
+    for (std::size_t j = 0; j < A.cols; ++j) m = std::max(m, std::abs(A(i, j) - B(i, j)));
+  return m;
+}
+
+double asymmetry(const Matrix& A) {
+  double m = 0;
+  for (std::size_t i = 0; i < A.rows; ++i)
+    for (std::size_t j = 0; j < i; ++j) m = std::max(m, std::abs(A(i, j) - A(j, i)));
+  return m;
+}
+
+double dipole_along_z(const Molecule& mol, const bite::Basis& b, const std::array<Matrix, 2>& D) {
+  const std::size_t n = b.nbf();
+  const auto m = bite::multipole(b, {0, 0, 0}, 1);
+  Matrix Z(n, n);
+  std::copy(m.begin() + 2 * n * n, m.begin() + 3 * n * n, Z.a.begin());
+  double mu = 0;
+  for (int s = 0; s < 2; ++s) mu -= la::dot(D[s], Z);
+  for (const auto& a : mol.atoms) mu += a.Z * a.position[2];
+  return mu;
+}
+
+struct DhDipole {
+  double relaxed = 0, fd = 0, ks = 0, fd_scf = 0;
+};
+
+// field along z; aux: RI MP2 part for the density and every energy of the difference. Checked: the MP2 part (dipole of
+// D_relaxed - D_KS against the difference of e_total - e_scf) and, with check_total, the total (the SCF part's own
+// Hellmann-Feynman dipole is then within the tolerance too)
+DhDipole dh_dipole_check(const Molecule& mol, const char* method, bool uks, int nfc, const char* aux_name = nullptr,
+                         bool check_total = true) {
+  const double h = 1e-3;  // Richardson over h and h / 2
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  std::optional<bite::Basis> aux_set;
+  if (aux_name != nullptr) aux_set.emplace(load_basis(mol, aux_name));
+  const bite::Basis* aux = aux_set ? &*aux_set : nullptr;
+  SCF scf(mol, basis, dh_conv(method, uks));
+  const std::size_t p = scf.add_perturbation(electric_field(scf, {0, 0, 1}), 0.0);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const DoubleHybridResult x = double_hybrid(scf, r, {.aux_basis = aux, .frozen_core = nfc, .relaxed_density = true});
+  REQUIRE(x.D_relaxed[0].rows == r.wfn.nbf);
+  // electron count and symmetry
+  for (int s = 0; s < 2; ++s) {
+    const int ne = s == 0 ? r.wfn.nalpha : r.wfn.nbeta;
+    CHECK(std::abs(la::dot(x.D_relaxed[s], scf.overlap()) - ne) < kDhTraceTol);
+    CHECK(asymmetry(x.D_relaxed[s]) < 1e-12);
+  }
+  // single-scale functional: mp2() on the KS reference gives the unscaled correction, scaled by c it is the same density
+  if (x.c_os == x.c_ss) {
+    const MP2Result m = mp2(scf, r, {.frozen_core = nfc, .relaxed = true, .aux_basis = aux});
+    for (int s = 0; s < 2; ++s) {
+      Matrix D = r.wfn.D[r.wfn.unrestricted ? s : 0];
+      Matrix dm = m.D_relaxed[s];
+      la::axpy(dm, -1.0, D);
+      la::axpy(D, x.c_os, dm);
+      CHECK(max_diff(D, x.D_relaxed[s]) < kDhSameTol);
+    }
+  }
+  DhDipole d;
+  d.relaxed = dipole_along_z(mol, basis, x.D_relaxed);
+  d.ks = dipole_along_z(mol, basis, {r.wfn.D[0], r.wfn.D[r.wfn.unrestricted ? 1 : 0]});
+  auto energy = [&](double f) {
+    scf.set_strength(p, f);
+    const Result rf = scf.run();
+    REQUIRE(rf.converged);
+    const DoubleHybridResult y = double_hybrid(scf, rf, {.aux_basis = aux, .frozen_core = nfc});
+    return std::array<double, 2>{y.e_total, y.e_scf};
+  };
+  auto central = [&](double h) {
+    const std::array<double, 2> ep = energy(h), em = energy(-h);
+    return std::array<double, 2>{-(ep[0] - em[0]) / (2 * h), -(ep[1] - em[1]) / (2 * h)};
+  };
+  const std::array<double, 2> c1 = central(h), c2 = central(h / 2);
+  const double d1 = c1[0], d2 = c2[0];
+  d.fd = (4 * d2 - d1) / 3;
+  d.fd_scf = (4 * c2[1] - c1[1]) / 3;
+  std::printf("dh dipole check %s %s nfc=%d%s%s: relaxed %.10f KS %.10f FD(%g) %.10f FD(%g) %.10f Richardson %.10f "
+              "relaxed - Richardson %.2e; SCF part: KS - Richardson %.2e; MP2 part: relaxed - KS - Richardson %.2e\n",
+              method, uks ? "UKS" : "RKS", nfc, aux ? " RI " : "", aux ? aux_name : "", d.relaxed, d.ks, h, d1, h / 2, d2, d.fd,
+              d.relaxed - d.fd, d.ks - d.fd_scf, (d.relaxed - d.ks) - (d.fd - d.fd_scf));
+  CHECK(std::abs((d.relaxed - d.ks) - (d.fd - d.fd_scf)) < kDhDipoleTol);
+  if (check_total) CHECK(std::abs(d.relaxed - d.fd) < kDhDipoleTol);
+  // the MP2 part must move the dipole by much more than the tolerance, else the test would not test it
+  CHECK(std::abs(d.ks - d.fd) > 100 * kDhDipoleTol);
+  return d;
+}
+
+Molecule acetaldehyde() {  // CH3CHO in the xz plane (no symmetry along z)
+  return make_mol({{6, {1.1890, 0.0, -0.3920}},
+                   {6, {-0.2340, 0.0, 0.1460}},
+                   {8, {-1.2140, 0.0, -0.5640}},
+                   {1, {-0.3320, 0.0, 1.2520}},
+                   {1, {1.7500, 0.8800, 0.0000}},
+                   {1, {1.7500, -0.8800, 0.0000}},
+                   {1, {1.1500, 0.0, -1.4800}}});
+}
+
+}  // namespace
+
+TEST_CASE("dh: relaxed B2PLYP density dipole is dE/dF (water RKS, OH UKS, frozen core)") {
+  dh_dipole_check(water(), "b2plyp", false, 0);
+  dh_dipole_check(water(), "b2plyp", false, 1);
+  dh_dipole_check(make_mol({{8, {0, 0, 0}}, {1, {0, 0, 0.9697}}}, 0, 2), "b2plyp", true, 1);
+}
+
+TEST_CASE("dh: relaxed density of a spin-component-scaled double hybrid and with an RI MP2 part (water)") {
+  // c_os != c_ss: weighted P and L. MP2 part only: the SCF part of DSD-PBEP86 on grid 2 misses its own finite field by
+  // 1.0e-6 au (D_KS against e_scf, no MP2 involved; measured 2026-12-20, P86), which is not this item's
+  dh_dipole_check(water(), "dsd-pbep86", false, 1, nullptr, false);
+  dh_dipole_check(water(), "b2plyp", false, 1, "def2-svp-rifit");      // RI-MP2 part (fitted energy and density)
+}
+
+TEST_CASE("slow-dh: relaxed B2PLYP density dipole is dE/dF (CH3CHO RKS, frozen core 0 and 1)") {
+  dh_dipole_check(acetaldehyde(), "b2plyp", false, 0);
+  dh_dipole_check(acetaldehyde(), "b2plyp", false, 1);
+}

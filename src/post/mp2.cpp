@@ -13,6 +13,11 @@
 // Gamma^s_ia^P = sum_jb t_ij^ab B^o_jb^P after the sweep (L[q][i] = 2 sum_aP B_qa^P Gamma_ia^P, L[q][a] = 2 sum_iP
 // B_qi^P Gamma_ia^P; Weigend and Haeser, Theor. Chem. Acc. 97, 331 (1997)). P, the frozen-core term and the Z-vector
 // are those of the exact route; A and G[P] are the exact-integral SCF's (the reference has exact J/K).
+// Double-hybrid reference (AH1): E = E_KS + c_ss E_ss + c_os E_os. E_KS is stationary in the orbitals, so its field
+// derivative is D_KS.h'; the MP2 part is the same Hylleraas functional with the KS Fock matrix (its eigenvalues) and the
+// KS orbitals, its P and L weighted per pair type (c_ss, c_os). Two things change: the Fock response G[P'] of g is the
+// KS one (J - ax K - bx K_omega + fxc, response_products of the SCF part), and the orbital Hessian A is the KS one
+// (z_vector). The result is D_KS plus the weighted relaxed correction; weights 1 (mp2()) give the unscaled one.
 #include "dusk/mp2.hpp"
 
 #include <algorithm>
@@ -36,6 +41,9 @@
 #include "post/df_ints.hpp"
 #include "post/mo_integrals.hpp"
 #include "post/rohf_semicanonical.hpp"
+#include "dusk/response.hpp"
+#include "dusk/tddft.hpp"
+#include "scf/fock.hpp"
 
 namespace dusk {
 namespace {
@@ -52,17 +60,22 @@ struct Spin {
   const Matrix* C = nullptr;
 };
 
+MP2Result mp2_weighted(SCF& scf, const Result& hf, const MP2Options& opt, const std::array<double, 2>& wpair);
+
 }  // namespace
 
-MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
+MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) { return mp2_weighted(scf, hf, opt, {1.0, 1.0}); }
+
+namespace {
+
+// wpair: weights of the same-spin (0) and opposite-spin (1) pairs in P and L (not in the energies): the density and
+// Lagrangian of c_ss E_ss + c_os E_os
+MP2Result mp2_weighted(SCF& scf, const Result& hf, const MP2Options& opt, const std::array<double, 2>& wpair) {
   const Wavefunction& w = hf.wfn;
-  // a double hybrid's SCF part is a reference for the energy (its KS orbitals and eigenvalues, no singles term)
+  // a double hybrid's SCF part is a reference (its KS orbitals and eigenvalues, no singles term)
   const bool dh = scf.options().method != "hf" && dft::is_double_hybrid_method(scf.options().method);
   if (scf.options().method != "hf" && !dh)
-    throw std::invalid_argument("mp2: the reference must be Hartree-Fock (or a double hybrid, energy only)");
-  // shortcut: no relaxed density of a double hybrid (its Z-vector needs the XC kernel and the DFT orbital Hessian),
-  // add it with double-hybrid gradients
-  if (dh && opt.relaxed) throw std::invalid_argument("mp2: no relaxed density on a double-hybrid reference (set relaxed = false)");
+    throw std::invalid_argument("mp2: the reference must be Hartree-Fock (or the SCF part of a double hybrid)");
   if (!opt.density && opt.relaxed) throw std::invalid_argument("mp2: density = false (energies only) needs relaxed = false");
   if (!dh && (scf.density_fitted() || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("mp2: the reference must use exact integrals, not RI or COSX");
   if (dh && w.restricted_open) throw std::invalid_argument("mp2: a double hybrid on a restricted open-shell reference is not supported");
@@ -289,20 +302,20 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
         if (!opt.density) continue;
         for (int k = 0; k < 2; ++k) {
           if (!(k == 0 ? ss : os)) continue;
-          const double wt = k == 0 ? 0.5 : 1.0;
+          const double wt = (k == 0 ? 0.5 : 1.0) * wpair[k], wl = 2.0 * wpair[k];
           // P_ij = -w sum t_ij^ab t_kj^ab (sum over rows j and a b), P_ab = w sum t_ij^ab t_ij^cb (rows j, i and b)
           gemm(CblasNoTrans, CblasTrans, ni, ni, static_cast<int>(abn), -wt, t[k].data(), abn, t[k].data(), abn, Poo[s]);
           gemm(CblasTrans, CblasNoTrans, va, va, ni * vb, wt, tb[k].data(), va, tb[k].data(), va, Pvv[s]);
           if (!opt.relaxed) continue;
           if (ri) {  // Gamma^s [i a][P] += sum_b t_ij^ab B^o_jb^P
-            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, ni * va, static_cast<int>(naux), vb, 1.0, t[k].data(), vb, Bj,
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, ni * va, static_cast<int>(naux), vb, wpair[k], t[k].data(), vb, Bj,
                         static_cast<int>(naux), 1.0, Gam[s].data(), static_cast<int>(naux));
             continue;
           }
           // L[q][i] = 2 sum_ab (q a|j b) t_ij^ab, L[q][a] = 2 sum_ib (q i|j b) t_ij^ab: one dgemm each over the row
-          gemm(CblasNoTrans, CblasTrans, n, ni, static_cast<int>(abn), 2.0, R + static_cast<std::size_t>(a0) * vb, pstride, t[k].data(),
+          gemm(CblasNoTrans, CblasTrans, n, ni, static_cast<int>(abn), wl, R + static_cast<std::size_t>(a0) * vb, pstride, t[k].data(),
                abn, Li[s]);
-          gemm(CblasNoTrans, CblasNoTrans, n, va, ni * vb, 2.0, R + static_cast<std::size_t>(i0) * vb, pstride, tb[k].data(), va, La[s]);
+          gemm(CblasNoTrans, CblasNoTrans, n, va, ni * vb, wl, R + static_cast<std::size_t>(i0) * vb, pstride, tb[k].data(), va, La[s]);
         }
       }
     }
@@ -376,6 +389,63 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
         Pp[s][static_cast<std::size_t>(i) * n + c] = sic / 2;
         Pp[s][static_cast<std::size_t>(c) * n + i] = sic / 2;
       }
+
+  if (dh) {  // KS Fock response and KS orbital Hessian of the SCF part (see the top of the file)
+    tm.emplace("mp2_zvector");
+    const ScfPartResponse scf_part;  // the MP2 part's response is the one built here
+    // G^s[P'] = C_s^T dF_s[C P' C^T] C_s with dF_s = J[D_a + D_b] - K_s + fxc_s of the SCF part; P' scaled to max 1 for
+    // the build (relative screening, as Gov below)
+    std::array<Vec, 2> GP;
+    double xmax = 0;
+    for (int s = 0; s < 2; ++s)
+      for (double x : Pp[s]) xmax = std::max(xmax, std::abs(x));
+    if (xmax == 0) {
+      for (int s = 0; s < 2; ++s) GP[s].assign(static_cast<std::size_t>(n) * n, 0.0);
+    } else {
+      std::vector<Matrix> D(2);
+      for (int s = 0; s < 2; ++s) {
+        Matrix Xs(n, n);
+        Xs.a = Pp[s];
+        for (double& x : Xs.a) x /= xmax;
+        D[s] = la::gemm(la::gemm(*sp[s].C, false, Xs, false), false, *sp[s].C, true);
+      }
+      const ResponseProducts rp = response_products(scf, hf, D, ResponseSpin::Unrestricted);
+      for (int s = 0; s < 2; ++s) {
+        Matrix F = rp.J[s];
+        if (!rp.K[s].a.empty()) la::axpy(F, -1.0, rp.K[s]);
+        if (!rp.fxc[s].a.empty()) la::axpy(F, 1.0, rp.fxc[s]);
+        GP[s] = la::gemm(la::gemm(*sp[s].C, true, F, false), false, *sp[s].C, false).a;
+        for (double& x : GP[s]) x *= xmax;
+      }
+    }
+    // A z = g with the KS orbital Hessian (z_vector's A + B); restricted: the singlet (z_beta = z_alpha, g alike)
+    const int nsp = w.unrestricted ? 2 : 1;
+    std::vector<Matrix> rhs;
+    for (int s = 0; s < nsp; ++s) {
+      Matrix R(sp[s].no, sp[s].nv);
+      for (int a = 0; a < sp[s].nv; ++a)
+        for (int i = 0; i < sp[s].no; ++i) {
+          const int pa = sp[s].no + a;
+          R(i, a) = L[s][static_cast<std::size_t>(pa) * n + i] - L[s][static_cast<std::size_t>(i) * n + pa] +
+                    2 * GP[s][static_cast<std::size_t>(pa) * n + i];
+        }
+      rhs.push_back(std::move(R));
+    }
+    const std::vector<Matrix> Z =
+        z_vector(scf, hf, rhs, w.unrestricted ? ResponseSpin::Unrestricted : ResponseSpin::Singlet, 1e-9, 200);
+    for (int s = 0; s < 2; ++s) {
+      const Matrix& Zs = Z[w.unrestricted ? s : 0];
+      Vec X = Pp[s];
+      for (int a = 0; a < sp[s].nv; ++a)
+        for (int i = 0; i < sp[s].no; ++i) {
+          const int pa = sp[s].no + a;
+          X[static_cast<std::size_t>(pa) * n + i] -= Zs(i, a) / 2;
+          X[static_cast<std::size_t>(i) * n + pa] -= Zs(i, a) / 2;
+        }
+      res.D_relaxed[s] = to_ao(s, X);
+    }
+    return res;
+  }
 
   // G^s_ai[X] = sum_s' (ai|rs)_{ss'} X^s'_rs - (ar|is)_ss X^s_rs for symmetric MO matrices X (ov elements used), from AO
   // J/K builds: with D^s = C_s X^s C_s^T, G^s = C_s^T (J[D^0] + J[D^1] - K[D^s]) C_s. The builder is an exact one for the
@@ -488,6 +558,8 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& opt) {
   return res;
 }
 
+}  // namespace
+
 int chemical_core(int Z, int ecp_core_electrons) {
   // pyscf.data.elements.chemcore_atm (pyscf 2.15.1), index Z; checked against it in "mp2: chemical_core counts ..."
   static constexpr std::array<int, 119> table = {
@@ -554,6 +626,11 @@ DoubleHybridResult double_hybrid(SCF& scf, const Result& r, const DoubleHybridOp
   if (f.d4[0] != 0)
     res.e_dispersion = d4_dispersion(scf.molecule(), {.s6 = f.d4[0], .s8 = f.d4[1], .a1 = f.d4[2], .a2 = f.d4[3], .s9 = f.d4[4]}).energy;
   res.e_total = res.e_scf + res.e_pt2 + res.e_dispersion;
+  if (opt.relaxed_density) {
+    const MP2Result x = mp2_weighted(scf, r, {.frozen_core = res.frozen_core, .relaxed = true, .aux_basis = opt.aux_basis},
+                                     {res.c_ss, res.c_os});
+    res.D_relaxed = x.D_relaxed;
+  }
   return res;
 }
 
