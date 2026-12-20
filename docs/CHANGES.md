@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Faster DFT SCF for small and medium molecules (NoSpherA2 `-occ` HAR wavefunctions): `XC::evaluate` factors each
+  density D = L L^T (pivoted Cholesky; an SCF density has rank nocc) and takes a grid block's density from phi L
+  (LDA, meta-GGA: np x nb x r; GGA: phi0 L, then (phi0 L) L^T for the gradient, 2 np nb r) instead of phi D (np nb^2)
+  where that product is smaller by 1.25. A D that is not positive semidefinite (to 1e-13 max D_ii), laplacian
+  meta-GGAs and blocks without the saving keep the dense route bit for bit. Same values up to rounding: E_xc and Vxc
+  of water def2-TZVP within 2e-15 / 9e-16 (LDA, PBE, r2SCAN, B3LYP, one and two spins); alanine PBE0 def2-TZVP RI SCF
+  energy changes by 7e-12 Eh, gly3 by 8e-12 Eh. XC density time alanine -50 %, gly3 -31 % (head node, 4 threads).
+  Test "dft: densities from the low-rank factor of D equal the dense route". [claude/ac2-occ-har-scf]
 - The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
   than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
   benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)

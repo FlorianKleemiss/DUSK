@@ -458,6 +458,52 @@ TEST_CASE("dft: incremental Vxc has the same E_xc and stays within its bound") {
     }
 }
 
+TEST_CASE("dft: densities from the low-rank factor of D equal the dense route") {
+  const Molecule mol = water();
+  const auto basis = load_basis(mol, "def2-tzvp");
+  SCF scf(mol, basis, tight());
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const std::size_t n = basis.nbf();
+  for (const char* method : {"lda", "pbe", "r2scan", "b3lyp"})
+    for (int ns : {1, 2}) {
+      // an SCF density (rank 5), and with two spins a second one scaled by 0.9 (rank 5) or zero (rank 0)
+      std::vector<Matrix> D(ns, r.wfn.D[0]);
+      if (ns == 2) {
+        if (std::string(method) == "b3lyp")
+          D[1] = Matrix(n, n);
+        else
+          for (double& x : D[1].a) x *= 0.9;
+      }
+      dft::XC lr(mol, basis, method, 3, 4, 1000), dense(mol, basis, method, 3, 4, 1000);
+      dense.set_low_rank(false);
+      std::vector<Matrix> Vl, Vd;
+      const double El = lr.evaluate(D, Vl), Ed = dense.evaluate(D, Vd);
+      double dmax[2] = {0, 0};
+      for (int s = 0; s < ns; ++s)
+        for (std::size_t i = 0; i < Vd[s].a.size(); ++i) dmax[s] = std::max(dmax[s], std::abs(Vl[s].a[i] - Vd[s].a[i]));
+      MESSAGE(std::string(method), " nspin ", ns, ": rank ", lr.low_rank(), ", E_lr - E_dense = ", El - Ed, ", max |dV| ",
+              dmax[0], " ", dmax[1]);
+      CHECK(lr.low_rank() == 5);
+      CHECK(dense.low_rank() == 0);
+      CHECK(std::abs(El - Ed) < 1e-12);
+      CHECK(dmax[0] < 1e-12);
+      // the potential of an empty spin (rho_b = 0: libxc's threshold region, where v_b is steep in rho_a) follows the
+      // rounding of rho_a less tamely; no electron sees it
+      CHECK(dmax[1] < (std::string(method) == "b3lyp" ? 1e-8 : 1e-12));
+      CHECK(std::abs(lr.electrons() - dense.electrons()) < 1e-12);
+    }
+  // a D that is not positive semidefinite is not factored (dense route, the same numbers)
+  std::vector<Matrix> D{r.wfn.D[0]};
+  for (std::size_t i = 0; i < n; ++i) D[0](i, i) -= 1e-3;
+  dft::XC lr(mol, basis, "pbe", 3, 4, 1000), dense(mol, basis, "pbe", 3, 4, 1000);
+  dense.set_low_rank(false);
+  std::vector<Matrix> Vl, Vd;
+  CHECK(lr.evaluate(D, Vl) == dense.evaluate(D, Vd));
+  CHECK(lr.low_rank() == 0);
+  CHECK(Vl[0].a == Vd[0].a);
+}
+
 TEST_CASE("dft: incremental Vxc falls back to a full pass once its bound passes 1e-9") {
   const Molecule mol = water();
   const auto basis = load_basis(mol, "def2-svp");
