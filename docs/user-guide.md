@@ -1057,7 +1057,7 @@ dusk::LocalCorrelationResult r = dusk::local_correlation(scf, hf, {.frozen_core 
 
 `df_correlation` fits every (pq|rs) with the Coulomb metric; with the same auxiliary basis it gives pyscf's DF-MP2 /
 DF-CCSD / DF-(T) (tests: within 3e-11 Eh). DF-CCSD still builds all n^4 fitted integrals (the n^4 / (2n)^4 array
-is held while the solver runs: no memory saving over `cc`, which keeps v^4 and may spill it; see CHANGES.md 2026-12-19).
+is held while the solver runs: no memory saving over `cc`, which keeps v^4 and may spill it; see CHANGES.md 2026-12-19). Energy-only DF-CCSD / (T) follows the same `memory_mb` rule as the density, checked before any integral: refused above twice `memory_mb` (the message names the `memory_mb` that suffices and `cc()` as the low-memory alternative), a note at `verbosity` >= 1 between once and twice (alanine def2-SVP: 3.97 GB estimated, 3.90 GB peak).
 `DFCorrelationOptions::density = true` (with `ccsd`, without `triples`) adds the unrelaxed DF-CCSD one-particle density
 `DFCorrelationResult::D` (AO, alpha/beta, HF occupations and frozen core as `CCResult::D`) from the Lambda equations on the
 same fitted integrals: RHF (spin-adapted) and, with `open_shell`, UHF (spin-orbital); no MP2, (T) or orbital-relaxed
