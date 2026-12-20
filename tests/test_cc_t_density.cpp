@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <omp.h>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -319,6 +320,29 @@ TEST_CASE("cc: triples density with the triples kept equals the recomputed one")
                 a.e_total - b.e_total, dd);
     CHECK(std::abs(a.e_total - b.e_total) < kSameTol);
     CHECK(dd < kSameTol);
+  }
+}
+
+// The (T) occupied-pair block sums its v^3 index in 16 fixed chunks (sequential dgemms, added in chunk order): density
+// and energy do not depend on the OpenMP thread count beyond rounding of the other threaded sums (1e-12, fixed before
+// the run). RHF water (closed-shell route) and UHF OH.
+TEST_CASE("cc: (T) density on one thread equals the run on several threads, RHF and UHF") {
+  const int nt0 = omp_get_max_threads();
+  for (Sys* s : {&water_svp(), &oh_svp()}) {
+    CCOptions co;
+    co.triples_density = true;
+    omp_set_num_threads(1);
+    const CCResult a = cc(s->scf, s->hf, co);
+    omp_set_num_threads(std::max(4, nt0));
+    const CCResult b = cc(s->scf, s->hf, co);
+    omp_set_num_threads(nt0);
+    double dd = 0;
+    for (int sp = 0; sp < 2; ++sp)
+      for (std::size_t m = 0; m < a.D[sp].a.size(); ++m) dd = std::max(dd, std::abs(a.D[sp].a[m] - b.D[sp].a[m]));
+    std::printf("cc PRINT (T) density threads 1 vs %d %s: E diff %.2e, max density diff %.2e\n", std::max(4, nt0), s->name.c_str(),
+                a.e_total - b.e_total, dd);
+    CHECK(std::abs(a.e_total - b.e_total) < 1e-12);
+    CHECK(dd < 1e-12);
   }
 }
 

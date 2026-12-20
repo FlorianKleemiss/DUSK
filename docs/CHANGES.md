@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- (T) density, occupied-occupied block (AD2, RHF and UHF): the o x o dgemm over v^3 per occupied pair is split into 16 fixed
+  chunks of the summed index (sequential dgemm each, added in chunk order) instead of one threaded dgemm; with the pthreads
+  OpenBLAS of config B that call took 19.3 s of allyl UHF CCSD(T) density (3.3 s on MKL). Density equal to rounding
+  (summation order of the chunks); covered by the (T) density tests of test_cc_t_density.cpp.
 - Faster orbital-relaxed CCSD and CCSD(T) densities of a UHF reference (AC1; NoSpherA2 `ccsd_density = "relaxed"` on
   a doublet or triplet): `cc()` with `relaxed_density`, an unrestricted reference, `spin_adapted` (default) and no
   `frozen_orbital_perturbation` now solves CCSD, (T) and Lambda with the spin-blocked equations (cc_uhf.cpp, as the
