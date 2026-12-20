@@ -310,6 +310,9 @@ constexpr double kDhSameTol = 1e-12;   // two routes to one density (scaled mp2 
 Options dh_conv(const std::string& method, bool uks) {
   Options o = dh_options(method, uks, 2);
   o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
+  // UKS (OH): GCC + OpenBLAS stalls at commutator 1.2e-10 (second-order steps, grid 2); 1e-9 leaves an energy error
+  // of order 1e-18 Eh, far below what the field difference resolves
+  if (uks) o.convergence.commutator = o.convergence.gradient = 1e-9;
   return o;
 }
 
