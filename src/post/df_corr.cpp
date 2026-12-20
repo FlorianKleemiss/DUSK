@@ -27,7 +27,11 @@ namespace {
 // multipliers, denominators and intermediates of the CCSD and Lambda equations (56 o^2 v^2, as relaxed_bytes in
 // cc_relaxed.cpp). Alanine def2-TZVP (RHF, nfc 6, n 222, naux 561): 42.7 GB estimated, 45.1 GB peak measured (5.8 GB
 // of it the tape pool, which memory_mb caps).
-double density_bytes(std::size_t nmo, std::size_t nalpha, std::size_t nbeta, std::size_t nfc, std::size_t naux, bool uhf) {
+// lambda = false: the energy-only solver (no Lambda equations: 12 o^2 v^2 for the amplitudes, residuals and intermediates,
+// and three v^4 as measured: alanine def2-SVP nfc 6 2.7 GB estimated with one v^4, 3.7 GB held above the 0.23 GB
+// SCF baseline; acetaldehyde 0.22 GB against 0.34 GB; with three v^4 4.0 and 0.32 GB).
+double density_bytes(std::size_t nmo, std::size_t nalpha, std::size_t nbeta, std::size_t nfc, std::size_t naux, bool uhf,
+                     bool lambda = true) {
   const double A = double(nmo - nfc), naux_d = double(naux);
   double d = naux_d * naux_d, o, v;
   if (uhf) {
@@ -38,29 +42,30 @@ double density_bytes(std::size_t nmo, std::size_t nalpha, std::size_t nbeta, std
     d += A * A * A * A + A * A * naux_d;
     o = double(nalpha - nfc), v = double(nmo - nalpha);
   }
-  d += v * v * v * v + 4 * o * v * v * v + 3 * o * o * v * v + 3 * o * o * o * v + o * o * o * o + 56 * o * o * v * v;
+  d += (lambda ? 1.0 : 3.0) * v * v * v * v + 4 * o * v * v * v + 3 * o * o * v * v + 3 * o * o * o * v + o * o * o * o + (lambda ? 56.0 : 12.0) * o * o * v * v;
   return 8.0 * d;
 }
 
 // The relaxed-CC rule of cc() (cc_relaxed.hpp: kRelaxedOverMemory, docs/CHANGES.md Y1) for the DF-CCSD density: refused
 // before any integral when the estimate exceeds twice memory_mb, a note (verbosity >= 1) between once and twice.
-void check_density_memory(const SCF& scf, double need) {
+void check_density_memory(const SCF& scf, double need, bool lambda = true) {
+  const char* what = lambda ? "the DF-CCSD density" : "the energy-only DF-CCSD";
   constexpr double kOver = 2.0;
   const double mb = scf.options().memory_mb, need_mb = std::ceil(need / 1048576.0);
   if (need > kOver * mb * 1048576.0) {
     char msg[512];
     std::snprintf(msg, sizeof msg,
-                  "df_correlation: the DF-CCSD density needs about %.0f MB (all fitted (pq|rs), integral blocks, amplitudes "
-                  "and Lambda multipliers in memory, no disk route), more than %g times memory_mb = %g; it runs with "
+                  "df_correlation: %s needs about %.0f MB (all fitted (pq|rs), integral blocks and amplitudes%s "
+                  "in memory, no disk route), more than %g times memory_mb = %g; it runs with "
                   "memory_mb >= %.0f (over memory_mb, with a note) and within memory_mb >= %.0f, or use cc() (exact "
                   "integrals, which spills to disk)",
-                  need_mb, kOver, mb, std::ceil(need_mb / kOver), need_mb);
+                  what, need_mb, lambda ? " and Lambda multipliers" : "", kOver, mb, std::ceil(need_mb / kOver), need_mb);
     throw std::runtime_error(msg);
   }
   if (need > mb * 1048576.0 && scf.options().verbosity >= 1)
-    std::printf("     df_correlation: the DF-CCSD density needs about %.0f MB, more than memory_mb = %g: runs over the limit "
+    std::printf("     df_correlation: %s needs about %.0f MB, more than memory_mb = %g: runs over the limit "
                 "(refused above %g times memory_mb)\n",
-                need_mb, mb, kOver);
+                what, need_mb, mb, kOver);
 }
 
 // UHF reference (stage 5c): fitted (pq|rs) over the active orbitals of each spin (occupied then virtual), UMP2 from
@@ -168,6 +173,12 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
       throw std::invalid_argument("df_correlation: bad number of frozen core orbitals");
     check_density_memory(scf, density_bytes(w.nmo, static_cast<std::size_t>(w.nalpha), static_cast<std::size_t>(w.nbeta),
                                             static_cast<std::size_t>(opt.frozen_core), opt.aux_basis->nbf(), uhf));
+  }
+  if (opt.ccsd && !opt.density && !rohf) {  // energy-only CCSD / (T): same rule before any fitted integral
+    const std::size_t nfc = static_cast<std::size_t>(std::max(opt.frozen_core, 0));
+    if (nfc <= static_cast<std::size_t>(uhf ? std::min(w.nalpha, w.nbeta) : w.nalpha))
+      check_density_memory(scf, density_bytes(w.nmo, static_cast<std::size_t>(w.nalpha), static_cast<std::size_t>(w.nbeta), nfc,
+                                              opt.aux_basis->nbf(), uhf, false), false);
   }
   if (uhf) return df_correlation_open_shell(scf, hf, opt);
   if (rohf) {  // semicanonical ROHF-MP2 (post/rohf_semicanonical.hpp): fitted UMP2 doubles + singles

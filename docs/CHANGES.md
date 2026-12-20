@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Energy-only DF-CCSD / DF-(T) memory (AA5): `df_correlation` with `ccsd` and no `density` (RHF and UHF) now estimates its
+  memory (fitted (pq|rs), integral blocks and amplitudes, as the density's estimate without the Lambda terms and with
+  three v^4) before any integral: refused with a message naming the needed `memory_mb` and `cc()` above twice
+  `memory_mb`, a note at verbosity >= 1 between once and twice; before, `memory_mb` was ignored. Estimate vs peak:
+  alanine def2-SVP nfc 6, 3967 MB vs 3903 MB (CCSD and (T)); acetaldehyde nfc 2, 316 MB vs 342 MB above the SCF.
+  Energies bit-identical. Test: "df: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)".
+  [aa5-df-ccsd-energy-memory]
 - CCSD density speed (Z7, no numerical change): the tape adds a contraction's product into a gradient, into the rows of
   a streamed contraction's output, or into a streamed batch sum in permuted order directly instead of through a permuted
   copy, and a streamed batch sum is permuted once instead of once per batch. Alanine def2-SVP CCSD density at

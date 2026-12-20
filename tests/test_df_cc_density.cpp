@@ -6,6 +6,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <unistd.h>
 #include <string>
 #include <vector>
 
@@ -188,5 +190,60 @@ TEST_CASE("cc: fitted CCSD density refused above twice memory_mb, runs between o
     scf.options().memory_mb = mb0;
     CHECK(std::abs(r.e_ccsd - ref.e_ccsd) < 1e-12);
     for (int s = 0; s < 2; ++s) CHECK(max_diff(r.D[s].a, ref.D[s].a) < 1e-12);
+  }
+}
+
+// memory_mb for the energy-only DF-CCSD (and (T)): same rule as the density, estimate without the Lambda terms; refused
+// before any integral above twice memory_mb, a note (verbosity >= 1) between once and twice, energies unchanged.
+TEST_CASE("df: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)") {
+  for (const bool uhf : {false, true}) {
+    Molecule mol = water();
+    if (uhf) mol.charge = 1, mol.multiplicity = 2;
+    Options so = tight(uhf);
+    so.verbosity = 1;
+    SCF scf(mol, load_basis(mol, "def2-svp"), so);
+    const Result hf = scf.run();
+    REQUIRE(hf.converged);
+    const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
+    const DFCorrelationOptions o{.aux_basis = &aux, .ccsd = true, .triples = true, .open_shell = uhf};
+    const DFCorrelationResult ref = df_correlation(scf, hf, o);
+    const double mb0 = scf.options().memory_mb;
+    scf.options().memory_mb = 1;
+    double need_mb = 0;
+    try {
+      df_correlation(scf, hf, o);
+      FAIL("no exception at memory_mb 1");
+    } catch (const std::runtime_error& e) {
+      const std::string m = e.what();
+      CHECK_MESSAGE(m.find("more than 2 times memory_mb = 1;") != std::string::npos, m);
+      CHECK_MESSAGE(m.find("or use cc() (exact") != std::string::npos, m);
+      REQUIRE(std::sscanf(m.c_str(), "df_correlation: the energy-only DF-CCSD needs about %lf MB", &need_mb) == 1);
+    }
+    std::printf("cc PRINT df energy %s: estimate %.0f MB\n", uhf ? "UHF" : "RHF", need_mb);
+    REQUIRE(need_mb > 2);
+    scf.options().memory_mb = 0.75 * need_mb;  // between once and twice: runs, with the note
+    const std::string log = (temp_dir() / "df_energy_note.txt").string();
+    std::fflush(stdout);
+    const int saved = dup(fileno(stdout));
+    std::FILE* f = std::freopen(log.c_str(), "w", stdout);
+    REQUIRE(f != nullptr);
+    DFCorrelationResult r;
+    try {
+      r = df_correlation(scf, hf, o);
+    } catch (...) {
+      std::fflush(stdout), dup2(saved, fileno(stdout)), close(saved);
+      throw;
+    }
+    std::fflush(stdout), dup2(saved, fileno(stdout)), close(saved);
+    std::string note;
+    {
+      std::ifstream in(log);
+      for (std::string l; std::getline(in, l);) note += l + "\n";
+    }
+    std::remove(log.c_str());
+    CHECK_MESSAGE(note.find("the energy-only DF-CCSD needs about") != std::string::npos, note);
+    CHECK(r.e_ccsd == ref.e_ccsd);  // bit identical
+    CHECK(r.e_triples == ref.e_triples);
+    scf.options().memory_mb = mb0;
   }
 }

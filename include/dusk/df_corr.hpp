@@ -23,7 +23,7 @@ namespace dusk {
 struct DFCorrelationOptions {
   const bite::Basis* aux_basis = nullptr;  ///< fitting basis (not owned; required), e.g. load_basis(mol, "def2-svp-rifit")
   int frozen_core = 0;
-  bool ccsd = false;             ///< also CCSD (all (pq|rs) over the active orbitals are built: n^4 memory)
+  bool ccsd = false;             ///< also CCSD (all (pq|rs) over the active orbitals are built: n^4 memory; checked against memory_mb before any integral, refused above 2x)
   bool triples = false;          ///< also (T) (needs ccsd)
   double conv_energy = 1e-11;
   double conv_residual = 1e-10;
