@@ -951,15 +951,15 @@ Relaxed CCSD(T) on the closed-shell route (RHF, since AA4, 2026-12-20): the CCSD
 source) plus the derivatives of the closed-shell (T) energy with respect to (ia|bc), (ia|jk) and (ia|jb), which start
 the derivative blocks of the relaxed pass, and its Fock derivatives in gamma; with `triples_semicanonical = false` the
 occupied-occupied and virtual-virtual rotations are fixed in the closed-shell Z-vector step as on the spin-orbital route
-(the same density either way). The (T) step costs 1.2-1.6 times that of the unrelaxed CCSD(T) density (the adjoint in
-the integrals); while it runs, each further thread holds its own copy of the (ia|bc) derivative (o v^3), within what
+(the same density either way). The adjoint in the integrals doubles the adjoint work of the (T) step (12 more matrix products
+per occupied triple); while it runs, each further thread holds its own copy of the (ia|bc) derivative (o v^3), within what
 `memory_mb` leaves. Estimate: the CCSD one plus 8 (2 o^2 v^2 + 2 o^3 v) bytes (CH3CHO, benzene, alanine def2-SVP, all
 electrons: 483, 2729, 3541 MB). Peak RSS and wall, all electrons, 8 threads, default `memory_mb` (`dusk_post ... cc 0
-so|new Tr`, median of 3): CH3CHO 6.2 GB, 195 s (spin-orbital route, n = 1) -> 1.2 GB, 3.9 s; benzene 4.9 GB, 128 s
-(spin-orbital: estimate 72 GB, refused); alanine 5.0 GB, 177 s (spin-orbital: 90 GB, refused). At memory_mb = the
-estimate / half of it: CH3CHO 510 / 398 MB, benzene 3330 / 2891 MB, alanine 3809 / 3730 MB; benzene at its estimate
-is 0.6 GB above it, from the (T) step, which plans the kept triples and its threads within all of `memory_mb` (the
-unrelaxed CCSD(T) density peaks as far above the same `memory_mb`).
+so|new Tr`, median of 3): CH3CHO 6.2 GB, 195 s (spin-orbital route, n = 1) -> 1.09 GB, 3.1 s; benzene 4.27 GB, 86 s
+(spin-orbital: estimate 72 GB, refused); alanine 5.01 GB, 148 s (spin-orbital: 90 GB, refused). At memory_mb = the
+estimate / half of it: CH3CHO 488 / 396 MB, benzene 3154 / 3020 MB, alanine 3785 / 3722 MB; benzene at its estimate
+is 0.43 GB above it, from the (T) step, which plans its threads and rows within all of `memory_mb` (as the unrelaxed
+CCSD(T) density does).
 Spin-orbital route (UHF, `spin_adapted = false`): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
 (derivatives as large as the spin-orbital integral blocks), plus a Z-vector solve; the symmetrised two-particle
 derivative and the integrals with one general index are built for a few indices at a time (at most 256 MB, never as

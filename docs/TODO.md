@@ -64,7 +64,7 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
      (ia|jb)) into Z1/Z2's W and gamma: done by AA4, 2026-12-20 (`ClosedShellTriplesGrad::ints`; cc() routes relaxed
      CCSD(T) of an RHF reference to the closed-shell path; test "cc: closed-shell relaxed CCSD(T) density equals the
      spin-orbital route (frozen core too)"). Open: the (T) step of the relaxed density plans within all of memory_mb
-     (0.6 GB above the estimate for benzene at memory_mb = estimate, as the unrelaxed one); the adjoint in (ia|bc) could
+     (0.43 GB above the estimate for benzene at memory_mb = estimate, as the unrelaxed one); the adjoint in (ia|bc) could
      pair the two terms of triples_w_adjoint that share the occupied index x (half the writes of its v^3 output). Possible speed-ups of the (T) density when the triples do not fit
      memory_mb: keep as many as fit and recompute the rest; or fuse the first loop into the occupied-block pass
      (saves the first loop's W build, about a sixth of the (T) part).

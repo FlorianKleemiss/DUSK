@@ -18,15 +18,16 @@ covers it. Commits and branches in brackets.
   (water def2-SVP, frozen core 0/1, invariant and canonical-formula (T)), CH3CHO <= 4.2e-13 (slow-cc); dipole against the
   finite-field derivative of E_CCSD(T) 1.4e-9 a.u. (water def2-SVP, frozen core 0/1, slow-cc; STO-3G 6.2e-11); CH3CHO
   at the bench's default convergence: relaxed dipole within 9.5e-11 a.u., Tr(D h) 1.1e-10 of the spin-orbital route. Peak RSS and wall, def2-SVP,
-  all electrons, 8 threads, default memory_mb 8000 (`dusk_post ... cc 0 so|new Tr`), before (spin-orbital) -> after,
-  after the median of 3: CH3CHO 6.2 GB, 195 s (n = 1) -> 1.2 GB, 3.9 s; benzene (spin-orbital estimate 72 GB: refused at the default,
-  the unrelaxed spin-orbital (T) density alone did not finish in 110 min, AA1) -> 4.9 GB, 128 s; alanine (estimate
-  90 GB, refused) -> 5.0 GB, 177 s. The (T) part is 1.2-1.6 times that of the unrelaxed CCSD(T) density (the adjoint
-  in the integrals doubles the adjoint work; benzene 72-102 s against 63 s in the same job). At memory_mb = the estimate / half of it: CH3CHO 510 /
-  398 MB, benzene 3330 / 2891 MB (158 / 259 s), alanine 3809 / 3730 MB (238 / 434 s), the same relaxed dipole and Tr(D h)
-  to 1e-12 at every memory_mb. Benzene at its estimate is 0.6 GB above it: the (T) step plans its kept triples and threads within all of
-  memory_mb and the heap the CCSD iterations freed is not given back first (the unrelaxed CCSD(T) density of AA1 peaks
-  0.53 GB above the same memory_mb; RSS traces in `$D/bench/aa4`). Tests "cc:
+  all electrons, 8 threads, default memory_mb 8000 (`dusk_post ... cc 0 so|new Tr`, AA1's review commits merged),
+  before (spin-orbital, n = 1) -> after (median of 3): CH3CHO 6.2 GB, 195 s -> 1.09 GB, 3.1 s; benzene (spin-orbital
+  estimate 72 GB: refused at the default; the unrelaxed spin-orbital (T) density alone did not finish in 110 min, AA1)
+  -> 4.27 GB, 86 s ((T) step 58 s); alanine (estimate 90 GB, refused) -> 5.01 GB, 148 s ((T) step 95 s). The adjoint in
+  the integrals doubles the adjoint work of the (T) step (per occupied triple 12 more dgemm, as many as one W build).
+  At memory_mb = the estimate / half of it: CH3CHO 488 / 396 MB, benzene 3154 / 3020 MB (152 / 258 s), alanine 3785 /
+  3722 MB (227 / 422 s); the same relaxed dipole and Tr(D h) to 1e-12 at every memory_mb. Benzene at its estimate is
+  0.43 GB above it (before AA1's review commits 0.60 GB): the (T) step plans its threads and oo-pass rows within all of
+  memory_mb, as for the unrelaxed CCSD(T) density (0.53 GB above the same memory_mb before that review; RSS traces in
+  `$D/bench/aa4`). Tests "cc:
   closed-shell (T) integral derivatives are the finite differences of its energy; kept equals recomputed", "cc:
   closed-shell relaxed CCSD(T) density equals the spin-orbital route (frozen core too)" (frozen core 1 also with the
   blocks on disk, triples recomputed), "slow-cc: closed-shell relaxed CCSD(T) density equals the spin-orbital route,
