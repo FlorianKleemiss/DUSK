@@ -878,7 +878,7 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   double relaxed_need = 0;
   if (opt.relaxed_density) {
     const std::size_t o = static_cast<std::size_t>(w.nalpha + w.nbeta - 2 * nfc), v = 2 * w.nmo - static_cast<std::size_t>(w.nalpha + w.nbeta);
-    relaxed_need = closed_relaxed ? ccrelax::closed_shell_relaxed_bytes(w.nmo, o / 2, v / 2, opt.triples_density)
+    relaxed_need = closed_relaxed ? ccrelax::closed_shell_relaxed_bytes(w.nmo, o / 2, v / 2, opt.triples_density, scf.options().spill == Spill::Never)
                                   : ccrelax::relaxed_bytes(w.nmo, w.unrestricted, o, v, static_cast<std::size_t>(nfc), opt.triples_density);
     const double mb = scf.options().memory_mb, need_mb = std::ceil(relaxed_need / 1048576.0);
     if (relaxed_need > ccrelax::kRelaxedOverMemory * mb * 1048576.0) {

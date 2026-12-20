@@ -1582,7 +1582,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
     const double o = static_cast<double>(no), v = static_cast<double>(nv);
     const double own = 8 * (37 * o * o * v * v + o * o * o * o + 2 * o * o * o * v);
     copt.memory_mb =
-        std::max(0.0, copt.memory_mb - (ccrelax::closed_shell_relaxed_bytes(n, no, nv, opt.triples_density) - own) / 1048576.0);
+        std::max(0.0, copt.memory_mb - (ccrelax::closed_shell_relaxed_bytes(n, no, nv, opt.triples_density, copt.spill == Spill::Never) - own) / 1048576.0);
   }
 
   Tape T;

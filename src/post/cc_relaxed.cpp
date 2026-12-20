@@ -434,7 +434,7 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
   return D;
 }
 
-double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v, bool triples_density) {
+double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v, bool triples_density, bool spill_never) {
   const double O = double(o), V = double(v);
   double d = 5 * O * V * V * V + kClosedShellOOVV * O * O * V * V + 4 * O * O * O * V + 2 * O * O * O * O;
   // (T): its derivatives held from the triples through the reverse pass besides the blocks above: (ia|bc) (it becomes
@@ -442,6 +442,13 @@ double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v,
   // def2-SVP at memory_mb = the estimate without it peaked 0.48 GB above it, review of AA4), (ia|jb), (ia|jk), the
   // (ia|jk) copy they are turned from, Fock blocks
   if (triples_density) d += O * V * V * V + kClosedShellTriplesOOVV * O * O * V * V + 2 * O * O * O * V + O * V + O * O + V * V;
+  // spill = Never: the blocks that would go to disk stay on the tape through the pass: (ia|bc) and the solver's W(ia|bc)
+  // (2 o v^3) and the packed (ac|bd) (as vvvv_packed_bytes in cc_rhf.cpp). Measured (benzene, alanine def2-SVP, AB4): the
+  // peak is that of Auto plus these, whatever memory_mb.
+  if (spill_never) {
+    const double np = 0.5 * V * (V + 1), nm = 0.5 * V * (V - 1);
+    d += 2 * O * V * V * V + np * np + nm * nm;
+  }
   return 8.0 * d + closed_shell_w_chunk_bytes(nmo, o + v);
 }
 
