@@ -16,7 +16,8 @@
 // Threads: OMP_NUM_THREADS / MKL_NUM_THREADS of the environment. BENCH_MEMORY_MB, BENCH_SPILL, BENCH_SCRATCH: the
 // post-HF memory limit (Options::memory_mb, spill, scratch_dir), applied after the SCF. BENCH_AUX_BASIS=<name>: mp2 as RI-MP2
 // with that auxiliary basis (MP2Options::aux_basis). BENCH_SCF_JK=direct: the SCF (and MP2's CPHF) integral-direct, so
-// that peak_mb is the post-HF step's and not the stored integrals'. BENCH_DENSITY_OUT=<file>: cc with
+// that peak_mb is the post-HF step's and not the stored integrals'. BENCH_STRIDED_GEMM=0: the tape's contractions without the strided
+// dgemm loops (tn::strided_gemm), one binary for old/new timings in configurations ab.sh does not build. BENCH_DENSITY_OUT=<file>: cc with
 // a density writes D (alpha, then beta, row-major) there, one element per line with %.17g (old/new comparisons).
 #include "proc.hpp"
 
@@ -63,6 +64,7 @@ int main(int argc, char** argv) {
     const Result hf = scf.run();
     if (!hf.converged) throw std::runtime_error("SCF not converged");
     tn::reference_kernels = variant == "old";
+    if (const char* e = std::getenv("BENCH_STRIDED_GEMM")) tn::strided_gemm = std::atoi(e);  // 0: the one-dgemm path (before AA3)
     // the post-HF memory limit, applied after the SCF (which keeps the default): BENCH_MEMORY_MB, BENCH_SPILL
     // (auto|never|always), BENCH_SCRATCH (Options::scratch_dir)
     if (const char* e = std::getenv("BENCH_MEMORY_MB")) scf.options().memory_mb = std::atof(e);

@@ -1,6 +1,53 @@
 # DUSK performance report
 
-The first section is the newest measurement (CCSD density tape permutations, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (CCSD density: operand permutations into strided dgemm loops, AA3, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## CCSD density: operand permutations into strided dgemm loops (2026-12-20, backlog AA3, branch `claude/aa3-tape-operand-permutes`)
+
+Z7 (next section) left the operand copies into dgemm order, two thirds of `t_tn_permute`, because avoiding them changes
+the last bits. `tn::einsum_product` (src/post/tape.hpp) now plans, for a contraction whose one-dgemm path copies an
+operand, a loop over one or two labels on strided views (`detail::plan_loop`, cached per spec and shape): a free loop
+label picks a block of the product, the blocks run in parallel with one-thread BLAS (mode 1); a summed loop label adds
+into the product, one dgemm after the other (mode 0) or, for a small product, in 16 fixed chunks in parallel into private
+buffers added in chunk order (mode 2; independent of the thread count). The smaller operand may still be copied. A time
+model (one core ~30 G multiply-adds/s with a size penalty, 0.5 ns per permuted element, 4 us per threaded dgemm call)
+picks the loop only when it beats copy + one dgemm by 5 % and needs no more temporary elements. Contractions without an
+operand copy run as before. Taken at alanine size (o 24, v 95), e.g. `kdac,id->akci` (loop k,a; was a copy of the o v^3
+integral), `iacb,jc->ijab` (loop i,a), `kdac,akci->id` and `iacb,ijab->jc` (summed loop over two labels, mode 2),
+`kdac,ikcd->ia` (copy of the o^2 v^2 operand instead of the o v^3 one). The o^3 v^3 / o^2 v^3 contractions keep their
+copies (the copy is a few % of their dgemm). `tn::strided_gemm` (0 off, 1 model, 2/3 forced) is for the tests.
+
+Bit change: the loops sum in another order. Densities (`BENCH_DENSITY_OUT`, old = claude/integration) differ by at most
+3.1e-16 (benzene def2-SVP at memory_mb 1600), 1.4e-16 (benzene default), 1.1e-16 / 9.7e-17 (alanine default / 1600),
+8e-17 / 1.7e-16 (water at 1 MB, CH3 UHF), relaxed alanine 6.4e-15; E_CCSD equal in all 14 printed digits.
+
+| config A, 8 threads | default old / new | memory_mb 1600 old / new |
+|---|---|---|
+| benzene `t_tn_permute` | 4.0 / 2.4 s | 6.6 / 4.4 s |
+| alanine `t_tn_permute` | 8.8 / 5.8 s | 15.1 / 11.2 s |
+| alanine `t_tn_gemm` | 25.5 / 26.1 s | 25.4 / 26.4 s |
+| peak RSS benzene / alanine | 3099 / 3099, 4330 / 4282 MB | 2419 / 2473, 1681 / 1610 MB |
+
+ab.sh n = 5 (`$D/bench/20261220-053431-aa3-def-final`, shared node; `...-050005-aa3-def`, exclusive, first version):
+default benzene 0.916 [0.888, 0.943] (0.940 [0.930, 0.950]), alanine 0.929 [0.915, 0.944] (0.945 [0.933, 0.957]);
+memory_mb 1600 (first version, exclusive, `...-050935-aa3-1600`) benzene 0.975 [0.966, 0.983], alanine 0.992 [0.984,
+0.999]; final version, shared, `...-062751-aa3-1600-final2`: benzene 0.973 [0.964, 0.982], alanine 0.988 [0.971, 1.005]; local -occ density (LNO-CCSD, `u1-ala-dens`, first version, shared, `...-051756-aa3-local`) 0.928 [0.907, 0.950],
+at memory_mb 1000 0.896 [0.817, 0.983] (largest energy difference 4.4e-16); post: largest energy difference 0. MKL keeps per-thread packing buffers for the one-thread dgemms: kept, they cost
+benzene at 1600 0.1-0.2 GB of peak, so each thread frees them at the end of a parallel loop (no measurable cost); about
+55 MB more peak remains there (2413 -> 2470 MB, old median of 8 runs 2413, range 2348-2449): glibc's per-thread malloc
+arenas of the worker threads (with `MALLOC_ARENA_MAX=1` new 2398 against old 2413 MB); water at 1 MB 15 -> 32 MB (the
+per-thread BLAS state). Alanine is lower at both sizes. Open: a lower peak there needs the one-thread dgemms off the
+worker threads' arenas (`cblas_dgemm_batch_strided` under MKL, not tried).
+
+Review (2026-12-20): the parallel loops (modes 1, 2) set BLAS to one thread only inside their region, a no-op for
+OpenBLAS (one global count): in config B each of their dgemms above OpenBLAS's threading threshold was threaded from
+inside the region, serialised and on std::threads of its own (210 such calls in the config B test). Now set before the
+region as well. Config B, same binary (`BENCH_STRIDED_GEMM=0` against the default, dusk_post), benzene def2-SVP CCSD
+density, 8 threads, unpinned, n = 5, shared node (`$D/bench/aa3rev`): 0.890 [0.873, 0.907] (24.96 -> 22.21 s). Peak RSS at
+memory_mb = the estimate (1597 MB, benzene def2-SVP, frozen core 6, config A, 8 threads, same binary, 2 runs each, old ->
+new): relaxed CCSD 1856 -> 1805-1811 MB, CCSD density 1803-1807 -> 1814-1817, CCSD(T) density 1956-1961 -> 1833-1841,
+all within estimate + 0.38 GB (1977); E_CCSD equal. ASan + UBSan (`san.sh -R ^cc$`) pass, including a new test with
+labels of extent 1 and odd extents.
 
 ## CCSD density: tape permutations (2026-12-20, backlog Z7, branch `claude/z7-cc-tape-permutes`)
 
