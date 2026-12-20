@@ -456,3 +456,28 @@ TEST_CASE("dh: relaxed density at the default integral threshold (CH3CHO def2-SV
   }
   CHECK(std::abs(mu[0] - mu[1]) < 1e-6);
 }
+
+TEST_CASE("dh: relaxed density at integral_threshold 1e-8 and 1e-10 (water B2PLYP, exact and RI MP2 part)") {
+  // z_vector with unit search directions: before, 'not converged in 200 iterations' or 'not positive definite' at these
+  // thresholds (seen first in the NoSpherA2 build). Dipole against integral_threshold 1e-14; tolerance (1e-5 au, the SCF
+  // itself moves by screening) fixed before the run.
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), ri = load_basis(mol, "def2-svp-rifit");
+  for (const bite::Basis* aux : {static_cast<const bite::Basis*>(nullptr), &ri}) {
+    std::array<double, 3> mu{};
+    const std::array<double, 3> thr = {1e-14, 1e-10, 1e-8};
+    for (int k = 0; k < 3; ++k) {
+      Options o = dh_options("b2plyp", false, 2);
+      o.integral_threshold = thr[k];
+      SCF scf(mol, basis, o);
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      DoubleHybridResult x;
+      REQUIRE_NOTHROW(x = double_hybrid(scf, r, {.aux_basis = aux, .frozen_core = 1, .relaxed_density = true}));
+      CHECK(std::abs(la::dot(x.D_relaxed[0], scf.overlap()) + la::dot(x.D_relaxed[1], scf.overlap()) - 10) < kDhTraceTol);
+      mu[k] = dipole_along_z(mol, basis, x.D_relaxed);
+    }
+    CHECK(std::abs(mu[1] - mu[0]) < 1e-5);
+    CHECK(std::abs(mu[2] - mu[0]) < 1e-5);
+  }
+}

@@ -440,8 +440,11 @@ MP2Result mp2_weighted(SCF& scf, const Result& hf, const MP2Options& opt, const 
     if (rmax > 0)
       for (Matrix& R : rhs)
         for (double& x : R.a) x /= rmax;
+    // residual 1e-9 relative, looser with coarse screening (the products are no more exact than integral_threshold;
+    // 1e-8 gives 1e-7, a relative error of that size in the orbital-relaxation part only)
+    const double ztol = std::max(1e-9, 10 * scf.options().integral_threshold);
     std::vector<Matrix> Z =
-        z_vector(scf, hf, rhs, w.unrestricted ? ResponseSpin::Unrestricted : ResponseSpin::Singlet, 1e-9, 200);
+        z_vector(scf, hf, rhs, w.unrestricted ? ResponseSpin::Unrestricted : ResponseSpin::Singlet, ztol, 200);
     for (Matrix& Zs : Z)
       for (double& x : Zs.a) x *= rmax;
     for (int s = 0; s < 2; ++s) {
