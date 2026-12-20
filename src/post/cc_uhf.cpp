@@ -439,6 +439,7 @@ double triples_density_so(const std::array<Tensor, 2>& t1, TriplesBlocks& tb, co
   scatter(tb.oovv, so, "oovv", 1, [&](std::size_t y, std::size_t z, std::size_t p) { return G.d.data() + ((y * O + z) * V + p) * V; });
   tb.t2 = {}, tb.oovv = {};
   ccdetail::TriplesSlices sl;
+  sl.sectors = true, sl.oa = so.o[0], sl.va = so.v[0];  // alpha first: the products skip the blocks zero by spin
   sl.Ti.assign(O, Matrix(O, VV));
   for (std::size_t i = 0; i < O; ++i) std::copy_n(T2.d.begin() + i * O * VV, O * VV, sl.Ti[i].a.begin());
   // Vi[x](e, qr) = <e x||q r> from tb.vovv [x][e][q][r]; Y[y o + z](m, p) = <m p||y z> from tb.ovoo [y][z][p][m]

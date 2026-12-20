@@ -197,6 +197,11 @@ double triples_energy(const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tens
 /// Vi[i] (v x v^2) = <ei||bc> [e][bc], Ti[i] (o x v^2) = t2 [i][m][bc], Y[j o + k] (o x v) = <ma||jk> [m][a].
 struct TriplesSlices {
   std::vector<Matrix> Vi, Ti, Y;
+  // spin order: the first oa occupied and the first va virtual spin orbitals are alpha, the rest beta. With `sectors`
+  // the products of triples_energy skip the spin blocks that are zero (S_z conservation): the same results, about a
+  // fifth of the matrix-product work
+  bool sectors = false;
+  std::size_t oa = 0, va = 0;
 };
 /// Bytes the CCSD(T) density of the spin-blocked UHF route (cc_uhf.cpp) holds for the (T) derivatives at least (no, nv:
 /// active occupied and virtual spin orbitals; fock_blocks: CCOptions::triples_semicanonical); checked before any integral.

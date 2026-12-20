@@ -301,6 +301,33 @@ TriplesSlices triples_slices(const Tensor& t2, const Tensor& gvovv, const Tensor
   return s;
 }
 
+// Spin orbitals in spin order (TriplesSlices::sectors): the first oa occupied and the first va virtual ones alpha.
+// C, V and every (T) derivative of a triple with S beta occupied spin orbitals vanish outside the boxes of abc with
+// s_a + s_b + s_c = S; in a box, the summed e of t_yz^ae <ex||bc> and m of <ma||yz> t_xm^bc have the spin
+// s_b + s_c - s_x (none when that is not 0 or 1).
+struct SpinRanges {
+  struct Box {
+    std::size_t a0, na, b0, nb, c0, nc, e0, ne, m0, nm;
+  };
+  std::size_t oa, va, o, v;
+  SpinRanges(const TriplesSlices& s, std::size_t o_, std::size_t v_) : oa(s.oa), va(s.va), o(o_), v(v_) {}
+  int occ_spin(std::size_t p) const { return p < oa ? 0 : 1; }
+  std::size_t v0(int t) const { return t ? va : 0; }
+  std::size_t vn(int t) const { return t ? v - va : va; }
+  // f(Box) for every box of a triple with S beta spin orbitals, sx: spin of the x of the term (e, m: none if sx = -1)
+  template <class F>
+  void boxes(int S, int sx, F f) const {
+    for (int sa = 0; sa < 2; ++sa)
+      for (int sb = 0; sb < 2; ++sb) {
+        const int sc = S - sa - sb, se = sb + sc - sx;
+        if (sc < 0 || sc > 1) continue;
+        Box q{v0(sa), vn(sa), v0(sb), vn(sb), v0(sc), vn(sc), 0, 0, 0, 0};
+        if (sx >= 0 && (se == 0 || se == 1)) q.e0 = v0(se), q.ne = vn(se), q.m0 = se ? oa : 0, q.nm = se ? o - oa : oa;
+        if (q.na && q.nb && q.nc) f(q);
+      }
+  }
+};
+
 // C = D t_c (conn) and V = D t_d (disc) of the triple (i, j, k) of distinct occupied spin orbitals in this order, all
 // abc (formulae above triples_energy); h and hd are scratch of v^3. P(a/bc) is linear, so the three P(i/jk) terms are
 // summed first (two dgemm each, straight into h) and P(a/bc) is applied once to each sum.
@@ -327,15 +354,30 @@ void triples_cv(std::size_t i, std::size_t j, std::size_t k, const Tensor& t1, c
   std::fill(h.begin(), h.end(), 0.0);
   std::fill(hd.begin(), hd.end(), 0.0);
   const std::size_t perm[3][3] = {{i, j, k}, {j, i, k}, {k, j, i}};
+  const SpinRanges sr(s, o, v);
   for (int p = 0; p < 3; ++p) {
     const std::size_t x = perm[p][0], y = perm[p][1], z = perm[p][2];
     const double w = p == 0 ? 1.0 : -1.0;
     const double* tyz = t2.d.data() + (y * o + z) * vv;
     // h[a][bc] += w (sum_e t_yz^ae <ex||bc> - sum_m <ma||yz> t_xm^bc)
-    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)v, (int)vv, (int)v, w, tyz, (int)v, s.Vi[x].a.data(), (int)vv,
-                1.0, h.data(), (int)vv);
-    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)v, (int)vv, (int)o, -w, s.Y[y * o + z].a.data(), (int)v,
-                s.Ti[x].a.data(), (int)vv, 1.0, h.data(), (int)vv);
+    if (s.sectors) {  // per spin box of abc, row b at a time; e and m have the spin s_b + s_c - s_x
+      sr.boxes(sr.occ_spin(i) + sr.occ_spin(j) + sr.occ_spin(k), sr.occ_spin(x), [&](const SpinRanges::Box& q) {
+        for (std::size_t b = q.b0; b < q.b0 + q.nb; ++b) {
+          double* hb = h.data() + q.a0 * vv + b * v + q.c0;
+          if (q.ne)
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)q.na, (int)q.nc, (int)q.ne, w, tyz + q.a0 * v + q.e0, (int)v,
+                        s.Vi[x].a.data() + q.e0 * vv + b * v + q.c0, (int)vv, 1.0, hb, (int)vv);
+          if (q.nm)
+            cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)q.na, (int)q.nc, (int)q.nm, -w, s.Y[y * o + z].a.data() + q.m0 * v + q.a0,
+                        (int)v, s.Ti[x].a.data() + q.m0 * vv + b * v + q.c0, (int)vv, 1.0, hb, (int)vv);
+        }
+      });
+    } else {
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)v, (int)vv, (int)v, w, tyz, (int)v, s.Vi[x].a.data(), (int)vv,
+                  1.0, h.data(), (int)vv);
+      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)v, (int)vv, (int)o, -w, s.Y[y * o + z].a.data(), (int)v,
+                  s.Ti[x].a.data(), (int)vv, 1.0, h.data(), (int)vv);
+    }
     const double* gyz = goovv.d.data() + (y * o + z) * vv;
     for (std::size_t a = 0; a < v; ++a) {
       const double ta = w * t1.d[x * v + a], fa = w * fov.d[x * v + a];
@@ -416,6 +458,7 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
   const std::vector<Matrix>& Vi = sl.Vi;
   const std::vector<Matrix>& Y = sl.Y;
   const std::vector<std::size_t> dim_vovv = {v, o, v, v}, dim_ovoo = {o, v, o, o};  // of <ei||bc> and <ma||jk>
+  const SpinRanges sr(sl, o, v);
   if (grad) {
     grad->t1 = tn::make(t1.dim), grad->t2 = tn::make(t2.dim), grad->fov = tn::make(t1.dim);
     grad->eo.assign(o, 0.0), grad->ev.assign(v, 0.0);
@@ -528,7 +571,16 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
           std::copy(Ym.begin(), Ym.end(), Tk.begin() + n * vvv);
           std::copy(Zm.begin(), Zm.end(), Zk.begin() + n * vvv);
         }
-        if (blocks)  // dE/df_ad += 1/2 sum_bc t^abc z^dbc
+        const int S = sr.occ_spin(i) + sr.occ_spin(j) + sr.occ_spin(k);  // beta spin orbitals of the triple (sectors)
+        if (blocks && sl.sectors)  // dE/df_ad += 1/2 sum_bc t^abc z^dbc: d has the spin of a
+          sr.boxes(S, -1, [&](const SpinRanges::Box& q) {
+            for (std::size_t b = q.b0; b < q.b0 + q.nb; ++b) {
+              const std::size_t at = q.a0 * vv + b * v + q.c0;
+              cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)q.na, (int)q.na, (int)q.nc, 0.5, Ym.data() + at, (int)vv,
+                          Zm.data() + at, (int)vv, 1.0, A->fvv.d.data() + q.a0 * v + q.a0, (int)v);
+            }
+          });
+        else if (blocks)
           cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)vv, 0.5, Ym.data(), (int)vv, Zm.data(), (int)vv, 1.0,
                       A->fvv.d.data(), (int)v);
         // all six orders (x, y, z) of the triple, X and Y carrying the sign of the permutation
@@ -537,10 +589,26 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
           const std::size_t x = all[p][0], y = all[p][1], z = all[p][2];
           const double w = p < 3 ? 0.25 : -0.25;
           // t2[yz][a][e] += w sum_bc X_abc <ex||bc>;  t2[x][m][bc] -= w sum_a <ma||yz> X_abc
-          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)vv, w, Xm.data(), (int)vv, Vi[x].a.data(), (int)vv,
-                      1.0, A->t2.d.data() + (y * o + z) * vv, (int)v);
-          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)o, (int)vv, (int)v, -w, Y[y * o + z].a.data(), (int)v, Xm.data(),
-                      (int)vv, 1.0, A->t2.d.data() + x * o * vv, (int)vv);
+          if (sl.sectors) {  // per spin box of abc, row b at a time (e, m: spin s_b + s_c - s_x)
+            sr.boxes(S, sr.occ_spin(x), [&](const SpinRanges::Box& q) {
+              for (std::size_t b = q.b0; b < q.b0 + q.nb; ++b) {
+                const double* xb = Xm.data() + q.a0 * vv + b * v + q.c0;
+                if (q.ne)
+                  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)q.na, (int)q.ne, (int)q.nc, w, xb, (int)vv,
+                              Vi[x].a.data() + q.e0 * vv + b * v + q.c0, (int)vv, 1.0, A->t2.d.data() + (y * o + z) * vv + q.a0 * v + q.e0,
+                              (int)v);
+                if (q.nm)
+                  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)q.nm, (int)q.nc, (int)q.na, -w,
+                              Y[y * o + z].a.data() + q.m0 * v + q.a0, (int)v, xb, (int)vv, 1.0,
+                              A->t2.d.data() + (x * o + q.m0) * vv + b * v + q.c0, (int)vv);
+              }
+            });
+          } else {
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)vv, w, Xm.data(), (int)vv, Vi[x].a.data(), (int)vv,
+                        1.0, A->t2.d.data() + (y * o + z) * vv, (int)v);
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)o, (int)vv, (int)v, -w, Y[y * o + z].a.data(), (int)v, Xm.data(),
+                        (int)vv, 1.0, A->t2.d.data() + x * o * vv, (int)vv);
+          }
           for (std::size_t a = 0; a < v; ++a) {
             double s1 = 0, sf = 0;
             for (std::size_t bc = 0; bc < vv; ++bc) {
