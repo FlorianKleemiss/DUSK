@@ -1,6 +1,62 @@
 # DUSK performance report
 
-The first section is the newest measurement (config B RI-JK gap, 2026-12-19). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (CCSD density tape permutations, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## CCSD density: tape permutations (2026-12-20, backlog Z7, branch `claude/z7-cc-tape-permutes`)
+
+Question: how much of NoSpherA2's closed-shell CCSD density (`cc`, Lambda + density, no (T)) is tensor permutation, and
+can it be cut without changing a bit? Case `z7-alanine-ccsd-dens` (alanine def2-SVP, 119 functions, `dusk_post ... cc 0
+new d`), config A, 8 threads, `OMP_PLACES=cores OMP_PROC_BIND=close`, shared Debug/GPU nodes, at the default `memory_mb`
+(8000: blocks in memory) and at 1600 ((ia|bc) and (ac|bd) on disk, the streamed route).
+
+### Profile (base 378dd82, prof.sh, one run each)
+
+| | default | memory_mb 1600 |
+|---|---|---|
+| wall | 66.1 s | 142.4 s |
+| `t_tn_permute` | 10.8 s (16.3 %) | 21.3 s (15.0 %) |
+| `t_tn_gemm` / `t_cc_vvvv` / `t_tn_streamed` / `t_tn_backward` | 34.0 / 7.4 / - / 4.8 s | 33.1 / 24.9 / 10.6 / 7.0 s |
+| gperftools top | MKL dgemm 50 %, libc 16 %, permute tile loop 10 %, axpy 3 % | libc 36 % (disk route copies), dgemm 32 %, permute 7 % |
+
+Where the permutations come from (a temporary per-call-site timer, not committed; seconds, default / 1600): operands
+copied into a matrix order for dgemm 5.0 / 15.2 (forward 2.3 / 7.2, backward 2.7 / 8.0; the largest are the o v^3
+constants `kdac->kcda`, `kdac->kacd`, `iacb->iabc`, 0.2-0.3 s each per run), products permuted to the output order
+1.1 / 4.5 forward and 0.95 / 6.5 backward (of these 3.1 s at 1600 in one streamed backward sum,
+`kdac,kaij->ijcd`, permuted batch by batch), plain `perm` ops 0.2 / 0.5. The kernel itself is near its limit: on a
+compute node (8 threads, `$D/bench/z7/pbench`) permute moves 34-46 GB/s against 68-79 GB/s for a parallel memcpy with
+streaming stores; with ordinary stores (a write-allocate read per line) the ceiling is about two thirds of memcpy.
+
+### Changes (bit-identical: every element is added once, in the order of the copy + axpy before)
+
+- `tn::permute_kernel<Add>`: the tiled/slab permute with output strides, also adding (`permute_add`, and
+  `permute_add_axis` into the rows of one axis of a larger tensor).
+- `Tape::backward`: a contraction whose gradient goes into an already started `g[var]` and whose product is not in
+  var's order is permuted straight into it (`acc_einsum`); a `perm` op with alpha 1 likewise.
+- Streamed contractions (integrals on disk): a batch sum over the streamed label is kept in the product order and
+  permuted once at the end (`streamed_finish`) instead of once per batch; a share that lands in rows of the output is
+  added there permuted; the product goes back to the pool as before (without it every batch zero-filled a fresh buffer).
+- Not done: the operand permutations (two thirds of the time). Avoiding them means other dgemm shapes (batched over one
+  label, or `lda` tricks), which changes the summation order and so the last bits; and streaming stores in the kernel.
+
+### Result (final binaries, b5074d9 against integration 91fc98a, same node, alternating, medians of 3; `$D/bench/z7/timers2`)
+
+| | default old / new | 1600 old / new |
+|---|---|---|
+| wall | 67.9 / 68.9 s | 161.2 / 158.9 s |
+| `t_tn_permute` | 10.8 / 11.5 s (16.0 / 16.7 %) | 27.2 / 22.2 s (16.8 / 14.0 %) |
+| `t_tn_backward` | 5.2 / 4.7 s | 8.1 / 7.5 s |
+| `t_tn_streamed` | - | 12.6 / 11.9 s |
+| peak RSS | 4328 / 4330 MB | 1682 / 1679 MB |
+
+At the default memory the fused adds move time from `tn_backward` (the axpy) into `tn_permute` (the add in the kernel)
+and the wall time does not change measurably; at 1600 the streamed sums save about a fifth of `tn_permute`, 1-4 % of
+the wall time (shared nodes). Densities (`BENCH_DENSITY_OUT`, %.17g) and energies are byte-identical for water (RHF
+default and 1 MB, CCSD(T) density), CH3 UHF (spin-blocked and spin-orbital), benzene at 1600, alanine at default and
+1600. ab.sh n = 5 (shared nodes, `$D/bench/20261220-011557-z7f-1600`, `...-011604-z7f-aladef`):
+alanine default 0.989 [0.989, 0.990], alanine 1600 0.953 [0.918, 0.990], benzene 1600 0.993 [0.980, 1.007];
+`RESULT: 1 faster / 0 slower / 0 no difference` (default), `RESULT: 1 faster / 0 slower / 1 no difference` (1600),
+largest energy difference 0. Gains stay below the backlog's 10 % mark: what is left of the permutation time needs
+bit-changing dgemm shapes.
 
 ## Config B RI-JK gap: the B tensor ran in BITE's scalar fallback (2026-12-19, backlog V10, branch `claude/v10-cfgb-rik`)
 

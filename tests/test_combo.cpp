@@ -415,7 +415,7 @@ TEST_CASE("tddft: ECP (HI) TDA and RPA, HF and PBE, against pyscf") {
 // ------------------------------------------------------------------------------------------------------------------
 // Refusals of the optimiser and the Hessian, and the second-order solver with the features that had no test
 // ------------------------------------------------------------------------------------------------------------------
-TEST_CASE("opt: COSX, ROHF, laplacian meta-GGA, double hybrid and a host J/K builder are refused by optimize and hessian_fd (R1, R6, R10, R11, R16)") {
+TEST_CASE("opt: COSX, ROHF, double hybrid and a host J/K builder are refused by optimize and hessian_fd (R1, R6, R11, R16)") {
   struct Case {
     const char* name;
     bool open;
@@ -426,7 +426,6 @@ TEST_CASE("opt: COSX, ROHF, laplacian meta-GGA, double hybrid and a host J/K bui
   const std::vector<Case> cases = {
       {"COSX", false, [](Options& o) { o.jk = JKMethod::COSX; }, false, "COSX"},
       {"ROHF", true, [](Options& o) { o.reference = Reference::RestrictedOpen; }, false, "ROHF"},
-      {"laplacian meta-GGA", false, [](Options& o) { o.method = "scan-l"; }, false, "laplacian"},
       {"double hybrid", false, [](Options& o) { o.method = "b2plyp"; }, false, "double hybrid"},
       {"host J/K builder", false, [](Options& o) { o.jk = JKMethod::Direct; }, true, "set_jk_builder"},
   };

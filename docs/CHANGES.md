@@ -3,6 +3,36 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-20
+
+- CCSD density speed (Z7, no numerical change): the tape adds a contraction's product into a gradient, into the rows of
+  a streamed contraction's output, or into a streamed batch sum in permuted order directly instead of through a permuted
+  copy, and a streamed batch sum is permuted once instead of once per batch. Alanine def2-SVP CCSD density at
+  memory_mb 1600: tn_permute 27.2 -> 22.2 s, wall 161 -> 159 s; at the default memory no measurable change (operand
+  permutations for dgemm, two thirds of the permutation time, are unchanged). Densities and energies byte-identical
+  (docs/performance.md). Test: "cc: permute_add, the streamed sums and the fused gradient adds equal permuted copies
+  added, bit for bit (all orders of a 4-index tensor)". [z7-cc-tape-permutes]
+- Nuclear gradients of laplacian meta-GGAs (Z8): `SCF::gradient` / `XC::gradient` no longer refuse `scan-l`, `r2scan-l`,
+  `mgga_x_br89` and the other functionals of the density laplacian (RKS and UKS, with and without the grid response).
+  The Pulay term gains vlapl [d_x chi lap chi + lap(d_x chi) chi + 2 grad d_x chi . grad chi] from bite's AO third
+  derivatives (order 3, evaluated per block, not cached); `optimize` and `hessian_fd` take these functionals now, the
+  analytic Hessian still refuses them. pyscf 2.15.1 runs no laplacian functional (libxc `_eval_xc`:
+  NotImplementedError), so the references are five-point differences of DUSK's energies: def2-SVP, grids 3 and 5,
+  water, NH3, CH3 and CH2 triplet (UKS): r2SCAN-L <= 1.9e-8 Eh/bohr, BR89 2.7e-10, SCAN-L <= 2.4e-7 (tolerance 3e-7).
+  Known limitation (libxc 6.2.2, not DUSK): the SCAN-L / r2SCAN-L energy density is discontinuous. Their kinetic energy
+  density, mgga_k_pc07_opt, cuts its switching function to 0 below z = a/40, a cut chosen for PC07's b = 3
+  (fab0 ~ 1e-51 there); with PC07-OPT's b = 0.258 fab0(a/40) = 4.6e-5, so F_s jumps by 2.05e-6 and e_xc by 1e-7 - 1e-6
+  relative. Grid points crossing that surface inside a difference stencil add jump / step to finite differences
+  (fixed density: 1e-8 - 1e-6 Eh/bohr at steps 1e-3 ... 1.25e-4); at step 6.25e-5, where none crosses, the gradient
+  agrees to <= 3.3e-9 (BR89 at 5e-4: 7e-11), so the fast test uses that step with the 1e-8 written first. The analytic
+  gradient is the derivative of the smooth pieces; energies along a path (scans, line searches) carry the jumps, about
+  1e-8 Eh/bohr on average. The gradient costs 0.08-0.16 of one SCF (water SCAN-L grid 5: 0.25 s against 72 s for the 36
+  SCFs of a five-point difference). Tests "gradient: laplacian meta-GGA (SCAN-L, r2SCAN-L) gradient equals finite
+  differences (RKS, UKS)", "slow-gradient: laplacian meta-GGA SCF gradients against finite differences ...",
+  "slow-gradient: laplacian meta-GGA optimisation and finite-difference Hessian (water r2SCAN-L, grid 3)"; the refusal
+  cases left test_gradient "unsupported combinations throw" and the O6 case (renamed "opt: COSX, ROHF, double hybrid and a
+  host J/K builder are refused by optimize and hessian_fd (R1, R6, R11, R16)"). [z8-laplacian-mgga-grad]
+
 ## 2026-12-19
 
 - Local CCSD density (NoSpherA2's `-occ` LNO-CCSD) closer to `memory_mb` (V3; heap profiles in
