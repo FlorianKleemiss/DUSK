@@ -99,7 +99,7 @@ implementation, within the fixed 1e-7.
 Fast tests ("dh: ..."): the parameter table (exact-exchange sum rule ax + w_x = 1 for all), the total as the sum of its
 parts, the MP2 part = `mp2(..., {.relaxed = false})` on the KS reference (and its energies-only path the same numbers), RI MP2 part within 1e-4 Eh of the exact one,
 the D4 of revDSD-PBEP86-D4 = `d4_dispersion` with its parameters, an RI-JK SCF part, and the refusals (gradient,
-response products, relaxed MP2 density, CCSD on a DH reference, `double_hybrid` on B3LYP, bad frozen core, XYG3,
+response products, CCSD on a DH reference, `double_hybrid` on B3LYP, bad frozen core, XYG3,
 revDSD without its D4, DSD-BLYP, B2K-PLYP, PTPSS). `tools/check_dusk_cli.py ... M` runs the pyscf cases through
 `dusk_cli` (section M: the same tolerances, and `energy` = `double_hybrid.e_total`; `post`, `density`, `gradient` and
 D4 on revDSD or, without `d4_functional`, on DSD-PBEP86 refused; `method=b2gp-plyp dispersion=d4` finds `b2gpplyp`):
@@ -111,10 +111,45 @@ rows): water DSD-PBEP86 SCF part 3.4e-10, MP2 part 4.8e-9; water revDSD-PBEP86-D
 4.3e-10, 4.7e-9; CH3 DSD-PBEP86 -1.0e-10, 3.5e-10. So the 2e-3 Eh above is the P86 alone, and ax, the P86 weight,
 c_os and c_ss of both DSD rows equal ORCA's.
 
+## Relaxed density (AH1, 2026-12-20)
+
+`double_hybrid(scf, r, {.relaxed_density = true}).D_relaxed`: D_KS + c_ss P_ss + c_os P_os + the orbital relaxation of
+that weighted MP2 Lagrangian. E_KS is stationary in the orbitals, so its field derivative is D_KS alone. The MP2 part is
+the Hylleraas functional on the KS orbitals with the KS Fock matrix; differentiating it as for HF-MP2 (src/post/mp2.cpp)
+changes two things: the Fock response of the Lagrangian, 2 G[P'], is the KS one (J - ax K - bx K_omega + fxc of the SCF
+part, `response_products`), and the Z-vector is solved with the KS orbital Hessian (`z_vector`). The frozen-core block
+(s_ic from f_ic = 0) is unchanged, with the KS eigenvalues. RI MP2 part: the Lagrangian from Gamma as for RI-MP2; RI-JK
+SCF part: its own builders in the response (the stationarity of its energy).
+
+Verification (fast tests "dh: relaxed B2PLYP density dipole is dE/dF (water RKS, OH UKS, frozen core)", "dh: relaxed
+density of a spin-component-scaled double hybrid and with an RI MP2 part (water)", slow "slow-dh: relaxed B2PLYP density
+dipole is dE/dF (CH3CHO RKS, frozen core 0 and 1)"; def2-SVP, grid 2, field along z, Richardson over h = 1e-3, 5e-4,
+tolerance 1e-6 au fixed before the runs), relaxed minus finite field, au:
+
+| case | total | MP2 part only |
+|---|---|---|
+| water B2PLYP, frozen core 0 | 1.2e-10 | 2.2e-10 |
+| water B2PLYP, frozen core 1 | 1.2e-10 | 2.1e-10 |
+| OH UKS B2PLYP, frozen core 1 | 1.7e-10 | 2.4e-10 |
+| water B2PLYP, frozen core 1, RI MP2 part (def2-svp-rifit) | 1.0e-10 | 2.0e-10 |
+| water DSD-PBEP86 (c_os != c_ss), frozen core 1 | -8.5e-7 | -3.3e-9 |
+| CH3CHO B2PLYP, frozen core 0 | -8.8e-12 | 1.4e-10 |
+| CH3CHO B2PLYP, frozen core 1 | -2.2e-11 | 1.2e-10 |
+
+The DSD-PBEP86 total is off by its SCF part: D_KS alone misses the field derivative of e_scf by -8.4e-7 au on grid 2
+(no MP2 involved; P86 correlation), so its test checks the MP2 part (dipole of D_relaxed - D_KS against the difference
+of e_total - e_scf). The MP2 part moves the dipole by 1.6e-2 (water), 1.4e-2 (OH) and 5.8e-2 au (CH3CHO) from D_KS. Also checked:
+tr(D S) = N per spin (1e-10), symmetry, and for B2PLYP D_KS + c (mp2 relaxed - D_KS) = D_relaxed (1e-12). The HF-MP2
+path is unchanged: dusk_cli `post=mp2 density=both` (water RHF frozen core 1; water cation UHF) writes byte-identical
+densities before and after. Not compared with pyscf: pyscf 2.15.1 has no double-hybrid relaxed density (the `dh`
+add-on is not installed). Not derivative-checked: the meta-GGA PWPB95 (its kernel is analytic in `response_products`,
+the code path is the same).
+
 ## Not done (shortcuts in the code)
 
-- Gradients, relaxed densities and response properties of double hybrids: refused (`SCF::gradient`,
-  `response_products`, `mp2(..., {.relaxed = true})`); they need the MP2 Z-vector on the KS reference with the XC kernel.
+- Gradients and response properties of double hybrids: refused (`SCF::gradient`, `response_products`). The relaxed
+  density exists since AH1 (below); a gradient would add the derivative integrals and the XC kernel's nuclear derivative
+  on top of the same Z-vector.
 - The MP2 part is DUSK's plain O(N^5) MP2 (energies only: no amplitudes or density kept, `MP2Options::density = false`;
   the MO integral blocks in memory or on disk) or the RI-MP2 of `df_correlation`: fine for small molecules, no
   batching for large ones.
