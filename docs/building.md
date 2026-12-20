@@ -246,7 +246,7 @@ Caches (GitHub keeps 10 GB per repository and evicts the least recently used ent
 Each cache is saved right after its step, so a failing test does not throw away a toolchain build.
 After saving, a job deletes its OS's older ccache entries on the same branch (one entry per OS and branch), and
 `.github/workflows/cache-cleanup.yml` deletes all caches of a pull request when it is closed or merged.
-Not in CI: the slow tests (everything outside `fast`), OpenBLAS (`BITE_BLAS=NONE`), the shared build
+Not in CI: the slow tests (everything outside `fast`; one ctest entry per area `slow-<area>` and per case group of the large areas, label `slow` and `slow-<area>`, run with `ctest -L slow -j16` or one area with `ctest -L slow-cc`; about 70 min on 16 cpus), OpenBLAS (`BITE_BLAS=NONE`), the shared build
 (`DUSK_SHARED=ON`), install/`find_package`, the subproject route, Debug and sanitizer builds.
 
 ## Tests
