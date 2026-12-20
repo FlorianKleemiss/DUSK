@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Documentation only (AE4): user guide, geometry optimisation, now states the geometry accuracy of the default
+  `opt_convergence = normal` (geomeTRIC GAU, identical thresholds to the reference): water HF/def2-SVP distances 4.3e-4 A
+  from the minimum at 7e-8 Eh, 5.1e-7 A with `tight`. No code or default changed. Numbers from scratch/y5/ae4.py; no test
+  (existing opt tests cover the criteria).
+
 - Orbital-relaxed CCSD densities of a UHF reference need about a quarter of the memory, CCSD(T) estimates below half (AE1;
   NoSpherA2 `ccsd_density = "relaxed"` on a doublet or triplet): `cc()` with `relaxed_density`, an unrestricted
   reference, `spin_adapted` (default) and no `frozen_orbital_perturbation` now also does the reverse pass of the

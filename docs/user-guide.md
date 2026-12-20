@@ -1797,6 +1797,15 @@ RFO steps in a trust radius; Cartesian coordinates (`OptCoordinates::Cartesian`)
 internals do not span the molecule (linear chains), a step cannot be back-transformed, or the energy is not invariant
 to overall translation and rotation (an external field, point charges). `OptResult::message` says why.
 
+Expected geometry accuracy: the default `opt_convergence = normal` is geomeTRIC's GAU set (max gradient 4.5e-4 Eh/bohr,
+RMS 3e-4, max step 1.8e-3 A, energy change 1e-6 Eh; ORCA's NormalOpt is the same order), so a flat coordinate such as the
+bend of water stops with bond distances a few 1e-4 A off the true minimum while the energy is already within 1e-7 Eh
+(water HF/def2-SVP, 2026-12-20: 4 evaluations, distances 4.3e-4 A from the minimum, E 7.0e-8 Eh above it; geomeTRIC's
+own default run is off by 2.7e-5 A from the same minimum by chance of its path). With `opt_convergence = tight`
+(GAU_TIGHT) the same run takes 7 evaluations and the distances agree with a geomeTRIC run on very tight criteria to
+5.1e-7 A (E to 2e-13 Eh). Use `tight` when distances to better than about 1e-3 A matter (frequencies, comparison with
+other programs); the energy needs no more than the default.
+
 Against pyscf 2.15.1 + geomeTRIC 1.1.1 from the same starts, def2-SVP, DUSK with the default criteria, the reference
 minimum with very tight ones (pyscf on DUSK's grid with the grid response, so both minimise the same energy):
 
