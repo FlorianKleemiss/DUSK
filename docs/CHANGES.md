@@ -12,6 +12,34 @@ covers it. Commits and branches in brackets.
   alanine def2-SVP nfc 6, 3967 MB vs 3903 MB (CCSD and (T)); acetaldehyde nfc 2, 316 MB vs 342 MB above the SCF.
   Energies bit-identical. Test: "df: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)".
   [aa5-df-ccsd-energy-memory]
+- Unrelaxed CCSD(T) density of an RHF reference on the closed-shell route (AA1; NoSpherA2 `ccsd(t)`, which sets
+  `triples_density`): `cc()` with `triples_density`, a restricted reference, `spin_adapted` (default), no
+  `relaxed_density` and no `frozen_orbital_perturbation` now runs the spin-adapted CCSD and Lambda equations instead of
+  the spin-orbital ones (no (2 nmo)^4 tensors, no (2v)^4 ladder). The derivatives of the closed-shell (T) energy with
+  respect to t1, t2, f_ia and the Fock blocks are typed in cc_rhf.cpp (`ccdetail::triples_closed_shell_grad`: the
+  adjoint of the W build, the orbital-invariant oo and vv blocks, or their diagonals with `triples_semicanonical =
+  false`); dE_(T)/dt is the constant source of the closed-shell Lambda equations. Keep rule as on the spin-orbital route:
+  t~ and Y of every occupied triple i <= j <= k (16 v^3 bytes each, spatial v) are kept for the occupied block when
+  they fit what `memory_mb` leaves, else recomputed (`CCResult::triples_kept`); the first loop's threads are capped by
+  the same budget. UHF, relaxed CCSD(T) and `spin_adapted = false` keep the spin-orbital route. Same density as the
+  spin-orbital route: <= 1.3e-12 (water def2-SVP, frozen core 0/1, invariant and canonical-formula (T)), CH3CHO
+  frozen core in slow-cc; at the bench's default convergence CH3CHO dipole 1e-10 a.u. Against pyscf 2.15.1
+  (`ccsd_t_lambda_slow` + `ccsd_t_rdm_slow`, `for_grad=True`): CH3CHO def2-SVP dipole 2e-10 a.u. (frozen core 0 and 1),
+  the water pyscf cases of test_cc_t_density.cpp now run this route. Peak RSS and wall, def2-SVP, all electrons, 8
+  threads, default memory_mb 8000 (`dusk_post ... cc 0 new T`), before (spin-orbital) -> after, median of 3: CH3CHO
+  5.09 GB, 109 s -> 1.05 GB, 2.4 s (0.73 GB of it the kept triples; CCSD density + (T) energy: 0.37 GB, 1.7 s);
+  benzene (not finished in 110 min, peak RSS >= 44.5 GB when stopped) -> 3.7 GB, 68 s (CCSD density + (T) energy 3.1 GB, 31 s); alanine (spin-orbital not run: its
+  (2v)^4 block alone is 10 GB) -> 4.2 GB, 117 s (4.2 GB, 68 s). The (T) part costs 4-5 times the (T) energy (benzene 46
+  s against 10 s, alanine 74 s against 19 s, triples recomputed; CH3CHO 0.7 s against 0.14 s, kept). When the triples
+  are recomputed, the occupied-block pass also does the first loop's work (each triple built three times, not four) over
+  batches of pairs (j, k) with eight times the threads in tasks (their rows, 16 o v^3 bytes per pair, within what
+  memory_mb leaves: benzene +0.4 GB peak). Lower memory_mb: CH3CHO at 600 recomputes (peak 0.54 GB, 3.9 s, same
+  density to the printed digits); benzene at 3000 peaks at 3.3 GB (CCSD density + (T) energy: 2.7 GB), at 1500 at 2.5
+  GB (2.3 GB; the CCSD part alone is over memory_mb there, so the (T) part runs on one thread: 135 s). Tests "cc: closed-shell (T)
+  derivatives are the finite differences of its energy; kept equals recomputed", "cc: closed-shell CCSD(T) unrelaxed
+  density equals the spin-orbital route (frozen core too)", "cc: closed-shell CCSD(T) density with the blocks on disk
+  equals the in-memory run", slow-cc CH3CHO; "cc: triples density with the triples kept
+  equals the recomputed one" asks for the spin-orbital route explicitly now. [claude/aa1-cc-rhf-triples-density]
 - Closed-shell relaxed CCSD density within `memory_mb` (review of Z2): at memory_mb = the estimate the peak was 1.2-1.7
   GB above it, since the CCSD part planned (ac|bd) / (ia|bc) in memory and its pool within all of memory_mb and kept
   them through the relaxed pass, and glibc kept the freed o^2 v^2 buffers of the iterations and the reverse pass under
