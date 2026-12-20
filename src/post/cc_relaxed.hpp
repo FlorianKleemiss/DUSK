@@ -97,8 +97,11 @@ double closed_shell_w_chunk_bytes(std::size_t nmo, std::size_t nact);
 /// (no + nv).
 Matrix closed_shell_w(const ClosedShellGamma& in, MOBlock& ints);
 
-/// o^2 v^2 tensors the closed-shell relaxed route holds at its peak besides the o v^3 ones (closed_shell_relaxed_bytes).
-inline constexpr double kClosedShellOOVV = 40;
+/// o^2 v^2 tensors the closed-shell relaxed route holds at its peak besides the o v^3 ones (closed_shell_relaxed_bytes):
+/// the 37 the closed-shell solver always keeps (cc_rhf.cpp ccsd_base_budget), the residual's intermediates of the
+/// reverse pass and the derivative blocks; set so that the smallest measured peaks (benzene def2-SVP at memory_mb 1000)
+/// stay within the estimate plus the process overhead (Z2, docs/CHANGES.md).
+inline constexpr double kClosedShellOOVV = 56;
 
 /// Bytes cc() needs at least for the orbital-relaxed density of a restricted reference on the closed-shell route (o
 /// active occupied and v virtual spatial orbitals, nmo in all): what cannot go to disk. The CCSD blocks and working set
