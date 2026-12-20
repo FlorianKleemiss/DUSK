@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Closed-shell relaxed CCSD and CCSD(T) estimate with `spill = Never` (AB4): `closed_shell_relaxed_bytes(..., spill_never)`
+  adds the packed (ac|bd) (v^4/2 and a little more) and 2 o v^3 ((ia|bc) with the solver's copy) that then stay in memory
+  through the reverse pass; they were missing, so the refusal beyond twice `memory_mb` (Y1 rule, message names the needed
+  value) missed real need (benzene def2-SVP relaxed CCSD: peak 3576 MB against estimate 2657). Spill Auto estimate and
+  results unchanged. Test "cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its
+  estimate". Measured peaks in the report of AB4 (`$D/bench/ab4`).
 - Relaxed CCSD(T) closed-shell estimate (`closed_shell_relaxed_bytes(..., true)`) also counts the (T) derivative with
   respect to (ia|bc) (o v^3): it is held beside the reverse pass's own (ia|bc) derivatives, so benzene def2-SVP at
   memory_mb = the old estimate (2729 MB) peaked in that pass 0.48 GB above it (8 threads; RSS and heap traces in
