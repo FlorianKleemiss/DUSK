@@ -396,9 +396,10 @@ void triples_cv(std::size_t i, std::size_t j, std::size_t k, const Tensor& t1, c
         for (std::size_t b = q.b0; b < q.b0 + q.nb; ++b) {
           double* hb = h.data() + q.a0 * vv + b * v + q.c0;
           std::size_t ld = 0;
+          const double* vb = q.ne ? sr.vi(s, x, q, b, ld) : nullptr;  // sets ld: not in the argument list below
           if (q.ne)
             cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)q.na, (int)q.nc, (int)q.ne, w, tyz + q.a0 * v + q.e0, (int)v,
-                        sr.vi(s, x, q, b, ld), (int)ld, 1.0, hb, (int)vv);
+                        vb, (int)ld, 1.0, hb, (int)vv);
           if (q.nm)
             cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)q.na, (int)q.nc, (int)q.nm, -w, s.Y[y * o + z].a.data() + q.m0 * v + q.a0,
                         (int)v, s.Ti[x].a.data() + q.m0 * vv + b * v + q.c0, (int)vv, 1.0, hb, (int)vv);
@@ -646,9 +647,10 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
               for (std::size_t b = q.b0; b < q.b0 + q.nb; ++b) {
                 const double* xb = Xm.data() + q.a0 * vv + b * v + q.c0;
                 std::size_t ld = 0;
+                const double* vb = q.ne ? sr.vi(sl, x, q, b, ld) : nullptr;  // sets ld: not in the argument list below
                 if (q.ne)
-                  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)q.na, (int)q.ne, (int)q.nc, w, xb, (int)vv,
-                              sr.vi(sl, x, q, b, ld), (int)ld, 1.0, A->t2.d.data() + (y * o + z) * vv + q.a0 * v + q.e0, (int)v);
+                  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)q.na, (int)q.ne, (int)q.nc, w, xb, (int)vv, vb, (int)ld, 1.0,
+                              A->t2.d.data() + (y * o + z) * vv + q.a0 * v + q.e0, (int)v);
                 if (q.nm)
                   cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)q.nm, (int)q.nc, (int)q.na, -w,
                               Y[y * o + z].a.data() + q.m0 * v + q.a0, (int)v, xb, (int)vv, 1.0,
