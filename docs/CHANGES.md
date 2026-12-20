@@ -13,7 +13,7 @@ covers it. Commits and branches in brackets.
   `mp2(scf, r, {.relaxed = true})` on a double-hybrid reference is no longer refused (unscaled correction).
   `dusk_cli method=b2plyp density=relaxed` prints and dumps it (`double_hybrid.densities`, `double_hybrid_relaxed`).
   Dipole minus the Richardson finite field of e_total (def2-SVP, grid 2): water B2PLYP frozen core 0 / 1 1.2e-10 /
-  1.2e-10 au, OH UKS 1.7e-10, RI MP2 part 1.0e-10, CH3CHO frozen core 0 / 1 -8.8e-12 / -2.2e-11; DSD-PBEP86 MP2 part -3.3e-9 (its SCF part alone is
+  1.2e-10 au, OH UKS -6.9e-10, RI MP2 part 1.0e-10, CH3CHO frozen core 0 / 1 -8.8e-12 / -2.2e-11; DSD-PBEP86 MP2 part -3.3e-9 (its SCF part alone is
   8.4e-7 au off its own finite field on grid 2, pre-existing, docs/double-hybrids.md). HF-MP2 densities byte-identical
   (dusk_cli RHF frozen core 1 and UHF). Tests "dh: relaxed B2PLYP density dipole is dE/dF (water RKS, OH UKS, frozen
   core)", "dh: relaxed density of a spin-component-scaled double hybrid and with an RI MP2 part (water)", "slow-dh:

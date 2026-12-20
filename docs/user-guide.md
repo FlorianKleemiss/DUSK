@@ -649,7 +649,7 @@ double e = dh.e_total;   // = e_scf + c_os e_mp2_os + c_ss e_mp2_ss (+ e_dispers
   D_KS plus the relaxed MP2 correction on the KS reference, its same- and opposite-spin parts weighted by `c_ss` and
   `c_os` (so also DSD / SCS double hybrids), with the KS orbital Hessian and the KS Fock response (J, exact exchange
   and the XC kernel of the SCF part) in the Z-vector. Its dipole is the field derivative of `e_total`: water B2PLYP
-  def2-SVP frozen core 0 and 1, OH UKS, RI MP2 part, all within 2.4e-10 au of the Richardson finite field
+  def2-SVP frozen core 0 and 1, OH UKS, RI MP2 part, all within 7e-10 au of the Richardson finite field
   (test "dh: relaxed B2PLYP density dipole is dE/dF ..."). RKS and UKS; exact or RI (`aux_basis`) MP2 part; any J/K of the
   SCF part. Cost: a relaxed MP2 density (MP2 Lagrangian over all orbitals, one Z-vector solve of KS response
   products). `mp2(scf, r, {.relaxed = true})` on the same reference gives the unscaled correction (D_KS + it).

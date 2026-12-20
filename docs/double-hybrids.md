@@ -130,7 +130,7 @@ tolerance 1e-6 au fixed before the runs), relaxed minus finite field, au:
 |---|---|---|
 | water B2PLYP, frozen core 0 | 1.2e-10 | 2.2e-10 |
 | water B2PLYP, frozen core 1 | 1.2e-10 | 2.1e-10 |
-| OH UKS B2PLYP, frozen core 1 | 1.7e-10 | 2.4e-10 |
+| OH UKS B2PLYP, frozen core 1 (SCF commutator 1e-9) | -6.9e-10 | -4.4e-10 |
 | water B2PLYP, frozen core 1, RI MP2 part (def2-svp-rifit) | 1.0e-10 | 2.0e-10 |
 | water DSD-PBEP86 (c_os != c_ss), frozen core 1 | -8.5e-7 | -3.3e-9 |
 | CH3CHO B2PLYP, frozen core 0 | -8.8e-12 | 1.4e-10 |
