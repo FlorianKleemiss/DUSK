@@ -525,14 +525,15 @@ Molecule ch2_d() { return make_mol({{6, {0, 0, 0.10}}, {1, {0, 0.99, -0.45}}, {1
 // "laplacian in meta-GGA method"), so the references are five-point differences of DUSK's own energies, with the grid
 // response (the derivative of the quadrature on any grid).
 // Tolerances, written before the runs: fixed density 1e-8 Eh/bohr (VV10's), SCF 3e-7 (the other meta-GGA FD checks).
-// Measured 2026-12-20 (fixed density, grid 3): BR89 8e-11 (water), 3e-11 (CH3), but SCAN-L and r2SCAN-L 1.2e-8 -
-// 1.5e-8, above the 1e-8 written first. That rest does not shrink with the step (h = 2e-3 ... 1.25e-4: 1.2e-8 - 2.8e-8)
-// or the grid (level 5: 1.6e-8 - 2.2e-8) and is there with the grid held fixed too (only the basis moving: x_scanl
-// 7e-8, c_scanl 8e-9); tau-SCAN and r2SCAN on the same check give 1e-11 and libxc's potential of SCAN-L is the
-// derivative of its energy along density-matrix directions to 2e-10 relative. BR89 (the same laplacian terms, a
-// smooth functional) shows the new terms exact; the rest is put down to the deorbitalised (PC07-opt) kinetic energy
-// density inside SCAN-L / r2SCAN-L, not resolved further. Tolerances: BR89 1e-9, SCAN-L and r2SCAN-L 5e-8. On grid 2
-// (this case, grid 3 took 29 s on 4 threads): SCAN-L and r2SCAN-L 1.9e-8 - 3.2e-8, BR89 1.1e-10; 10 s on 4 threads.
+// SCAN-L and r2SCAN-L: libxc 6.2.2's energy density is discontinuous. Both take tau from mgga_k_pc07_opt, whose switching
+// function fab(z) is cut to 0 below z = a/40 (maple/mgga_exc/mgga_k_pc07.mpl: "pc07_fab0(a/40) ~ 1.6e-17", true for
+// PC07's b = 3); with PC07-OPT's a = 1.78472, b = 0.258304 fab0(a/40) = 4.6e-5, so F_s jumps by 2.05e-6 there and
+// e_xc by 1e-7 - 1e-6 relative (measured on libxc alone; with b = 1 no jump is found). Points that cross z = a/40 inside
+// the difference stencil add jump / step to the difference: at steps 1e-3 ... 1.25e-4 that left 1e-8 - 1e-6 (2026-12-20
+// review, grid held fixed: 9.9e-7, 5.2e-8, 3.0e-8 at 1e-3, 5e-4, 2.5e-4, 4e-11 at 6.25e-5; with b = 1 the rest falls
+// as h^4 to 1.4e-9), the analytic gradient is the derivative of the smooth pieces. Hence step 6.25e-5 for these two
+// (no crossing; measured 2026-12-20: SCAN-L 3.3e-9 water, 2.0e-10 CH3, r2SCAN-L 2.2e-10, 3.6e-10), 5e-4 for BR89
+// (smooth; 6.7e-11). Grid 2 (grid 3 took 29 s on 4 threads): 10 s on 4 threads.
 TEST_CASE("gradient: laplacian meta-GGA (SCAN-L, r2SCAN-L) gradient equals finite differences (RKS, UKS)") {
   // XC::gradient at a fixed density (PBE densities of water and CH3, def2-SVP) against the difference of XC::evaluate
   // with basis and grid moving, grid 2 (the derivative of the quadrature on any grid; the SCF gradients against
@@ -544,10 +545,11 @@ TEST_CASE("gradient: laplacian meta-GGA (SCAN-L, r2SCAN-L) gradient equals finit
   REQUIRE(rc.converged);
   for (const char* m : {"scan-l", "r2scan-l", "mgga_x_br89,gga_c_pbe"}) {
     const bool br89 = std::string(m).find("br89") != std::string::npos;
-    const double tol = br89 ? 1e-9 : 5e-8;
-    CHECK(xc_fixed_density(std::string("water ") + m + ", fixed D, grid 2", w.mol, m, {rw.wfn.D[0]}, 2) < tol);
+    const double tol = br89 ? 1e-9 : 1e-8, h = br89 ? 5e-4 : 6.25e-5;
+    CHECK(xc_fixed_density(std::string("water ") + m + ", fixed D, grid 2", w.mol, m, {rw.wfn.D[0]}, 2, nullptr, h) < tol);
     if (!br89)
-      CHECK(xc_fixed_density(std::string("CH3 UKS ") + m + ", fixed D, grid 2", c.mol, m, {rc.wfn.D[0], rc.wfn.D[1]}, 2) < tol);
+      CHECK(xc_fixed_density(std::string("CH3 UKS ") + m + ", fixed D, grid 2", c.mol, m, {rc.wfn.D[0], rc.wfn.D[1]}, 2,
+                             nullptr, h) < tol);
   }
 }
 
@@ -568,11 +570,11 @@ TEST_CASE("slow-gradient: laplacian meta-GGA SCF gradients against finite differ
     cases.push_back({"CH2 triplet UKS r2SCAN-L", {ch2_d(), "def2-svp", gopt("r2scan-l", true, grid)}});
   }
   cases.push_back({"water BR89 + PBE correlation", {water_d(), "def2-svp", gopt("mgga_x_br89,gga_c_pbe", false, 3)}});
-  // measured 2026-12-20: r2SCAN-L <= 1.9e-8, BR89 2.7e-10, SCAN-L <= 2.4e-7 (CH3 grid 3; water grid 5 2.2e-7): SCAN-L
-  // gets 5e-7 instead of the 3e-7 written first (its rest does not shrink with the grid, see the fast case above)
+  // measured 2026-12-20: r2SCAN-L <= 1.9e-8, BR89 2.7e-10, SCAN-L <= 2.4e-7 (CH3 grid 3; water grid 5 2.2e-7); the
+  // SCAN-L rest is libxc's PC07-OPT jump picked up by the step 5e-3 (see the fast case above)
   for (const C& c : cases) {
     const std::string what = std::string(c.what) + "/def2-SVP, grid " + std::to_string(c.j.opt.grid_level);
-    const double tol = c.j.opt.method == "scan-l" ? 5e-7 : 3e-7;
+    const double tol = 3e-7;
     const Matrix g = gradient(c.j);
     CHECK(std::abs(fd_check(what, c.j, g, 1)) < tol);
     CHECK(std::abs(fd_check(what, c.j, g, 2)) < tol);

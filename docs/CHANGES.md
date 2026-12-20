@@ -11,10 +11,15 @@ covers it. Commits and branches in brackets.
   derivatives (order 3, evaluated per block, not cached); `optimize` and `hessian_fd` take these functionals now, the
   analytic Hessian still refuses them. pyscf 2.15.1 runs no laplacian functional (libxc `_eval_xc`:
   NotImplementedError), so the references are five-point differences of DUSK's energies: def2-SVP, grids 3 and 5,
-  water, NH3, CH3 and CH2 triplet (UKS): r2SCAN-L <= 1.9e-8 Eh/bohr, BR89 2.7e-10, SCAN-L <= 2.4e-7. At a fixed density
-  SCAN-L and r2SCAN-L keep a rest of 1-3e-8 Eh/bohr independent of the step (2e-3 ... 1.25e-4) and of the grid (BR89:
-  1e-10), attributed to their deorbitalised kinetic energy density; tolerances there 5e-8 (BR89 1e-9) and 5e-7 for
-  SCAN-L SCF gradients. The gradient costs 0.08-0.16 of one SCF (water SCAN-L grid 5: 0.25 s against 72 s for the 36
+  water, NH3, CH3 and CH2 triplet (UKS): r2SCAN-L <= 1.9e-8 Eh/bohr, BR89 2.7e-10, SCAN-L <= 2.4e-7 (tolerance 3e-7).
+  Known limitation (libxc 6.2.2, not DUSK): the SCAN-L / r2SCAN-L energy density is discontinuous. Their kinetic energy
+  density, mgga_k_pc07_opt, cuts its switching function to 0 below z = a/40, a cut chosen for PC07's b = 3
+  (fab0 ~ 1e-51 there); with PC07-OPT's b = 0.258 fab0(a/40) = 4.6e-5, so F_s jumps by 2.05e-6 and e_xc by 1e-7 - 1e-6
+  relative. Grid points crossing that surface inside a difference stencil add jump / step to finite differences
+  (fixed density: 1e-8 - 1e-6 Eh/bohr at steps 1e-3 ... 1.25e-4); at step 6.25e-5, where none crosses, the gradient
+  agrees to <= 3.3e-9 (BR89 at 5e-4: 7e-11), so the fast test uses that step with the 1e-8 written first. The analytic
+  gradient is the derivative of the smooth pieces; energies along a path (scans, line searches) carry the jumps, about
+  1e-8 Eh/bohr on average. The gradient costs 0.08-0.16 of one SCF (water SCAN-L grid 5: 0.25 s against 72 s for the 36
   SCFs of a five-point difference). Tests "gradient: laplacian meta-GGA (SCAN-L, r2SCAN-L) gradient equals finite
   differences (RKS, UKS)", "slow-gradient: laplacian meta-GGA SCF gradients against finite differences ...",
   "slow-gradient: laplacian meta-GGA optimisation and finite-difference Hessian (water r2SCAN-L, grid 3)"; the refusal
