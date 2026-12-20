@@ -32,6 +32,29 @@ covers it. Commits and branches in brackets.
   "slow-gradient: laplacian meta-GGA optimisation and finite-difference Hessian (water r2SCAN-L, grid 3)"; the refusal
   cases left test_gradient "unsupported combinations throw" and the O6 case (renamed "opt: COSX, ROHF, double hybrid and a
   host J/K builder are refused by optimize and hessian_fd (R1, R6, R11, R16)"). [z8-laplacian-mgga-grad]
+- Relaxed CCSD density of an RHF reference on the closed-shell route (Z1 + Z2; NoSpherA2 `ccsd_density = "relaxed"`):
+  `cc()` with `relaxed_density`, a restricted reference, `spin_adapted` (default) and no `triples_density` now runs the
+  spin-adapted equations: one reverse pass over a residual at the converged amplitudes with the integrals differentiable
+  ((ac|bd) never differentiated as a v^4 array: two o^2 v^2 factors), W from (q t|r s) rows in memory or on disk, then the
+  frozen core-active rotations and the Z-vector in spatial orbitals from AO J/K builds (`ccrelax::closed_shell_relaxed_density`),
+  no MO integral array. Its estimate (`closed_shell_relaxed_bytes`: 8 (5 o v^3 + 56 o^2 v^2 + 4 o^3 v + 2 o^4) bytes
+  plus a chunk of at most 256 MB, only what cannot go to disk) takes the Y1 rule (refused above twice `memory_mb`, a
+  note above once). UHF, relaxed CCSD(T) and `spin_adapted = false` keep the spin-orbital route. Same density as the
+  spin-orbital route: <= 2.0e-13 (water def2-SVP, frozen core 0/1, tight convergence), CH3CHO in slow-cc; at the bench's
+  default convergence 5.7e-12 (water), 1.2e-10 (CH3CHO), 1.8e-11 (benzene), 6.1e-11 (alanine). Against pyscf 2.15.1's relaxed CCSD density
+  (`pyscf.grad.ccsd`, its CPHF refined): water dipole <= 8.1e-11 a.u., Tr(D h) <= 7.7e-10, natural occupations
+  <= 1.2e-12, |D_MO| <= 4.6e-12 (frozen core 0/1); CH3CHO dipole <= 5.2e-10, Tr(D h) <= 4.3e-9, occupations <= 4.5e-12,
+  |D_MO| <= 9.4e-12; dipole against the field derivative (water def2-SVP, frozen core 0/1) 1.3e-9 a.u. Peak RSS and
+  wall, def2-SVP, chemical core frozen, 16 threads, default memory_mb 8000, before (spin-orbital) -> after: water 0.34
+  GB, 0.7 s -> 0.05 GB, 0.1 s; CH3CHO 4.96 GB, 24 s -> 0.55 GB, 2.7 s; benzene 43.5 GB, 548 s (memory_mb 45000, refused
+  at the default) -> 4.6 GB, 16 s; alanine 54.3 GB, 1196 s (memory_mb 57000) -> 5.8 GB, 34 s (n = 1-3 per point). Against the estimate (CH3CHO 384, benzene 1537,
+  alanine 2092 MB): at about half of it as memory_mb the peak is the estimate + 0.15-0.27 GB (CH3CHO 539, benzene 1789,
+  alanine 2360 MB; benzene 74 s), at memory_mb = estimate + 0.15-1.7 GB (538, 2734, 3751 MB): the CCSD part keeps
+  (ac|bd) in memory there, its budget does not count the relaxed pass. Tests
+  "cc: closed-shell relaxed CCSD density equals the spin-orbital route (frozen core too)", "cc: closed-shell relaxed CCSD
+  density equals pyscf's (water, frozen core 0 and 1)", "cc: closed-shell relaxed density that exceeds memory_mb is
+  refused before the CC iterations", slow-cc CH3CHO versions; the RHF field-derivative checks (test_cc_relaxed.cpp,
+  test_ecp_post.cpp) now run this route. [claude/z1-cc-rhf-relaxed-gamma, claude/z2-cc-rhf-relaxed-route]
 
 ## 2026-12-19
 
