@@ -72,6 +72,13 @@ class XC {
   /// Bound on max |Vxc - full-pass Vxc| over the elements after the last evaluate, rounding not counted (0 after a
   /// full pass).
   double incremental_bound() const;
+  /// evaluate() factors each D[s] = L L^T (pivoted Cholesky, stopped at 1e-14 max D_ii; an SCF density has rank nocc)
+  /// and takes a block's density from phi L instead of phi D where that product is the smaller one (GGA: 4 rank below
+  /// the block's functions / 1.25); same values up to rounding. Not for a D that is not positive semidefinite (to
+  /// 1e-13 max D_ii), nor with the laplacian. low_rank(): the largest rank of the last evaluate (0: not factored);
+  /// set_low_rank(false) switches the factoring off (tests).
+  std::size_t low_rank() const;
+  void set_low_rank(bool on);
   /// dVxc[s] = first-order change of Vxc[s] (as evaluate returns it) at D for the symmetric change dD, same spin
   /// convention. With analytic_kernel() (LDA, GGA, meta-GGA without the laplacian) libxc's second derivatives (fxc);
   /// otherwise a central difference of evaluate along dD at D +- 1e-4 dD / max|dD| (two XC evaluations).
