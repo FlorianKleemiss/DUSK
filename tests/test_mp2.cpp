@@ -279,6 +279,33 @@ TEST_CASE("mp2: memory_mb below the AO route takes bite's mo_eri, same CCSD, RHF
   }
 }
 
+// V3: MOSource with its AO tensor transforms a block whose first two quarter steps hold more than the result in batches
+// of the first index (each batch its rows of the result). Water def2-SVP (24 functions), C1 with 75 columns and C2..C4
+// with 3 (arbitrary numbers, not orbitals): intermediates 576 times the result, so 2 batches (38 + 37 columns), against
+// mo_eri's one transform of the same AO tensor. Tolerance fixed before the run: 1e-12 of the largest element.
+TEST_CASE("mp2: MOSource's batched transform from its AO tensor equals the one-pass transform") {
+  const Molecule mol = from_file("water.xyz");
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  const Options opt;
+  const std::size_t nb = basis.nbf();
+  auto fill = [&](std::size_t cols, double seed) {
+    Matrix C(nb, cols);
+    for (std::size_t r = 0; r < nb; ++r)
+      for (std::size_t c = 0; c < cols; ++c) C(r, c) = std::sin(seed + 0.37 * r + 1.13 * c);
+    return C;
+  };
+  const Matrix C1 = fill(75, 0.1), C2 = fill(3, 0.7), C3 = fill(3, 1.9), C4 = fill(3, 2.3);
+  const MOSource source(basis, opt, 0.0);
+  REQUIRE(source.ao_route());
+  const std::vector<double> a = source(C1, C2, C3, C4), b = mo_eri(basis, opt, C1, C2, C3, C4);
+  REQUIRE(a.size() == b.size());
+  double dev = 0, big = 0;
+  for (std::size_t k = 0; k < a.size(); ++k) dev = std::max(dev, std::abs(a[k] - b[k])), big = std::max(big, std::abs(b[k]));
+  MESSAGE("batched - one pass: ", dev, " (largest element ", big, ")");
+  CHECK(big > 0);
+  CHECK(dev <= 1e-12 * big);
+}
+
 // MP2's integral blocks (p q | j b) on disk (MOBlock: bite::mo_eri_half to a scratch file, first index in batches): the
 // same block as in memory, and the same MP2. Tolerances fixed before the run: elements 1e-12, energies and densities 1e-10.
 TEST_CASE("mp2: integral blocks on disk equal the ones in memory, same MP2 energies and densities, RHF and UHF") {

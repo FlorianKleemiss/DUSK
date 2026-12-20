@@ -46,6 +46,7 @@
 #include <vector>
 
 #include <bite/basis.hpp>
+#include <bite/drivers.hpp>
 
 #include "core/linalg.hpp"
 #include "core/timer.hpp"
@@ -798,6 +799,15 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
   // (as ccsd_vvvv_budget: 37 o^2 v^2 + o^4 + 2 o^3 v), the molecule's LMP2 K, T, singles and the AO densities.
   // shortcut: an estimate, the third nc^4 from a measurement (alanine def2-SVP: with two the peak was memory_mb +
   // 0.6 GB just above the threshold; docs/CHANGES.md), the tape's live intermediates are not measured
+  // V3: without the AO tensor, a cluster whose dense CCSD (the doubles counted below with the molecule's holdings) does
+  // not fit memory_mb runs on cc()'s per-block route instead (ccsd_closed_shell_amplitudes_blocks): its blocks with
+  // occupied / virtual columns from bite::mo_eri, (ac|bd) and (ia|bc) on disk when they do not fit what is left, never
+  // its nc^4. The dense route stays wherever it fits (the same numbers as before).
+  auto dense_cluster = [](double no, double nv) {
+    const double nc = no + nv;
+    return 3 * nc * nc * nc * nc + 37 * no * no * nv * nv + no * no * no * no + 2 * no * no * no * nv;
+  };
+  const double molecule_held = 8.0 * (double(full.K.size() + full.T.size() + singles.a.size()) + 3.0 * nbf * nbf);
   if (src && cluster_integrals && !domains) {
     double cluster_max = 0;
     for (std::size_t i = 0; i < o; ++i) {
@@ -806,10 +816,9 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
       Idx keep;
       lnos(i, S, occ, keep);
       if (keep.empty()) continue;
-      const double no = static_cast<double>(S.size()), nv = static_cast<double>(keep.size()), nc = no + nv;
-      cluster_max = std::max(cluster_max, 3 * nc * nc * nc * nc + 37 * no * no * nv * nv + no * no * no * no + 2 * no * no * no * nv);
+      cluster_max = std::max(cluster_max, dense_cluster(static_cast<double>(S.size()), static_cast<double>(keep.size())));
     }
-    const double loop = 8.0 * (cluster_max + double(full.K.size() + full.T.size() + singles.a.size()) + 3.0 * nbf * nbf);
+    const double loop = 8.0 * cluster_max + molecule_held;
     if (!ao_route(nbf, 2, loop, scf.options())) {
       src.reset();
       src.emplace(scf.basis(), scf.options(), 0.0, false);  // bite::mo_eri per cluster
@@ -820,6 +829,10 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
   } else {
     src.reset();
   }
+  // bite's caches kept from the SCF and the integrals above (the coulomb_4c scratch buffer of up to 512 MiB, the
+  // pair-data arenas, MKL's idle buffers): nothing in the cluster loop counts them (bite::mo_eri there makes its own)
+  // (alanine def2-SVP: 200 MB of the AO route's peak)
+  bite::release_memory();
   for (std::size_t i = 0; i < o; ++i) {
     Timer tm("local_cluster");
     const Idx S = strong_pairs(i);  // the cluster's localised occupied orbitals, ascending
@@ -844,6 +857,8 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     Vec eo, el, Kc, g;
     std::size_t nc = 0;
     Matrix Cc;   // semicanonical cluster orbitals (occupied, then LNOs) in the cluster basis; for the density
+    bool on_blocks = false;  // CCSD on the per-block route: g stays empty, Cbo / Cbv its occupied / virtual columns
+    Matrix Cbo, Cbv;
     Idx cfuncs;  // the functions of the cluster basis in the full basis (empty: all)
     if (!cluster_integrals) {
       // MP2 only, no domain: (ka|jb) from the full-molecule integrals
@@ -908,14 +923,23 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
         const Matrix Jd = domains ? df_metric_inv_sqrt(sub_aux) : Jm12;
         res.n_aux[i] = static_cast<int>(sub_aux.nbf());
         g = df_four_index(df_b_tensor(cb.basis, sub_aux, Cc, Cc, Jd), nc, sub_aux.nbf());
+      } else if (!domains && opt.ccsd && !src->ao_route() &&
+                 8.0 * dense_cluster(static_cast<double>(no), static_cast<double>(m)) + molecule_held > scf.options().memory_mb * 1048576.0) {
+        // the per-block route (above): here only the cluster's (ka|jb), [k][a][j][b] as cut from its (pq|rs) below
+        on_blocks = true;
+        Cbo = Cso, Cbv = Csv;
+        Kc = (*src)(Cso, Csv, Cso, Csv);
+        ++res.n_block_clusters;
       } else {
         g = domains ? mo_eri(cb.basis, scf.options(), Cc, Cc, Cc, Cc) : (*src)(Cc, Cc, Cc, Cc);
       }
-      Kc.assign(no * m * no * m, 0.0);
-      for (std::size_t k = 0; k < no; ++k)
-        for (std::size_t a = 0; a < m; ++a)
-          for (std::size_t j = 0; j < no; ++j)
-            for (std::size_t b = 0; b < m; ++b) Kc[((k * m + a) * no + j) * m + b] = g[((k * nc + no + a) * nc + j) * nc + no + b];
+      if (!on_blocks) {
+        Kc.assign(no * m * no * m, 0.0);
+        for (std::size_t k = 0; k < no; ++k)
+          for (std::size_t a = 0; a < m; ++a)
+            for (std::size_t j = 0; j < no; ++j)
+              for (std::size_t b = 0; b < m; ++b) Kc[((k * m + a) * no + j) * m + b] = g[((k * nc + no + a) * nc + j) * nc + no + b];
+      }
     }
     const Vec tmp2 = mp2_amplitudes(Kc, eo, el);
     res.e_mp2_lmo[i] = central_energy(Kc, tmp2, V, I, no, m);
@@ -931,32 +955,48 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     co.triples = opt.triples;
     Vec central(no);
     for (std::size_t k = 0; k < no; ++k) central[k] = V(I, k);
-    // the tape pool's budget: memory_mb less what is held while the cluster's CCSD runs, an estimate: the cluster's
-    // (pq|rs), Kc and MP2 amplitudes, the molecule's LMP2 K and T, the AO densities, the singles and the metric (the
-    // cluster's orbitals and Fock blocks left out). Each call's pool is freed when it ends (no scope spans clusters).
-    // With them the AO tensor when `src` keeps it.
+    // singles correction: the model singles of the cluster (its MP2 amplitudes and integrals), made before its CCSD,
+    // which takes g
+    Matrix Sc;
+    if (singles_corr) {
+      Vec ovvv, ovoo, oovv;
+      if (on_blocks) {
+        ovvv = (*src)(Cbo, Cbv, Cbv, Cbv), ovoo = (*src)(Cbo, Cbv, Cbo, Cbo), oovv = (*src)(Cbo, Cbo, Cbv, Cbv);
+      } else {
+        ovvv.resize(no * m * m * m), ovoo.resize(no * m * no * no), oovv.resize(no * no * m * m);
+        for (std::size_t l = 0; l < no; ++l) {
+          for (std::size_t d = 0; d < m; ++d) {
+            for (std::size_t a = 0; a < m; ++a)
+              for (std::size_t c = 0; c < m; ++c) ovvv[((l * m + d) * m + a) * m + c] = g[((l * nc + no + d) * nc + no + a) * nc + no + c];
+            for (std::size_t k = 0; k < no; ++k)
+              for (std::size_t j = 0; j < no; ++j) ovoo[((l * m + d) * no + k) * no + j] = g[((l * nc + no + d) * nc + k) * nc + j];
+          }
+          for (std::size_t j = 0; j < no; ++j)
+            for (std::size_t a = 0; a < m; ++a)
+              for (std::size_t c = 0; c < m; ++c) oovv[((l * no + j) * m + a) * m + c] = g[((l * nc + j) * nc + no + a) * nc + no + c];
+        }
+      }
+      Sc = model_singles(ovvv, ovoo, Kc, oovv, tmp2, eo, el);
+    }
+    // the tape pool's budget: memory_mb less what is held while the cluster's CCSD runs, an estimate: Kc and MP2
+    // amplitudes, the molecule's LMP2 K and T, the AO densities, the singles and the metric (the cluster's orbitals and
+    // Fock blocks left out; its (pq|rs) is given up to the CCSD, which frees it once its blocks are cut). Each call's
+    // pool is freed when it ends (no scope spans clusters). With them the AO tensor when `src` keeps it. The per-block
+    // route's blocks get what memory_mb leaves after these.
     const double kept_ao = src && src->ao_route() ? 8.0 * std::pow(static_cast<double>(nbf), 4) : 0.0;
-    const double held = kept_ao + 8.0 * double(g.size() + Kc.size() + tmp2.size() + full.K.size() + full.T.size() + Dmp2.a.size() +
+    const double held = kept_ao + 8.0 * double(Kc.size() + tmp2.size() + full.K.size() + full.T.size() + Dmp2.a.size() +
                                                Dccsd.a.size() + Dsingles.a.size() + singles.a.size() + Jm12.a.size());
     const ccdetail::PoolBudget pb{scf.options().memory_mb * 1048576.0, held, scf.options().verbosity};
-    const ccdetail::ClosedShellAmplitudes cs = ccdetail::ccsd_closed_shell_amplitudes(g, no, m, foo, fvv, co, &central, opt.density, pb);
+    const ccdetail::ClosedShellAmplitudes cs = [&] {
+      if (!on_blocks) return ccdetail::ccsd_closed_shell_amplitudes(std::move(g), no, m, foo, fvv, co, &central, opt.density, pb);
+      Options bo = scf.options();
+      bo.memory_mb = std::max(0.0, scf.options().memory_mb * 1048576.0 - held) / 1048576.0;
+      return ccdetail::ccsd_closed_shell_amplitudes_blocks(scf.basis(), bo, *src, Cbo, Cbv, foo, fvv, co, &central, opt.density, pb);
+    }();
     if (opt.density) add_share(Dccsd, Cc, cs.gamma, cfuncs);
     if (singles_corr) {
-      // model singles of the cluster (its MP2 amplitudes and integrals), first occupied index turned to the central
-      // orbital; the correction adds 2 sym(|i> s_i) of the whole molecule and removes the cluster's (top of the file)
-      Vec ovvv(no * m * m * m), ovoo(no * m * no * no), oovv(no * no * m * m);
-      for (std::size_t l = 0; l < no; ++l) {
-        for (std::size_t d = 0; d < m; ++d) {
-          for (std::size_t a = 0; a < m; ++a)
-            for (std::size_t c = 0; c < m; ++c) ovvv[((l * m + d) * m + a) * m + c] = g[((l * nc + no + d) * nc + no + a) * nc + no + c];
-          for (std::size_t k = 0; k < no; ++k)
-            for (std::size_t j = 0; j < no; ++j) ovoo[((l * m + d) * no + k) * no + j] = g[((l * nc + no + d) * nc + k) * nc + j];
-        }
-        for (std::size_t j = 0; j < no; ++j)
-          for (std::size_t a = 0; a < m; ++a)
-            for (std::size_t c = 0; c < m; ++c) oovv[((l * no + j) * m + a) * m + c] = g[((l * nc + j) * nc + no + a) * nc + no + c];
-      }
-      const Matrix Sc = model_singles(ovvv, ovoo, Kc, oovv, tmp2, eo, el);
+      // first occupied index of the cluster's model singles turned to the central orbital; the correction adds
+      // 2 sym(|i> s_i) of the whole molecule and removes the cluster's (top of the file)
       Vec t1r(m, 0.0);
       for (std::size_t k = 0; k < no; ++k)
         for (std::size_t a = 0; a < m; ++a) t1r[a] += V(I, k) * Sc(k, a);

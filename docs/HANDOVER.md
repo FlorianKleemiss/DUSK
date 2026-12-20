@@ -974,7 +974,7 @@ Every item below and in `docs/TODO.md` is also a GitHub issue (#3 to #35, create
    `coulomb_4c_gradient`, `coulomb_3c_gradient`, `coulomb_2c_gradient`, `DerivEngine::coulomb` for (mu nu|P),
    `coulomb_2c_deriv`), gradients of laplacian functionals and of a run with `set_jk_builder` (both throw; VV10 gradients exist
    since 2026-12-18, `XC::Impl::nl_gradient`),
-   (second derivatives: analytic Hessians exist since 2026-12-19 for RHF/RKS/UHF/UKS with exact or RI-JK integrals, also range-separated hybrids; not for meta-GGA, VV10, X2C, PCM, COSX), analytic X2C gradients (the sfX2C-1e energy exists since 2026-12-18, its gradient with a finite-difference X2C term since 2026-12-19: docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
+   (second derivatives: analytic Hessians exist since 2026-12-19 for RHF/RKS/UHF/UKS with exact or RI-JK integrals, also range-separated hybrids and (V9) meta-GGAs of tau; not for laplacian meta-GGAs, VV10, X2C, PCM, COSX), analytic X2C gradients (the sfX2C-1e energy exists since 2026-12-18, its gradient with a finite-difference X2C term since 2026-12-19: docs/x2c.md; BITE has no `pnucp` derivative), semi-numerical exchange/COSX (`contract_point_potential`),
    double hybrids (energy only: no gradient, Hessian or response; they are detected and refused), Fortran bindings (`nl_grid_level` is in the C API options).
    Stale parts of this item, corrected 2026-12-19 (Y4): gradients with fields and point charges, C-PCM, COSX without the overlap fit and
    X2C (finite-difference term) exist; COSX exchange exists (opt-in `jk = COSX`); the shared-library build (`DUSK_SHARED`, python ctypes

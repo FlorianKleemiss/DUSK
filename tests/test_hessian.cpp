@@ -433,7 +433,70 @@ TEST_CASE("hessian: analytic UKS Hessian against pyscf (PBE: CH2 triplet, NH2; B
   }
 }
 
-TEST_CASE("hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP, wB97X; RI; ECP)") {
+TEST_CASE("hessian: analytic meta-GGA Hessian against pyscf (TPSS, r2SCAN)") {
+  // pyscf hessian.rks with its MGGA terms (no grid response, as hessian_analytic) on DUSK's grid of level 3 without
+  // pyscf's points of weight < 1e-15 (tools/gen_hessian_refs.py); level 5 in the slow case below
+  for (const char* id : {"water_g3_svp_tpss", "water_g3_svp_r2scan"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
+  }
+}
+
+TEST_CASE("hessian: analytic UKS meta-GGA Hessian against pyscf (CH2 triplet: TPSS, r2SCAN)") {
+  for (const char* id : {"ch2_g3_svp_utpss", "ch2_g3_svp_ur2scan"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
+  }
+}
+
+TEST_CASE("slow-hessian: analytic meta-GGA Hessians against pyscf at grid level 5 (TPSS, r2SCAN, M06-L; water, NH3, CH2 triplet) and finite differences") {
+  for (const char* id : {"water_svp_tpss", "water_svp_r2scan", "nh3_svp_tpss", "nh3_svp_r2scan", "water_svp_m06l", "ch2_svp_utpss",
+                         "ch2_svp_ur2scan", "ch2_svp_um06l"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
+  }
+  // independent of pyscf: five-point differences (4 H(h) - H(2h)) / 3 of DUSK's own gradients (SCF::gradient with
+  // grid response) at grid level 5; they differ from the fixed-grid analytic Hessian by the grid error
+  for (const char* id : {"water_svp_tpss", "water_svp_r2scan", "ch2_svp_utpss", "ch2_svp_ur2scan"}) {
+    const HessRef& r = ref(id);
+    const dusk::Options o = scf_options(r);
+    const auto make = [&](const dusk::Molecule& g) { return dusk::SCF(g, dusk::load_basis(g, "def2-svp"), o); };
+    dusk::SCF scf = make(molecule(r));
+    const dusk::Result res = scf.run();
+    const dusk::HessianResult a = dusk::hessian_analytic(scf, res);
+    dusk::Matrix f[2];
+    for (int k = 0; k < 2; ++k) {
+      dusk::HessianOptions ho;
+      ho.step = k ? 2e-3 : 1e-3;
+      f[k] = dusk::hessian_fd_scf(molecule(r), make, ho).hessian;
+    }
+    dusk::Matrix f5 = f[0];
+    for (std::size_t i = 0; i < f5.a.size(); ++i) f5.a[i] = (4 * f[0].a[i] - f[1].a[i]) / 3;
+    const dusk::Frequencies fa = dusk::frequencies(a.molecule, a.hessian), ff = dusk::frequencies(a.molecule, f5);
+    double dn = 0;
+    for (std::size_t k = 0; k < fa.frequencies.size(); ++k) dn = std::max(dn, std::abs(fa.frequencies[k] - ff.frequencies[k]));
+    MESSAGE(std::string(id) << ": max |H_analytic(fixed grid) - H_5point(grid response)| = " << max_diff(a.hessian, f5) << " (3-point "
+                            << max_diff(a.hessian, f[0]) << "), frequencies differ by " << dn << " cm^-1");
+    // measured: the 3-point and 5-point differences agree to 2e-7 (the step error is gone); what is left is the grid
+    // error of the fixed-grid Hessian, the size of its translational residual: TPSS 2.7e-5 (water) / 7.0e-5 (CH2),
+    // r2SCAN 2.7e-3 / 1.5e-3 (grid-sensitive); frequencies 0.009 / 0.014 and 0.05 / 0.28 cm^-1
+    const bool r2 = std::string(id).find("r2scan") != std::string::npos;
+    CHECK(max_diff(a.hessian, f5) < (r2 ? 5e-3 : 2e-4));
+    CHECK(max_diff(f[0], f5) < 1e-5);
+    CHECK(dn < 0.5);
+  }
+}
+
+TEST_CASE("slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11; restricted, unrestricted)") {
+  // pyscf df.hessian with DUSK's short-range fit (dusk_rsh) and its MGGA terms, grid level 5 without pyscf's points
+  // of weight < 1e-15 (tools/gen_hessian_refs.py)
+  for (const char* id : {"water_svp_m11_ri", "ch2_svp_um11_ri"}) {
+    const dusk::HessianResult h = check_analytic(id, 1e-7, scf_options(ref(id)));
+    check_analysis(ref(id), h.hessian, h.energy, 0.01, 1e-7, 1e-9);
+  }
+}
+
+TEST_CASE("hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP, wB97X, TPSS; RI; ECP)") {
   // the unrestricted code paths (two spin densities in the K terms, the CPHF of both spins, XC::hessian_unrestricted,
   // the short-range exchange of a range-separated hybrid, ECPs, density fitting) against the restricted ones
   struct Case {
@@ -442,7 +505,7 @@ TEST_CASE("hessian: unrestricted analytic Hessian of a closed shell equals the r
     bool hi;
   };
   for (const Case c : {Case{"hf", false, false}, Case{"pbe", false, false}, Case{"b3lyp", false, false}, Case{"wb97x", false, false},
-                       Case{"hf", true, false}, Case{"wb97x", true, false}, Case{"hf", false, true}}) {
+                       Case{"hf", true, false}, Case{"wb97x", true, false}, Case{"hf", false, true}, Case{"tpss", false, false}}) {
     const dusk::Molecule m = c.hi ? testing_dusk::make_mol({{53, {0, 0, 0}}, {1, {0.02, -0.03, 1.62}}}) : testing_dusk::water();
     dusk::HessianResult h[2];
     for (int u = 0; u < 2; ++u) {
@@ -818,15 +881,15 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     CHECK_THROWS_AS(dusk::hessian_analytic(other, r), std::invalid_argument);
     CHECK_NOTHROW(dusk::hessian_analytic(other, r2));
   }
-  dusk::Options u = o;  // an unrestricted meta-GGA (UHF and UKS with LDA / GGA / hybrids are covered)
+  dusk::Options u = o;  // an unrestricted laplacian meta-GGA (UHF and UKS with LDA / GGA / tau meta-GGA / hybrids are covered)
   u.reference = dusk::Reference::Unrestricted;
-  u.method = "tpss";
+  u.method = "r2scan-l";
   u.grid_level = 1;
   CHECK_THROWS_AS(dusk::hessian_analytic(m, "sto-3g", u), std::invalid_argument);
   dusk::Options x2c = o;
   x2c.relativity = dusk::Relativity::X2C;
   CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", x2c), std::invalid_argument);
-  for (const char* method : {"tpss", "r2scan", "wb97x-v", "b2plyp"}) {  // meta-GGA, VV10, double hybrid
+  for (const char* method : {"scan-l", "r2scan-l", "wb97x-v", "b2plyp"}) {  // laplacian meta-GGA, VV10, double hybrid
     dusk::Options k = o;
     k.method = method;
     k.grid_level = 1;
@@ -849,13 +912,14 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
   }
   // range-separated hybrids that stay refused now that RI-K is covered (V8), restricted and unrestricted, with an
-  // auxiliary basis: VV10 (wB97X-V), a range-separated meta-GGA (M11), COSX exchange of wB97X
-  for (int c = 0; c < 6; ++c) {
+  // auxiliary basis: VV10 (wB97X-V), COSX exchange of wB97X (the range-separated meta-GGA M11 is covered since V9:
+  // "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11; restricted, unrestricted)")
+  for (int c = 0; c < 4; ++c) {
     dusk::Options k = o;
     k.grid_level = 1;
     if (c % 2) k.reference = dusk::Reference::Unrestricted;
-    k.method = c < 2 ? "wb97x-v" : c < 4 ? "hyb_mgga_x_m11,mgga_c_m11" : "wb97x";
-    if (c >= 4) k.jk = dusk::JKMethod::COSX;
+    k.method = c < 2 ? "wb97x-v" : "wb97x";
+    if (c >= 2) k.jk = dusk::JKMethod::COSX;
     CAPTURE(c);
     dusk::SCF scf(m, dusk::load_basis(m, "def2-svp"), k);
     scf.set_aux_basis(dusk::load_basis(m, "def2-universal-jkfit"));

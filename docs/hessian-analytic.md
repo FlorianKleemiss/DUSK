@@ -84,7 +84,7 @@ kernel, so the CPHF matrix is consistent with the energy that is differentiated.
 | G^x[P] exact | `DerivEngine::coulomb(a, b, c, d)` (derivatives.hpp), own quartet loop | see below |
 | RI-J: c gamma^xy, c M^xy c | `coulomb_3c_hessian`, `coulomb_2c_hessian` | |
 | RI: (mn\|P)^x, (P\|Q)^x | `coulomb_3c_deriv_orb`, `coulomb_3c_deriv_aux`, `coulomb_2c_deriv` (dense ip1 tensors) | 3 n^2 naux doubles each |
-| XC: AO values with 2nd / 3rd derivatives | `ao_values` order 2 (LDA), 3 (GGA) | stage 3 |
+| XC: AO values with 2nd / 3rd derivatives | `ao_values` order 2 (LDA), 3 (GGA, meta-GGA) | stage 3, 9 |
 
 **G^x[P] with exact integrals.** BITE has no driver for derivative J/K matrices (`coulomb_4c_deriv` is the dense
 3 n^4 tensor: 4.8 GB at 119 functions). `analytic.cpp` therefore loops over the unique shell quartets itself
@@ -135,11 +135,23 @@ derivative more, sigma^x = 2 grad rho . grad rho^x) and f the energy density of 
 rho^xy has a part with both derivatives on one function (second AO derivatives, third for its gradient) and a pair
 part 2 sum_{mu on A, nu on B} P d_x phi_mu d_y phi_nu, which is contracted per grid block with nine nb x nb matrix
 products. Cost per block: 3 x (atoms in the block) Vxc-like products for V_xc^x. Per thread 3N + 3 matrices of nbf^2
-doubles. Meta-GGAs (tau and laplacian terms) and VV10 are refused. Unrestricted (U9): `dft::XC::hessian_unrestricted`,
+doubles. Meta-GGAs of tau (V9; TPSS, r2SCAN, M06-L, ...): tau = 1/2 sum P grad phi . grad phi joins rho and sigma in
+the kernel, and with S_x = (d_xx phi, d_xy phi, d_xz phi)
+
+    tau^x   = -sum_c sum_{mu on A} d_cx phi_mu (d_c phi P)_mu
+    tau^xy  = sum_c [ sum_{mu on A} d_cxy phi_mu (d_c phi P)_mu (A = B) + sum_{mu on A, nu on B} P d_cx phi_mu d_cy phi_nu ]
+    E_xc^xy += sum_p w [ f_rt (rho^x tau^y + tau^x rho^y) + f_st (sigma^x tau^y + tau^x sigma^y) + f_tt tau^x tau^y + f_t tau^xy ]
+    V_xc^x  += sum_p w [ f_rt tau^x phi phi + 2 f_st tau^x grad rho . grad(phi phi)
+                         + 1/2 (f_rt rho^x + f_st sigma^x + f_tt tau^x) grad phi . grad phi + 1/2 f_t (grad phi . grad phi)^x ]
+
+The AO derivatives are those GGA already needs (third order); per block 3 + 9 more products with 3 np rows (the
+gradient part of V^x and the pair part of tau^xy). Laplacian meta-GGAs (SCAN-L, r2SCAN-L) and VV10 stay refused.
+Unrestricted (U9): `dft::XC::hessian_unrestricted`,
 the same terms per spin with libxc's polarised second derivatives (u, v over rho_a, rho_b, s_aa, s_ab, s_bb:
 sum_uv f_uv u^x v^y, the gradient terms 2 f_saa gr_a^x . gr_a^y + f_sab (gr_a^x . gr_b^y + gr_b^x . gr_a^y) +
 2 f_sbb gr_b^x . gr_b^y, and per spin f_rs rho_s^xy + g_s . grad rho_s^xy with g_s = 2 f_sss grad rho_s + f_sab grad rho_t,
-the gradient weight of V_s); per thread 2 x 3N + 6 matrices of nbf^2 doubles.
+the gradient weight of V_s); per thread 2 x 3N + 6 matrices of nbf^2 doubles. Meta-GGA there: u, v also over tau_a,
+tau_b (libxc's v2rhotau, v2sigmatau, v2tau2), the tau terms per spin with P_s as above.
 
 **Point charges (Y8).** A perturbation enters through `Perturbation::nuclear_hessian(D, H, hx)`: its second derivative
 at fixed density (added to stage (1), times its strength) and the derivative dF/dR of its Fock contribution (added to
@@ -159,7 +171,7 @@ so no 3N nbf^2 array is held through the two-electron stage; `point_charges` for
 
 Everything `SCF::gradient` refuses (ROHF, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
 and COSX without it (use `hessian_fd`, docs/cosx.md "Frequencies"), and in addition: X2C (its gradient term is a finite difference, docs/x2c.md); perturbations other than `point_charges` (`electric_field`, one-electron, callback, constraint: `Perturbation::nuclear_hessian` false) with a non-zero strength and `Options::solvent`, fractional
-occupation, meta-GGA and VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
+occupation, meta-GGAs of the laplacian and VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
 stage listed as missing in the status line below would need.
 
 ## Requests to BITE (not edited here)
@@ -194,7 +206,7 @@ stage listed as missing in the status line below would need.
   RHF, PBE; CH2 triplet UKS PBE; grid 5; step study)": 1e-7 at the better step, 3e-7 at both (Y8, table in Status).
 * "cli: freq_method=analytic gives dusk::hessian_analytic's frequencies (HF; PBE with D3)" (suite `cli`).
 * "hessian: analytic UHF Hessian against pyscf (NH2, CH2 triplet, CH3, allyl; exact and RI)", 1e-7 (U9).
-* "hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP, wB97X; RI; ECP)",
+* "hessian: unrestricted analytic Hessian of a closed shell equals the restricted one (HF, PBE, B3LYP, wB97X, TPSS; RI; ECP)",
   1e-8, measured <= 7.6e-13 (U9).
 * "slow-hessian: analytic UKS PBE Hessians at grid level 5 against pyscf and finite differences (CH2 triplet, NH2)",
   1e-6 against pyscf, 5e-6 / 0.1 cm^-1 against finite differences with grid response (U9).
@@ -210,6 +222,13 @@ stage listed as missing in the status line below would need.
 * "slow-hessian: RI-K range-separated Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet;
   step study; grid 3 and 5)" (V8 review): independent of pyscf. 1e-6 (grid 3) / 2e-8 (grid 5) on H_RI - H_exact
   against (4 H(h) - H(2h)) / 3 for h = 5e-4, 1e-3, 2e-3; the whole RI Hessian 3e-3 / 3e-5 (fixed-grid error).
+* "hessian: analytic meta-GGA Hessian against pyscf (TPSS, r2SCAN)" (water, grid 3) and "hessian: analytic UKS
+  meta-GGA Hessian against pyscf (CH2 triplet: TPSS, r2SCAN)" (grid 3), 1e-7 (V9).
+* "slow-hessian: analytic meta-GGA Hessians against pyscf at grid level 5 (TPSS, r2SCAN, M06-L; water, NH3, CH2
+  triplet) and finite differences", 1e-7 against pyscf; against 5-point differences with grid response 2e-4 (TPSS) /
+  5e-3 (r2SCAN) and 0.5 cm^-1 (V9).
+* "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11; restricted,
+  unrestricted)", 1e-7 (V9).
 
 ## Status
 
@@ -361,7 +380,6 @@ stage listed as missing in the status line below would need.
   the differences (grid response) hardly move with the grid (lowest mode 54.8, 54.2, 53.8), the analytic Hessian
   does (59.6, 48.6, 53.9), and at grid 5 the two agree to 0.14 cm^-1. Grid 4 is no better than grid 3 for the low
   modes, for PBE too (3.2 -> 3.7 cm^-1): analytic frequencies want grid 5 (or `freq_method=fd`).
-
 * Stage 9 (done, Y8): point charges (`point_charges`, held fixed; "Point charges (Y8)" above). pyscf 2.15.1 has no
   QM/MM Hessian (`qmmm.itrf` stops at gradients), so the reference is DUSK's own gradient with the charges
   (`SCF::gradient`, Q7; grid response), differenced. def2-SVP, charges of |q| 0.3-0.45 at 5.5-6.5 bohr from the
@@ -380,7 +398,53 @@ stage listed as missing in the status line below would need.
   without charges. 3-point differences at h = 1e-3 (fast test, water RHF and CH2 triplet UHF at strength 0.5 in 3
   charges): 4.1e-7 / 5.2e-7, as without charges. Cost: the two BITE calls are one-electron (as for the nuclei).
 
-Not done (what remains): ROHF / ROKS; meta-GGA and VV10 functionals; grid response of the
+* Stage 10 (done, V9): meta-GGAs of tau, RKS and UKS, exact integrals and RI-JK (also the range-separated M11), grid
+  held fixed (formulas in "XC"). Against pyscf 2.15.1 `hessian.rks` / `uks` / `df.hessian` (MGGA terms, no grid
+  response) on DUSK's grid of level 5 without pyscf's points of weight < 1e-15 (tools/gen_hessian_refs.py), max |H -
+  H_pyscf| in hartree/bohr^2:
+
+  | | TPSS | r2SCAN | M06-L | M11 (RI-JK) |
+  |---|---|---|---|---|
+  | water | 1.9e-9 | 9.4e-10 | 6.2e-10 | 2.6e-9 |
+  | NH3 | 1.7e-9 | 7.7e-10 | | |
+  | CH2 triplet (UKS) | 8.6e-10 | 2.6e-10 | 3.0e-10 | 3.7e-9 |
+
+  Grid level 3 (the fast tests): water TPSS 2.6e-10, r2SCAN 3.1e-10, CH2 triplet TPSS 5.0e-11, r2SCAN 3.2e-10. Independent of pyscf, five-point differences (4 H(h) - H(2h)) / 3,
+  h = 1e-3, of DUSK's gradients with grid response at level 5: the 3- and 5-point Hessians agree to 2e-7 (the step
+  error is gone) and differ from the analytic one by the fixed-grid error, the size of the analytic Hessian's
+  translational residual: TPSS 2.7e-5 (water) / 7.0e-5 (CH2), r2SCAN 2.7e-3 / 1.5e-3 hartree/bohr^2 (r2SCAN is
+  grid-sensitive, C4); frequencies 0.009 / 0.014 and 0.05 / 0.28 cm^-1.
+  Review (element level, independent of the references): pyscf's MGGA Hessian has every term - central differences
+  of pyscf's analytic gradients on the grid frozen in space (tools/check_hessian_frozen_grid.py; there the gradient
+  without grid response is exact, its derivative the fixed-grid Hessian) match it to 3.2e-8 (water M11 RI-JK), 3.1e-8
+  (CH2 triplet UKS M11 RI-JK), 3.9e-7 (water r2SCAN, grid 3) and 1.5e-7 (CH2 triplet UKS TPSS; the carbon columns
+  need h = 6.25e-5 bohr: on a frozen grid the energy ripples as a nucleus moves through its dense inner points, 3-point
+  h = 1e-3 is off by 3.6e-5). At two displaced geometries per case (gradients up to 0.044 hartree/bohr) DUSK and
+  pyscf agree to 6.3e-10 (water r2SCAN) and 2.8e-10 (CH2 triplet UKS r2SCAN) at grid 3, as at the minima. Memory
+  (alanine cation UKS/def2-SVP, exact integrals, grid 5, 16 threads, `memory_mb` 1000, peak resident): TPSS 2156 MB,
+  PBE 1832 MB; the Hessian adds 686 / 719 MB to what the SCF holds when it starts (1470 / 1113 MB), so the tau
+  terms add nothing the U11 bounds miss; the difference is the meta-GGA SCF's own (its response kernel, 37 against
+  24 doubles per point, and second-order steps). With RI-J both stop at `memory_mb` 1000 on the dense
+  density-fitting tensors (641 MB), as for GGAs.
+  Cost: alanine/def2-SVP TPSS with RI-J at grid 5 (16 threads, one node): RKS 496 s against 1452 s for `hessian_fd`
+  (frequencies within 0.17 cm^-1, G within 1.2e-6 Eh; the geometry is not a TPSS minimum, 3 imaginary modes), of
+  which XC second derivatives 22 s and the CPHF 424 s (14 iterations x 39 trials, one meta-GGA kernel pass over the
+  grid per trial; keeping the AO cache, `memory_mb` 24000, does not shorten it: the per-trial density and potential
+  products dominate, not the AO values). UKS cation 1147 s (21 iterations) against 2916 s, frequencies within 0.36 cm^-1. Faster CPHF would need the trials'
+  orbital factors in the kernel pass (`XC::response` Co / Y, so far used by the SCF's second-order steps only).
+
+  **Why grid 4 is no better than grid 3 (stage 8's open question).** `make_grid` prunes the angular grid at levels
+  1-4 by radial region (src/dft/grid.cpp): inside 0.17 / 0.5 Bragg radii (Li-Ne; 0.25 / 0.5 for H) every level uses
+  the 50- and 110-point Lebedev rules; only the outer regions get more points with the level, and level 5 is not
+  pruned (1454 points everywhere). The fixed-grid Hessian misses the weight and point motion, an error dominated by
+  the steep density near the nuclei, where levels 3 and 4 are the same grid. Measured with pruning switched off by a
+  temporary switch (not committed), CH2 triplet TPSS/STO-3G, largest |nu_analytic - nu_fd| in cm^-1: pruned 16.4
+  (level 3), 17.2 (level 4), 0.002 (level 5); unpruned 0.62 (3), 0.56 (4). For PBE the same molecule gives 0.016 at
+  level 4 (meta-GGAs feel the near-nucleus grid much more through tau). A finer inner angular rule at levels 3-4
+  would make analytic frequencies usable there, but changes every grid-level 3-4 energy (all references): not done
+  here, listed as a follow-up.
+
+Not done (what remains): ROHF / ROKS; laplacian meta-GGA and VV10 functionals; grid response of the
 Kohn-Sham Hessian (weight derivatives); COSX; solvent and uniform-field terms (BITE request 4); derivatives with respect
 to the point-charge positions;
 an RI path that scales to large molecules (now dense in the three-index derivatives); analytic D3 second derivatives.
