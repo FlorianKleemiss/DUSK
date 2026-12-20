@@ -235,8 +235,9 @@ double uhf_relaxed_bytes(std::size_t nmo, const std::size_t* o, const std::size_
       stored += e, largest = std::max(largest, e);
     }
   const double t2 = double(o[0] * o[0] * v[0] * v[0] + o[1] * o[1] * v[1] * v[1] + o[0] * o[1] * v[0] * v[1]);
-  double d = 3 * N * N * N * N + 3 * stored + largest + kUhfTapeOOVV * t2;
-  double b = 8.0 * d + relaxed_chunk_cap();
+  // the reverse pass (blocks, their derivatives, permuted copies, the tape), then W (derivatives, MO integrals, add_w)
+  const double d = std::max(3 * stored + kUhfTapeOOVV * t2, stored + 3 * N * N * N * N + largest);
+  double b = 8.0 * d + relaxed_chunk_cap();  // add_w's chunk of integrals
   if (triples_density) {
     const std::size_t so = o[0] + o[1], sv = v[0] + v[1];
     const double O = double(so), V = double(sv);

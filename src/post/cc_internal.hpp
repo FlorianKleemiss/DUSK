@@ -214,7 +214,7 @@ struct SpinBlockedAmplitudes {
   /// per spin: W_tp = sum dL/dg <tq||rs> over the integral blocks of the Lagrangian, (T) included (cc_relaxed.cpp l.10;
   /// t every orbital, p active, other columns zero)
   std::array<Matrix, 2> W;
-  MOIntegrals mo;  ///< the three spin pairs (the Z-vector of relaxed_density)
+  MOIntegrals mo;  ///< the three spin pairs (made after the tape is given back; W and the Z-vector of relaxed_density)
 };
 /// (T) energy of canonical (or semicanonical: f_ia may be non-zero) spin orbitals (formulae in cc.cpp). With `t3`: the connected triples t_ijk^abc of every
 /// i<j<k (in that loop order), each over all abc.

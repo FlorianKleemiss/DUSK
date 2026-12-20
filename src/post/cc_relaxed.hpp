@@ -72,11 +72,12 @@ double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::siz
 inline constexpr double kUhfTapeOOVV = 60;
 
 /// Bytes cc() holds at the peak of the orbital-relaxed density of an unrestricted reference on the spin-blocked route
-/// (AE1; o[s] active occupied, v[s] virtual orbitals of spin s, nmo per spin): the MO integrals of the
-/// three spin pairs (3 nmo^4), the stored spin blocks of <pq||rs> and, from the reverse pass with the integral leaves
-/// on, their derivatives and the permuted copies of the mixed blocks the residual reads (3 x the stored elements),
-/// kUhfTapeOOVV, and add_w's chunk (relaxed_chunk_cap) with the permuted derivative block. With triples_density the (T)
-/// step (ccdetail::uhf_triples_density_bytes over the spin orbitals), its integral derivatives (o v^3 + o^2 v^2 + o^3 v
+/// (AE1; o[s] active occupied, v[s] virtual orbitals of spin s, nmo per spin), the larger of its two stages plus add_w's
+/// chunk (relaxed_chunk_cap): the reverse pass with the integral leaves on (the stored spin blocks of <pq||rs>, their
+/// derivatives and the permuted copies of the mixed blocks the residual reads: 3 x the stored elements, and
+/// kUhfTapeOOVV), and W (the derivatives, the MO integrals of the three spin pairs made again after the tape is given
+/// back, 3 nmo^4, and the permuted largest block). With triples_density also the (T) step
+/// (ccdetail::uhf_triples_density_bytes over the spin orbitals), its integral derivatives (o v^3 + o^2 v^2 + o^3 v
 /// spin-orbital, o and v summed over the spins) and the spin block cut from them for add_w.
 double uhf_relaxed_bytes(std::size_t nmo, const std::size_t* o, const std::size_t* v, bool triples_density,
                          bool fock_blocks);

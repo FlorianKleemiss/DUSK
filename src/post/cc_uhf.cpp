@@ -602,7 +602,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
     const bool full_route = 8 * (3 * nb * nb * nb * nb + 3 * nn * nn * nn * nn) + 2.0 * nso * nso * nso * nso / 4 * sizeof(double) <=
                             scf.options().memory_mb * 1048576.0;
     std::optional<MOIntegrals> mo;
-    // the relaxed density: always (its W and Z-vector read them; every block in memory, no streamed leaf)
+    // the relaxed density: always (every block in memory, no streamed leaf; made again for W and the Z-vector at the end)
     if (full_route || relaxed) mo = mo_integrals(scf.basis(), w, scf.options());
     const MOSource source(scf.basis(), scf.options(), mo ? 0.0 : 2.0 * nso * nso * nso * nso / 4 * sizeof(double), !mo);
     std::array<std::array<Matrix, 2>, 2> Cs;  // [spin][0 occupied, 1 virtual]
@@ -805,7 +805,6 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
         tb.ovoo[m] = tn::permute(block("ovoo", mpyz), "mpyz", "yzpm");
         tb.oovv[m] = block("oovv", sp);
       }
-    if (relaxed) out->mo = std::move(*mo);
   }
   const std::size_t base = T.v.size();
   // the relaxed density: the integral leaves' derivatives (dL/d<pq||rs> per stored spin block) are wanted in the last
@@ -849,8 +848,6 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
     for (const Tensor& x : t2) held += 8.0 * double(x.d.size());
     for (const Vec& x : D1) held += 8.0 * double(x.size());
     for (const Vec& x : D2) held += 8.0 * double(x.size());
-    if (relaxed)
-      for (const auto& x : out->mo.v) held += 8.0 * double(x.size());
   }  // (pool_budget below, with the residual's intermediates)
   // the five blocks as one vector for DIIS, and x += r / D on it
   auto flat = [](const std::array<Tensor, 2>& a, const std::array<Tensor, 3>& b) {
@@ -1108,21 +1105,33 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
   }
   if (relaxed) {  // W from the integral leaves' derivatives, block by block (add_w)
     Timer tm("cc_relaxed_w");
-    for (int s = 0; s < 2; ++s) out->W[s] = Matrix(n, n);
+    // the derivatives kept (a leaf nothing depends on has none), the rest of the tape given back; then the MO integrals
+    // of W and the Z-vector, which are not held through CCSD, (T) and Lambda
+    struct Grad {
+      const char* types;
+      std::string name;
+      Tensor G;
+    };
+    std::vector<Grad> grads;
     for (const auto& [k, types] : kTypes)
-      for (const auto& [name, var] : defs[k].block) {
-        Tensor& G = T.g[var];
-        if (G.d.empty()) continue;  // nothing depends on this block
-        int sp[4];
-        std::size_t dim[4], off[4];
-        for (int x = 0; x < 4; ++x) {
-          sp[x] = name[x] == 'b' ? 1 : 0;
-          dim[x] = types[x] == 'o' ? no[sp[x]] : nv[sp[x]];
-          off[x] = types[x] == 'o' ? nfc : nocc[sp[x]];
-        }
-        add_w(G, sp, dim, off, out->mo, out->W);
-        G = Tensor();
+      for (const auto& [name, var] : defs[k].block)
+        if (!T.g[var].d.empty()) grads.push_back({types, name, std::move(T.g[var])});
+    T = Tape();
+    tn::pool_trim();
+    ccrelax::trim_heap();
+    out->mo = mo_integrals(scf.basis(), w, scf.options());
+    for (int s = 0; s < 2; ++s) out->W[s] = Matrix(n, n);
+    for (Grad& g : grads) {
+      int sp[4];
+      std::size_t dim[4], off[4];
+      for (int x = 0; x < 4; ++x) {
+        sp[x] = g.name[x] == 'b' ? 1 : 0;
+        dim[x] = g.types[x] == 'o' ? no[sp[x]] : nv[sp[x]];
+        off[x] = g.types[x] == 'o' ? nfc : nocc[sp[x]];
       }
+      add_w(g.G, sp, dim, off, out->mo, out->W);
+      g.G = Tensor();
+    }
     // the (T) step's derivatives with respect to <ei||bc>, <ma||jk>, <ij||ab> (over the spin orbitals `so`): cut into
     // their spin blocks, every one that conserves S_z (the others are integrals zero by spin), each element once
     const std::pair<const char*, Tensor*> trip[] = {{"vovv", &tg.gvovv}, {"ovoo", &tg.govoo}, {"oovv", &tg.goovv}};
