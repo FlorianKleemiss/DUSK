@@ -5,6 +5,16 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- C API, dusk_cli and python mirror (AA2): `dusk_freq_options` gains `method` (`DUSK_FREQ_FD` default / `DUSK_FREQ_ANALYTIC`:
+  `hessian_analytic` on the handle's last run), `cphf_max_iterations`, `cphf_tolerance`, `cphf_batch`; `dusk_freq_result`
+  gains `cphf_iterations` (appended; older `struct_size` keeps finite differences and writes no new field; the python
+  `FreqOptions`/`FreqResult` follow, `check_layout` in ctest python). `dusk_frequencies` also fills the fields an older
+  `struct_size` does not cover with the defaults (before, the qrrho fields of a pre-2026-12-19 struct were uninitialised).
+  `dusk_cli`: `post=df-mp2 density=unrelaxed|relaxed|both` (RI-MP2 densities, `dusk::mp2` with `aux_basis`) and
+  `post=df-ccsd density=unrelaxed` (`df_correlation{.density}`); `df-ccsd(t)`, relaxed `df-ccsd` and ROHF stay refused (exit
+  2); keys `freq_cphf_max_iterations`, `freq_cphf_batch`. Tests "capi: dusk_frequencies with method analytic equals
+  hessian_analytic; an older struct gets finite differences", "cli: df-mp2 and df-ccsd densities equal the library's",
+  "cli: freq_method=analytic gives ..." (new keys). [aa2-capi-cli-features]
 - CCSD density speed (Z7, no numerical change): the tape adds a contraction's product into a gradient, into the rows of
   a streamed contraction's output, or into a streamed batch sum in permuted order directly instead of through a permuted
   copy, and a streamed batch sum is permuted once instead of once per batch. Alanine def2-SVP CCSD density at

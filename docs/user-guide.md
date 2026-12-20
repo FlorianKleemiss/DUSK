@@ -317,7 +317,7 @@ differences of analytic gradients (`hessian_fd`), - = refused with a message tha
 | ROHF (experimental) | Y | - | - | - | MP2 (energy), CI |
 | host J/K builder (`set_jk_builder`) | Y | - | - | Y | MP2, CCSD |
 
-C interface: energies, gradient, `dusk_optimize`, `dusk_frequencies` (finite differences only), the options of the table
+C interface: energies, gradient, `dusk_optimize`, `dusk_frequencies` (finite differences, or `method = DUSK_FREQ_ANALYTIC`: `hessian_analytic` of the last `dusk_run`, with `cphf_tolerance`, `cphf_max_iterations`, `cphf_batch`; fields appended 2026-12-20, older `struct_size` keeps finite differences), the options of the table
 at the end of this section; TDDFT and post-HF are C++ and `dusk_cli` only. Planned or in review and not yet documented here: the analytic
 meta-GGA Hessian, local CC memory.
 
@@ -1358,7 +1358,8 @@ double xmin[9];
 int st = dusk_optimize(s, &oo, &orr, xmin, 9);                 /* 0 converged, 1 max_steps reached, < 0 error */
 dusk_scf* m = dusk_create(3, Z, xmin, 0, 1, "def2-svp", NULL); /* the minimum; tighter convergence for the Hessian */
 o.conv_energy = 1e-9; o.conv_commutator = 1e-9; dusk_set_options(m, &o);
-dusk_freq_options fo; dusk_freq_options_default(&fo);         /* symmetry_number 0: detected; fo.qrrho = DUSK_QRRHO_* */
+dusk_freq_options fo; dusk_freq_options_default(&fo);         /* symmetry_number 0: detected; fo.qrrho = DUSK_QRRHO_*;
+                                                                   fo.method = DUSK_FREQ_ANALYTIC (after dusk_run): analytic Hessian */
 dusk_freq_result fr = {0}; fr.struct_size = sizeof fr;
 double freq[9], hess[81];                                       /* 3 natom and (3 natom)^2 */
 dusk_frequencies(m, &fo, &fr, freq, 9, hess, 81);               /* freq[0 .. fr.nvib-1] cm^-1; fr.zpe, fr.h, fr.g */
@@ -1802,6 +1803,7 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 |---|---|---|
 | `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / tau meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=5` for frequencies: level 4 is not better than 3 in the low modes, alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5, docs/hessian-analytic.md stage 8; levels 1-4 prune the angular grid near the nuclei to the same 50 / 110-point rules, which a fixed grid feels, stage 10; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, laplacian meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
 | `freq_cphf_tolerance` | hartree (1e-9) | `HessianAnalyticOptions::cphf_tolerance`; needs `freq_method=analytic` |
+| `freq_cphf_max_iterations`, `freq_cphf_batch` | int >= 1 (60), int >= 0 (0) | `HessianAnalyticOptions::cphf_max_iterations`, `cphf_batch`; need `freq_method=analytic` |
 | `freq_step` | bohr (0.001) | `HessianOptions::step`; with `freq_method=analytic` only together with D3 |
 | `freq_temperature`, `freq_pressure` | K (298.15), Pa (101325) | of the thermochemistry |
 | `freq_symmetry` | `auto` or an integer >= 1 (auto) | rotational symmetry number; auto: from the geometry (2 for water, 3 for ammonia); before 2026-12-19 the default was 1 |
@@ -1840,7 +1842,7 @@ thermochemistry's energy as with `task=opt`; `dispersion=d4`, double hybrids, `f
 | `post` | comma list (none) of `mp2`, `mp3`, `mp4sdq`, `mp4`, `ccsd`, `ccsd(t)`, `df-mp2`, `df-ccsd`, `df-ccsd(t)`, `lmp2`, `lccsd`, `lccsd(t)` | each runs on the same reference; `_t` may replace `(t)` (quote `(t)` in a shell) |
 | `frozen_core` | integer per spin (0; for a double hybrid the chemical core) | for every method and the MP2 part of a double hybrid |
 | `dh_aux` | `none` \| name \| `autoaux` (`none`) | `method` = a double hybrid only: RI basis of its MP2 part (e.g. `def2-svp-rifit`); `none`: exact integrals |
-| `density` | `none` \| `unrelaxed` \| `relaxed` \| `both` (`none`) | MP2: both; MP3/MP4: unrelaxed; CCSD and CCSD(T): both (for `ccsd(t)` the CCSD(T) density, `triples_density`); local: unrelaxed (closed shell); `df-*`: none. A kind a listed method cannot give is an error |
+| `density` | `none` \| `unrelaxed` \| `relaxed` \| `both` (`none`) | MP2: both; MP3/MP4: unrelaxed; CCSD and CCSD(T): both (for `ccsd(t)` the CCSD(T) density, `triples_density`); local: unrelaxed (closed shell); `df-mp2`: RI-MP2 (`MP2Options::aux_basis` = `corr_aux`) unrelaxed and relaxed on explicit request, `df-ccsd`: unrelaxed (`DFCorrelationOptions::density`, RHF/UHF) on explicit request; the other `df-*` and `reference=rohf`: none. A kind a listed method cannot give is an error |
 | `corr_aux` | name \| `autoaux` (none) | fitting basis of `df-*` (required) and of `l*` (optional: exact integrals without it) |
 | `cc_conv_energy` (1e-11), `cc_conv_residual` (1e-10), `cc_max_iter` (100), `cc_spin_adapted` (true) | | `CCOptions`; the two thresholds also for `df-*` and `l*` |
 | `triples_invariant` | true/false (true) | `CCOptions::triples_semicanonical` |

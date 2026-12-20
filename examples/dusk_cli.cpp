@@ -459,6 +459,12 @@ int run(Keys& K) {
   const bool freq_analytic = K.choice("freq_method", "fd", {"fd", "analytic"}) == "analytic";
   dusk::HessianAnalyticOptions hao;
   hao.cphf_tolerance = K.d("freq_cphf_tolerance", hao.cphf_tolerance);
+  hao.cphf_max_iterations = K.i("freq_cphf_max_iterations", hao.cphf_max_iterations);
+  hao.cphf_batch = K.i("freq_cphf_batch", hao.cphf_batch);
+  if (hao.cphf_max_iterations < 1) fail("freq_cphf_max_iterations must be >= 1");
+  if (hao.cphf_batch < 0) fail("freq_cphf_batch must be >= 0 (0: by the memory)");
+  for (const char* k : {"freq_cphf_max_iterations", "freq_cphf_batch"})
+    if (K.kv.count(k) && !freq_analytic) fail(std::string("'") + k + "' needs freq_method=analytic");
   hao.verbosity = o.verbosity;
   if (!(hao.cphf_tolerance > 0)) fail("freq_cphf_tolerance must be > 0");
   if (K.kv.count("freq_cphf_tolerance") && !freq_analytic) fail("'freq_cphf_tolerance' needs freq_method=analytic");
@@ -525,7 +531,9 @@ int run(Keys& K) {
                  "task=opt to another structure and move frequencies; use cosx_grid=2 or higher (docs/cosx.md)\n");
   for (const auto& t : post) {  // densities a method cannot give are refused, not skipped
     if (dens == "none") break;
-    if (t.rfind("df-", 0) == 0) fail(t + ": energies only, no density (density=none)");
+    if (t == "df-ccsd(t)") fail(t + ": energies only, no density (density=none)");
+    if (t.rfind("df-", 0) == 0 && ref == "rohf") fail(t + " on reference=rohf: energy only, no density (density=none)");
+    if (t == "df-ccsd" && want_relaxed) fail(t + ": no relaxed density (density=unrelaxed)");
     if (t == "mp2" && ref == "rohf") fail("mp2 on reference=rohf: energy only, no density (density=none)");
     if (want_relaxed && (t.rfind("mp", 0) == 0 && t != "mp2")) fail(t + ": no relaxed density (density=unrelaxed)");
     if (want_relaxed && t[0] == 'l') fail(t + ": no relaxed density (density=unrelaxed)");
@@ -822,11 +830,21 @@ int run(Keys& K) {
            {"iterations_lambda", num(x.iterations_lambda)}};
       if (want_unrelaxed) density("unrelaxed", x.D);
       if (want_relaxed) density("relaxed", x.D_relaxed);
+    } else if (t == "df-mp2" && (want_unrelaxed || want_relaxed)) {  // RI-MP2 (MP2Options::aux_basis) with its densities
+      const auto x = dusk::mp2(scf, r, {.frozen_core = frozen_core, .relaxed = want_relaxed, .aux_basis = caux.get()});
+      p = {{"e_hf", num(x.e_hf)}, {"e_corr", num(x.e_corr)}, {"e_same_spin", num(x.e_same_spin)},
+           {"e_opposite_spin", num(x.e_opposite_spin)}, {"e_singles", num(x.e_singles)}, {"e_total", num(x.e_total)},
+           {"naux", num(caux->nbf())}};
+      if (want_unrelaxed) density("unrelaxed", x.D_unrelaxed);
+      if (want_relaxed) density("relaxed", x.D_relaxed);
     } else if (t[0] == 'd') {
+      const bool df_density = t == "df-ccsd" && want_unrelaxed;
       const auto x = dusk::df_correlation(scf, r, {.aux_basis = caux.get(), .frozen_core = frozen_core,
                                                    .ccsd = t != "df-mp2", .triples = t == "df-ccsd(t)",
                                                    .conv_energy = cco.conv_energy, .conv_residual = cco.conv_residual,
-                                                   .max_iter = cco.max_iter, .open_shell = open});
+                                                   .max_iter = cco.max_iter, .open_shell = open,
+                                                   .density = df_density});
+      if (df_density) density("unrelaxed", x.D);
       const double corr = t == "df-mp2" ? x.e_mp2 : x.e_ccsd + x.e_triples;
       p = {{"e_hf", num(x.e_hf)}, {"e_mp2", num(x.e_mp2)}, {"e_mp2_os", num(x.e_mp2_os)}, {"e_mp2_ss", num(x.e_mp2_ss)},
            {"e_mp2_singles", num(x.e_mp2_singles)}, {"e_ccsd", num(x.e_ccsd)}, {"e_triples", num(x.e_triples)}, {"e_total", num(x.e_hf + corr)},

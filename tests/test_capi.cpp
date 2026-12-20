@@ -1286,6 +1286,76 @@ TEST_CASE("capi: dusk_optimize and dusk_frequencies equal the C++ results (water
   }
 }
 
+TEST_CASE("capi: dusk_frequencies with method analytic equals hessian_analytic; an older struct gets finite differences") {
+  static_assert(offsetof(dusk_freq_options, method) == offsetof(dusk_freq_options, reserved1) + sizeof(int));
+  static_assert(offsetof(dusk_freq_result, cphf_iterations) == offsetof(dusk_freq_result, symmetry_detected) + sizeof(int));
+  const auto mol = water();
+  const dusk_options o = tight_c(false);
+  Handle h{create(mol, "sto-3g")};
+  REQUIRE(h.p);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  dusk_freq_options q;
+  REQUIRE(dusk_freq_options_default(&q) == 0);
+  CHECK(q.method == DUSK_FREQ_FD);
+  CHECK(q.cphf_tolerance == dusk::HessianAnalyticOptions{}.cphf_tolerance);
+  CHECK(q.cphf_max_iterations == dusk::HessianAnalyticOptions{}.cphf_max_iterations);
+  CHECK(q.cphf_batch == 0);
+  q.method = DUSK_FREQ_ANALYTIC;
+  dusk_freq_result fr;
+  fr.struct_size = sizeof fr;
+  std::vector<double> freq(9, -1.0), H(81);
+  // before a run there is nothing to differentiate
+  CHECK(dusk_frequencies(h.p, &q, &fr, freq.data(), 9, H.data(), 81) == DUSK_ERR_NO_RESULT);
+  dusk_result res;
+  res.struct_size = sizeof res;
+  REQUIRE(dusk_run(h.p, &res) == 0);
+  REQUIRE(dusk_frequencies(h.p, &q, &fr, freq.data(), 9, H.data(), 81) == 0);
+  Options co = tight();
+  SCF scf(mol, load_basis(mol, "sto-3g"), co);
+  const Result cr = scf.run();
+  const HessianResult ch = hessian_analytic(scf, cr);
+  const Frequencies cf = frequencies(ch.molecule, ch.hessian);
+  CHECK(fr.evaluations == 1);
+  CHECK(fr.cphf_iterations == ch.cphf_iterations);
+  CHECK(fr.cphf_iterations > 0);
+  CHECK(max_diff(H.data(), ch.hessian.a) <= 1e-10);
+  CHECK(max_diff(freq.data(), cf.frequencies) <= 1e-8);
+  CHECK(std::abs(fr.energy - ch.energy) <= 1e-10);
+  MESSAGE("analytic Hessian, C API against C++: " << max_diff(H.data(), ch.hessian.a));
+  // a looser tolerance is passed on; refused values are refused before anything runs
+  dusk_freq_options bad = q;
+  bad.cphf_max_iterations = 0;
+  CHECK(dusk_frequencies(h.p, &bad, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  bad = q, bad.cphf_tolerance = 0;
+  CHECK(dusk_frequencies(h.p, &bad, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  bad = q, bad.cphf_batch = -1;
+  CHECK(dusk_frequencies(h.p, &bad, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  bad = q, bad.method = 2;
+  CHECK(dusk_frequencies(h.p, &bad, nullptr, nullptr, 0, nullptr, 0) == DUSK_ERR_INVALID_ARGUMENT);
+  // a caller of the previous header (no qrrho, no method fields, garbage never read): finite differences as before
+  Handle g{create(mol, "sto-3g")};
+  dusk_options of = o;
+  of.conv_commutator = 1e-9;
+  REQUIRE(g.p);
+  REQUIRE(dusk_set_options(g.p, &of) == 0);
+  dusk_freq_options full;
+  REQUIRE(dusk_freq_options_default(&full) == 0);
+  const std::size_t prev = offsetof(dusk_freq_options, method);
+  std::vector<unsigned char> raw(sizeof(dusk_freq_options), 0xFF);
+  std::memcpy(raw.data(), &full, prev);
+  reinterpret_cast<dusk_freq_options*>(raw.data())->struct_size = prev;
+  dusk_freq_result old;
+  old.struct_size = offsetof(dusk_freq_result, cphf_iterations);
+  std::vector<double> freq2(9), H2(81);
+  REQUIRE(dusk_frequencies(g.p, reinterpret_cast<dusk_freq_options*>(raw.data()), &old, freq2.data(), 9, H2.data(), 81) == 0);
+  CHECK(old.evaluations == 6 * 3 + 1);
+  Options fdo = tight();
+  fdo.convergence.commutator = 1e-9;
+  const HessianResult fd = hessian_fd(mol, "sto-3g", fdo);
+  CHECK(max_diff(H2.data(), fd.hessian.a) <= 1e-9);
+  CHECK(max_diff(H2.data(), ch.hessian.a) <= 1e-3);  // and near the analytic one
+}
+
 TEST_CASE("capi: dusk_optimize and dusk_frequencies check their arguments and refuse what has no gradient") {
   const auto mol = water();
   Handle h{create(mol, "sto-3g")};

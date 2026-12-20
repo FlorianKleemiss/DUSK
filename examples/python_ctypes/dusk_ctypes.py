@@ -34,6 +34,7 @@ JK_DIRECT, JK_STORED, JK_RI, JK_AUTO, JK_COSX = 0, 1, 2, 3, 4
 RELATIVITY_NONE, RELATIVITY_X2C = 0, 1
 SOLVENT_CPCM, SOLVENT_IEFPCM, SOLVENT_COSMO = 0, 1, 2
 OPT_REDUNDANT, OPT_CARTESIAN = 0, 1
+FREQ_FD, FREQ_ANALYTIC = 0, 1
 Q_OVERLAP, Q_CORE_H, Q_C, Q_EPS, Q_D, Q_F, Q_D_TOTAL = range(7)
 OK, NOT_CONVERGED = 0, 1
 
@@ -113,6 +114,8 @@ class FreqOptions(C.Structure):
         ("symmetry_number", C.c_int), ("grid_response", C.c_int), ("verbosity", C.c_int), ("reserved0", C.c_int),
         ("qrrho_freq0", C.c_double), ("qrrho_bav", C.c_double), ("symmetry_tolerance", C.c_double),
         ("qrrho", C.c_int), ("reserved1", C.c_int),
+        ("method", C.c_int), ("cphf_max_iterations", C.c_int), ("cphf_tolerance", C.c_double),
+        ("cphf_batch", C.c_int), ("reserved2", C.c_int),
     ]
 
 
@@ -125,6 +128,7 @@ class FreqResult(C.Structure):
         ("s_trans", C.c_double), ("s_rot", C.c_double), ("s_vib", C.c_double), ("cv", C.c_double),
         ("u", C.c_double), ("h", C.c_double), ("s", C.c_double), ("g", C.c_double),
         ("rotational_constants", C.c_double * 3), ("symmetry_number", C.c_int), ("symmetry_detected", C.c_int),
+        ("cphf_iterations", C.c_int), ("reserved0", C.c_int),
     ]
 
 
@@ -369,7 +373,7 @@ class Scf:
         return r, list(xyz)
 
     def frequencies(self, options=None, **fields):
-        """Hessian by finite differences, frequencies and thermochemistry at the handle's geometry (dusk_frequencies).
+        """Hessian by finite differences (method=FREQ_ANALYTIC: analytic, after run()), frequencies and thermochemistry at the handle's geometry (dusk_frequencies).
         Returns (FreqResult, frequencies in cm^-1 (nvib, imaginary negative), Hessian 3N x 3N hartree/bohr^2)."""
         o = options or self.lib.default_freq_options()
         for k, v in fields.items():

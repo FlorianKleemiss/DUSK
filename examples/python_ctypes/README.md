@@ -27,7 +27,8 @@ with dusk.Scf(lib, [8, 1, 1], xyz_bohr, basis="def2-svp") as s:
     opt, xyz_min = s.optimize(max_steps=50)         # dusk_optimize: OptResult (energy, steps, converged), xyz
 with dusk.Scf(lib, [8, 1, 1], xyz_min, basis="def2-svp") as m:
     m.run("hf", conv_energy=1e-9, conv_commutator=1e-9)               # the options the displaced SCFs take
-    fr, freq, hess = m.frequencies(symmetry_number=2)   # dusk_frequencies: FreqResult (zpe, h, s, g, ...), cm^-1
+    fr, freq, hess = m.frequencies(symmetry_number=2)   # dusk_frequencies: FreqResult (zpe, h, s, g, ...), cm^-1;
+                                                       # method=dusk_ctypes.FREQ_ANALYTIC (after m.run()): analytic Hessian, cphf_tolerance, cphf_max_iterations, cphf_batch
 ```
 
 ## Versioning
