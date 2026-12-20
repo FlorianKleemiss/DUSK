@@ -467,6 +467,40 @@ TEST_CASE("cli: df-mp2 and df-ccsd densities equal the library's") {
   }
 }
 
+TEST_CASE("cli: density=relaxed with a double hybrid gives double_hybrid's relaxed density (water B2PLYP)") {
+  const Molecule w = read_xyz(geom_water());
+  Options o = tight();
+  o.method = "b2plyp";
+  o.threads = 1;
+  SCF scf(w, load_basis(w, "sto-3g"), o);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const DoubleHybridResult x = double_hybrid(scf, r, {.relaxed_density = true});
+  const std::vector<double> m1 = bite::multipole(scf.basis(), {0, 0, 0}, 1);
+  const std::size_t n2 = x.D_relaxed[0].a.size();
+  std::array<double, 3> mu{};
+  double electrons = 0;
+  for (int k = 0; k < 3; ++k) {
+    for (std::size_t j = 0; j < n2; ++j) mu[k] -= (x.D_relaxed[0].a[j] + x.D_relaxed[1].a[j]) * m1[k * n2 + j];
+    for (std::size_t a = 0; a < w.atoms.size(); ++a) mu[k] += scf.molecule().z_eff(a) * scf.molecule().atoms[a].position[k];
+  }
+  for (std::size_t j = 0; j < n2; ++j) electrons += (x.D_relaxed[0].a[j] + x.D_relaxed[1].a[j]) * scf.overlap().a[j];
+  auto args = base("b2plyp", "sto-3g");
+  args.push_back("density=relaxed");
+  const Run c = cli(args, "dhrelax");
+  REQUIRE(c.exit == 0);
+  CHECK(std::abs(numbers(c.json, "\"double_hybrid\"", "e_total", 1)[0] - x.e_total) < kTol);
+  CHECK(std::abs(numbers(c.json, "\"double_hybrid\"", "electrons", 1)[0] - electrons) < 1e-9);
+  const std::vector<double> mc = numbers(c.json, "\"double_hybrid\"", "dipole", 3);
+  for (int k = 0; k < 3; ++k) CHECK(std::abs(mc[k] - mu[k]) < 1e-9);
+  // the unrelaxed density (and so density=both) is still refused
+  auto un = base("b2plyp", "sto-3g");
+  un.push_back("density=unrelaxed");
+  const Run cu = cli(un, "dhunrelax");
+  CHECK(cu.exit == 2);
+  CHECK(cu.json.find("a double hybrid takes no post methods") != std::string::npos);
+}
+
 TEST_CASE("cli: error paths give exit code 2 and an error message") {
   {  // unknown key (a typo never changes a calculation)
     auto args = base("hf", "sto-3g");

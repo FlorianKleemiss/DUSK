@@ -471,7 +471,7 @@ Tests (file: case name, shortened):
   D7 test_combo "tddft: ECP (HI) TDA and RPA, HF and PBE, against pyscf" (HF 2e-11 Eh; PBE on the converged grid pair (400, 1454) 1.9e-8 Eh). D8 test_tddft "z_vector polarisability with an ECP (HI HF and PBE) and with VV10 (wB97X-V, B97M-V), against the finite field" (<= 1.7e-7 au). D9 test_combo "x2c: MP2, CCSD and TDA/RPA on the sfX2C-1e reference (HBr, DZP-DKH) against pyscf" (1e-10 Eh). D10 test_combo "response: ROHF reference is refused".
 - P1 test_mp2 "total energies against pyscf"; test_cc "water RHF against pyscf (CCSD, (T), density dipole)"; test_mpn; test_ci "full CI of water and CH2"; test_local "untruncated LNO-MP2 and LNO-CCSD reproduce canonical". P2 test_mp2 "relaxed density dipole is dE/dF, OH UHF"; test_cc "OH UHF against pyscf"; test_local "open-shell local MP2 / CCSD / (T) without truncation reproduce canonical UHF, OH".
   P3 test_mp2 "ROHF reference (semicanonical ROHF-MP2), conventional and density-fitted, against pyscf and ORCA"; test_ci "full CI of water and CH2 (sto-3g), RHF and ROHF orbitals". P4 test_cosx: the `mp2(hf, rh)` throw (test_cosx.cpp:232). P5 test_dh "automatic frozen core beyond Ar and with ECPs against pyscf".
-  P6 test_dh "total, scalings and refusals" (`mp2` relaxed, `df_correlation` ccsd, `response_products`, `double_hybrid`). P7 test_mp2 "relaxed density dipole is dE/dF" (field applied through `add_perturbation`, test_mp2.cpp:92); test_cc "HeH+ density dipole is the finite-difference derivative of the CCSD energy". P8 test_ci "refused inputs" (field, callback perturbation).
+  P6 test_dh "total, scalings and refusals" (`df_correlation` ccsd, `response_products`, `double_hybrid`; `mp2` relaxed is served since AH1). P7 test_mp2 "relaxed density dipole is dE/dF" (field applied through `add_perturbation`, test_mp2.cpp:92); test_cc "HeH+ density dipole is the finite-difference derivative of the CCSD energy". P8 test_ci "refused inputs" (field, callback perturbation).
   P9 test_combo "mp2: refusals on RI, DFT and ROHF-for-CC references, one per correlation method (R5, R9)" (MP2, CC, DF, local on a KS or RI reference) and "cc: a COSX reference is refused by CC, DF and local correlation". P10 "cc: ROHF reference is refused by CC, closed-shell local correlation and the open-shell local code". P11 the D9 case (MP2 and CCSD 7e-11). P12 the E15 case (MP2 3e-12, CCSD 4e-11).
 - S1 test_solver "stability analysis on a minimum, also after a DIIS-only run". S2 "stability analysis takes UHF water at 2 A from the saddle to pyscf's minimum, DIIS and second order". S3 "ROHF and the stability analysis against ORCA 6.1.0". S4 test_jk "RI-JK SCF: second order = DIIS, threads 1 = 8, orbitals = incremental".
   S5 test_cosx "builder is linear, K symmetric, ..." (`second_order = On`, test_cosx.cpp:204). S6 test_pcm "response products are the derivative of the Fock matrix" (`second_order = On`, `stability_check`, test_pcm.cpp:180). S7 test_solver "perturbations are told when an evaluation must be exact". S8 test_jk "external J/K builder, second-order solver (RHF and UHF)".
@@ -488,12 +488,12 @@ Refusals (`std::invalid_argument` unless noted; "test" names the case that check
 - R7 `scf.cpp` (check_derivative) "Relativity::X2C has no analytic Hessian" (test_x2c "refusals (ECP atoms, analytic Hessian, light_speed)", Q8; test_hessian "analytic Hessian, what is refused and the options"). The gradient exists since 2026-12-19 (G5). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
 - R9 `mp2.cpp:49`, `cc.cpp:553`, `:660`, `df_corr.cpp:93`, `local_corr.cpp:687` "the reference must be Hartree-Fock" (test_dh.cpp:159 checks `mp2` on a B3LYP reference; the CC, DF and local throws have no test).
 - R10 retired 2026-12-20 (Z8): laplacian meta-GGAs have gradients (G15, O11).
-- R11 `scf.cpp:1184-1185` "double hybrids (...) have no gradient" (test_dh). R12 `scf.cpp:1235-1236` "double hybrids ... are not covered: the MP2 part has no response here" (test_dh). R13 `df_corr.cpp:94` "a double-hybrid reference takes MP2 only" (test_dh.cpp:148); plain `cc` on a double hybrid hits R9. `mp2.cpp:52` refuses its relaxed density (test_dh.cpp:142).
+- R11 `scf.cpp:1184-1185` "double hybrids (...) have no gradient" (test_dh). R12 `scf.cpp:1235-1236` "double hybrids ... are not covered: the MP2 part has no response here" (test_dh). R13 `df_corr.cpp:94` "a double-hybrid reference takes MP2 only" (test_dh.cpp:148); plain `cc` on a double hybrid hits R9. (`mp2` relaxed on a DH reference: served since AH1.)
 - R14 `examples/dusk_cli.cpp:470-471` "task=freq: no field or point charges" (test_cli "task=freq with a field or point charges, and a double hybrid with post, gradient, opt or freq, are refused"). R15 `ci.cpp:508` "the reference has perturbations of non-zero strength" (test_ci "refused inputs").
 - R16 `scf.cpp:1187` "a run with set_jk_builder has no gradient" (test_gradient "unsupported combinations throw"). R17 `scf.cpp:243`, `:267` (kX2CEcp): "Relativity::X2C needs an all-electron basis" (test_x2c "refusals").
   R18 `src/scf/fock.cpp:27`, `:29`, `:49` `set_jk_builder` with RI, COSX, or a range-separated functional (test_jk "external J/K builder is refused for range-separated exchange and for RI"; test_cosx.cpp:243 for COSX).
   R19 `scf.cpp:1201` (test_gradient "unsupported combinations throw", one-electron block). R20 `scf.cpp:1191` (test_combo).
-  R21 `examples/dusk_cli.cpp:491` "a double hybrid takes no post methods, densities, gradient, task=opt or task=freq here" (test_cli, same case as R14).
+  R21 `examples/dusk_cli.cpp:509` "a double hybrid takes no post methods, unrelaxed densities, gradient, task=opt or task=freq here" (test_cli, same case as R14; `density=relaxed` is served since AH1, test_cli "density=relaxed with a double hybrid ...").
   R22 `src/hessian/analytic.cpp` "a perturbation without a second derivative (electric_field, one-electron matrix, callback) has a non-zero strength" (test_hessian "analytic Hessian with point charges against finite differences ...; fields refused"; `hessian_fd` covers the field, Q7).
 
 Findings after the T1 tests (2026-12-19; U7 then covered most of them, see E16-E20, O7, O8, Q5-Q7, D11; V4 (2026-12-19) then covered COSX with VV10 (E21), TDDFT with fields and point charges (D13) and with `ri_mixed_precision` (D12), post-HF on a host-builder reference (P13) and the `dusk_cli` ECP and VV10 cells (L7); COSX frequencies by finite differences without the overlap fit since Y7 (Q10, L8); the analytic Hessian and the fit stay refused (R6). Still open: the TDDFT excitation energies of laplacian functionals against a second program): TDDFT with laplacian
@@ -642,10 +642,20 @@ double e = dh.e_total;   // = e_scf + c_os e_mp2_os + c_ss e_mp2_ss (+ e_dispers
   `ccsd = false` also accept the SCF part of a double hybrid (unscaled MP2). `double_hybrid` asks `mp2` for energies
   only (`MP2Options::density = false`: no amplitudes or density kept).
 - Only the C++ API gives the total: the C API (`dusk_set_options`) and the occ input reader refuse a double-hybrid
-  method, since their energy would be the SCF part alone. `dusk_cli` gives the total (below) and refuses `post`,
-  `density` and `gradient` with a double hybrid.
+  method, since their energy would be the SCF part alone. `dusk_cli` gives the total (below), with `density=relaxed`
+  also the relaxed density (in `double_hybrid.densities`; `density_file` name `double_hybrid_relaxed`), and refuses
+  `post`, unrelaxed densities and `gradient` with a double hybrid.
+- Relaxed density (2026-12-20, AH1): `double_hybrid(scf, r, {.relaxed_density = true}).D_relaxed` (AO, per spin, total):
+  D_KS plus the relaxed MP2 correction on the KS reference, its same- and opposite-spin parts weighted by `c_ss` and
+  `c_os` (so also DSD / SCS double hybrids), with the KS orbital Hessian and the KS Fock response (J, exact exchange
+  and the XC kernel of the SCF part) in the Z-vector. Its dipole is the field derivative of `e_total`: water B2PLYP
+  def2-SVP frozen core 0 and 1, OH UKS, RI MP2 part, all within 7e-10 au of the Richardson finite field
+  (test "dh: relaxed B2PLYP density dipole is dE/dF ..."). RKS and UKS; exact or RI (`aux_basis`) MP2 part; any J/K of the
+  SCF part. Cost: a relaxed MP2 density (MP2 Lagrangian over all orbitals, one Z-vector solve of KS response
+  products). `mp2(scf, r, {.relaxed = true})` on the same reference gives the unscaled correction (D_KS + it).
+  This is the density NoSpherA2 `-occ` needs for a double hybrid.
 - Refused with `std::invalid_argument`: `SCF::gradient` and `response_products` (the MP2 part has no derivative or
-  response here), relaxed MP2 densities on a double-hybrid reference, RestrictedOpen.
+  response here), RestrictedOpen.
 - P86 in `dsd-pbep86` and `revdsd-pbep86-d4` is P86 on PZ81 local correlation (libxc `gga_c_p86`, as Gaussian, Q-Chem,
   psi4 and the parametrisations); ORCA's is on VWN5 and its DSD energies differ by about 2e-3 Eh. ORCA also rounds
   PBE-QIDH to 0.69 / 0.67 / 0.33; DUSK uses the defining 3^(-1/3) and 1/3.
@@ -2032,7 +2042,7 @@ thermochemistry's energy as with `task=opt`; `dispersion=d4`, double hybrids, `f
 | `post` | comma list (none) of `mp2`, `mp3`, `mp4sdq`, `mp4`, `ccsd`, `ccsd(t)`, `df-mp2`, `df-ccsd`, `df-ccsd(t)`, `lmp2`, `lccsd`, `lccsd(t)` | each runs on the same reference; `_t` may replace `(t)` (quote `(t)` in a shell) |
 | `frozen_core` | integer per spin (0; for a double hybrid the chemical core) | for every method and the MP2 part of a double hybrid |
 | `dh_aux` | `none` \| name \| `autoaux` (`none`) | `method` = a double hybrid only: RI basis of its MP2 part (e.g. `def2-svp-rifit`); `none`: exact integrals |
-| `density` | `none` \| `unrelaxed` \| `relaxed` \| `both` (`none`) | MP2: both; MP3/MP4: unrelaxed; CCSD and CCSD(T): both (for `ccsd(t)` the CCSD(T) density, `triples_density`); local: unrelaxed (closed shell); `df-mp2`: RI-MP2 (`MP2Options::aux_basis` = `corr_aux`) unrelaxed and relaxed on explicit request, `df-ccsd`: unrelaxed (`DFCorrelationOptions::density`, RHF/UHF) on explicit request; the other `df-*` and `reference=rohf`: none. A kind a listed method cannot give is an error |
+| `density` | `none` \| `unrelaxed` \| `relaxed` \| `both` (`none`) | a double hybrid (no `post`): `relaxed` only (`double_hybrid.densities`); MP2: both; MP3/MP4: unrelaxed; CCSD and CCSD(T): both (for `ccsd(t)` the CCSD(T) density, `triples_density`); local: unrelaxed (closed shell); `df-mp2`: RI-MP2 (`MP2Options::aux_basis` = `corr_aux`) unrelaxed and relaxed on explicit request, `df-ccsd`: unrelaxed (`DFCorrelationOptions::density`, RHF/UHF) on explicit request; the other `df-*` and `reference=rohf`: none. A kind a listed method cannot give is an error |
 | `corr_aux` | name \| `autoaux` (none) | fitting basis of `df-*` (required) and of `l*` (optional: exact integrals without it) |
 | `cc_conv_energy` (1e-11), `cc_conv_residual` (1e-10), `cc_max_iter` (100), `cc_spin_adapted` (true) | | `CCOptions`; the two thresholds also for `df-*` and `l*` |
 | `triples_invariant` | true/false (true) | `CCOptions::triples_semicanonical` |

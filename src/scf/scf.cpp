@@ -1308,6 +1308,13 @@ Matrix SCF::source_gradient(const Result& r, std::size_t term) {
   for (double& x : g.a) x *= t.strength;
   return g;
 }
+namespace {
+thread_local int scf_part_response_depth = 0;
+}  // namespace
+ScfPartResponse::ScfPartResponse() { ++scf_part_response_depth; }
+ScfPartResponse::~ScfPartResponse() { --scf_part_response_depth; }
+bool ScfPartResponse::active() { return scf_part_response_depth > 0; }
+
 FockModel& response_model(SCF& scf, const Result& r) {
   SCF::Impl& I = *scf.impl_;
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("response_products: " + what); };
@@ -1320,7 +1327,7 @@ FockModel& response_model(SCF& scf, const Result& r) {
   if (wf.nbf != n || wf.unrestricted != (I.opt.reference != Reference::Restricted)) refuse("the Result does not belong to this SCF object");
   if (wf.restricted_open) refuse("Reference::RestrictedOpen is not covered; use Reference::Unrestricted");
   // shortcut: the products would be those of the SCF part alone, without the MP2 response; add it with DH gradients
-  if (I.fock->xc() && I.fock->xc()->functional().double_hybrid())
+  if (I.fock->xc() && I.fock->xc()->functional().double_hybrid() && !ScfPartResponse::active())
     refuse("double hybrids (" + I.opt.method + ") are not covered: the MP2 part has no response here");
   return *I.fock;
 }

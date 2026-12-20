@@ -382,9 +382,19 @@ std::vector<Matrix> z_solve(Ctx& c, std::span<const Matrix> rhs, double tol, int
   }
   p = z;
   for (int it = 0; it < max_iterations && !active.empty(); ++it) {
+    // unit search directions for the products (scaled back after): the J/K screening thresholds are absolute, and p
+    // shrinks with the residual, so unscaled late products were all screening noise (pAp <= 0 or no convergence)
     std::vector<Vec> pa;
-    for (std::size_t k : active) pa.push_back(p[k]);
-    const std::vector<Vec> Ap = apply(c, pa, Op::Plus);
+    std::vector<double> pn;
+    for (std::size_t k : active) {
+      const double nrm = std::sqrt(dot(p[k], p[k]));
+      pn.push_back(nrm > 0 ? nrm : 1.0);
+      pa.push_back(p[k]);
+      for (double& v : pa.back()) v /= pn.back();
+    }
+    std::vector<Vec> Ap = apply(c, pa, Op::Plus);
+    for (std::size_t q = 0; q < Ap.size(); ++q)
+      for (double& v : Ap[q]) v *= pn[q];
     std::vector<std::size_t> still;
     for (std::size_t q = 0; q < active.size(); ++q) {
       const std::size_t k = active[q];
