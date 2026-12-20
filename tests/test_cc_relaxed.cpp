@@ -288,7 +288,7 @@ TEST_CASE("cc: closed-shell relaxed density that exceeds memory_mb is refused be
 // AE1: the relaxed density of a UHF reference runs on the spin blocks throughout (cc_uhf.cpp: one spin-blocked reverse
 // pass with the integral leaves on gives gamma and W) and has its own estimate (ccrelax::uhf_relaxed_bytes) with the same
 // rule: refused above kRelaxedOverMemory times memory_mb with the memory it needs, runs from half of it on. The estimate
-// is far below that of the spin-orbital route it replaces (allyl def2-SVP counts: 0.36 for CCSD, 0.46 for CCSD(T)).
+// is far below that of the spin-orbital route it replaces (allyl def2-SVP counts: 0.29 for CCSD, 0.40 for CCSD(T)).
 TEST_CASE("cc: UHF relaxed density on the spin blocks that exceeds memory_mb is refused before the CC iterations") {
   const Molecule mol = oh();
   const auto basis = load_basis(mol, "def2-svp");
