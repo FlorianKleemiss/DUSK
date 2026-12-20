@@ -1096,11 +1096,10 @@ TEST_CASE("capi: relativity, solvent, COSX and ri_mixed_precision reach Options;
   }
 }
 
-TEST_CASE("capi: grid_pruning reaches Options; dusk_frequencies runs on the core-refined grid under AUTO, as hessian_fd") {
+TEST_CASE("capi: grid_pruning reaches Options and dusk_frequencies") {
   dusk_options d;
   REQUIRE(dusk_options_default(&d) == 0);
-  CHECK(d.grid_pruning == DUSK_GRID_PRUNING_AUTO);
-  CHECK(DUSK_GRID_PRUNING_AUTO == static_cast<int>(GridPruning::Auto));
+  CHECK(d.grid_pruning == DUSK_GRID_PRUNING_ON);
   CHECK(DUSK_GRID_PRUNING_ON == static_cast<int>(GridPruning::On));
   CHECK(DUSK_GRID_PRUNING_OFF == static_cast<int>(GridPruning::Off));
   CHECK(DUSK_GRID_PRUNING_CORE == static_cast<int>(GridPruning::Core));
@@ -1109,9 +1108,10 @@ TEST_CASE("capi: grid_pruning reaches Options; dusk_frequencies runs on the core
   o.method = "pbe";
   Options co = tight();
   co.method = "pbe";
-  {  // the energy of each setting equals the C++ one; AUTO is ON bit for bit, OFF and CORE other grids
-    double e[4];
-    for (int p : {DUSK_GRID_PRUNING_AUTO, DUSK_GRID_PRUNING_ON, DUSK_GRID_PRUNING_OFF, DUSK_GRID_PRUNING_CORE}) {
+  const Options tight_pbe = co;  // grid_pruning not set
+  {  // the energy of each setting equals the C++ one; OFF and CORE are other grids than the default ON
+    double e[3];
+    for (int p : {DUSK_GRID_PRUNING_ON, DUSK_GRID_PRUNING_OFF, DUSK_GRID_PRUNING_CORE}) {
       CAPTURE(p);
       Handle h{create(mol, "sto-3g")};
       REQUIRE(h.p);
@@ -1122,36 +1122,34 @@ TEST_CASE("capi: grid_pruning reaches Options; dusk_frequencies runs on the core
       CHECK(r.energy == run(mol, "sto-3g", co).energy);
       e[p] = r.energy;
     }
-    CHECK(e[DUSK_GRID_PRUNING_AUTO] == e[DUSK_GRID_PRUNING_ON]);
+    CHECK(e[DUSK_GRID_PRUNING_ON] == run(mol, "sto-3g", tight_pbe).energy);
     CHECK(std::abs(e[DUSK_GRID_PRUNING_OFF] - e[DUSK_GRID_PRUNING_ON]) > 1e-9);
     CHECK(e[DUSK_GRID_PRUNING_CORE] != e[DUSK_GRID_PRUNING_ON]);
   }
-  {  // dusk_frequencies: AUTO gives hessian_fd's Hessian (Core), ON the pruned one of hessian_fd with On
+  {  // dusk_frequencies builds its SCFs with the handle's grid_pruning: hessian_fd's Hessian with the same option
     Handle h{create(mol, "sto-3g")};
     REQUIRE(h.p);
     std::vector<double> H[2];
     for (int k = 0; k < 2; ++k) {
-      o.grid_pruning = k == 0 ? DUSK_GRID_PRUNING_AUTO : DUSK_GRID_PRUNING_ON;
+      o.grid_pruning = k == 0 ? DUSK_GRID_PRUNING_ON : DUSK_GRID_PRUNING_CORE;
       REQUIRE(dusk_set_options(h.p, &o) == 0);
       H[k].assign(81, 0.0);
       REQUIRE(dusk_frequencies(h.p, nullptr, nullptr, nullptr, 0, H[k].data(), H[k].size()) == 0);
-      co.grid_pruning = k == 0 ? GridPruning::Auto : GridPruning::On;
+      co.grid_pruning = k == 0 ? GridPruning::On : GridPruning::Core;
       CHECK(max_diff(H[k].data(), hessian_fd(mol, "sto-3g", co).hessian.a) <= 1e-10);
     }
-    co.grid_pruning = GridPruning::Core;
-    CHECK(max_diff(H[0].data(), hessian_fd(mol, "sto-3g", co).hessian.a) <= 1e-10);
-    CHECK(max_diff(H[0].data(), H[1]) > 1e-8);  // the two grids
+    CHECK(max_diff(H[0].data(), H[1]) > 1e-10);  // the two grids
   }
   {  // out of range: refused, the live options unchanged
     Handle h{create(mol, "sto-3g")};
     REQUIRE(h.p);
-    for (int bad : {-1, 4}) {
+    for (int bad : {-1, 3}) {
       o.grid_pruning = bad;
       CHECK(dusk_set_options(h.p, &o) == DUSK_ERR_INVALID_ARGUMENT);
       CHECK(std::string(dusk_last_error()).find("grid_pruning") != std::string::npos);
     }
   }
-  {  // a dusk_options that ends before grid_pruning keeps AUTO (the tail, -1 if it were read, is refused otherwise)
+  {  // a dusk_options that ends before grid_pruning keeps ON (the tail, -1 if it were read, would be refused)
     dusk_options t = tight_c(false);
     std::memset(reinterpret_cast<char*>(&t) + offsetof(dusk_options, grid_pruning), 0xFF,
                 sizeof t - offsetof(dusk_options, grid_pruning));

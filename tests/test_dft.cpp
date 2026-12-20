@@ -96,7 +96,7 @@ TEST_CASE("dft: Becke weights of sucrose equal those of the full O(N^2) cell pro
   CHECK(std::abs(sg / kSucroseSumG - 1) < 1e-12);
 }
 
-TEST_CASE("dft: grid_pruning: Auto and On are the pruned grid and energy bit for bit; Core and Off have more points; level 5 unpruned") {
+TEST_CASE("dft: grid_pruning: the default On is the pruned grid and energy bit for bit; Core and Off have more points; level 5 unpruned") {
   const Molecule mol = water();
   for (int level = 1; level <= 5; ++level) {
     CAPTURE(level);
@@ -130,11 +130,14 @@ TEST_CASE("dft: grid_pruning: Auto and On are the pruned grid and energy bit for
   Options o = tight();
   o.method = "pbe";
   const bite::Basis b = load_basis(mol, "def2-svp");
-  double e[4];
-  for (GridPruning p : {GridPruning::Auto, GridPruning::On, GridPruning::Off, GridPruning::Core}) {
-    o.grid_pruning = p;
-    SCF scf(mol, b, o);
-    e[static_cast<int>(p)] = scf.run().energy;
+  CHECK(o.grid_pruning == GridPruning::On);
+  double e[4];  // default, On, Off, Core
+  const GridPruning modes[4] = {o.grid_pruning, GridPruning::On, GridPruning::Off, GridPruning::Core};
+  for (int k = 0; k < 4; ++k) {
+    Options ok = o;
+    if (k) ok.grid_pruning = modes[k];
+    SCF scf(mol, b, ok);
+    e[k] = scf.run().energy;
   }
   CHECK(e[0] == e[1]);
   MESSAGE("water PBE/def2-SVP grid 3: E(unpruned) - E(pruned) = " << e[2] - e[1] << " Eh, E(core) - E(pruned) = " << e[3] - e[1]);

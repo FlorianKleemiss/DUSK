@@ -322,9 +322,8 @@ int run(Keys& K) {
   o.grid_level = K.i("grid", o.grid_level);
   o.grid_radial_points = K.i("radial_points", o.grid_radial_points);
   o.nl_grid_level = K.i("nl_grid", o.nl_grid_level);
-  const std::string pruning = K.choice("grid_pruning", "auto", {"auto", "on", "off", "core"});
-  o.grid_pruning = pruning == "on" ? dusk::GridPruning::On : pruning == "off" ? dusk::GridPruning::Off
-                 : pruning == "core" ? dusk::GridPruning::Core : dusk::GridPruning::Auto;
+  const std::string pruning = K.choice("grid_pruning", "on", {"on", "off", "core"});
+  o.grid_pruning = pruning == "off" ? dusk::GridPruning::Off : pruning == "core" ? dusk::GridPruning::Core : dusk::GridPruning::On;
   o.memory_mb = K.d("memory_mb", o.memory_mb);
   o.scratch_dir = K.s("scratch_dir");
   o.threads = K.i("threads", o.threads);
@@ -434,10 +433,6 @@ int run(Keys& K) {
 
   // harmonic frequencies and thermochemistry (dusk/hessian.hpp, docs/hessian.md)
   const bool want_freq = task == "freq" || task == "opt+freq";
-  // grid_pruning=auto: the whole run (also the optimisation of opt+freq) on the grid with the finer near-nucleus rules;
-  // the pruned grid's 50 / 110 points there put 5-17 cm^-1 between analytic and finite-difference frequencies of
-  // meta-GGAs (docs/user-guide.md "Grid")
-  if (want_freq && o.grid_pruning == dusk::GridPruning::Auto) o.grid_pruning = dusk::GridPruning::Core;
   dusk::HessianOptions ho;
   ho.step = K.d("freq_step", ho.step);
   ho.grid_response = grid_response;

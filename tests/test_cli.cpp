@@ -310,7 +310,7 @@ TEST_CASE("cli: freq_method=analytic gives dusk::hessian_analytic's frequencies 
   }
 }
 
-TEST_CASE("cli: grid_pruning: energies on the pruned grid by default; task=freq on the core-refined grid unless given") {
+TEST_CASE("cli: grid_pruning=on|off|core reaches the grid (on, the default, is the grid of before), also in task=freq") {
   auto energy = [](const Run& r) { return numbers(r.json, "\"scf\"", "energy", 1)[0]; };
   auto freqs = [](const Run& r) { return numbers(r.json, "\"imaginary\"", "frequencies", 3); };
   double e[4];
@@ -322,7 +322,7 @@ TEST_CASE("cli: grid_pruning: energies on the pruned grid by default; task=freq 
     REQUIRE(c.exit == 0);
     e[k] = energy(c);
   }
-  CHECK(e[0] == e[1]);  // auto = on: the energies of before
+  CHECK(e[0] == e[1]);  // the default is on: the energies of before
   CHECK(std::abs(e[2] - e[1]) > 1e-9);
   {
     const Molecule w = read_xyz(geom_water());
@@ -345,9 +345,9 @@ TEST_CASE("cli: grid_pruning: energies on the pruned grid by default; task=freq 
     REQUIRE(c.exit == 0);
     nu[k] = freqs(c), ef[k] = numbers(c.json, "\"frequencies\"", "energy", 1)[0];
   }
-  CHECK(nu[0] == nu[3]);  // auto = core for task=freq
-  CHECK(ef[0] == ef[3]);
-  CHECK(std::abs(ef[0] - e[3]) < 1e-9);
+  CHECK(nu[0] == nu[1]);  // task=freq keeps the default grid
+  CHECK(ef[0] == ef[1]);
+  CHECK(std::abs(ef[3] - e[3]) < 1e-9);
   double d = 0;
   for (int k = 0; k < 3; ++k) d = std::max(d, std::abs(nu[1][k] - nu[3][k]));
   MESSAGE("water PBE/STO-3G grid 3: analytic frequencies on the pruned and the core-refined grid differ by " << d << " cm^-1");

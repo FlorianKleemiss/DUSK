@@ -78,8 +78,7 @@ enum { DUSK_SECOND_ORDER_OFF = 0, DUSK_SECOND_ORDER_AUTO = 1, DUSK_SECOND_ORDER_
 enum { DUSK_SPILL_AUTO = 0, DUSK_SPILL_NEVER = 1, DUSK_SPILL_ALWAYS = 2 };
 enum { DUSK_RELATIVITY_NONE = 0, DUSK_RELATIVITY_X2C = 1 };                     /* dusk::Relativity */
 enum { DUSK_SOLVENT_CPCM = 0, DUSK_SOLVENT_IEFPCM = 1, DUSK_SOLVENT_COSMO = 2 }; /* dusk::SolventModel */
-enum { DUSK_GRID_PRUNING_AUTO = 0, DUSK_GRID_PRUNING_ON = 1, DUSK_GRID_PRUNING_OFF = 2,
-       DUSK_GRID_PRUNING_CORE = 3 }; /* dusk::GridPruning */
+enum { DUSK_GRID_PRUNING_ON = 0, DUSK_GRID_PRUNING_OFF = 1, DUSK_GRID_PRUNING_CORE = 2 }; /* dusk::GridPruning */
 
 /* Mirrors dusk::Options (see options.hpp for the meaning of every field). struct_size is sizeof(dusk_options)
  * of the CALLER's header: set by dusk_options_init / dusk_options_default; an older caller with a smaller struct passes its smaller
@@ -144,9 +143,8 @@ typedef struct dusk_options {
   double solvent_probe_radius;                /* Options::solvent.probe_radius, angstrom, finite and >= 0 */
   int cosx_overlap_fit;                       /* Options::cosx_overlap_fit */
   int ri_mixed_precision;                     /* Options::ri_mixed_precision */
-  /* appended (2026-12-20). A caller whose struct_size ends before it keeps DUSK_GRID_PRUNING_AUTO. */
-  int grid_pruning;                           /* Options::grid_pruning, DUSK_GRID_PRUNING_*; AUTO: ON, except in
-                                                 dusk_frequencies (CORE there, docs/user-guide.md "Grid") */
+  /* appended (2026-12-20). A caller whose struct_size ends before it keeps DUSK_GRID_PRUNING_ON. */
+  int grid_pruning;                           /* Options::grid_pruning, DUSK_GRID_PRUNING_* (ON: the grid of before) */
   int reserved5;                              /* tail padding, ignored */
 } dusk_options;
 

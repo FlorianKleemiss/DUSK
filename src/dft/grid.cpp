@@ -248,8 +248,8 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, G
   const bool prune = pruning != GridPruning::Off && level < 5;
   const int k = level;
   // Lebedev rule of each region (index into kLadder). The two innermost regions have 50 / 110 points on every level,
-  // which the analytic Hessian's fixed grid feels (5-17 cm^-1 from finite differences with grid response, meta-GGAs
-  // most; docs/user-guide.md "Grid"): GridPruning::Core gives them the third region's rule (k - 1)
+  // which the analytic Hessian's fixed grid feels in open-shell meta-GGAs (CH2 triplet TPSS 10-14 cm^-1 from finite
+  // differences with grid response; docs/user-guide.md): GridPruning::Core gives them the third region's rule (k - 1)
   int region_rule[5] = {0, std::max(0, std::min(1, k - 1)), k - 1, k, k - 1};
   if (pruning == GridPruning::Core) region_rule[0] = region_rule[1] = k - 1;
 

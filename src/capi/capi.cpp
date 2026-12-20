@@ -379,7 +379,7 @@ int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
     if (m.cosx_grid_level < 1) bad("invalid cosx_grid_level (1..5)");
     m.cosx_overlap_fit = c.cosx_overlap_fit != 0;
     m.ri_mixed_precision = c.ri_mixed_precision != 0;
-    m.grid_pruning = static_cast<dusk::GridPruning>(in(c.grid_pruning, 3, "grid_pruning"));
+    m.grid_pruning = static_cast<dusk::GridPruning>(in(c.grid_pruning, 2, "grid_pruning"));
     target = std::move(m);
     return 0;
   });
@@ -611,11 +611,7 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
     const size_t n3 = 3 * m0.atoms.size();
     need_room(frequencies, nfrequencies, n3, true, "dusk_frequencies frequencies");
     need_room(hessian, nhessian, n3 * n3, true, "dusk_frequencies hessian");
-    const dusk::HessianResult hr = dusk::hessian_fd_scf(m0, [&](const dusk::Molecule& m) {
-      dusk::SCF s = scf_at(h, m);
-      if (s.options().grid_pruning == dusk::GridPruning::Auto) s.options().grid_pruning = dusk::GridPruning::Core;  // as hessian_fd
-      return s;
-    }, ho);
+    const dusk::HessianResult hr = dusk::hessian_fd_scf(m0, [&](const dusk::Molecule& m) { return scf_at(h, m); }, ho);
     const dusk::Frequencies f = dusk::frequencies(hr.molecule, hr.hessian);
     const dusk::Thermo t = dusk::thermo(hr.molecule, f, hr.energy, to);
     write_out(frequencies, nfrequencies, f.frequencies);

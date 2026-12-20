@@ -77,11 +77,11 @@ HessianResult hessian_fd(const Molecule& m, const EnergyGradientFunction& f, con
 HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const HessianOptions& ho = {},
                              const EnergyGradientFunction& add = {});
 /// hessian_fd_scf with SCF(mol, load_basis(mol, basis), o) and load_ecp(mol, basis) (empty for an all-electron basis).
-/// o is used as given, except Options::grid_pruning Auto, which is Core here (finer near-nucleus rules, docs/user-guide.md "Grid"): with the default Convergence (normal) the water HF/def2-SVP Hessian is ~2e-4 hartree/bohr^2
+/// o is used as given: with the default Convergence (normal) the water HF/def2-SVP Hessian is ~2e-4 hartree/bohr^2
 /// (0.8 cm^-1) off pyscf's analytic one, with tight() and commutator 1e-9 3e-7 (dusk_cli task=freq tightens itself).
 HessianResult hessian_fd(const Molecule& m, const std::string& basis, const Options& o, const HessianOptions& ho = {});
 /// hessian_fd_scf with make_scf(in) at every geometry (in.positions replaced); in.start, if set, starts the reference
-/// run; grid_pruning Auto is Core, as above. Model terms are refused (std::invalid_argument), as by optimize(Input).
+/// run. Model terms are refused (std::invalid_argument), as by optimize(Input).
 HessianResult hessian_fd(const Input& in, const HessianOptions& ho = {});
 
 struct HessianAnalyticOptions {
@@ -123,8 +123,7 @@ struct HessianAnalyticOptions {
 /// std::runtime_error when the coupled-perturbed equations do not converge or the orbital Hessian is not positive
 /// definite (an unstable reference).
 HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticOptions& ho = {});
-/// SCF(m, load_basis(m, basis), o) with load_ecp(m, basis), run(), then hessian_analytic(scf, r, ho); Options::grid_pruning
-/// Auto is Core here (finer near-nucleus rules). hessian_analytic(scf, r) uses the grid of `scf` as it is.
+/// SCF(m, load_basis(m, basis), o) with load_ecp(m, basis), run(), then hessian_analytic(scf, r, ho).
 HessianResult hessian_analytic(const Molecule& m, const std::string& basis, const Options& o,
                                const HessianAnalyticOptions& ho = {});
 
