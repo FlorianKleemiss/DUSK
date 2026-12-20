@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <future>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -554,4 +555,62 @@ TEST_CASE("cc: permute_add, the streamed sums and the fused gradient adds equal 
     CHECK(T.g[x].dim == ref.dim);
     CHECK(T.g[x].d == ref.d);
   }
+}
+
+TEST_CASE("cc: einsum through strided dgemm loops equals the permuted-copy path to 1e-14 (all 4-index orders)") {
+  // every order of the 4-index operand of the contraction shapes the CC tape copies into dgemm order (an o v^3
+  // integral against singles and doubles, a doubles amplitude against an o^2 v^2 integral), forced through the loop
+  // plans (strided_gemm 2: blocks or summed chunks in parallel; 3: one dgemm after the other) and against the one-dgemm
+  // path with permuted copies (strided_gemm 0)
+  struct Restore {
+    ~Restore() { tn::strided_gemm = 1; }
+  } restore;
+  {
+    std::lock_guard<std::mutex> lk(tn::detail::plan_mutex());
+    tn::detail::plan_cache().clear();
+  }
+  const char* shapes[][3] = {{"kdac", "id", "akci"},   {"kdac", "ijcd", "kaij"}, {"kdac", "ikcd", "ia"},
+                             {"kdac", "akci", "id"},   {"kdac", "kaij", "ijcd"}, {"kdac", "ia", "ikcd"},
+                             {"ilad", "ldkc", "akic"}, {"kjac", "bkci", "ijab"}, {"ijab", "kjcb", "akic"}};
+  unsigned seed = 4242u;
+  double worst = 0;
+  std::size_t total = 0;
+  for (const auto& sh : shapes) {
+    std::string perm = sh[0];
+    std::sort(perm.begin(), perm.end());
+    do {
+      const std::string s = perm + "," + sh[1] + "->" + sh[2];
+      tn::Tensor A = random_tensor(perm, seed), B = random_tensor(sh[1], seed);
+      for (double& x : A.d) x *= 1.2345678901234567;  // full mantissas: the products and sums round
+      for (double& x : B.d) x *= 0.7071067811865476;
+      tn::strided_gemm = 0;
+      const tn::Tensor ref = tn::einsum(s, A, &B, -0.5), refT = tn::einsum(std::string(sh[1]) + "," + perm + "->" + sh[2], B, &A, 1.5);
+      for (int how : {2, 3}) {
+        tn::strided_gemm = how;
+        const tn::Tensor got = tn::einsum(s, A, &B, -0.5), gotT = tn::einsum(std::string(sh[1]) + "," + perm + "->" + sh[2], B, &A, 1.5);
+        auto scale = [](const tn::Tensor& t) {
+          double x = 1;
+          for (double y : t.d) x = std::max(x, std::abs(y));
+          return x;
+        };
+        const double d = std::max(max_diff(got, ref) / scale(ref), max_diff(gotT, refT) / scale(refT));
+        INFO(s << " strided_gemm " << how << ": " << d);
+        CHECK(d < 1e-14);  // relative to the largest element (at least 1)
+        worst = std::max(worst, d);
+      }
+      total += 2;
+    } while (std::next_permutation(perm.begin(), perm.end()));
+  }
+  // the loop plans were taken: count them by mode
+  std::size_t used[3] = {0, 0, 0};
+  {
+    std::lock_guard<std::mutex> lk(tn::detail::plan_mutex());
+    for (const auto& [key, p] : tn::detail::plan_cache())
+      if (p.use) ++used[p.mode];
+  }
+  CHECK(used[0] > 20);
+  CHECK(used[1] > 20);
+  CHECK(used[2] > 5);
+  std::printf("cc PRINT strided dgemm loops: %zu contractions, loop plans by mode %zu/%zu/%zu, largest difference %.2e\n", total,
+              used[0], used[1], used[2], worst);
 }

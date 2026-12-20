@@ -19,6 +19,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
 #include "core/omp_exceptions.hpp"
@@ -426,6 +430,273 @@ inline Tensor einsum_reference(const std::string& spec, const Tensor& A, const T
   return C;
 }
 
+/// Strided dgemm loops (AA3). 1: einsum_product may run a contraction whose operand is not stored as one matrix as a
+/// loop of dgemms over one or two of its labels, on strided views of the operands, instead of copying the operand into
+/// matrix order, when a time model says the loop is faster; the loop sums in another order (the last bits change).
+/// 0: one dgemm after permuted copies, as before. 2 (3): the loop whenever one needs fewer copies, the dgemms in
+/// parallel where the plan allows (one after the other); for the tests, which compare these on small tensors. Not
+/// thread-safe, set it between calls.
+inline int strided_gemm = 1;
+
+namespace detail {
+// How einsum_product runs a contraction as a loop: per value of the loop labels C[fx][fy] (+)= X[fx][k] Y[k][fy]; a
+// free loop label picks a block of C, a contracted one is summed over.
+struct GemmPlan {
+  bool use = false;      // false: the one-dgemm path
+  bool swap = false;     // X is B, Y is A
+  std::string loop;      // loop labels, the free ones first (one or two)
+  std::size_t nfree = 0;
+  std::string xs, ys;    // labels of X and Y as the dgemms read them (as stored, or the layout of the copy)
+  bool copyx = false, copyy = false;
+  std::string fx, fy, k; // rows, columns and contracted labels of one dgemm, in storage order
+  bool tx = false, ty = false;
+  std::string order;     // labels of the product
+  int mode = 0;          // 0: the dgemms one after the other (threaded BLAS); 1: the blocks of C in parallel (BLAS on
+                         // one thread each); 2: the summed loop cut into fixed chunks in parallel, each into its own
+                         // buffer, the buffers added in chunk order (no free loop label, small C)
+  double cost = 0;
+};
+
+// Can s (labels of a row-major tensor) without the labels in `loop` be read as a matrix whose rows are the labels g1
+// and columns the labels g2 (sets)? Each set must fill a run of consecutive positions of s and the later run must end
+// at the last position (unit stride). o1, o2: the runs in storage order; trans: g2 is stored first.
+inline bool matrix_view(const std::string& s, const std::string& loop, const std::string& g1, const std::string& g2,
+                        std::string& o1, std::string& o2, bool& trans) {
+  o1.clear(), o2.clear();
+  int f1 = -1, l1 = -1, f2 = -1, l2 = -1;
+  for (int p = 0; p < (int)s.size(); ++p) {
+    const char ch = s[p];
+    if (g1.find(ch) != std::string::npos) {
+      if (f1 < 0) f1 = p;
+      l1 = p, o1 += ch;
+    } else if (g2.find(ch) != std::string::npos) {
+      if (f2 < 0) f2 = p;
+      l2 = p, o2 += ch;
+    } else if (loop.find(ch) == std::string::npos) {
+      return false;
+    }
+  }
+  if (o1.size() != g1.size() || o2.size() != g2.size()) return false;
+  if (f1 >= 0 && l1 - f1 + 1 != (int)o1.size()) return false;
+  if (f2 >= 0 && l2 - f2 + 1 != (int)o2.size()) return false;
+  const int last = std::max(l1, l2);
+  if (last >= 0 && last != (int)s.size() - 1) return false;
+  trans = f1 >= 0 && f2 >= 0 && f2 < f1;
+  return true;
+}
+inline std::string without(const std::string& s, const std::string& drop) {
+  std::string r;
+  for (char ch : s)
+    if (drop.find(ch) == std::string::npos) r += ch;
+  return r;
+}
+inline std::string only(const std::string& s, const std::string& keep) {
+  std::string r;
+  for (char ch : s)
+    if (keep.find(ch) != std::string::npos) r += ch;
+  return r;
+}
+// Time model (seconds) for the choice between the one-dgemm path and a loop; rough numbers for one AVX2 core (MKL
+// dgemm about 30 G multiply-adds/s on large shapes, less on small ones), a permutation about 0.5 ns per element on
+// the node's 8 threads (docs/performance.md, Z7), a dgemm call on threaded BLAS a few microseconds.
+inline double gemm_eff(double m, double n, double k) { return m / (m + 8) * (n / (n + 8)) * (k / (k + 8)); }
+inline double gemm_time_threaded(double m, double n, double k, int nt) {
+  return m * n * k / (30e9 * nt * gemm_eff(m, n, k)) + 4e-6;
+}
+inline double gemm_time_single(double m, double n, double k) { return m * n * k / (30e9 * gemm_eff(m, n, k)) + 3e-7; }
+constexpr double kCopyTime = 0.5e-9;  // per element moved by a permutation
+constexpr double kAccTime = 0.3e-9;   // per element of C read and written again by a summed loop step
+constexpr double kParallelTime = 2e-6;  // an OpenMP region
+
+// The fastest loop plan for the contraction sa,sb->sc, or use = false when none beats `base` (the time of the
+// one-dgemm path). dimof: the size of each label; na, nb: elements of A and B.
+template <class Dim>
+inline GemmPlan plan_loop(const std::string& sa, const std::string& sb, const std::string& sc, Dim dimof, std::size_t na,
+                          std::size_t nb, double base, std::size_t base_copies, int nt, int how) {
+  GemmPlan best;
+  best.cost = how >= 2 ? 1e300 : 0.95 * base;
+  std::string labels;
+  for (char ch : sa + sb)
+    if (labels.find(ch) == std::string::npos) labels += ch;
+  std::vector<std::string> loops;
+  for (std::size_t i = 0; i < labels.size(); ++i) {
+    loops.push_back(std::string(1, labels[i]));
+    for (std::size_t j = i + 1; j < labels.size(); ++j) loops.push_back(std::string{labels[i], labels[j]});
+  }
+  auto count = [&](const std::string& s) {
+    double x = 1;
+    for (char ch : s) x *= (double)dimof(ch);
+    return x;
+  };
+  for (std::string loop : loops) {
+    // free loop labels first
+    std::string lf = only(loop, sc), lk = without(loop, sc);
+    loop = lf + lk;
+    for (bool swap : {false, true}) {
+      const std::string &sx = swap ? sb : sa, &sy = swap ? sa : sb;
+      const std::string fxa = only(sx, sc), fya = only(sy, sc), ka = without(sx, sc);
+      const std::string fx0 = without(fxa, loop), fy0 = without(fya, loop), k0 = without(ka, loop);
+      std::string ofx, okx, oky, ofy;
+      bool tx = false, ty = false, tyy = false;
+      const bool vx = matrix_view(sx, loop, fx0, k0, ofx, okx, tx);
+      const bool vy = matrix_view(sy, loop, k0, fy0, oky, ofy, tyy);
+      ty = tyy;
+      for (int c = 0; c < 4; ++c) {
+        const bool cx = c & 1, cy = c & 2;
+        if ((!cx && !vx) || (!cy && !vy)) continue;
+        GemmPlan p;
+        p.use = true, p.swap = swap, p.loop = loop, p.nfree = lf.size(), p.copyx = cx, p.copyy = cy;
+        // contracted order: from an operand read as it is; both copied: as in X
+        if (!cx && !cy && okx != oky) continue;
+        p.k = !cx ? okx : !cy ? oky : only(sx, k0);
+        p.fx = !cx ? ofx : only(sc, fx0);
+        p.fy = !cy ? ofy : only(sc, fy0);
+        p.tx = cx ? false : tx, p.ty = cy ? false : ty;
+        p.xs = cx ? only(loop, sx) + p.fx + p.k : sx;
+        p.ys = cy ? only(loop, sy) + p.k + p.fy : sy;
+        std::string o1, o2;
+        bool tc = false;
+        p.order = matrix_view(sc, lf, p.fx, p.fy, o1, o2, tc) && o1 == p.fx && o2 == p.fy && !tc ? sc : lf + p.fx + p.fy;
+        const double m = count(p.fx), n = count(p.fy), kk = count(p.k), blocks = count(lf), inner = count(lk);
+        const std::size_t copies = (cx ? (swap ? nb : na) : 0) + (cy ? (swap ? na : nb) : 0) +
+                                   (p.order != sc ? (std::size_t)(m * n * blocks) : 0);
+        if (how >= 2) {  // tests: every loop that copies less than the one-dgemm path, the fewest copies first
+          if (copies >= base_copies) continue;
+          p.cost = copies;
+          p.mode = how == 3 ? 0 : blocks > 1 ? 1 : inner > 1 && m * n <= 65536 ? 2 : 0;
+          if (p.cost < best.cost) best = p;
+          continue;
+        }
+        const double tcopy = kCopyTime * copies, tacc = kAccTime * (inner - 1) * m * n * blocks;
+        // mode 0
+        double t = tcopy + tacc + blocks * inner * gemm_time_threaded(m, n, kk, nt), tm;
+        int mode = 0;
+        if (blocks > 1 && (tm = tcopy + kParallelTime + tacc / std::min<double>(nt, blocks) +
+                                std::ceil(blocks / nt) * inner * gemm_time_single(m, n, kk)) < t)
+          t = tm, mode = 1;
+        if (blocks == 1 && inner > 1 && m * n <= 65536) {
+          const double nch = std::min(inner, 16.0);
+          tm = tcopy + kParallelTime + kCopyTime * nch * m * n + std::ceil(nch / nt) * std::ceil(inner / nch) * gemm_time_single(m, n, kk);
+          if (tm < t) t = tm, mode = 2;
+        }
+        if (t < best.cost) p.cost = t, p.mode = mode, best = p;
+      }
+    }
+  }
+  return best;
+}
+}  // namespace detail
+namespace detail {
+inline std::mutex& plan_mutex() {
+  static std::mutex m;
+  return m;
+}
+inline std::map<std::string, GemmPlan>& plan_cache() {
+  static std::map<std::string, GemmPlan> c;
+  return c;
+}
+// The loop of a plan (see GemmPlan); C gets the labels p.order.
+template <class Dim>
+inline Tensor run_loop(const GemmPlan& p, const Tensor& A, const Tensor& B, const std::string& sa, const std::string& sb,
+                       Dim dimof, double alpha) {
+  const Tensor &X0 = p.swap ? B : A, &Y0 = p.swap ? A : B;
+  const std::string &sx = p.swap ? sb : sa, &sy = p.swap ? sa : sb;
+  Tensor xc, yc;
+  const double *px = X0.d.data(), *py = Y0.d.data();
+  if (p.copyx) xc = permute(X0, sx, p.xs), px = xc.d.data();
+  if (p.copyy) yc = permute(Y0, sy, p.ys), py = yc.d.data();
+  auto count = [&](const std::string& s) {
+    std::size_t x = 1;
+    for (char ch : s) x *= dimof(ch);
+    return x;
+  };
+  auto stride = [&](const std::string& s, char ch) -> std::size_t {  // 0: ch not in s
+    const auto q = s.find(ch);
+    if (q == std::string::npos) return 0;
+    std::size_t x = 1;
+    for (std::size_t r = q + 1; r < s.size(); ++r) x *= dimof(s[r]);
+    return x;
+  };
+  const std::size_t m = count(p.fx), n = count(p.fy), kk = count(p.k);
+  // leading dimensions: the stride of the last label of the run stored first
+  auto lead = [&](const std::string& s, const std::string& outer, std::size_t inner) {
+    return outer.empty() ? std::max<std::size_t>(1, inner) : stride(s, outer.back());
+  };
+  const std::size_t ldx = p.tx ? lead(p.xs, p.k, m) : lead(p.xs, p.fx, kk);
+  const std::size_t ldy = p.ty ? lead(p.ys, p.fy, kk) : lead(p.ys, p.k, n);
+  const std::size_t ldc = lead(p.order, p.fx, n);
+  Tensor C;
+  for (char ch : p.order) C.dim.push_back(dimof(ch));
+  const std::size_t nc = count(p.order);
+  C.d = take(nc, false);
+  const std::size_t nl = p.loop.size();
+  std::size_t ld[2] = {1, 1}, sxl[2] = {0, 0}, syl[2] = {0, 0}, scl[2] = {0, 0};
+  for (std::size_t q = 0; q < nl; ++q) {
+    ld[q] = dimof(p.loop[q]);
+    sxl[q] = stride(p.xs, p.loop[q]), syl[q] = stride(p.ys, p.loop[q]), scl[q] = stride(p.order, p.loop[q]);
+  }
+  std::size_t blocks = 1, inner = 1;
+  for (std::size_t q = 0; q < nl; ++q) (q < p.nfree ? blocks : inner) *= ld[q];
+  // offsets of loop step (block b, summed step s): values of the loop labels in mixed radix, free ones first
+  auto offsets = [&](std::size_t b, std::size_t s, std::size_t& ox, std::size_t& oy, std::size_t& oc) {
+    ox = oy = oc = 0;
+    for (std::size_t q = nl; q-- > 0;) {
+      std::size_t& idx = q < p.nfree ? b : s;
+      const std::size_t v = idx % ld[q];
+      idx /= ld[q];
+      ox += v * sxl[q], oy += v * syl[q], oc += v * scl[q];
+    }
+  };
+  const CBLAS_TRANSPOSE ta = p.tx ? CblasTrans : CblasNoTrans, tb = p.ty ? CblasTrans : CblasNoTrans;
+  auto block = [&](std::size_t b, std::size_t s0, std::size_t s1, double* c, bool own) {
+    for (std::size_t s = s0; s < s1; ++s) {
+      std::size_t ox, oy, oc;
+      offsets(b, s, ox, oy, oc);
+      cblas_dgemm(CblasRowMajor, ta, tb, (int)m, (int)n, (int)kk, alpha, px + ox, (int)ldx, py + oy, (int)ldy,
+                  s == s0 ? 0.0 : 1.0, c + (own ? 0 : oc), (int)(own ? n : ldc));
+    }
+  };
+  {
+    Timer tm("tn_gemm");
+    if (p.mode == 0) {
+      for (std::size_t b = 0; b < blocks; ++b) block(b, 0, inner, C.d.data(), false);
+    } else if (p.mode == 1) {
+      OmpExceptions ex;
+#pragma omp parallel
+      {
+        blas::ThreadScope one(1);
+#pragma omp for schedule(dynamic)
+        for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)blocks; ++b) ex.run([&] { block((std::size_t)b, 0, inner, C.d.data(), false); });
+      }
+      ex.rethrow();
+    } else {
+      // fixed chunks of the summed loop (independent of the thread count), each into its own m x n buffer
+      const std::size_t nch = std::min<std::size_t>(inner, 16);
+      std::vector<double> buf = take(nch * m * n, false);
+      OmpExceptions ex;
+#pragma omp parallel
+      {
+        blas::ThreadScope one(1);
+#pragma omp for schedule(dynamic)
+        for (std::ptrdiff_t j = 0; j < (std::ptrdiff_t)nch; ++j)
+          ex.run([&] { block(0, (std::size_t)j * inner / nch, ((std::size_t)j + 1) * inner / nch, buf.data() + (std::size_t)j * m * n, true); });
+      }
+      ex.rethrow();
+      // C (order fx + fy or the output order: a matrix with leading dimension ldc) = the chunks summed in order
+      for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+          double x = buf[i * n + j];
+          for (std::size_t c = 1; c < nch; ++c) x += buf[(c * m + i) * n + j];
+          C.d[i * ldc + j] = x;
+        }
+      give(std::move(buf));
+    }
+  }
+  give(std::move(xc.d)), give(std::move(yc.d));
+  return C;
+}
+}  // namespace detail
+
 /// alpha * einsum("<a>,<b>-><c>", A, B); with B == nullptr a plain permutation "<a>-><c>". Every label is a free
 /// label of one operand (in the output) or contracted between both; no label is shared by both operands and the output.
 /// One dgemm. An operand that already is a matrix [free][contracted] or [contracted][free] goes into it as it is
@@ -482,6 +753,35 @@ inline Tensor einsum_product(const std::string& spec, const Tensor& A, const Ten
   const std::string &sx = best.swap ? sb : sa, &sy = best.swap ? sa : sb, &fx = best.swap ? fb : fa, &fy = best.swap ? fa : fb;
   const std::string& k = *best.k;
   const std::size_t m = best.swap ? nb : na, n = best.swap ? na : nb;
+  // an operand that is not one matrix: a loop of dgemms on strided views of it may be faster than its copy
+  if (strided_gemm != 0 && m * n * kk != 0 && best.cost > (sc != fx + fy ? na * nb : 0)) {
+#ifdef _OPENMP
+    const int nt = omp_in_parallel() ? 1 : omp_get_max_threads();
+#else
+    const int nt = 1;
+#endif
+    std::string key = spec + '|' + std::to_string(strided_gemm) + '|' + std::to_string(nt);
+    for (std::size_t x : A.dim) key += ',' + std::to_string(x);
+    key += ';';
+    for (std::size_t x : B->dim) key += ',' + std::to_string(x);
+    detail::GemmPlan p;
+    bool found = false;
+    {
+      std::lock_guard<std::mutex> lk(detail::plan_mutex());
+      const auto it = detail::plan_cache().find(key);
+      if (it != detail::plan_cache().end()) p = it->second, found = true;
+    }
+    if (!found) {
+      const double base = detail::kCopyTime * (double)best.cost + detail::gemm_time_threaded((double)m, (double)n, (double)kk, nt);
+      p = detail::plan_loop(sa, sb, sc, dimof, A.d.size(), B->d.size(), base, best.cost, nt, strided_gemm);
+      std::lock_guard<std::mutex> lk(detail::plan_mutex());
+      detail::plan_cache().emplace(key, p);
+    }
+    if (p.use) {
+      order = p.order;
+      return detail::run_loop(p, A, *B, sa, sb, dimof, alpha);
+    }
+  }
 
   Tensor C;
   for (char ch : fx) C.dim.push_back(dimof(ch));
