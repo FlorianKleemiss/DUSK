@@ -159,6 +159,7 @@ struct ClosedShellTriplesGrad {
   // loop (each further one holds a copy of the derivatives). Infinite: no limit
   double keep_bytes = HUGE_VAL;
   bool verbose = false, kept = false;
+  int threads_used = 0;  ///< set: threads of the first loop (and of a fused oo pass); below the threads asked when keep_bytes is short
   tn::Tensor t1, t2, fov, foo, fvv;
 };
 /// (T) energy of canonical closed-shell orbitals (the value of cc_rhf.cpp's triples(), rounding aside) and its

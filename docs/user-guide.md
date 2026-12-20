@@ -984,7 +984,7 @@ block. Some runs peak higher than before (benzene CCSD(T) 3.0 -> 3.4 GB): tensor
 kept for reuse until the call returns; `memory_mb` does not count them. The (T) part of the CCSD(T) density
 (`CCOptions::triples_density`) runs on as many threads as `memory_mb` leaves room for, each thread after the first
 holding a copy of the derivative tensors: with a `memory_mb` below what `cc()` already holds it runs on one thread
-(CH3CHO def2-SVP: 3.4 times faster than before at 8 threads with the default `memory_mb`).
+(on the closed-shell route one line at verbosity >= 1 when it runs on fewer threads than asked; CH3CHO def2-SVP: 3.4 times faster than before at 8 threads with the default `memory_mb`).
 
 ### Localised orbitals and local correlation (issue #10)
 

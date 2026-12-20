@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
+  than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
+  benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)
+  derivatives are the finite differences of its energy; kept equals recomputed" checks the thread count
+  (`ClosedShellTriplesGrad::threads_used`). [claude/aa1-cc-rhf-triples-density]
 - Closed-shell CCSD(T) density within `memory_mb` (review of AA1): the (T) part plans its kept triples, its threads and
   the rows of the occupied-block pass within `memory_mb` less what `cc()` holds, but (ac|bd), packed in memory, is no
   tape variable and was not counted, and the heap pages freed by the CCSD iterations and by the first loop's threads

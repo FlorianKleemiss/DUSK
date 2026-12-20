@@ -502,6 +502,10 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
   const int nt_all = threads > 0 ? threads : omp_get_max_threads();
   int nt = nt_all;
   if (std::isfinite(grad.keep_bytes)) nt = static_cast<int>(std::clamp(1.0 + std::floor(std::max(rest, 0.0) / (acc + scratch)), 1.0, double(nt)));
+  grad.threads_used = nt;
+  if (nt < nt_all && grad.verbose)
+    std::printf("     (T) density: memory_mb leaves room for %d of %d threads (each further one holds %.0f MB)\n", nt, nt_all,
+                (acc + scratch) / 1048576.0);
   struct Sums {
     Tensor t1, t2, fov, fvv;
     Vec eo;
