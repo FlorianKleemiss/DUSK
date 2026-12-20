@@ -20,7 +20,13 @@ covers it. Commits and branches in brackets.
   4.8e-6 Eh/bohr^2 (3-point at 1e-3), frequencies <= 0.012 cm^-1; grids 4 and 5 (Core pruning) against 5-point differences <= 9.0e-6 (SCAN-L), 7.5e-6 (r2SCAN-L), 8.5e-8 (BR89) Eh/bohr^2 and <= 0.019 cm^-1 (water RKS, CH2 triplet UKS BR89 and r2SCAN-L). Closed-shell UKS = RKS 1.4e-10.
   The fixed-grid mode of `hessian_displaced` matches the analytic PBE and TPSS terms to 4.8e-9 (step 1e-5). LDA, GGA
   and tau meta-GGA Hessians are unchanged bit for bit (dusk_cli analytic Hessians of water PBE/TPSS/r2SCAN and CH3 UKS
-  PBE/TPSS identical to the integration build). Water r2SCAN-L grid 3, 16 threads: analytic 1.9 s, `fd` 2.7 s. VV10
+  PBE/TPSS identical to the integration build). Water r2SCAN-L grid 3, 16 threads: analytic 1.9 s, `fd` 2.7 s.
+  Against `freq_method=fd` (F6, 6N differences of SCF gradients), review measurements (r2SCAN-L / def2-SVP, grid 4, Core
+  pruning, 16 threads, Hessian stage): water 4.0 s against 5.7 s, NH3 8.5 against 10.3 s, alanine (13 atoms) 331 s
+  against 542 s, peak resident memory 2.4 against 4.4 GB: only 1.2-1.6x faster than F6, and no more accurate (alanine
+  1.9e-6 Eh/bohr^2 and 0.009 cm^-1 from `fd`; NH3 r2SCAN-L / SCAN-L 2.7e-6 / 1.4e-6 from 5-point differences, where
+  `fd` at its default step is 5.9e-7 / 9.1e-6 off); translation sums 5e-8 against 3e-7. Bit-identical at a fixed thread
+  count, 1e-10 between 1 and 16 threads. VV10
   and double hybrids stay refused; the C API refusal test now uses VV10 and runs SCAN-L. Tests: test_hessian "analytic
   Hessian of laplacian meta-GGAs against differences of DUSK's gradients (...; grid 3)", "slow-hessian: analytic
   Hessians of laplacian meta-GGAs against 5-point differences of DUSK's gradients (...; grids 4 and 5, Core pruning)"

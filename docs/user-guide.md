@@ -595,6 +595,13 @@ Against differences of DUSK's own SCF gradients (pyscf has no laplacian function
 Eh/bohr^2 and 0.012 cm^-1 (water BR89 and r2SCAN-L, CH2 triplet UKS r2SCAN-L), grids 4 and 5 (Core pruning) against 5-point differences <= 9.0e-6 (SCAN-L), 7.5e-6 (r2SCAN-L), 8.5e-8 (BR89) Eh/bohr^2 and <= 0.019 cm^-1 (water RKS, CH2 triplet UKS BR89 and r2SCAN-L). The step of the differences
 matters little (1e-4 against 5e-5: <= 3.4e-9 Eh/bohr^2). VV10 and double hybrids stay refused.
 
+Cost and value against `freq_method=fd` (6N differences of SCF gradients): the XC part costs 12 natom XC gradient and
+potential passes, each with its own grid, so the gain over `fd` is small. r2SCAN-L / def2-SVP, grid 4, Core pruning,
+16 threads, Hessian stage: water 4.0 s against 5.7 s, NH3 8.5 against 10.3 s, alanine (13 atoms) 331 s against 542 s
+(peak resident memory 2.4 against 4.4 GB). The accuracy is that of `fd`, not better: alanine 1.9e-6 Eh/bohr^2 and
+0.009 cm^-1 apart; NH3 r2SCAN-L and SCAN-L 2.7e-6 and 1.4e-6 from 5-point differences of the gradients (`fd` at its
+default step 5.9e-7 and 9.1e-6). Either method is fine; `analytic` is the cheaper one.
+
 Example (water r2SCAN-L / def2-SVP, grid 3, 16 threads):
 
 ```bash
