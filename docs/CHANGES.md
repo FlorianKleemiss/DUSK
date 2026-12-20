@@ -25,6 +25,11 @@ covers it. Commits and branches in brackets.
   "slow-cc: UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one, CH3 and NO2",
   "cc: ccsdt-density OH UHF against pyscf", "cc: ccsdt-density options that do not fit are refused" (no test
   compares time or memory). [claude/ab2-uhf-ccsd-t-density]
+- UHF CCSD(T) density (AB2 review): the CCSD blocks (ovvv, vovv, vvvo, <ab||cd> and their read buffers) are placed in
+  memory or on disk by `memory_mb` less the (T) derivatives' estimate, since they stay through the (T) part (Lambda
+  reads them). Before, allyl def2-SVP at `memory_mb` = the estimate (979 MB) peaked at 1598 MB RSS (blocks in memory on
+  top of the (T) buffers; Y1 allows 979 + 380). Same density. Test "cc: UHF CCSD(T) density with memory_mb at its (T)
+  estimate (CCSD blocks on disk) equals the in-memory run". [claude/ab2-uhf-ccsd-t-density]
 - Relaxed CCSD(T) closed-shell estimate (`closed_shell_relaxed_bytes(..., true)`) also counts the (T) derivative with
   respect to (ia|bc) (o v^3): it is held beside the reverse pass's own (ia|bc) derivatives, so benzene def2-SVP at
   memory_mb = the old estimate (2729 MB) peaked in that pass 0.48 GB above it (8 threads; RSS and heap traces in

@@ -493,8 +493,12 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
   if (no[0] + no[1] == 0 || nv[0] + nv[1] == 0) throw std::invalid_argument("cc: no correlated electrons or no virtual orbitals");
   const SpinOrbitals so{{no[0], no[1]}, {nv[0], nv[1]}, no[0] + no[1], nv[0] + nv[1]};
   ccdetail::TriplesGrad tg;  // dE_(T)/d(t1, t2, f) over the spin orbitals `so`; filled for the CCSD(T) density only
+  // block_opt: the options the CCSD blocks are placed by (memory or disk). The tape's blocks stay through the (T)
+  // derivatives (Lambda reads them), so with a CCSD(T) density they get memory_mb less what those derivatives need
+  Options block_opt = scf.options();
   if (opt.triples && opt.triples_density) {  // checked before any integral (Y1: refused above 2x memory_mb)
     const double need = ccdetail::uhf_triples_density_bytes(so.O, so.V, opt.triples_semicanonical), mb = scf.options().memory_mb;
+    block_opt.memory_mb = std::max(0.0, mb - need / 1048576.0);
     if (need > ccrelax::kRelaxedOverMemory * mb * 1048576.0) {
       char msg[512];
       std::snprintf(msg, sizeof msg,
@@ -610,10 +614,10 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
     // index (ovvv, vovv, vvvo). Every spin block of such a constant that is not zero by spin is a streamed leaf
     // (Tape::stream_leaf), each slice of its first index made from the rows of (pr|qs) and (ps|qr) (MOBlock).
     const std::size_t nvs[2] = {nv[0], nv[1]};
-    ovvv_disk = !mo && ccdetail::ccsd_uhf_ovvv_on_disk(no, nvs, scf.options());
+    ovvv_disk = !mo && ccdetail::ccsd_uhf_ovvv_on_disk(no, nvs, block_opt);
     const double O = static_cast<double>(no[0] + no[1]), V = static_cast<double>(nv[0] + nv[1]);
     // read buffers: what the blocks on disk leave of memory_mb
-    const double vb = ccdetail::ccsd_uhf_vvvv_budget(no, nvs, scf.options()) + (ovvv_disk ? 8 * 1.5 * O * V * V * V : 0.0);
+    const double vb = ccdetail::ccsd_uhf_vvvv_budget(no, nvs, block_opt) + (ovvv_disk ? 8 * 1.5 * O * V * V * V : 0.0);
     const bool vvvv_disk = !mo && scf.options().spill != Spill::Never &&
                            8.0 * (std::pow(nv[0], 4.0) + std::pow(nv[1], 4.0) + std::pow(nv[0] * nv[1], 2.0)) > vb;
     // each of the row blocks (4 for vvvv, 16 for the other three) gets an equal share of vb: in memory if it fits that

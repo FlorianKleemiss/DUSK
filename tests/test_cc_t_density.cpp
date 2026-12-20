@@ -547,6 +547,33 @@ TEST_CASE("cc: closed-shell CCSD(T) density with the blocks on disk equals the i
   CHECK(dd < 1e-10);
 }
 
+// The same for a UHF reference: memory_mb at the estimate of the (T) derivatives leaves the CCSD blocks nothing, so
+// ovvv, vovv, vvvo, vvvv and the DIIS history go to disk (the blocks stay through the (T) derivatives: without that
+// reservation their memory came on top of the estimate). Same density as the in-memory run; tolerance as above.
+TEST_CASE("cc: UHF CCSD(T) density with memory_mb at its (T) estimate (CCSD blocks on disk) equals the in-memory run") {
+  Sys& s = oh_svp();
+  CCOptions o;
+  o.conv_energy = 1e-13, o.conv_residual = 1e-12, o.triples_density = true;
+  const CCResult ref = cc(s.scf, s.hf, o);
+  const double mb = s.scf.options().memory_mb;
+  const std::string scratch = s.scf.options().scratch_dir;
+  s.scf.options().memory_mb = ccdetail::uhf_triples_density_bytes(9, 29, true) / 1048576.0;  // OH def2-SVP: 9 occupied, 29 virtual
+  s.scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
+  Options left = s.scf.options();
+  left.memory_mb = 0;  // what the (T) derivatives leave the CCSD blocks
+  const std::size_t no[2] = {5, 4}, nv[2] = {14, 15};
+  REQUIRE(ccdetail::ccsd_uhf_ovvv_on_disk(no, nv, left));
+  const CCResult disk = cc(s.scf, s.hf, o);
+  s.scf.options().memory_mb = mb, s.scf.options().scratch_dir = scratch;
+  double dd = 0;
+  for (int sp = 0; sp < 2; ++sp)
+    for (std::size_t m = 0; m < ref.D[sp].a.size(); ++m) dd = std::max(dd, std::abs(ref.D[sp].a[m] - disk.D[sp].a[m]));
+  std::printf("cc PRINT UHF CCSD(T) density OH, memory_mb at the (T) estimate: E diff %.2e, max |D| diff %.2e\n",
+              disk.e_total - ref.e_total, dd);
+  CHECK(std::abs(disk.e_total - ref.e_total) < 1e-10);
+  CHECK(dd < 1e-10);
+}
+
 TEST_CASE("slow-cc: closed-shell CCSD(T) unrelaxed density equals the spin-orbital route, CH3CHO frozen core") {
   Sys s("ch3cho", "def2-svp",
         make_mol({{6, {0.0, 0.0, 0.0}}, {8, {0.0, 1.21, 0.0}}, {1, {0.942, -0.585, 0.0}}, {6, {-1.286, -0.792, 0.0}},
