@@ -5,7 +5,8 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
-- Analytic Hessians and frequencies for meta-GGAs of the laplacian (AG1): `hessian_analytic`, `dusk_cli task=freq
+- Semi-numerical (not analytic) Hessians and frequencies for meta-GGAs of the laplacian (AG1): the exchange-correlation
+  second derivatives are finite differences, the rest of the Hessian is analytic. `hessian_analytic`, `dusk_cli task=freq
   freq_method=analytic` and `dusk_frequencies` with `DUSK_FREQ_ANALYTIC` no longer refuse `scan-l`, `r2scan-l`,
   `mgga_x_br89` and the other laplacian functionals, RKS and UKS. BITE evaluates AO derivatives to third order and the
   fixed-density second derivatives of these functionals need the fourth: `dft::XC::hessian()` /

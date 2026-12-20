@@ -147,7 +147,7 @@ the kernel, and with S_x = (d_xx phi, d_xy phi, d_xz phi)
 The AO derivatives are those GGA already needs (third order); per block 3 + 9 more products with 3 np rows (the
 gradient part of V^x and the pair part of tau^xy). VV10 stays refused.
 
-Laplacian meta-GGAs (AG1, SCAN-L, r2SCAN-L, BR89, RKS and UKS): E_xc^xy and V_xc^x at fixed density need d^2/dR dR'
+Laplacian meta-GGAs (AG1, SCAN-L, r2SCAN-L, BR89, RKS and UKS), semi-numerical (not analytic): E_xc^xy and V_xc^x at fixed density need d^2/dR dR'
 of lap phi, i.e. fourth AO derivatives, which BITE does not evaluate (it stops at the third, which the analytic
 gradient uses). `dft::XC::hessian()` / `hessian_unrestricted()` hand them to `XC::hessian_displaced(..., grid_response
 = true)`: for each atom B and direction y an XC object is built for the molecule with B moved by +-h, +-2h (h = 1e-4
