@@ -434,13 +434,18 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
   return D;
 }
 
-double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v) {
+double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v, bool triples_density) {
   const double O = double(o), V = double(v);
-  const double d = 5 * O * V * V * V + kClosedShellOOVV * O * O * V * V + 4 * O * O * O * V + 2 * O * O * O * O;
+  double d = 5 * O * V * V * V + kClosedShellOOVV * O * O * V * V + 4 * O * O * O * V + 2 * O * O * O * O;
+  // (T): its derivatives held from the triples through the reverse pass besides the blocks above: (ia|bc) (it becomes
+  // the derivative block after the pass, but during the pass it is held beside the tape's (ia|bc) derivatives: benzene
+  // def2-SVP at memory_mb = the estimate without it peaked 0.48 GB above it, review of AA4), (ia|jb), (ia|jk), the
+  // (ia|jk) copy they are turned from, Fock blocks
+  if (triples_density) d += O * V * V * V + kClosedShellTriplesOOVV * O * O * V * V + 2 * O * O * O * V + O * V + O * O + V * V;
   return 8.0 * d + closed_shell_w_chunk_bytes(nmo, o + v);
 }
 
-std::array<Matrix, 2> closed_shell_relaxed_density(SCF& scf, const Wavefunction& w, std::size_t nfc, const Pieces& pc) {
+std::array<Matrix, 2> closed_shell_relaxed_density(SCF& scf, const Wavefunction& w, std::size_t nfc, const Pieces& pc, bool canonical) {
   if (w.unrestricted) throw std::logic_error("ccrelax: closed_shell_relaxed_density needs a restricted reference");
   Timer tm("cc_relaxed_zvector");
   const std::size_t n = w.nmo, nocc = static_cast<std::size_t>(w.nalpha), nvir = n - nocc;
@@ -455,6 +460,26 @@ std::array<Matrix, 2> closed_shell_relaxed_density(SCF& scf, const Wavefunction&
       if ((p < nocc) == (q < nocc)) B(p, q) = 2 * pc.gamma(p, q);
   for (std::size_t c = 0; c < nfc; ++c)
     for (std::size_t i = nfc; i < nocc; ++i) B(c, i) = B(i, c) = -W(c, i) / (e[c] - e[i]);
+  // the canonical (T) formula (relaxed CCSD(T) with triples_semicanonical = false): also the active occupied-occupied
+  // and virtual-virtual rotations fixed directly, as relaxed_density does per spin (B and W are twice the alpha ones
+  // here, so the same quotient and twice its stationarity threshold)
+  if (canonical) {
+    auto pairs = [&](std::size_t lo, std::size_t hi) {
+      for (std::size_t p = lo; p < hi; ++p)
+        for (std::size_t q = lo; q < p; ++q) {
+          const double de = e[p] - e[q], a = W(p, q) - W(q, p);
+          if (std::abs(de) < kDegenerate) {
+            if (std::abs(de * B(p, q) + a) > 2 * kStationary)
+              throw std::runtime_error("cc: relaxed CCSD(T) density: orbitals " + std::to_string(q) + " and " + std::to_string(p) +
+                                       " are degenerate and the (T) energy is not stationary for their rotation");
+            continue;
+          }
+          B(p, q) = B(q, p) = -a / de;
+        }
+    };
+    pairs(nfc, nocc);
+    pairs(nocc, n);
+  }
 
   // G[X]_ai = sum_rt (4 (ai|rt) - (ar|it) - (at|ir)) X_rt / 2 for symmetric X, i.e. C^T (2 J - K)[C X C^T] C: the spin
   // sum of R^alpha[X / 2, X / 2] (cc_relaxed.cpp l.9) times 2. As mp2.cpp: one exact builder for the SCF's options, X
