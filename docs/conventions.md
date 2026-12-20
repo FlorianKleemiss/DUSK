@@ -274,6 +274,11 @@ Grid: Becke partition with Treutler-Ahlrichs size adjustment, Mura-Knowles radia
 below level 5; Z <= 118 (Bragg radii: occ/PySCF to Rn, PySCF beyond), `grid_level` outside 1..5 throws. `grid_radial_points` > 0 replaces the radial
 count of every atom (angular rules and pruning stay those of the level; it is part of the key that rebuilds the grid). Points whose weight
 is below 1e-15 are dropped, below 1e-15 / Z^3 for Z > 10 (a flat cut lost 3e-7 Eh of Kr and 9e-6 Eh of Hg at level 5).
+Pruning regions (Bragg radii; H-He / Li-Ne / Na on): 0.25 / 0.1667 / 0.1, 0.5 / 0.5 / 0.4, 1.0 / 0.9 / 0.8, 4.5 / 3.5 / 2.5,
+beyond; rules (index into 50, 110, 194, 302, 434 for level k): 0, min(1, k - 1), k - 1, k, k - 1. `Options::grid_pruning`
+(part of the grid's key): `On` (default) these rules, `Off` every region rule k, `Core` the first two regions rule k - 1.
+Water points On / Core / Off: level 1 6526 / 6526 / 10862, 2 16704 / 19404 / 28396,
+3 32054 / 42458 / 57682, 4 67372 / 95672 / 122616 (test "dft: grid_pruning: ...").
 
 | level | radial points H-He / Li-Ne / Na-Kr / Rb-Xe / Cs-Rn / Fr-Og | largest Lebedev rule | water points (measured) |
 |---|---|---|---|

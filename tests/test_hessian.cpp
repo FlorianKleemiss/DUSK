@@ -777,6 +777,36 @@ TEST_CASE("slow-hessian: analytic (fixed grid) and finite-difference (grid respo
   }
 }
 
+// W2: the pruned grid (levels 1-4: Lebedev 50 / 110 near the nucleus) puts its error into the grid-response term that the
+// analytic Hessian leaves out; for this open-shell meta-GGA finer rules there (Core) or none pruned (Off) bring the
+// analytic and finite-difference frequencies closer (docs/user-guide.md "Angular pruning and frequencies"; alanine's
+// gaps do not depend on the pruning).
+TEST_CASE("hessian: grid_pruning Core and Off shrink the analytic / finite-difference frequency gap of the pruned grid (CH2 triplet TPSS, grid 3)") {
+  const HessRef& r = ref("ch2_g3_svp_utpss");
+  const dusk::Molecule m = molecule(r);
+  dusk::Options o = scf_options(r);
+  auto gap = [&](const dusk::HessianResult& a, const dusk::HessianResult& f) {
+    const dusk::Frequencies fa = dusk::frequencies(m, a.hessian), ff = dusk::frequencies(m, f.hessian);
+    double dn = 0;
+    for (std::size_t k = 0; k < fa.frequencies.size(); ++k) dn = std::max(dn, std::abs(fa.frequencies[k] - ff.frequencies[k]));
+    return dn;
+  };
+  REQUIRE(o.grid_pruning == dusk::GridPruning::On);
+  o.grid_pruning = dusk::GridPruning::Core;
+  const dusk::HessianResult a_core = dusk::hessian_analytic(m, "def2-svp", o), f_core = dusk::hessian_fd(m, "def2-svp", o);
+  CHECK(f_core.energy == a_core.energy);
+  o.grid_pruning = dusk::GridPruning::On;
+  const dusk::HessianResult a_on = dusk::hessian_analytic(m, "def2-svp", o), f_on = dusk::hessian_fd(m, "def2-svp", o);
+  o.grid_pruning = dusk::GridPruning::Off;
+  const dusk::HessianResult a_off = dusk::hessian_analytic(m, "def2-svp", o), f_off = dusk::hessian_fd(m, "def2-svp", o);
+  const double g_on = gap(a_on, f_on), g_core = gap(a_core, f_core), g_off = gap(a_off, f_off);
+  MESSAGE("CH2 triplet TPSS/def2-SVP grid 3: analytic - finite-difference frequencies, pruned " << g_on << " cm^-1, core "
+          << g_core << ", unpruned " << g_off << "; E(core) - E(pruned) " << a_core.energy - a_on.energy << " Eh");
+  CHECK(g_on > 5);     // measured 6.57 cm^-1 (CLI runs at another geometry: 14.5 at grid 3, docs/user-guide.md)
+  CHECK(g_core < 4.5);  // measured 3.91
+  CHECK(g_off < 3.5);   // measured 2.92
+}
+
 TEST_CASE("hessian: analytic CPHF converges with integral-direct J/K at a loose threshold; same bits every run") {
   // the J/K builders screen with an absolute threshold on |D| x bound: the response products of the small late CG
   // directions are computed on unit-scaled trials (src/hessian/analytic.cpp, mo_response). Before that, water

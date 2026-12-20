@@ -88,6 +88,18 @@ int main(int argc, char** argv) {
           for (std::size_t i = 0; i < n * n; ++i) mu[x] -= C[s].a[i] * m[x * n * n + i];
       }
       std::printf(" trace_err=%.2e dipole=%.10f,%.10f,%.10f", tr, mu[0], mu[1], mu[2]);
+      if (chk) {  // the dipole and Tr(D h) of D itself (the relaxed density)
+        double mr[3], trh = 0;
+        for (int x = 0; x < 3; ++x) {
+          mr[x] = 0;
+          for (const auto& a : mol.atoms) mr[x] += a.Z * a.position[x];
+          for (int s = 0; s < 2; ++s)
+            for (std::size_t i = 0; i < n * n; ++i) mr[x] -= D[s].a[i] * m[x * n * n + i];
+        }
+        for (int s = 0; s < 2; ++s)
+          for (std::size_t i = 0; i < n * n; ++i) trh += D[s].a[i] * scf.core_hamiltonian().a[i];
+        std::printf(" dipole_d=%.12f,%.12f,%.12f trh_d=%.12f", mr[0], mr[1], mr[2], trh);
+      }
       if (const char* e = std::getenv("BENCH_DENSITY_OUT")) {
         std::FILE* f = std::fopen(e, "w");
         if (!f) throw std::runtime_error(std::string("cannot write ") + e);
@@ -150,6 +162,12 @@ int main(int argc, char** argv) {
       CCOptions co{.frozen_core = nfc, .triples = has('t') || has('T'), .density = has('d') || has('T') || has('r'), .triples_density = has('T'),
                    .relaxed_density = has('r')};
       co.spin_adapted = variant == "new";
+      // BENCH_CC_CONV=<energy>,<residual>: CCOptions::conv_energy, conv_residual (default: CCOptions' defaults)
+      if (const char* e = std::getenv("BENCH_CC_CONV")) {
+        const char* comma = std::strchr(e, ',');
+        if (!comma) throw std::runtime_error("BENCH_CC_CONV needs <energy>,<residual>");
+        co.conv_energy = std::atof(e), co.conv_residual = std::atof(comma + 1);
+      }
       const auto t0 = std::chrono::steady_clock::now();
       CCResult r;
       {

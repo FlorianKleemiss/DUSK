@@ -78,6 +78,7 @@ enum { DUSK_SECOND_ORDER_OFF = 0, DUSK_SECOND_ORDER_AUTO = 1, DUSK_SECOND_ORDER_
 enum { DUSK_SPILL_AUTO = 0, DUSK_SPILL_NEVER = 1, DUSK_SPILL_ALWAYS = 2 };
 enum { DUSK_RELATIVITY_NONE = 0, DUSK_RELATIVITY_X2C = 1 };                     /* dusk::Relativity */
 enum { DUSK_SOLVENT_CPCM = 0, DUSK_SOLVENT_IEFPCM = 1, DUSK_SOLVENT_COSMO = 2 }; /* dusk::SolventModel */
+enum { DUSK_GRID_PRUNING_ON = 0, DUSK_GRID_PRUNING_OFF = 1, DUSK_GRID_PRUNING_CORE = 2 }; /* dusk::GridPruning */
 
 /* Mirrors dusk::Options (see options.hpp for the meaning of every field). struct_size is sizeof(dusk_options)
  * of the CALLER's header: set by dusk_options_init / dusk_options_default; an older caller with a smaller struct passes its smaller
@@ -142,6 +143,9 @@ typedef struct dusk_options {
   double solvent_probe_radius;                /* Options::solvent.probe_radius, angstrom, finite and >= 0 */
   int cosx_overlap_fit;                       /* Options::cosx_overlap_fit */
   int ri_mixed_precision;                     /* Options::ri_mixed_precision */
+  /* appended (2026-12-20). A caller whose struct_size ends before it keeps DUSK_GRID_PRUNING_ON. */
+  int grid_pruning;                           /* Options::grid_pruning, DUSK_GRID_PRUNING_* (ON: the grid of before) */
+  int reserved5;                              /* tail padding, ignored */
 } dusk_options;
 
 typedef struct dusk_result {
@@ -310,7 +314,16 @@ typedef struct dusk_freq_options {      /* dusk::HessianOptions and the argument
   double symmetry_tolerance;            /* bohr, > 0 (1e-2), for symmetry_number 0 */
   int qrrho;                            /* 0 (default): RRHO; DUSK_QRRHO_ENTROPY | DUSK_QRRHO_ENTHALPY: quasi-RRHO */
   int reserved1;                        /* padding, ignored */
+  /* appended 2026-12-20 (older struct_size: the defaults, i.e. finite differences as before) */
+  int method;                           /* DUSK_FREQ_FD (default) or DUSK_FREQ_ANALYTIC */
+  int cphf_max_iterations;              /* analytic: >= 1 (60); an error when reached */
+  double cphf_tolerance;                /* analytic: largest CPHF residual element, hartree, finite and > 0 (1e-9) */
+  int cphf_batch;                       /* analytic: right-hand sides per response call, >= 0 (0: by Options::memory_mb) */
+  int reserved2;                        /* padding, ignored */
 } dusk_freq_options;
+enum { DUSK_FREQ_FD = 0,                /* dusk::hessian_fd_scf: 6 natom + 1 SCFs */
+       DUSK_FREQ_ANALYTIC = 1 };        /* dusk::hessian_analytic on the handle's last run (dusk_run first); the step and
+                                           grid_response are not used (the Kohn-Sham grid is held fixed); refusals as the library's */
 enum { DUSK_QRRHO_ENTROPY = 1,          /* Grimme 2012 entropy (ThermoOptions::qrrho_entropy) */
        DUSK_QRRHO_ENTHALPY = 2 };       /* Li/Head-Gordon 2015 energy (ThermoOptions::qrrho_enthalpy) */
 typedef struct dusk_freq_result {       /* dusk::HessianResult, Frequencies, Thermo; struct_size as dusk_result */
@@ -329,11 +342,15 @@ typedef struct dusk_freq_result {       /* dusk::HessianResult, Frequencies, The
   double rotational_constants[3];       /* GHz, A >= B >= C (0 for a vanishing moment) */
   int symmetry_number;                  /* the one used (appended 2026-12-19) */
   int symmetry_detected;                /* 1: symmetry_number came from the geometry */
+  int cphf_iterations;                  /* method analytic: CPHF iterations (0 for finite differences; appended 2026-12-20) */
+  int reserved0;                        /* padding, ignored */
 } dusk_freq_result;
 DUSK_API int dusk_freq_options_init(dusk_freq_options* out, size_t struct_size); /* as dusk_options_init */
 DUSK_API int (dusk_freq_options_default)(dusk_freq_options* out); /* first layout, up to reserved0 (VERSIONING) */
 #define dusk_freq_options_default(out) dusk_freq_options_init((out), sizeof(dusk_freq_options))
-/* Hessian by central differences of analytic gradients at the handle's geometry (dusk::hessian_fd_scf), harmonic
+/* Hessian by central differences of analytic gradients at the handle's geometry (dusk::hessian_fd_scf; with
+ * dusk_freq_options.method DUSK_FREQ_ANALYTIC the analytic one, dusk::hessian_analytic, of the last dusk_run: result.evaluations 1,
+ * DUSK_ERR_NO_RESULT without a run), harmonic
  * frequencies (dusk::frequencies, isotope-averaged masses) and (quasi-)RRHO thermochemistry (dusk::thermo). It is only as
  * exact as the gradients: tighten the SCF convergence (dusk_cli task=freq uses tight and commutator 1e-9; the
  * default convergence is ~2e-4 hartree/bohr^2 off). freq NULL = defaults; result may be NULL. frequencies: NULL or

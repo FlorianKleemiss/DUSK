@@ -18,8 +18,10 @@
 #include "doctest.h"
 
 #include "common.hpp"
+#include "dusk/df_corr.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/hessian.hpp"
+#include "dusk/mp2.hpp"
 #include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 
@@ -293,13 +295,13 @@ TEST_CASE("cli: freq_method=analytic gives dusk::hessian_analytic's frequencies 
   MESSAGE("PBE-D3(BJ)/STO-3G water, grid 4: analytic and finite-difference frequencies differ by " << dmax << " cm^-1");
   CHECK(dmax < 0.5);
   // refused: the keys of the other method, and what hessian_analytic refuses (an ROHF reference)
-  for (const char* bad : {"freq_cphf_tolerance=1e-8", "freq_method=numeric"}) {
+  for (const char* bad : {"freq_cphf_tolerance=1e-8", "freq_method=numeric", "freq_cphf_batch=0", "freq_cphf_max_iterations=5"}) {
     auto a = base("hf", "sto-3g");
     a.push_back("task=freq");
     a.push_back(bad);
     CHECK(cli(a, "freqbad").exit == 2);
   }
-  for (const char* bad : {"freq_step=0.01", "freq_cphf_tolerance=0", "reference=rohf"}) {
+  for (const char* bad : {"freq_step=0.01", "freq_cphf_tolerance=0", "freq_cphf_max_iterations=0", "freq_cphf_batch=-1", "reference=rohf"}) {
     auto a = base("hf", "sto-3g");
     a.push_back("task=freq");
     a.push_back("freq_method=analytic");
@@ -308,6 +310,53 @@ TEST_CASE("cli: freq_method=analytic gives dusk::hessian_analytic's frequencies 
     CHECK(cr.exit == 2);
     CHECK(cr.json.find("\"error\"") != std::string::npos);
   }
+}
+
+TEST_CASE("cli: grid_pruning=on|off|core reaches the grid (on, the default, is the grid of before), also in task=freq") {
+  auto energy = [](const Run& r) { return numbers(r.json, "\"scf\"", "energy", 1)[0]; };
+  auto freqs = [](const Run& r) { return numbers(r.json, "\"imaginary\"", "frequencies", 3); };
+  double e[4];
+  const char* keys[4] = {"", "grid_pruning=on", "grid_pruning=off", "grid_pruning=core"};
+  for (int k = 0; k < 4; ++k) {
+    auto a = base("pbe", "sto-3g");
+    if (*keys[k]) a.push_back(keys[k]);
+    const Run c = cli(a, "prune");
+    REQUIRE(c.exit == 0);
+    e[k] = energy(c);
+  }
+  CHECK(e[0] == e[1]);  // the default is on: the energies of before
+  CHECK(std::abs(e[2] - e[1]) > 1e-9);
+  {
+    const Molecule w = read_xyz(geom_water());
+    Options o = tight();
+    o.method = "pbe", o.threads = 1;
+    for (int k = 2; k < 4; ++k) {
+      o.grid_pruning = k == 2 ? GridPruning::Off : GridPruning::Core;
+      SCF scf(w, load_basis(w, "sto-3g"), o);
+      CHECK(std::abs(scf.run().energy - e[k]) < 1e-10);
+    }
+  }
+  std::vector<double> nu[4];
+  double ef[4];
+  for (int k = 0; k < 4; ++k) {
+    auto a = base("pbe", "sto-3g");
+    a.push_back("task=freq");
+    a.push_back("freq_method=analytic");
+    if (*keys[k]) a.push_back(keys[k]);
+    const Run c = cli(a, "prunefreq");
+    REQUIRE(c.exit == 0);
+    nu[k] = freqs(c), ef[k] = numbers(c.json, "\"frequencies\"", "energy", 1)[0];
+  }
+  CHECK(nu[0] == nu[1]);  // task=freq keeps the default grid
+  CHECK(ef[0] == ef[1]);
+  CHECK(std::abs(ef[3] - e[3]) < 1e-9);
+  double d = 0;
+  for (int k = 0; k < 3; ++k) d = std::max(d, std::abs(nu[1][k] - nu[3][k]));
+  MESSAGE("water PBE/STO-3G grid 3: analytic frequencies on the pruned and the core-refined grid differ by " << d << " cm^-1");
+  CHECK(d > 1e-6);  // measured 1.3e-5: the key reached the grid
+  auto bad = base("pbe", "sto-3g");
+  bad.push_back("grid_pruning=maybe");
+  CHECK(cli(bad, "prunebad").exit == 2);
 }
 
 TEST_CASE("cli: an ECP (HI, def2-SVP: ecp = auto) and VV10 (wB97X-V water) equal the C++ API in energy and gradient (<= 1e-12)") {
@@ -350,6 +399,71 @@ TEST_CASE("cli: an ECP (HI, def2-SVP: ecp = auto) and VV10 (wB97X-V water) equal
       const Run cn = cli(none, "ecpnone");
       CHECK(cn.exit == 2);
     }
+  }
+}
+
+TEST_CASE("cli: df-mp2 and df-ccsd densities equal the library's") {
+  const Molecule w = read_xyz(geom_water());
+  Options o = tight();
+  o.threads = 1;
+  SCF scf(w, load_basis(w, "sto-3g"), o);
+  const Result r = scf.run();
+  const bite::Basis aux = load_basis(w, "def2-svp-rifit");
+  const MP2Result m = mp2(scf, r, {.relaxed = true, .aux_basis = &aux});
+  const DFCorrelationResult d = df_correlation(scf, r, {.aux_basis = &aux, .ccsd = true, .density = true});
+  const std::vector<double> m1 = bite::multipole(scf.basis(), {0, 0, 0}, 1);
+  const auto dip = [&](const std::array<Matrix, 2>& D) {  // nuclear plus electronic dipole about the origin, atomic units
+    const std::size_t n2 = D[0].a.size();
+    std::array<double, 3> mu{};
+    for (int k = 0; k < 3; ++k) {
+      for (std::size_t j = 0; j < n2; ++j) mu[k] -= (D[0].a[j] + D[1].a[j]) * m1[k * n2 + j];
+      for (std::size_t a = 0; a < w.atoms.size(); ++a) mu[k] += scf.molecule().z_eff(a) * scf.molecule().atoms[a].position[k];
+    }
+    return mu;
+  };
+  auto args = base("hf", "sto-3g");
+  args.push_back("corr_aux=def2-svp-rifit");
+  args.push_back("post=df-mp2,df-ccsd");
+  args.push_back("density=unrelaxed");
+  const Run c = cli(args, "dfdens");
+  REQUIRE(c.exit == 0);
+  CHECK(std::abs(numbers(c.json, "\"df-mp2\"", "e_total", 1)[0] - m.e_total) < 1e-9);
+  CHECK(std::abs(numbers(c.json, "\"df-ccsd\"", "e_ccsd", 1)[0] - d.e_ccsd) < 1e-9);
+  // the electron counts of the densities are the electrons of water; the CLI's own dipole of the density is compared
+  // with the same density from the library through the electron count and trace against the overlap
+  const Matrix S = scf.overlap();
+  const auto electrons = [&](const std::array<Matrix, 2>& D) {
+    double n = 0;
+    for (std::size_t k = 0; k < S.a.size(); ++k) n += (D[0].a[k] + D[1].a[k]) * S.a[k];
+    return n;
+  };
+  CHECK(std::abs(numbers(c.json, "\"df-mp2\"", "electrons", 1)[0] - electrons(m.D_unrelaxed)) < 1e-9);
+  CHECK(std::abs(numbers(c.json, "\"df-ccsd\"", "electrons", 1)[0] - electrons(d.D)) < 1e-9);
+  const std::vector<double> mu = numbers(c.json, "\"df-mp2\"", "dipole", 3);
+  const auto cmu = dip(m.D_unrelaxed), cmd = dip(d.D);
+  for (int k = 0; k < 3; ++k) CHECK(std::abs(mu[k] - cmu[k]) < 1e-9);
+  const std::vector<double> mud = numbers(c.json, "\"df-ccsd\"", "dipole", 3);
+  for (int k = 0; k < 3; ++k) CHECK(std::abs(mud[k] - cmd[k]) < 1e-9);
+  auto rel = base("hf", "sto-3g");
+  rel.push_back("corr_aux=def2-svp-rifit");
+  rel.push_back("post=df-mp2");
+  rel.push_back("density=relaxed");
+  const Run cr = cli(rel, "dfrelax");
+  REQUIRE(cr.exit == 0);
+  const std::vector<double> mur = numbers(cr.json, "\"densities\"", "dipole", 3);
+  // the relaxed density differs from the unrelaxed one in the dipole; its electrons are the library's
+  CHECK(std::abs(numbers(cr.json, "\"densities\"", "electrons", 1)[0] - electrons(m.D_relaxed)) < 1e-9);
+  const auto cmr = dip(m.D_relaxed);
+  for (int k = 0; k < 3; ++k) CHECK(std::abs(mur[k] - cmr[k]) < 1e-9);
+  CHECK(std::abs(mur[2] - mu[2]) > 1e-6);
+  // refused: the density the library cannot give
+  for (const char* bad : {"post=df-ccsd(t)", "post=df-ccsd"}) {
+    auto a = base("hf", "sto-3g");
+    a.push_back("corr_aux=def2-svp-rifit");
+    a.push_back(bad);
+    a.push_back(std::string(bad) == "post=df-ccsd" ? "density=relaxed" : "density=unrelaxed");
+    const Run cb = cli(a, "dfbad");
+    CHECK(cb.exit == 2);
   }
 }
 

@@ -25,6 +25,9 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
@@ -75,6 +78,12 @@ std::size_t closed_shell_chunk(std::size_t nmo, std::size_t nact) {
   return std::max<std::size_t>(1, fit >= double(nact) ? nact : static_cast<std::size_t>(fit));
 }
 }  // namespace
+
+void trim_heap() {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#endif
+}
 
 double closed_shell_w_chunk_bytes(std::size_t nmo, std::size_t nact) {
   return 8.0 * double(closed_shell_chunk(nmo, nact) * nact * nact * (2 * nact + nmo));

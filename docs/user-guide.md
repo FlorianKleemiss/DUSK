@@ -100,6 +100,7 @@ Frequently used fields:
 | `broken_symmetry` | 0 | degrees of HOMO-LUMO mixing in the UHF guess, to reach broken-symmetry solutions |
 | `grid_level` | 3 | DFT grid, 1 (coarse) .. 5 (reference) |
 | `grid_radial_points` | 0 | radial points per atom instead of the level's count (0 = from the level); SCAN wants 300 to 400 where level 5 has 150 |
+| `grid_pruning` | `On` | angular pruning of levels 1-4 (level 5 is never pruned): `On` the pruned grid, `Core` finer rules in the two regions nearest each nucleus, `Off` the level's largest rule on every shell ("Angular pruning and frequencies" below) |
 | `nl_grid_level` | 0 | grid of the VV10 double integral (section 4): 0 = two levels below `grid_level`, or 1..5 |
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | one budget for the SCF stage: J/K builders (stored integrals, RI tensor), XC grid cache, SCF matrices ("Memory of the SCF" below); post-HF methods have their own rules (section 8) |
@@ -123,6 +124,49 @@ Solver and convergence options that NoSpherA2 sets (details and the NoSpherA2 ke
 
 For SCAN, set `grid_radial_points` to 300 to 400: level 5's 150 radial points leave 2.3e-5 Eh on water, 400 points are within
 1e-8 Eh of pyscf's converged grid (r2SCAN and the GGAs do not need it).
+
+#### Angular pruning and frequencies (2026-12-20)
+
+Levels 1-4 prune the Lebedev rules by distance from each nucleus: the two regions nearest it (below 0.5 Bragg radii,
+0.4 from Na on) have 50 / 110 points on every level, the third region the rule of the level below, the fourth the level's
+largest rule, the outermost the level below again (docs/conventions.md, "Grid"); level 5 is not pruned. `grid_pruning`
+(`Options`, C `dusk_options.grid_pruning`, CLI `grid_pruning=`) chooses `On` (the default: the grid and every energy of
+before, bit for bit), `Core` (the two inner regions get the third region's rule) or `Off` (the level's largest rule on
+every shell). Energies hardly move (water PBE/def2-SVP, level 3: Core +4e-13 Eh, Off -1.0e-8 Eh); water points on
+levels 2 / 3 / 4: On 16704 / 32054 / 67372, Core 19404 / 42458 / 95672, Off 28396 / 57682 / 122616.
+
+It matters for the analytic Hessian, which holds the grid fixed (`hessian_analytic`, `freq_method=analytic`), against
+finite differences of gradients with grid response (`hessian_fd`, `freq_method=fd`). Largest |nu_analytic - nu_fd|,
+cm^-1, def2-SVP, `dusk_cli task=freq` (water and CH2 at the geometries of V9, `$D/logs/w2`; alanine at its own PBE /
+TPSS minimum, optimised on grid 5; wB97X with def2-universal-jkfit), levels 2 / 3 / 4 / 5 (level 5 has no pruning):
+
+| system | On | Core | Off |
+|---|---|---|---|
+| CH2 triplet TPSS | 10.6 / 14.5 / 10.4 / 0.15 | 2.4 / 2.7 / 1.6 | 1.8 / 3.2 / 2.4 |
+| CH2 triplet PBE | 0.42 / 0.07 / 0.04 / 0.00 | | 0.26 / 0.07 / 0.04 |
+| CH2 triplet wB97X | 0.87 / 1.23 / 0.17 / 0.00 | 1.09 / 0.98 / 0.20 | 1.28 / 0.76 / 0.11 |
+| water TPSS | 1.98 / 0.27 / 0.17 / 0.01 | 2.06 / 0.30 / 0.12 | 1.85 / 0.31 / 0.12 |
+| water PBE | 0.91 / 0.20 / 0.10 / 0.00 | | 0.79 / 0.20 / 0.10 |
+| water wB97X | 0.63 / 0.75 / 0.50 / 0.01 | 0.55 / 0.43 / 0.01 | 0.46 / 0.40 / 0.02 |
+| alanine PBE | 7.1 / 16.5 / 0.66 / 0.01 | 7.1 / 16.5 / 0.66 | 7.4 / 16.2 / 0.65 |
+| alanine TPSS | 44.8 / 12.0 / 2.1 / (level 5 `fd` not run) | 44.0 / 11.2 / 3.2 | 44.1 / 11.7 / 3.1 |
+
+Cost, alanine/def2-SVP, analytic Hessian seconds on 16 threads (each method on one node; the SCF takes 0.6-6 s more):
+
+| | level 2 | level 3 | level 4 | level 5 |
+|---|---|---|---|---|
+| PBE On / Core / Off | 10.8 / 12.9 / 15.7 | 17.4 / 18.2 / 21.8 | 25.6 / 33.0 / 42.8 | 253 |
+| TPSS On / Core / Off | 41.5 / 49.0 / 70.6 | 62.7 / 90.0 / 121.1 | 90.8 / 145.8 / 158.9 | 857 |
+
+So the near-nucleus pruning is what an open-shell meta-GGA's analytic frequencies feel (CH2 triplet TPSS: 4-6x smaller
+gap with `Core` or `Off`), but not the gaps of a closed-shell molecule such as alanine, which come from the rest of the
+grid and fall with the level (PBE 0.66 cm^-1 at level 4, 0.01 at level 5; TPSS 2.1 at level 4 with `On`, 3.2 with `Core`). Hessian and frequency runs therefore keep
+`On`; `Core` / `Off` cost 1.05-1.6x / 1.25-1.9x the Hessian time. For analytic frequencies use grid 5 (every gap
+measured there <= 0.15 cm^-1) or, for GGAs, grid 4; for an open-shell meta-GGA below grid 5 add `grid_pruning=core`. `freq_method=fd`
+has no such gap (it differentiates the moving grid). Tests "dft: grid_pruning: ...", "hessian: grid_pruning Core and
+Off shrink the analytic / finite-difference frequency gap of the pruned grid (CH2 triplet TPSS, grid 3)" (at pyscf's
+minimum: 6.6 / 3.9 / 2.9 cm^-1 On / Core / Off), "cli: grid_pruning=on|off|core ...", "capi: grid_pruning reaches
+Options and dusk_frequencies".
 
 #### Grid levels and heavy elements (2026-12-04)
 
@@ -173,8 +217,9 @@ MKL's allocator cache are outside the plan.
 (c) The relaxed coupled-cluster density (`relaxed_density`) is the exception, refused only when its estimated
 need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices); between one and two times it runs and may overrun
 `memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`). Since 2026-12-20 relaxed CCSD on an RHF
-reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (benzene def2-SVP 1537
-MB instead of 43.5 GB); UHF and relaxed CCSD(T) keep the spin-orbital estimate.
+reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (benzene def2-SVP 1597
+MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section 8); UHF and relaxed CCSD(T) keep the
+spin-orbital estimate.
 (d) With MKL (config A) set `MKL_DISABLE_FAST_MM=1` where `memory_mb` is tight; DUSK does not set it itself.
 (e) Analytic Hessians batch their coupled-perturbed products to fit `memory_mb` beside the SCF object (section 12).
 
@@ -319,7 +364,7 @@ differences of analytic gradients (`hessian_fd`), - = refused with a message tha
 | ROHF (experimental) | Y | - | - | - | MP2 (energy), CI |
 | host J/K builder (`set_jk_builder`) | Y | - | - | Y | MP2, CCSD |
 
-C interface: energies, gradient, `dusk_optimize`, `dusk_frequencies` (finite differences only), the options of the table
+C interface: energies, gradient, `dusk_optimize`, `dusk_frequencies` (finite differences, or `method = DUSK_FREQ_ANALYTIC`: `hessian_analytic` of the last `dusk_run`, with `cphf_tolerance`, `cphf_max_iterations`, `cphf_batch`; fields appended 2026-12-20, older `struct_size` keeps finite differences), the options of the table
 at the end of this section; TDDFT and post-HF are C++ and `dusk_cli` only. Planned or in review and not yet documented here: the analytic
 meta-GGA Hessian, local CC memory.
 
@@ -429,7 +474,7 @@ Refusals (`std::invalid_argument` unless noted; "test" names the case that check
 
 - R1 `src/scf/scf.cpp:1181` "ROHF / ROKS gradients are not implemented ..." (test_gradient "unsupported combinations throw"). R2 `scf.cpp:1233` `response_products`: "Reference::RestrictedOpen is not covered" (D10).
   R3 `src/post/cc.cpp:555`, `:662` "restricted open-shell references are not supported" (P10). R4 `src/post/local_corr.cpp:695` "open_shell needs an unrestricted (UHF) reference" (P10).
-- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws). R6 `scf.cpp` (check_derivative) "COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient ...; set cosx_overlap_fit = false" (test_cosx.cpp:223, test_cosx_gradient); `hessian.cpp` (hessian_fd_scf) refuses COSX with the fit ("hessian_fd: COSX with the overlap fit ... set cosx_overlap_fit = false"), `scf.cpp` (check_derivative) the analytic Hessian with or without it ("no analytic Hessian (use hessian_fd ...)").
+- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws); since 2026-12-20 also a density-fitted reference from `jk = Auto` with `set_aux_basis` (`SCF::density_fitted()`, P9). R6 `scf.cpp` (check_derivative) "COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient ...; set cosx_overlap_fit = false" (test_cosx.cpp:223, test_cosx_gradient); `hessian.cpp` (hessian_fd_scf) refuses COSX with the fit ("hessian_fd: COSX with the overlap fit ... set cosx_overlap_fit = false"), `scf.cpp` (check_derivative) the analytic Hessian with or without it ("no analytic Hessian (use hessian_fd ...)").
 - R7 `scf.cpp` (check_derivative) "Relativity::X2C has no analytic Hessian" (test_x2c "refusals (ECP atoms, analytic Hessian, light_speed)", Q8; test_hessian "analytic Hessian, what is refused and the options"). The gradient exists since 2026-12-19 (G5). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
 - R9 `mp2.cpp:49`, `cc.cpp:553`, `:660`, `df_corr.cpp:93`, `local_corr.cpp:687` "the reference must be Hartree-Fock" (test_dh.cpp:159 checks `mp2` on a B3LYP reference; the CC, DF and local throws have no test).
 - R10 retired 2026-12-20 (Z8): laplacian meta-GGAs have gradients (G15, O11).
@@ -890,15 +935,17 @@ Closed-shell route (RHF reference, relaxed CCSD; since 2026-12-20): one more rev
 spin-adapted equations with the integrals differentiable ((ac|bd) enters only as two o^2 v^2 factors), W from the
 integrals with one general index (in memory or on disk, `MOBlock`, a few indices at a time), and the Z-vector from AO
 J/K builds (no MO integral array). Estimate, with o, v the active occupied and virtual spatial orbitals: 8 (5 o v^3 +
-56 o^2 v^2 + 4 o^3 v + 2 o^4) bytes plus a chunk of at most 256 MB, only what cannot go to disk (benzene def2-SVP 1537
-MB), with the same rule (refused above twice `memory_mb`, test "cc: closed-shell relaxed density that exceeds
-memory_mb is refused before the CC iterations"). `memory_mb` is not a hard limit here: at half the estimate the peak
-stays within about 0.3 GB of the estimate (everything that can goes to disk), at memory_mb = estimate it is 1.2-1.7 GB
-above it (the CCSD part keeps (ac|bd) in memory, its budget does not count the relaxed pass). Peak RSS and wall,
-def2-SVP, chemical core frozen, 16 threads, default memory_mb 8000, spin-orbital route before -> closed-shell route
-(`dusk_post ... cc <nfc> so|new r`): water 0.34 GB, 0.7 s -> 0.05 GB, 0.1 s; CH3CHO 4.96 GB, 24 s -> 0.55 GB, 2.7 s;
-benzene 43.5 GB, 548 s (memory_mb 45000; refused at the default) -> 4.6 GB, 16 s (memory_mb 800: 1.8 GB, 74 s;
-1537 = estimate: 2.7 GB, 21 s); alanine 54.3 GB, 1196 s (memory_mb 57000) -> 5.8 GB, 34 s.
+60 o^2 v^2 + 4 o^3 v + 2 o^4) bytes plus a chunk of at most 256 MB, only what cannot go to disk (CH3CHO def2-SVP 391,
+benzene 1597, alanine 2182 MB), with the same rule (refused above twice `memory_mb`, test "cc: closed-shell relaxed
+density that exceeds memory_mb is refused before the CC iterations"). The CCSD part plans its blocks and pool within
+`memory_mb` less what the relaxed pass adds, and the heap is trimmed between the stages, so the peak stays within
+max(estimate, `memory_mb`) + 0.38 GB, 0.20-0.23 GB of which is the process with its SCF object (peak RSS, def2-SVP,
+chemical core frozen, 16 threads, memory_mb = estimate / half of it / default 8000: CH3CHO 424 / 424 / 458 MB;
+benzene 1909 / 1833 / 3844 MB, 70 / 75 / 15 s; alanine 2562 / 2498 / 4646 MB, 98 / 119 / 32 s; the same density to
+8e-14 at every memory_mb; test "cc: closed-shell relaxed CCSD density on one thread and with the blocks on disk equals
+the default run"). Spin-orbital route before -> closed-shell route at the default memory_mb (`dusk_post ... cc <nfc>
+so|new r`): water 0.34 GB, 0.7 s -> 0.05 GB, 0.1 s; CH3CHO 4.96 GB, 24 s -> 0.46 GB, 3 s; benzene 43.5 GB, 548 s
+(memory_mb 45000; refused at the default) -> 3.8 GB, 15 s; alanine 54.3 GB, 1196 s (memory_mb 57000) -> 4.6 GB, 32 s.
 Spin-orbital route (UHF, relaxed CCSD(T), `spin_adapted = false`): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
 (derivatives as large as the spin-orbital integral blocks), plus a Z-vector solve; the symmetrised two-particle
 derivative and the integrals with one general index are built for a few indices at a time (at most 256 MB, never as
@@ -1371,6 +1418,7 @@ and 12:
 | `solvent_lebedev_points`, `solvent_radii_scale`, `solvent_probe_radius` | `solvent.lebedev_points`, `radii_scale`, `probe_radius` | 50, 110, 194, 302, 434, 1454; > 0; >= 0 |
 | `cosx_grid_level`, `cosx_overlap_fit` | `cosx_grid_level`, `cosx_overlap_fit` | 1..5 |
 | `ri_mixed_precision` | `ri_mixed_precision` | |
+| `grid_pruning` (appended 2026-12-20; `DUSK_GRID_PRUNING_ON`, `_OFF`, `_CORE`), `reserved5` | `grid_pruning` | 0..2 |
 
 A value out of range returns `DUSK_ERR_INVALID_ARGUMENT` and leaves the options as they were. `dusk_result.e_solvent`
 is the reaction-field energy (part of `energy`).
@@ -1386,7 +1434,8 @@ double xmin[9];
 int st = dusk_optimize(s, &oo, &orr, xmin, 9);                 /* 0 converged, 1 max_steps reached, < 0 error */
 dusk_scf* m = dusk_create(3, Z, xmin, 0, 1, "def2-svp", NULL); /* the minimum; tighter convergence for the Hessian */
 o.conv_energy = 1e-9; o.conv_commutator = 1e-9; dusk_set_options(m, &o);
-dusk_freq_options fo; dusk_freq_options_default(&fo);         /* symmetry_number 0: detected; fo.qrrho = DUSK_QRRHO_* */
+dusk_freq_options fo; dusk_freq_options_default(&fo);         /* symmetry_number 0: detected; fo.qrrho = DUSK_QRRHO_*;
+                                                                   fo.method = DUSK_FREQ_ANALYTIC (after dusk_run): analytic Hessian */
 dusk_freq_result fr = {0}; fr.struct_size = sizeof fr;
 double freq[9], hess[81];                                       /* 3 natom and (3 natom)^2 */
 dusk_frequencies(m, &fo, &fr, freq, 9, hess, 81);               /* freq[0 .. fr.nvib-1] cm^-1; fr.zpe, fr.h, fr.g */
@@ -1730,7 +1779,7 @@ positions; `SCF::source_gradient` has their first derivative) and is not transla
 2-20 charges, CH2 triplet UKS, def2-SVP: within 7e-8 hartree/bohr^2 of five-point differences of DUSK's gradients (HF;
 PBE grid 5: the charges' part). `electric_field` and the other perturbations stay refused (`hessian_fd`). Range-separated hybrids with RI-JK
 (2026-12-19, V8): against pyscf `df.hessian` fitting the same way <= 2.9e-9 (wB97X, CAM-B3LYP; water, NH3, CH2 triplet
-UKS); alanine/def2-SVP wB97X on 16 threads 41 s against 110 s for `hessian_fd` (UKS cation 156 s against 274 s). Meta-GGAs of tau (2026-12-19, V9; TPSS, r2SCAN, M06-L, M11 with RI-JK): against pyscf `hessian.rks` / `uks` on the same grid <= 1.9e-9 (water, NH3, CH2 triplet UKS, grid 5); laplacian meta-GGAs stay refused. Meta-GGAs feel the fixed grid more than GGAs (r2SCAN water 2.7e-3 hartree/bohr^2 from the differences with grid response at grid 5, 0.05 cm^-1; CH2 triplet TPSS/STO-3G 16 cm^-1 at grids 3 and 4): use `grid_level` 5. Alanine/def2-SVP TPSS RI-J at grid 5 on 16 threads: 496 s against 1452 s for `hessian_fd` (UKS cation 1147 s against 2916 s). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
+UKS); alanine/def2-SVP wB97X on 16 threads 41 s against 110 s for `hessian_fd` (UKS cation 156 s against 274 s). Meta-GGAs of tau (2026-12-19, V9; TPSS, r2SCAN, M06-L, M11 with RI-JK): against pyscf `hessian.rks` / `uks` on the same grid <= 1.9e-9 (water, NH3, CH2 triplet UKS, grid 5); laplacian meta-GGAs stay refused. Meta-GGAs feel the fixed grid more than GGAs (r2SCAN water 2.7e-3 hartree/bohr^2 from the differences with grid response at grid 5, 0.05 cm^-1; CH2 triplet TPSS/STO-3G 16 cm^-1 at grids 3 and 4): use `grid_level` 5 (section 3, "Angular pruning and frequencies": the gaps and costs per level and `grid_pruning`; an open-shell meta-GGA below level 5 gains 4-6x from `grid_pruning = Core`, alanine nothing). Alanine/def2-SVP TPSS RI-J at grid 5 on 16 threads: 496 s against 1452 s for `hessian_fd` (UKS cation 1147 s against 2916 s). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
 keeps (the coupled-perturbed products go in batches, docs/hessian-analytic.md "Memory"): alanine/def2-TZVP HF peak
 resident memory at `memory_mb` 300 / 1000 / 4000 0.70 / 1.42 / 3.45 GB (before 1.40 / 2.11 / 3.62 GB); PBE 0.98 / 1.62 / 4.26 GB (the
 RKS SCF itself keeps its grid cache, 0.67 / 0.93 GB at 300 / 1000). The Hessian equals the unbatched one to rounding.
@@ -1804,6 +1853,7 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 | `integral_threshold` (1e-12), `linear_dependence` (1e-7) | |
 | `relativity` | `none` \| `x2c` (`none`): sfX2C-1e for all-electron bases (section 6); `light_speed` (137.03599967994) |
 | `grid` (3), `radial_points` (0 = from the level), `nl_grid` (0 = two below `grid`) | DFT grids |
+| `grid_pruning` | `on` \| `off` \| `core` (`on`): `Options::grid_pruning` (section 3, "Angular pruning and frequencies") |
 | `memory_mb` (8000), `scratch_dir` (cwd), `threads` (0 = OpenMP default), `ri_single_precision` (false), `ri_mixed_precision` (false) | |
 | `solvent_name`, `solvent_eps` | name of `dusk::solvent_names()` (none), dielectric constant (0 = from the name) | implicit solvent (docs/pcm.md); either switches it on |
 | `solvent_model`, `solvent_points`, `solvent_radii_scale`, `solvent_probe_radius` | `cpcm` \| `iefpcm` \| `cosmo` (`cpcm`), 50 \| 110 \| 194 \| 302 \| 434 \| 1454 (302), factor on the Bondi radii (1.2), angstrom (0) | need `solvent_name` or `solvent_eps` |
@@ -1828,8 +1878,9 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 
 | key | values (default) | |
 |---|---|---|
-| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / tau meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=5` for frequencies: level 4 is not better than 3 in the low modes, alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5, docs/hessian-analytic.md stage 8; levels 1-4 prune the angular grid near the nuclei to the same 50 / 110-point rules, which a fixed grid feels, stage 10; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, laplacian meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
+| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / tau meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=5` for frequencies: alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5 (docs/hessian-analytic.md stage 8), alanine PBE at its minimum 16.5 / 0.66 / 0.01; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1; `grid_pruning=core` cuts the open-shell meta-GGA gap 4-6x at levels 2-4 and leaves alanine's unchanged, section 3 "Angular pruning and frequencies"). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, laplacian meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
 | `freq_cphf_tolerance` | hartree (1e-9) | `HessianAnalyticOptions::cphf_tolerance`; needs `freq_method=analytic` |
+| `freq_cphf_max_iterations`, `freq_cphf_batch` | int >= 1 (60), int >= 0 (0) | `HessianAnalyticOptions::cphf_max_iterations`, `cphf_batch`; need `freq_method=analytic` |
 | `freq_step` | bohr (0.001) | `HessianOptions::step`; with `freq_method=analytic` only together with D3 |
 | `freq_temperature`, `freq_pressure` | K (298.15), Pa (101325) | of the thermochemistry |
 | `freq_symmetry` | `auto` or an integer >= 1 (auto) | rotational symmetry number; auto: from the geometry (2 for water, 3 for ammonia); before 2026-12-19 the default was 1 |
@@ -1868,7 +1919,7 @@ thermochemistry's energy as with `task=opt`; `dispersion=d4`, double hybrids, `f
 | `post` | comma list (none) of `mp2`, `mp3`, `mp4sdq`, `mp4`, `ccsd`, `ccsd(t)`, `df-mp2`, `df-ccsd`, `df-ccsd(t)`, `lmp2`, `lccsd`, `lccsd(t)` | each runs on the same reference; `_t` may replace `(t)` (quote `(t)` in a shell) |
 | `frozen_core` | integer per spin (0; for a double hybrid the chemical core) | for every method and the MP2 part of a double hybrid |
 | `dh_aux` | `none` \| name \| `autoaux` (`none`) | `method` = a double hybrid only: RI basis of its MP2 part (e.g. `def2-svp-rifit`); `none`: exact integrals |
-| `density` | `none` \| `unrelaxed` \| `relaxed` \| `both` (`none`) | MP2: both; MP3/MP4: unrelaxed; CCSD and CCSD(T): both (for `ccsd(t)` the CCSD(T) density, `triples_density`); local: unrelaxed (closed shell); `df-*`: none. A kind a listed method cannot give is an error |
+| `density` | `none` \| `unrelaxed` \| `relaxed` \| `both` (`none`) | MP2: both; MP3/MP4: unrelaxed; CCSD and CCSD(T): both (for `ccsd(t)` the CCSD(T) density, `triples_density`); local: unrelaxed (closed shell); `df-mp2`: RI-MP2 (`MP2Options::aux_basis` = `corr_aux`) unrelaxed and relaxed on explicit request, `df-ccsd`: unrelaxed (`DFCorrelationOptions::density`, RHF/UHF) on explicit request; the other `df-*` and `reference=rohf`: none. A kind a listed method cannot give is an error |
 | `corr_aux` | name \| `autoaux` (none) | fitting basis of `df-*` (required) and of `l*` (optional: exact integrals without it) |
 | `cc_conv_energy` (1e-11), `cc_conv_residual` (1e-10), `cc_max_iter` (100), `cc_spin_adapted` (true) | | `CCOptions`; the two thresholds also for `df-*` and `l*` |
 | `triples_invariant` | true/false (true) | `CCOptions::triples_semicanonical` |

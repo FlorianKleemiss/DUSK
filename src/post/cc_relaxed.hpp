@@ -88,6 +88,11 @@ struct ClosedShellGamma {
   const tn::Tensor *Y = nullptr, *tau = nullptr;
 };
 
+/// Gives the heap's free pages back to the system between the stages of the closed-shell relaxed route (glibc keeps the
+/// freed o^2 v^2 buffers of the iterations and of the reverse pass, below its mmap threshold; the next stage's buffers,
+/// planned within memory_mb, would come on top). Elsewhere nothing.
+void trim_heap();
+
 /// Bytes closed_shell_w holds at once besides `ints`: its chunks of Gs and the integral rows they meet.
 double closed_shell_w_chunk_bytes(std::size_t nmo, std::size_t nact);
 
@@ -99,9 +104,10 @@ Matrix closed_shell_w(const ClosedShellGamma& in, MOBlock& ints);
 
 /// o^2 v^2 tensors the closed-shell relaxed route holds at its peak besides the o v^3 ones (closed_shell_relaxed_bytes):
 /// the 37 the closed-shell solver always keeps (cc_rhf.cpp ccsd_base_budget), the residual's intermediates of the
-/// reverse pass and the derivative blocks; set so that the smallest measured peaks (benzene def2-SVP at memory_mb 1000)
-/// stay within the estimate plus the process overhead (Z2, docs/CHANGES.md).
-inline constexpr double kClosedShellOOVV = 56;
+/// reverse pass and the derivative blocks; set so that the measured peaks (benzene and alanine def2-SVP at memory_mb =
+/// the estimate and half of it) stay within the estimate plus the ~0.35 GB process overhead (Z2: 56; review of Z2: 60,
+/// alanine was 0.40 GB above the estimate with 56; docs/CHANGES.md).
+inline constexpr double kClosedShellOOVV = 60;
 
 /// Bytes cc() needs at least for the orbital-relaxed density of a restricted reference on the closed-shell route (o
 /// active occupied and v virtual spatial orbitals, nmo in all): what cannot go to disk. The CCSD blocks and working set

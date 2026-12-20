@@ -196,9 +196,10 @@ bool is_double_hybrid_method(const std::string& method) {
   return m != "hf" && parse_functional(m).double_hybrid();
 }
 
-static Grid timed_grid(const Molecule& mol, int level, int threads, int radial_points) {
+static Grid timed_grid(const Molecule& mol, int level, int threads, int radial_points,
+                       GridPruning prune = GridPruning::On) {
   Timer tm("grid_build");
-  return make_grid(mol, level, threads, radial_points);
+  return make_grid(mol, level, threads, radial_points, prune);
 }
 
 struct XC::Impl {
@@ -291,8 +292,8 @@ struct XC::Impl {
   }
 
   Impl(const Molecule& mol, const bite::Basis& b, const std::string& method, int level, int nt, double cache_mb,
-       int radial_points, int nl_level, bool inc, bool polarized)
-      : basis(b), f(parse_functional(method)), grid(timed_grid(mol, level, nt, radial_points)), threads(nt),
+       int radial_points, int nl_level, bool inc, bool polarized, GridPruning prune)
+      : basis(b), f(parse_functional(method)), grid(timed_grid(mol, level, nt, radial_points, prune)), threads(nt),
         incremental(inc) {
     if (nl_level < 0 || nl_level > 5) throw std::invalid_argument("nl_grid_level must be 0 (automatic) or 1..5");
     // the laplacian needs the AO second derivatives; their six components are reduced to the laplacian at once
@@ -408,9 +409,9 @@ struct XC::Impl {
 };
 
 XC::XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
-       double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized)
+       double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized, GridPruning grid_pruning)
     : impl_(std::make_unique<Impl>(mol, basis, method, grid_level, threads, cache_mb, radial_points, nl_grid_level,
-                                   incremental, polarized)) {}
+                                   incremental, polarized, grid_pruning)) {}
 XC::~XC() = default;
 const Functional& XC::functional() const { return impl_->f; }
 const Grid& XC::grid() const { return impl_->grid; }
