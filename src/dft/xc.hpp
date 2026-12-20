@@ -120,16 +120,19 @@ class XC {
   /// 2 x 3 natom + 6 matrices of nbf^2 doubles. Throws as hessian().
   void hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matrix& Db, double budget_bytes, std::vector<double>& H,
                             std::vector<Matrix>& Vxa, std::vector<Matrix>& Vxb);
-  /// hessian() (one alpha density in D) or hessian_unrestricted() (D = alpha, beta; Vxb then given) with the same
-  /// convention and the grid held fixed, as five-point central differences of the analytic first derivatives:
-  /// gradient(mol, D, false) and evaluate(D) with the shells of one atom moved by +-step and +-2 step bohr along one axis
-  /// (12 natom gradient and evaluate passes; the AO cache is not used meanwhile; one full evaluate at D afterwards, so an
-  /// incremental evaluate goes on from D). H symmetrised. Error O(step^4) plus rounding / step. hessian() and hessian_unrestricted() take this path
-  /// for the laplacian meta-GGAs (their fixed-density second derivatives need fourth AO derivatives, which bite does not
-  /// evaluate); any functional without VV10 is accepted (tests compare it with the analytic one). Throws
+  /// The quantities of hessian() (one alpha density in D) or hessian_unrestricted() (D = alpha, beta; Vxb then given),
+  /// same convention, as five-point central differences of analytic first derivatives with the shells of one atom moved
+  /// by +-step and +-2 step bohr along one axis (12 natom passes of gradient and evaluate). grid_response false: the grid
+  /// held fixed as in hessian() (gradient(mol, D, false), evaluate(D); the AO cache is not used meanwhile and one full
+  /// evaluate at D follows, so an incremental evaluate goes on from D). true: the atom moves with its grid points, each
+  /// displaced geometry gets its own XC object and grid (gradient(.., true)): the derivatives of the moving quadrature,
+  /// which differences of SCF gradients see; this object is not changed. H symmetrised; error O(step^4) plus
+  /// rounding / step. hessian() and hessian_unrestricted() take grid_response true at step 1e-4 for the laplacian
+  /// meta-GGAs (their fixed-density second derivatives need fourth AO derivatives, which bite does not evaluate, and the
+  /// fixed grid is far off for them: docs/hessian-analytic.md). Any functional without VV10 is accepted. Throws
   /// std::invalid_argument for VV10, shells without atom indices and sizes that do not match.
   void hessian_displaced(const Molecule& mol, const std::vector<Matrix>& D, std::vector<double>& H, std::vector<Matrix>& Vxa,
-                         std::vector<Matrix>* Vxb = nullptr, double step = 1e-4);
+                         std::vector<Matrix>* Vxb = nullptr, double step = 1e-4, bool grid_response = false);
   /// Integrated electron number of the last evaluate().
   double electrons() const;
   /// Size of the AO cache (the blocks that fit cache_mb, filled during the first call), 0 when it is off.

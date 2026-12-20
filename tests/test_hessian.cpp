@@ -808,12 +808,12 @@ TEST_CASE("hessian: grid_pruning Core and Off shrink the analytic / finite-diffe
   CHECK(g_off < 3.5);   // measured 2.92
 }
 
-// AG1: laplacian meta-GGAs. The fixed-density second derivatives of E_xc are central differences of the analytic first
-// derivatives in the shell centres (XC::hessian_displaced; the grid held fixed as for every analytic Hessian), the
-// response the central difference of Vxc along the trial density (as in the solver and TDDFT). Reference: differences
-// of DUSK's own SCF gradients (with grid response; pyscf has no laplacian functionals), 5-point (4 H(h) - H(2h)) / 3
-// when `five`; they differ from the fixed-grid Hessian by the grid error. Returns max |H_a - H_fd| and the largest
-// frequency difference (cm^-1).
+// AG1: laplacian meta-GGAs. The fixed-density second derivatives of E_xc are five-point differences of the analytic
+// first derivatives with one atom, its shells and its grid points moved (XC::hessian_displaced with the grid response,
+// unlike the fixed grid of the other functionals), the response the central difference of Vxc along the trial density
+// (as in the solver and TDDFT). Reference: differences of DUSK's own SCF gradients (with grid response; pyscf has no
+// laplacian functionals), 5-point (4 H(h) - H(2h)) / 3 when `five`: the same quantity, so only the difference errors
+// remain. Returns max |H_a - H_fd| and the largest frequency difference (cm^-1).
 static std::pair<double, double> laplacian_vs_fd(const char* method, const dusk::Molecule& m, bool unr, int level,
                                                  dusk::GridPruning prune, bool five) {
   dusk::Options o = very_tight();
@@ -835,7 +835,7 @@ static std::pair<double, double> laplacian_vs_fd(const char* method, const dusk:
     for (std::size_t i = 0; i < f5.a.size(); ++i) f5.a[i] = (4 * f.a[i] - f2.a[i]) / 3;
     d35 = max_diff(f, f5), f = f5;
   }
-  double tsum = 0;  // translation sums of the analytic Hessian: the fixed-grid error
+  double tsum = 0;  // translation sums of the analytic Hessian: zero up to the differences (the grid moves with the atoms)
   const std::size_t na = m.atoms.size();
   for (std::size_t i = 0; i < 3 * na; ++i)
     for (std::size_t x = 0; x < 3; ++x) {
@@ -847,24 +847,27 @@ static std::pair<double, double> laplacian_vs_fd(const char* method, const dusk:
   double dn = 0;
   for (std::size_t k = 0; k < fa.frequencies.size(); ++k) dn = std::max(dn, std::abs(fa.frequencies[k] - ff.frequencies[k]));
   const double d = max_diff(a.hessian, f);
-  MESSAGE(std::string(method) << (unr ? " UKS" : " RKS") << " grid " << level << (prune == dusk::GridPruning::Core ? " Core" : "")
+  MESSAGE(std::string(method) << (unr ? " UKS" : " RKS") << " grid " << level << std::string(prune == dusk::GridPruning::Core ? " Core" : "")
                  << ": max |H_analytic - H_fd" << (five ? "5" : "3") << "| = " << d << " (3- vs 5-point " << d35 << "), asymmetry "
                  << a.asymmetry << ", translation sums " << tsum << ", frequencies differ by " << dn << " cm^-1 (highest "
                  << fa.frequencies.back() << "), " << a.cphf_iterations << " CPHF iterations");
   CHECK(a.asymmetry < 1e-5);
+  CHECK(tsum < 5e-6);
   return {d, dn};
 }
 
 TEST_CASE("hessian: analytic Hessian of laplacian meta-GGAs against differences of DUSK's gradients (water BR89 and r2SCAN-L, CH2 triplet UKS r2SCAN-L; grid 3)") {
   const dusk::Molecule w = testing_dusk::water(), ch2 = molecule(ref("ch2_g3_svp_utpss"));
+  // measured: BR89 3.6e-7, r2SCAN-L 2.9e-6, CH2 UKS r2SCAN-L 4.8e-6 Eh/bohr^2 (the O(h^2) error of the 3-point
+  // differences at 1e-3 bohr), frequencies <= 0.012 cm^-1, translation sums <= 6.1e-7
   for (const char* method : {"mgga_x_br89,gga_c_pbe", "r2scan-l"}) {
     const auto [d, dn] = laplacian_vs_fd(method, w, false, 3, dusk::GridPruning::Core, false);
-    CHECK(d < 5e-3);
-    CHECK(dn < 2.0);
+    CHECK(d < 2e-5);
+    CHECK(dn < 0.05);
   }
   const auto [d, dn] = laplacian_vs_fd("r2scan-l", ch2, true, 3, dusk::GridPruning::Core, false);
-  CHECK(d < 5e-3);
-  CHECK(dn < 2.0);
+  CHECK(d < 2e-5);
+  CHECK(dn < 0.05);
   // a closed shell: the unrestricted Hessian equals the restricted one
   dusk::Options o = very_tight();
   o.method = "r2scan-l", o.grid_level = 2;

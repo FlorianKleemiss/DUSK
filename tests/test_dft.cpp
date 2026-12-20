@@ -1267,9 +1267,9 @@ static void compare_laplacian(int level) {
 TEST_CASE("dft: laplacian meta-GGA E_xc of the HF density against libxc on pyscf's grid") { compare_laplacian(4); }
 TEST_CASE("slow-dft: laplacian meta-GGA E_xc of the HF density against libxc on pyscf's grid, level 5") { compare_laplacian(5); }
 
-// AG1: XC::hessian_displaced (central differences of the analytic gradient(false) and Vxc in the shell centres, the
-// path of the laplacian meta-GGAs) against the analytic second derivatives where both exist, restricted and
-// unrestricted; for the laplacian functionals the step dependence (O(h^2) and the PC07-OPT jumps of SCAN-L / r2SCAN-L)
+// AG1: XC::hessian_displaced (five-point differences of the analytic gradient and Vxc in the shell centres; with the
+// grid response the path of the laplacian meta-GGAs) on the fixed grid against the analytic second derivatives where
+// both exist, restricted and unrestricted; for the laplacian functionals (grid response) the step dependence
 TEST_CASE("dft: XC second derivatives by displaced shells equal the analytic ones (PBE, TPSS; restricted, unrestricted); laplacian step study") {
   const Molecule mol = water();
   const auto basis = load_basis(mol, "def2-svp");
@@ -1320,20 +1320,20 @@ TEST_CASE("dft: XC second derivatives by displaced shells equal the analytic one
     const double steps[3] = {1e-4, 5e-5, 2e-4};
     for (int k = 0; k < 3; ++k) {
       H[k].assign(81, 0.0), V[k].assign(9, Matrix(n, n));
-      xc.hessian_displaced(mol, {Da}, H[k], V[k], nullptr, steps[k]);
+      xc.hessian_displaced(mol, {Da}, H[k], V[k], nullptr, steps[k], true);
     }
     std::vector<double> Hr(81, 0.0);
     std::vector<Matrix> Vr(9, Matrix(n, n));
-    xc.hessian(mol, Da, 1e9, Hr, Vr);  // the laplacian path of hessian(): hessian_displaced at its default step
+    xc.hessian(mol, Da, 1e9, Hr, Vr);  // the laplacian path of hessian(): hessian_displaced with the grid response, step 1e-4
     MESSAGE(std::string(method) << ": max |H(1e-4) - H(5e-5)| " << mdiff(H[0], H[1]) << ", - H(2e-4) " << mdiff(H[0], H[2]) << "; Vx "
                    << vdiff(V[0], V[1]) << ", " << vdiff(V[0], V[2]));
     CHECK(mdiff(H[0], Hr) == 0.0);
     CHECK(vdiff(V[0], Vr) == 0.0);
-    // BR89 is smooth (5e-7, rounding of its Becke-Roussel root); SCAN-L and r2SCAN-L carry the jumps of libxc 6.2.2's
-    // PC07-OPT kinetic energy density (Z8), 1.2e-4 in H and 9e-5 in Vx between the steps
-    const bool br = std::string(method).find("br89") != std::string::npos;
-    CHECK(mdiff(H[0], H[1]) < (br ? 5e-6 : 5e-4));
-    CHECK(vdiff(V[0], V[1]) < (br ? 5e-6 : 5e-4));
+    // measured (grid 3): H 3.4e-9 (BR89), 3.9e-10 (r2SCAN-L), 9.1e-10 (SCAN-L) between 1e-4 and 5e-5, Vx <= 5.6e-8; the
+    // step 2e-4 is 2.7e-6 / 5.4e-6 off for SCAN-L and r2SCAN-L. On the fixed grid the same study gave 1.2e-4 (r2SCAN-L,
+    // SCAN-L): the grid moving with the atoms takes the steep core region along
+    CHECK(mdiff(H[0], H[1]) < 1e-7);
+    CHECK(vdiff(V[0], V[1]) < 1e-6);
   }
 }
 
