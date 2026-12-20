@@ -703,9 +703,29 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
             });
           ex2.rethrow();
         }
-        Timer tm_gemm("t3_oo_gemm");  // threaded BLAS (outside the scope above)
-        const Matrix G = la::gemm(Tr, false, Zr, true);
-        for (std::size_t n = 0; n < o * o; ++n) grad->foo.d[n] -= G.a[n] / 6;
+        {
+          // G = Tr Zr^T (o x o, summed over v^3): a threaded dgemm of this shape is slow on a pthreads OpenBLAS (thread
+          // hand-over per call, 6x slower than MKL on allyl), so fixed chunks of the summed index (independent of the
+          // thread count), each a sequential dgemm into its own o x o buffer, added in chunk order
+          Timer tm_gemm("t3_oo_gemm");
+          const std::size_t nch = std::min<std::size_t>(vvv, 16), cl = (vvv + nch - 1) / nch;
+          std::vector<double> part(nch * o * o, 0.0);
+          OmpExceptions ex3;
+          blas::ThreadScope serial_blas(1);  // set before the region (OpenBLAS: one global count)
+#pragma omp parallel for schedule(static, 1) num_threads(nt)
+          for (std::ptrdiff_t cc = 0; cc < (std::ptrdiff_t)nch; ++cc)
+            ex3.run([&] {
+              const std::size_t c0 = (std::size_t)cc * cl, c1 = std::min(vvv, c0 + cl);
+              if (c0 >= c1) return;
+              const int saved = blas::set_num_threads_local(1);
+              cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)o, (int)o, (int)(c1 - c0), 1.0, Tr.data() + c0, (int)vvv,
+                          Zr.data() + c0, (int)vvv, 0.0, part.data() + (std::size_t)cc * o * o, (int)o);
+              blas::set_num_threads_local(saved);
+            });
+          ex3.rethrow();
+          for (std::size_t c = 0; c < nch; ++c)
+            for (std::size_t n = 0; n < o * o; ++n) grad->foo.d[n] -= part[c * o * o + n] / 6;
+        }
       }
   }
   return e / 6.0;

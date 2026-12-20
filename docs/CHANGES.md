@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- (T) density, occupied-occupied block (AD2, RHF and UHF): the o x o dgemm over v^3 per occupied pair is split into 16 fixed
+  chunks of the summed index (sequential dgemm each, added in chunk order) instead of one threaded dgemm; with the pthreads
+  OpenBLAS of config B that call took 19.3 s of allyl UHF CCSD(T) density (3.3 s on MKL). Density equal to rounding
+  (summation order of the chunks); covered by the (T) density tests of test_cc_t_density.cpp.
 - Closed-shell relaxed CCSD and CCSD(T) estimate with `spill = Never` (AB4): `closed_shell_relaxed_bytes(..., spill_never)`
   adds the packed (ac|bd) (v^4/2 and a little more) and 2 o v^3 ((ia|bc) with the solver's copy) that then stay in memory
   through the reverse pass; they were missing, so the refusal beyond twice `memory_mb` (Y1 rule, message names the needed
