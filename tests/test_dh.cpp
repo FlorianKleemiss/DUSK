@@ -436,3 +436,23 @@ TEST_CASE("slow-dh: relaxed B2PLYP density dipole is dE/dF (CH3CHO RKS, frozen c
   dh_dipole_check(acetaldehyde(), "b2plyp", false, 0);
   dh_dipole_check(acetaldehyde(), "b2plyp", false, 1);
 }
+
+TEST_CASE("dh: relaxed density at the default integral threshold (CH3CHO def2-SVP B2PLYP)") {
+  // the Z-vector right-hand side (MP2 Lagrangian) is small: unscaled, the solve at integral_threshold 1e-12 stopped with
+  // 'A + B is not positive definite' (def2-TZVP: not converged in 200 iterations). Tolerance fixed before the run.
+  const Molecule mol = acetaldehyde();
+  const bite::Basis basis = load_basis(mol, "def2-svp");
+  std::array<double, 2> mu{};
+  for (int k = 0; k < 2; ++k) {
+    Options o = dh_options("b2plyp", false, 2);
+    o.integral_threshold = k == 0 ? Options{}.integral_threshold : 1e-14;
+    SCF scf(mol, basis, o);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    DoubleHybridResult x;
+    REQUIRE_NOTHROW(x = double_hybrid(scf, r, {.frozen_core = 1, .relaxed_density = true}));
+    CHECK(std::abs(la::dot(x.D_relaxed[0], scf.overlap()) + la::dot(x.D_relaxed[1], scf.overlap()) - 24) < kDhTraceTol);
+    mu[k] = dipole_along_z(mol, basis, x.D_relaxed);
+  }
+  CHECK(std::abs(mu[0] - mu[1]) < 1e-6);
+}

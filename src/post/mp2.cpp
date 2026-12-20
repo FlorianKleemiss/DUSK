@@ -431,8 +431,19 @@ MP2Result mp2_weighted(SCF& scf, const Result& hf, const MP2Options& opt, const 
         }
       rhs.push_back(std::move(R));
     }
-    const std::vector<Matrix> Z =
+    // right-hand side scaled to max 1 for the solve: the MP2 Lagrangian is small, and z_vector's relative residual 1e-9
+    // then asked for products of trial densities far below the J/K screening threshold (CH3CHO def2-TZVP B2PLYP at the
+    // default integral_threshold 1e-12: 'not converged in 200 iterations', def2-SVP: 'not positive definite')
+    double rmax = 0;
+    for (const Matrix& R : rhs)
+      for (double x : R.a) rmax = std::max(rmax, std::abs(x));
+    if (rmax > 0)
+      for (Matrix& R : rhs)
+        for (double& x : R.a) x /= rmax;
+    std::vector<Matrix> Z =
         z_vector(scf, hf, rhs, w.unrestricted ? ResponseSpin::Unrestricted : ResponseSpin::Singlet, 1e-9, 200);
+    for (Matrix& Zs : Z)
+      for (double& x : Zs.a) x *= rmax;
     for (int s = 0; s < 2; ++s) {
       const Matrix& Zs = Z[w.unrestricted ? s : 0];
       Vec X = Pp[s];
