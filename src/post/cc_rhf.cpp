@@ -405,7 +405,7 @@ double triples(const Tensor& t1, const Tensor& t2, const OvvvRows& ovvv, const T
 // t~ = P(W)/D into Tt and Y = (W + V)/D into Yt of the ordered triple (i, j, k) (W from triples_w, S scratch); returns
 // the summand of triples(), sum_abc R V / D with its arithmetic
 double triple_tY(std::size_t i, std::size_t j, std::size_t k, const Tensor& t1, const Tensor& t2, const double* const* sl,
-                 const Tensor& ooov, const Tensor& ovov, const Vec& eo, const Vec& ev, Vec& S, Vec& W, Vec& Tt, Vec& Yt) {
+                 const Tensor& ooov, const Tensor& ovov, const Vec& eo, const Vec& ev, Vec& S, Vec& W, double* Tt, double* Yt) {
   const std::size_t o = eo.size(), v = ev.size();
   triples_w(i, j, k, t2, sl, ooov, o, v, S, W);
   const double dijk = eo[i] + eo[j] + eo[k];
@@ -525,7 +525,7 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
         ex.run([&] {
           const std::size_t i = tr[n].i, j = tr[n].j, k = tr[n].k;
           const double mult = i == k ? 1.0 : (i == j || j == k) ? 3.0 : 6.0, f3 = mult / 3.0;
-          et[n] = mult * triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, Tt, Yt);
+          et[n] = mult * triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, Tt.data(), Yt.data());
           if (keep) {
             std::copy(Tt.begin(), Tt.end(), Tk.begin() + n * vvv);
             std::copy(Yt.begin(), Yt.end(), Yk.begin() + n * vvv);
@@ -592,52 +592,64 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
     for (std::size_t m = 0; m < o; ++m) grad.foo.d[m * o + m] = geo[m];
     return e / 3.0;
   }
-  // oo block: per pair j <= k (the pair (k, j) gives the same), t~ and Y of (i, j, k) for every i, kept or recomputed
+  // oo block: per pair j <= k (the pair (k, j) gives the same), t~ and Y of (i, j, k) for every i, kept or recomputed.
+  // Pairs in batches, so that the tasks (pair, i) outnumber the threads (o alone may not): twice the threads, as many
+  // as what keep_bytes leaves (one pair counted in `own`); every task writes its own rows, so any schedule gives the
+  // same rows, and the products are added pair by pair in order.
   Timer tm("cc_triples_oo");
-  Vec TT(o * vvv), YY(o * vvv);
+  std::vector<std::pair<std::size_t, std::size_t>> pairs;
   for (std::size_t j = 0; j < o; ++j)
-    for (std::size_t k = j; k < o; ++k) {
-      OmpExceptions ex;
+    for (std::size_t k = j; k < o; ++k) pairs.emplace_back(j, k);
+  const int nt_all = threads > 0 ? threads : omp_get_max_threads();
+  const double pair_bytes = 16.0 * double(o * vvv);
+  std::size_t nb = std::max<std::size_t>(1, (2 * static_cast<std::size_t>(nt_all) + o - 1) / o);
+  if (std::isfinite(grad.keep_bytes)) nb = std::min<std::size_t>(nb, 1 + static_cast<std::size_t>(std::max(rest, 0.0) / pair_bytes));
+  nb = std::min(nb, pairs.size());
+  Vec TT(nb * o * vvv), YY(nb * o * vvv);
+  for (std::size_t p0 = 0; p0 < pairs.size(); p0 += nb) {
+    const std::size_t np = std::min(nb, pairs.size() - p0);
+    OmpExceptions ex;
+    {
+      blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(nt_all)
       {
-        blas::ThreadScope serial_blas(1);
-#pragma omp parallel num_threads(nt)
-        {
-          const int saved = blas::set_num_threads_local(1);
-          Vec S, W, Tt, Yt;
-          if (!keep) ex.run([&] { S.resize(vvv), W.resize(vvv), Tt.resize(vvv), Yt.resize(vvv); });
-#pragma omp for schedule(static, 1)
-          for (std::ptrdiff_t ii = 0; ii < (std::ptrdiff_t)o; ++ii)
-            ex.run([&] {
-              const std::size_t i = static_cast<std::size_t>(ii);
-              double *tt = &TT[i * vvv], *yy = &YY[i * vvv];
-              if (!keep) {
-                triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, Tt, Yt);
-                std::copy(Tt.begin(), Tt.end(), tt), std::copy(Yt.begin(), Yt.end(), yy);
-                return;
-              }
-              // the kept triple sorted; slot q of it holds the slot `from[q]` of (i, j, k)
-              std::array<std::pair<std::size_t, int>, 3> s = {{{i, 0}, {j, 1}, {k, 2}}};
-              std::sort(s.begin(), s.end());
-              std::size_t st[3];
-              const std::size_t stride[3] = {vv, v, 1};
-              for (int q = 0; q < 3; ++q) st[s[q].second] = stride[q];
-              const std::size_t at = id[(s[0].first * o + s[1].first) * o + s[2].first] * vvv;
-              for (std::size_t a = 0; a < v; ++a)
-                for (std::size_t b = 0; b < v; ++b) {
-                  const std::size_t base = at + a * st[0] + b * st[1];
-                  for (std::size_t c = 0; c < v; ++c) {
-                    tt[(a * v + b) * v + c] = Tk[base + c * st[2]];
-                    yy[(a * v + b) * v + c] = Yk[base + c * st[2]];
-                  }
+        const int saved = blas::set_num_threads_local(1);
+        Vec S, W;
+        if (!keep) ex.run([&] { S.resize(vvv), W.resize(vvv); });
+#pragma omp for schedule(dynamic, 1)
+        for (std::ptrdiff_t task = 0; task < (std::ptrdiff_t)(np * o); ++task)
+          ex.run([&] {
+            const std::size_t q = static_cast<std::size_t>(task) / o, i = static_cast<std::size_t>(task) % o;
+            const std::size_t j = pairs[p0 + q].first, k = pairs[p0 + q].second;
+            double *tt = &TT[(q * o + i) * vvv], *yy = &YY[(q * o + i) * vvv];
+            if (!keep) {
+              triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, tt, yy);
+              return;
+            }
+            // the kept triple, sorted; its slot q holds the slot s[q].second of (i, j, k)
+            std::array<std::pair<std::size_t, int>, 3> s = {{{i, 0}, {j, 1}, {k, 2}}};
+            std::sort(s.begin(), s.end());
+            std::size_t st[3];
+            const std::size_t stride[3] = {vv, v, 1};
+            for (int m = 0; m < 3; ++m) st[s[m].second] = stride[m];
+            const std::size_t at = id[(s[0].first * o + s[1].first) * o + s[2].first] * vvv;
+            for (std::size_t a = 0; a < v; ++a)
+              for (std::size_t b = 0; b < v; ++b) {
+                const std::size_t base = at + a * st[0] + b * st[1];
+                for (std::size_t c = 0; c < v; ++c) {
+                  tt[(a * v + b) * v + c] = Tk[base + c * st[2]];
+                  yy[(a * v + b) * v + c] = Yk[base + c * st[2]];
                 }
-            });
-          blas::set_num_threads_local(saved);
-        }
+              }
+          });
+        blas::set_num_threads_local(saved);
       }
-      ex.rethrow();
-      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)o, (int)o, (int)vvv, j < k ? -2.0 : -1.0, TT.data(), (int)vvv,
-                  YY.data(), (int)vvv, 1.0, grad.foo.d.data(), (int)o);
     }
+    ex.rethrow();
+    for (std::size_t q = 0; q < np; ++q)
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)o, (int)o, (int)vvv, pairs[p0 + q].first < pairs[p0 + q].second ? -2.0 : -1.0,
+                  &TT[q * o * vvv], (int)vvv, &YY[q * o * vvv], (int)vvv, 1.0, grad.foo.d.data(), (int)o);
+  }
   return e / 3.0;
 }
 
