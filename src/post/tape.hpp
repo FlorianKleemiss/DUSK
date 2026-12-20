@@ -560,6 +560,8 @@ inline GemmPlan plan_loop(const std::string& sa, const std::string& sb, const st
         const double m = count(p.fx), n = count(p.fy), kk = count(p.k), blocks = count(lf), inner = count(lk);
         const std::size_t copies = (cx ? (swap ? nb : na) : 0) + (cy ? (swap ? na : nb) : 0) +
                                    (p.order != sc ? (std::size_t)(m * n * blocks) : 0);
+        // no more temporary elements than the one-dgemm path (its copies and its permuted product)
+        if (copies > base_copies) continue;
         if (how >= 2) {  // tests: every loop that copies less than the one-dgemm path, the fewest copies first
           if (copies >= base_copies) continue;
           p.cost = copies;
@@ -574,7 +576,7 @@ inline GemmPlan plan_loop(const std::string& sa, const std::string& sb, const st
         if (blocks > 1 && (tm = tcopy + kParallelTime + tacc / std::min<double>(nt, blocks) +
                                 std::ceil(blocks / nt) * inner * gemm_time_single(m, n, kk)) < t)
           t = tm, mode = 1;
-        if (blocks == 1 && inner > 1 && m * n <= 65536) {
+        if (blocks == 1 && inner > 1 && m * n <= 65536 && copies + std::min(inner, 16.0) * m * n <= base_copies) {
           const double nch = std::min(inner, 16.0);
           tm = tcopy + kParallelTime + kCopyTime * nch * m * n + std::ceil(nch / nt) * std::ceil(inner / nch) * gemm_time_single(m, n, kk);
           if (tm < t) t = tm, mode = 2;
@@ -594,6 +596,14 @@ inline std::mutex& plan_mutex() {
 inline std::map<std::string, GemmPlan>& plan_cache() {
   static std::map<std::string, GemmPlan> c;
   return c;
+}
+// MKL keeps the packing buffers of a dgemm run on one thread per thread (fast memory manager): with the blocks of a
+// loop on every thread that was 0.1 GB more peak RSS at memory_mb 1600 (benzene def2-SVP, 8 threads), at no
+// measurable speed gain; give them back at the end of each parallel loop (each thread its own).
+inline void free_thread_blas_buffers() {
+#if defined(DUSK_BLAS_MKL)
+  mkl_thread_free_buffers();
+#endif
 }
 // The loop of a plan (see GemmPlan); C gets the labels p.order.
 template <class Dim>
@@ -667,6 +677,7 @@ inline Tensor run_loop(const GemmPlan& p, const Tensor& A, const Tensor& B, cons
         blas::ThreadScope one(1);
 #pragma omp for schedule(dynamic)
         for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)blocks; ++b) ex.run([&] { block((std::size_t)b, 0, inner, C.d.data(), false); });
+        free_thread_blas_buffers();
       }
       ex.rethrow();
     } else {
@@ -680,6 +691,7 @@ inline Tensor run_loop(const GemmPlan& p, const Tensor& A, const Tensor& B, cons
 #pragma omp for schedule(dynamic)
         for (std::ptrdiff_t j = 0; j < (std::ptrdiff_t)nch; ++j)
           ex.run([&] { block(0, (std::size_t)j * inner / nch, ((std::size_t)j + 1) * inner / nch, buf.data() + (std::size_t)j * m * n, true); });
+        free_thread_blas_buffers();
       }
       ex.rethrow();
       // C (order fx + fy or the output order: a matrix with leading dimension ldc) = the chunks summed in order
