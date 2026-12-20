@@ -5,6 +5,22 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-19
 
+- Local CCSD density (NoSpherA2's `-occ` LNO-CCSD) closer to `memory_mb` (V3; heap profiles in
+  `$D/logs/v3`). Each cluster's dense (pq|rs) (nc^4) was held through its whole CCSD, the transform from the kept AO
+  tensor held nbf^3 nc + nbf^2 nc^2 at once, and bite's integral caches stayed allocated through the cluster loop. Now
+  the cluster's (pq|rs) is freed once CCSD has cut its blocks; `MOSource` transforms such blocks in batches of the first
+  index (at least 32 columns each); `bite::release_memory()` runs before the cluster loop; and without the kept AO
+  tensor a cluster whose dense CCSD does not fit `memory_mb` runs on cc()'s per-block route instead (its blocks one by
+  one, (ac|bd) and (ia|bc) on disk when needed; `LocalCorrelationResult::n_block_clusters`). Where the dense route
+  still runs the numbers are unchanged (alanine: every printed energy and density sum equal to %.17g); the per-block
+  route agrees to rounding (alanine memory_mb 1000: 4e-16). Peak RSS, alanine def2-SVP, frozen core 6, LNO 1e-6,
+  8 threads: default 5079 -> 4259 MB, memory_mb 3000 2815 -> 2058, 1000 2396 -> 1861 (per-block route, slower:
+  1.060 [1.048, 1.071], n = 5); def2-TZVP at the default 8000: 11897 -> 8597 MB, wall 746 -> 787 s (n = 1, one
+  node: its largest clusters now on the per-block route, more integral passes). Wall at the default 1.001 [0.988,
+  1.015] (n = 5). Left above 1000: the SCF's stored integrals (195 MB, the caller's), MKL's thread buffers (~300 MB)
+  and CCSD's own estimates. Tests "local: cluster
+  CCSD on the per-block route equals the dense route (small memory_mb)", "mp2: MOSource's batched transform from its
+  AO tensor equals the one-pass transform". Review: def2-TZVP default, n = 3 alternating on one shared node: wall 720 / 654 / 678 -> 774 / 735 / 708 s (1.08), all in t_post_mo_eri (+40 to +66 s, the per-block clusters' extra integral passes), peak 12.1 -> 8.6-8.8 GB: the price of staying near memory_mb 8000 where the dense route took 12 GB; at memory_mb 20000 (no cluster on blocks) 751 -> 770 s (n = 1). One pass for the per-block (ka|jb) and singles blocks instead of four gave 0.98 (n = 2, noise) and was reverted. [v3-local-cluster-memory]
 - Unrelaxed DF-CCSD density (Z4): `DFCorrelationOptions::density` (with `ccsd`, not with `triples`) gives
   `DFCorrelationResult::D` (AO alpha/beta, HF occupations and frozen core as `CCResult::D`) and `iterations_lambda`: the
   Lambda equations and dL/df on the fitted integrals, RHF (spin-adapted solver) and, with `open_shell`, UHF (spin-orbital

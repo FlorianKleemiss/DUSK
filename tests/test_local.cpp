@@ -889,6 +889,39 @@ TEST_CASE("local: cluster integrals without the AO tensor equal the in-memory ro
   }
 }
 
+// V3: a cluster whose dense CCSD (its nc^4 (pq|rs) and the rest) does not fit memory_mb runs on cc()'s per-block route:
+// its blocks one by one from bite::mo_eri, (ac|bd) and (ia|bc) on disk below what they need. Water def2-SVP, untruncated
+// (clusters of 4 occupied + 19 virtual orbitals: the dense route counts 3 * 23^4 doubles, 6.7 MB), frozen core, CCSD(T)
+// with the densities and the singles correction, scratch files in temp_dir(). memory_mb: the default (AO tensor kept,
+// dense), 12 (no AO tensor, dense), 5 (blocks, all in memory) and 1 (blocks, (ac|bd) and (ia|bc) on disk, DIIS on disk);
+// n_block_clusters says which route ran. Every route gives the default route's energies and densities. Tolerance fixed
+// before the run: 1e-10 (as the U1 case above).
+TEST_CASE("local: cluster CCSD on the per-block route equals the dense route (small memory_mb)") {
+  constexpr double kRouteTol = 1e-10;
+  const Molecule mol = from_file("water.xyz");
+  SCF scf(mol, load_basis(mol, "def2-svp"), scf_options());
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  scf.options().scratch_dir = testing_dusk::temp_dir().string();
+  auto run = [&](double memory_mb) {
+    scf.options().memory_mb = memory_mb;
+    return local_correlation(scf, hf, {.frozen_core = 1, .lno_threshold = 0, .ccsd = true, .triples = true, .density = true,
+                                       .density_singles_correction = true, .conv_residual = 1e-11, .conv_energy = 1e-13});
+  };
+  const LocalCorrelationResult r0 = run(Options{}.memory_mb);
+  CHECK(r0.n_block_clusters == 0);
+  for (const auto& [mem, blocks] : {std::pair{12.0, false}, std::pair{5.0, true}, std::pair{1.0, true}}) {
+    const LocalCorrelationResult r = run(mem);
+    CHECK(r.n_block_clusters == (blocks ? 4 : 0));
+    const double de = std::max({std::abs(r.e_mp2 - r0.e_mp2), std::abs(r.e_ccsd - r0.e_ccsd), std::abs(r.e_triples - r0.e_triples)});
+    const double dd = std::max({max_dev(r.D_mp2, r0.D_mp2), max_dev(r.D_ccsd, r0.D_ccsd), max_dev(r.D_ccsd_corrected, r0.D_ccsd_corrected)});
+    MESSAGE("memory_mb ", mem, ", clusters on blocks ", r.n_block_clusters, ": energies ", de, ", densities ", dd, " (default - this)");
+    CHECK(de < kRouteTol);
+    CHECK(dd < kRouteTol);
+  }
+  scf.options() = scf_options();
+}
+
 // The CCSD amplitude iterations as tape passes (V2) against every intermediate recorded and kept (tn::keep_pass_values)
 // in local CCSD with density (NoSpherA2's -occ route): water, LNO-truncated (1e-5), frozen core, the default memory_mb
 // and 1 MB (cluster integrals without the AO tensor, the pool capped), 1 and 8 threads. The same operations on the same

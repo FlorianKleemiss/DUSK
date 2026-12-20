@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <new>
@@ -42,34 +43,24 @@ struct NoInit : std::allocator<T> {
 };
 using RawVec = std::vector<double, NoInit<double>>;
 
-// transform_eri from `ao` (nbf^4, read only); `owned` (null or the vector holding ao) is freed after the first quarter
-// step, so the caller's copy is not held next to the rest of the transformation
-std::vector<double> transform_from(const double* ao, std::vector<double>* owned, std::size_t nbf, const Matrix& C1,
-                                   const Matrix& C2, const Matrix& C3, const Matrix& C4) {
-  Timer tm("post_transform");
-  // each step contracts the first index and moves the new one to the back: [mu nu la si] -> ... -> [p q r s]. The AO
-  // tensor is symmetric under (mu nu) <-> (la si), so it may be read as [la si mu nu] and the second pair transformed
-  // first, [r s p q] then swapped back; that is done when it costs fewer flops (MP2's (pq|jb): about four times fewer)
-  const double n = static_cast<double>(nbf);
-  auto flops = [n](const Matrix& A, const Matrix& B, const Matrix& C, const Matrix& D) {
-    const double a = A.cols, b = B.cols, c = C.cols, d = D.cols;
-    return n * n * n * n * a + n * n * n * a * b + n * n * a * b * c + n * a * b * c * d;
-  };
-  const bool swap = flops(C3, C4, C1, C2) < flops(C1, C2, C3, C4);
-  const std::array<const Matrix*, 4> order = swap ? std::array<const Matrix*, 4>{&C3, &C4, &C1, &C2}
-                                                  : std::array<const Matrix*, 4>{&C1, &C2, &C3, &C4};
+// The four quarter steps over the coefficients in `order`: each contracts the first index and moves the new one to the
+// back, [mu nu la si] -> ... -> [p q r s]; `owned` as transform_from. The last step writes `dst` when given, else
+// `last` when given (sized only then, next to the last step's input alone), else the returned vector.
+RawVec quarter_steps(const double* ao, std::vector<double>* owned, std::size_t nbf, const std::array<const Matrix*, 4>& order,
+                     double* dst, std::vector<double>* last) {
   // X: the current [rest][new] as nbf x (size / nbf), row-major; each step (rest x nbf)(nbf x ncol) on X read
-  // transposed, as la::gemm(X, true, C, false) did; the last step of the unswapped order writes the returned vector
+  // transposed, as la::gemm(X, true, C, false) did
   RawVec X, Y;
-  std::vector<double> last;
   std::size_t xcols = 0;
+  const bool to_caller = dst || last;
   for (std::size_t k = 0; k < 4; ++k) {
     const Matrix& C = *order[k];
     if (C.rows != nbf) throw std::invalid_argument("transform_eri: coefficient rows differ from nbf");
     const double* in = k == 0 ? ao : X.data();
     const std::size_t rest = k == 0 ? nbf * nbf * nbf : xcols, len = rest * C.cols;
     double* out;
-    if (k == 3 && !swap) last.resize(len), out = last.data();
+    if (k == 3 && dst) out = dst;
+    else if (k == 3 && last) last->resize(len), out = last->data();
     else Y.resize(len), out = Y.data();
     if (rest && C.cols && nbf)  // the first step reads `ao` in place
       cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)rest, (int)C.cols, (int)nbf, 1.0, in, (int)rest, C.data(),
@@ -78,10 +69,50 @@ std::vector<double> transform_from(const double* ao, std::vector<double>* owned,
       std::fill(out, out + len, 0.0);
     if (k == 0 && owned) std::vector<double>().swap(*owned);
     RawVec().swap(X);
-    if (!(k == 3 && !swap)) X.swap(Y);
+    if (!(k == 3 && to_caller)) X.swap(Y);
     xcols = len / nbf;
   }
-  if (!swap) return last;
+  return X;
+}
+
+// transform_eri from `ao` (nbf^4, read only); `owned` (null or the vector holding ao) is freed after the first quarter
+// step, so the caller's copy is not held next to the rest of the transformation. p_batch > 0 (not with `owned`, nor
+// when the second pair goes first): the rows of p in batches of that many, each batch the four steps for its columns of
+// C1 straight into its rows of the result ([p q r s] with p in a batch is contiguous), so the intermediates are those
+// of one batch; each batch reads `ao` once more (V3: the clusters of local CCSD from the kept AO tensor).
+std::vector<double> transform_from(const double* ao, std::vector<double>* owned, std::size_t nbf, const Matrix& C1,
+                                   const Matrix& C2, const Matrix& C3, const Matrix& C4, std::size_t p_batch = 0) {
+  Timer tm("post_transform");
+  // The AO tensor is symmetric under (mu nu) <-> (la si), so it may be read as [la si mu nu] and the second pair
+  // transformed first, [r s p q] then swapped back; that is done when it costs fewer flops (MP2's (pq|jb): about four
+  // times fewer)
+  const double n = static_cast<double>(nbf);
+  auto flops = [n](const Matrix& A, const Matrix& B, const Matrix& C, const Matrix& D) {
+    const double a = A.cols, b = B.cols, c = C.cols, d = D.cols;
+    return n * n * n * n * a + n * n * n * a * b + n * n * a * b * c + n * a * b * c * d;
+  };
+  const bool swap = flops(C3, C4, C1, C2) < flops(C1, C2, C3, C4);
+  const std::array<const Matrix*, 4> order = swap ? std::array<const Matrix*, 4>{&C3, &C4, &C1, &C2}
+                                                  : std::array<const Matrix*, 4>{&C1, &C2, &C3, &C4};
+  if (!swap && !owned && p_batch > 0 && p_batch < C1.cols) {
+    if (C1.rows != nbf) throw std::invalid_argument("transform_eri: coefficient rows differ from nbf");
+    const std::size_t row = C2.cols * C3.cols * C4.cols;
+    std::vector<double> last(C1.cols * row);
+    for (std::size_t p0 = 0; p0 < C1.cols; p0 += p_batch) {
+      const std::size_t np = std::min(p_batch, C1.cols - p0);
+      Matrix Cb(nbf, np);
+      for (std::size_t r = 0; r < nbf; ++r)
+        for (std::size_t p = 0; p < np; ++p) Cb(r, p) = C1(r, p0 + p);
+      quarter_steps(ao, nullptr, nbf, {&Cb, &C2, &C3, &C4}, last.data() + p0 * row, nullptr);
+    }
+    return last;
+  }
+  if (!swap) {
+    std::vector<double> last;
+    quarter_steps(ao, owned, nbf, order, nullptr, &last);
+    return last;
+  }
+  const RawVec X = quarter_steps(ao, owned, nbf, order, nullptr, nullptr);
   // [r s][p q] -> [p q][r s], a transpose in tiles of 16 x 16
   const std::size_t rs = C3.cols * C4.cols, pq = C1.cols * C2.cols;
   std::vector<double> out(rs * pq);
@@ -311,7 +342,19 @@ MOSource::MOSource(const bite::Basis& basis, const Options& opt, double blocks_b
 }
 
 std::vector<double> MOSource::operator()(const Matrix& C1, const Matrix& C2, const Matrix& C3, const Matrix& C4) const {
-  if (!ao_.empty()) return transform_from(ao_.data(), nullptr, basis_.nbf(), C1, C2, C3, C4);  // no copy of ao_
+  if (!ao_.empty()) {  // no copy of ao_
+    // the rows of p in batches when the first two quarter steps' intermediates (nbf^3 n1 + nbf^2 n1 n2 at once) exceed
+    // the result: about as many batches as that ratio, at least 32 columns each (the first step a dgemm with n = 32 or
+    // more over the whole AO tensor, read once per batch). Local CCSD's cluster block, alanine def2-SVP (119
+    // functions, 100 orbitals): 3 batches, 0.8 GB of intermediates instead of 2.3 GB.
+    const double nb = static_cast<double>(basis_.nbf()), n1 = C1.cols, n2 = C2.cols;
+    const double result = n1 * n2 * static_cast<double>(C3.cols) * static_cast<double>(C4.cols);
+    const double ratio = result > 0 ? (nb * nb * nb * n1 + nb * nb * n1 * n2) / result : 1.0;
+    const std::size_t most = std::max<std::size_t>(1, C1.cols / 32);
+    const std::size_t k = std::min(most, static_cast<std::size_t>(std::ceil(ratio)));
+    const std::size_t p_batch = k > 1 ? (C1.cols + k - 1) / k : 0;
+    return transform_from(ao_.data(), nullptr, basis_.nbf(), C1, C2, C3, C4, p_batch);
+  }
   return direct_block(basis_, opt_, C1, C2, C3, C4);
 }
 

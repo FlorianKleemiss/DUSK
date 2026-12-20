@@ -140,6 +140,9 @@ struct LocalCorrelationResult {
   /// MP2 was taken from the full-molecule integrals (MP2 only, domain_threshold <= 0).
   std::vector<int> n_bf, n_atoms;
   std::vector<int> n_aux;                     ///< auxiliary functions of each cluster's fit (0 without aux_basis)
+  /// Closed-shell clusters whose CCSD ran on the per-block route (exact integrals, no domain): their dense CCSD did not
+  /// fit memory_mb, so their integral blocks came one by one, (ac|bd) and (ia|bc) on disk when needed (cc()'s route).
+  int n_block_clusters = 0;
   Matrix pair_energies;                       ///< e_ij of the full local MP2 (nact x nact; E_i = sum_j e_ij)
   int nvir = 0;
   LocalizedOrbitals orbitals;
