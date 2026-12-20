@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- CC tape contractions whose operand was copied into dgemm order (the o v^3 integrals against singles and doubles) run
+  as loops of dgemms on strided views when a time model says that is faster (AA3, docs/performance.md): closed-shell
+  CCSD density (NoSpherA2 `ccsd`) `t_tn_permute` -35 to -40 %, wall time benzene / alanine def2-SVP 0.92-0.94x at the
+  default memory_mb, 0.97-0.99x at 1600. The sums run in another order: densities change by <= 3e-16 (unrelaxed), 6e-15
+  (relaxed alanine), energies not in the printed digits. Peak RSS: alanine lower, benzene at memory_mb 1600 +50 MB.
+  Test "cc: einsum through strided dgemm loops equals the permuted-copy path to 1e-14 (all 4-index orders)".
+  [claude/aa3-tape-operand-permutes]
 - Energy-only DF-CCSD / DF-(T) memory (AA5): `df_correlation` with `ccsd` and no `density` (RHF and UHF) now estimates its
   memory (fitted (pq|rs), integral blocks and amplitudes, as the density's estimate without the Lambda terms and with
   three v^4) before any integral: refused with a message naming the needed `memory_mb` and `cc()` above twice
