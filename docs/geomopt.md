@@ -94,7 +94,7 @@ an `Options` (`Input::options`); a second one would have to override it, so the 
 ### What throws
 
 - Whatever the energy function throws, unchanged: `SCF::gradient` for a method without gradients (ROHF, COSX with
-  the overlap fit, laplacian functionals, a `set_jk_builder` run, an unconverged SCF, ...). The step it happened at is lost; `on_step`
+  the overlap fit, a `set_jk_builder` run, an unconverged SCF, ...). The step it happened at is lost; `on_step`
   has seen every step before it.
 - `std::invalid_argument`: no atoms; a gradient that is not natom x 3 or not finite; an energy that is not finite;
   options out of range (`max_steps < 1`, `trust <= 0`, `trust_min > trust_max`, a negative criterion);
