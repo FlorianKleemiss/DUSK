@@ -871,13 +871,17 @@ this is not the orbital-relaxed density, and its dipole is not the derivative of
 electric field (that derivative also contains the response of the Hartree-Fock orbitals). It is the derivative for a
 one-electron operator that is added after the SCF with the orbitals kept
 (`CCOptions::frozen_orbital_perturbation`, a symmetric AO matrix; this is how the tests check the density by finite
-differences; the perturbed (T) is evaluated in the semicanonical basis of f + V). RHF and UHF, with or without frozen core (on either reference it runs the spin-orbital equations on
-full spin-orbital tensors, as `frozen_orbital_perturbation` does); frozen-core orbitals keep occupation 1.
-`triples_density` without `triples` and `density` throws `std::invalid_argument`. Cost: the (T) step does a few more matrix
-products per occupied triple than the (T) energy alone and, for the occupied-occupied block, a second pass over the
-triples (see "Memory of the CCSD(T) density" below), and the Lambda equations are those of the CCSD density with a
-constant extra term (water in def2-SVPD, 41 basis functions: 27 s on 2 threads, 2.2 GB,
-almost all of it CCSD and Lambda).
+differences; the perturbed (T) is evaluated in the semicanonical basis of f + V). RHF and UHF, with or without frozen
+core; frozen-core orbitals keep occupation 1. An RHF reference runs the closed-shell (spin-adapted) CCSD and Lambda
+equations with the (T) derivatives typed for spatial orbitals (since 2026-12-20; same density as the spin-orbital route
+to 1.3e-12, test "cc: closed-shell CCSD(T) unrelaxed density equals the spin-orbital route (frozen core too)"); a UHF
+reference, `spin_adapted = false` and `frozen_orbital_perturbation` run the spin-orbital equations on full
+spin-orbital tensors. `triples_density` without `triples` and `density` throws `std::invalid_argument`. Cost: the (T)
+step does about twice the matrix products of the (T) energy per occupied triple and, for the occupied-occupied block,
+a second pass over the triples (see "Memory of the CCSD(T) density" below), and the Lambda equations are those of the
+CCSD density with a constant extra term. RHF, def2-SVP, all electrons, 8 threads, default `memory_mb`, CCSD(T) density
+against CCSD density + (T) energy: CH3CHO 2.4 s, 1.05 GB against 1.7 s, 0.37 GB (spin-orbital route before
+2026-12-20: 109 s, 5.1 GB); benzene 68 s, 3.7 GB against 31 s, 3.1 GB (spin-orbital: not done in 110 min, >= 44.5 GB); alanine 117 s, 4.2 GB against 68 s, 4.2 GB.
 
 Which coupled-cluster density is which:
 
@@ -894,7 +898,12 @@ The occupied-occupied (T) block needs every triple again after the energy loop. 
 active occupied and virtual spin orbitals) fit `Options::memory_mb` less what the spin-orbital path holds at that point
 (integral blocks, amplitudes, the tape, the (T) slices and derivatives; not the SCF's own stored integrals), they are
 kept from that loop; otherwise each triple is computed three more times (one line at verbosity >= 1;
-`CCResult::triples_kept` says which ran). Both give the same density to rounding. Water dimer cc-pVDZ, 2 frozen: 3.9 GB
+`CCResult::triples_kept` says which ran). Both give the same density to rounding. On the closed-shell route (RHF) the
+same rule holds with o, v the active occupied and virtual spatial orbitals and 2 v^3 doubles for each of the
+o (o + 1) (o + 2) / 6 triples i <= j <= k: CH3CHO def2-SVP 0.73 GB (kept at the default `memory_mb`), benzene 22.8 GB
+(recomputed: the (T) part takes 46 s instead of 10 s for the (T) energy alone, peak 3.7 GB). There, when the triples
+are recomputed, the pass over the occupied block also does the work of the first loop (each triple is built three
+times), over batches of pairs (j, k) whose rows (16 o v^3 bytes per pair) take what `memory_mb` leaves. Water dimer cc-pVDZ, 2 frozen: 3.9 GB
 kept (peak 1.6 -> 4.9 GB), the (T) step
 0.57 [0.34, 0.79] of its old time (n = 5, `docs/performance.md`). Lower `memory_mb` to trade the memory for time.
 
@@ -975,7 +984,7 @@ block. Some runs peak higher than before (benzene CCSD(T) 3.0 -> 3.4 GB): tensor
 kept for reuse until the call returns; `memory_mb` does not count them. The (T) part of the CCSD(T) density
 (`CCOptions::triples_density`) runs on as many threads as `memory_mb` leaves room for, each thread after the first
 holding a copy of the derivative tensors: with a `memory_mb` below what `cc()` already holds it runs on one thread
-(CH3CHO def2-SVP: 3.4 times faster than before at 8 threads with the default `memory_mb`).
+(on the closed-shell route one line at verbosity >= 1 when it runs on fewer threads than asked; CH3CHO def2-SVP: 3.4 times faster than before at 8 threads with the default `memory_mb`).
 
 ### Localised orbitals and local correlation (issue #10)
 

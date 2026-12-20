@@ -800,8 +800,8 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
     }
   }
 
-  // the closed-shell and the spin-blocked paths have no (T) density and no frozen-orbital perturbation, the spin-blocked
-  // one no relaxed density: such jobs take the spin orbitals
+  // the closed-shell path has the unrelaxed (T) density but no frozen-orbital perturbation and no relaxed (T) density,
+  // the spin-blocked one none of the three: such jobs take the spin orbitals
   if (closed_relaxed) {
     ccrelax::Pieces pc;
     CCResult res = cc_closed_shell(scf, hf, opt, &pc);
@@ -810,8 +810,10 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
     res.D_relaxed = ccrelax::closed_shell_relaxed_density(scf, w, static_cast<std::size_t>(nfc), pc);
     return res;
   }
-  if (opt.spin_adapted && !opt.triples_density && !opt.frozen_orbital_perturbation && !opt.relaxed_density)
-    return w.unrestricted ? cc_spin_blocked(scf, hf, opt) : cc_closed_shell(scf, hf, opt);
+  if (opt.spin_adapted && !opt.frozen_orbital_perturbation && !opt.relaxed_density) {
+    if (!w.unrestricted) return cc_closed_shell(scf, hf, opt);
+    if (!opt.triples_density) return cc_spin_blocked(scf, hf, opt);
+  }
   // spin orbitals: occupied first, then virtual; each is (spin, MO index)
   std::optional<Timer> tm_integrals(std::in_place, "cc_integrals");  // the stage names of cc_rhf.cpp and cc_uhf.cpp
   MOIntegrals mo;  // kept for the relaxed density only
