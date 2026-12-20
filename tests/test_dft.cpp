@@ -96,6 +96,60 @@ TEST_CASE("dft: Becke weights of sucrose equal those of the full O(N^2) cell pro
   CHECK(std::abs(sg / kSucroseSumG - 1) < 1e-12);
 }
 
+TEST_CASE("dft: grid_pruning: Auto and On are the pruned grid and energy bit for bit; Core and Off have more points; level 5 unpruned") {
+  const Molecule mol = water();
+  for (int level = 1; level <= 5; ++level) {
+    CAPTURE(level);
+    const dft::Grid on = dft::make_grid(mol, level, 0), off = dft::make_grid(mol, level, 0, 0, GridPruning::Off);
+    const dft::Grid core = dft::make_grid(mol, level, 0, 0, GridPruning::Core);
+    auto gauss = [&](const dft::Grid& g) {  // sum over the atoms of exp(-0.7 r^2), as the sucrose test above
+      double s = 0;
+      for (std::size_t k = 0; k < g.size(); ++k)
+        for (const auto& a : mol.atoms) {
+          double r2 = 0;
+          for (int c = 0; c < 3; ++c) r2 += (g.xyz[3 * k + c] - a.position[c]) * (g.xyz[3 * k + c] - a.position[c]);
+          s += g.w[k] * std::exp(-0.7 * r2);
+        }
+      return s;
+    };
+    const double son = gauss(on), soff = gauss(off), score = gauss(core);
+    MESSAGE("water level " << level << ": " << on.size() << " points pruned, " << core.size() << " core, " << off.size()
+                           << " unpruned; Gaussian integral relative difference " << soff / son - 1 << ", " << score / son - 1);
+    if (level == 5) {
+      CHECK(on.xyz == off.xyz);
+      CHECK(on.w == off.w);
+      CHECK(on.w == core.w);
+    } else {
+      CHECK(off.size() > on.size() * 5 / 4);
+      if (level == 1) CHECK(core.w == on.w);  // the third region of level 1 has 50 points too
+      else CHECK((core.size() > on.size() && core.size() < off.size()));
+      CHECK(std::abs(score / son - 1) < 1e-4);
+      CHECK(std::abs(soff / son - 1) < 1e-4);  // the same function on both grids
+    }
+  }
+  Options o = tight();
+  o.method = "pbe";
+  const bite::Basis b = load_basis(mol, "def2-svp");
+  double e[4];
+  for (GridPruning p : {GridPruning::Auto, GridPruning::On, GridPruning::Off, GridPruning::Core}) {
+    o.grid_pruning = p;
+    SCF scf(mol, b, o);
+    e[static_cast<int>(p)] = scf.run().energy;
+  }
+  CHECK(e[0] == e[1]);
+  MESSAGE("water PBE/def2-SVP grid 3: E(unpruned) - E(pruned) = " << e[2] - e[1] << " Eh, E(core) - E(pruned) = " << e[3] - e[1]);
+  CHECK(std::abs(e[2] - e[1]) > 1e-8);
+  CHECK(std::abs(e[2] - e[1]) < 1e-4);
+  CHECK(e[3] != e[1]);  // the near-nucleus density is nearly spherical: the finer rules there move the energy little
+  CHECK(std::abs(e[3] - e[1]) < 1e-6);
+  // a change of grid_pruning between two runs of one SCF rebuilds the grid
+  o.grid_pruning = GridPruning::On;
+  SCF scf(mol, b, o);
+  CHECK(scf.run().energy == e[1]);
+  scf.options().grid_pruning = GridPruning::Off;
+  CHECK(std::abs(scf.run().energy - e[2]) < 1e-9);
+}
+
 TEST_CASE("slow-dft: grid build time of gly15, 108 atoms (report only)") {
   const Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR).parent_path() / "bench" / "geom" / "gly15.xyz");
   for (int level : {2, 3}) {

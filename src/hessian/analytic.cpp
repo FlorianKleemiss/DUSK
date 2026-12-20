@@ -902,9 +902,11 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   return out;
 }
 
-HessianResult hessian_analytic(const Molecule& m, const std::string& basis, const Options& o, const HessianAnalyticOptions& ho) {
+HessianResult hessian_analytic(const Molecule& m, const std::string& basis, const Options& opt, const HessianAnalyticOptions& ho) {
   Molecule m0 = m;
   m0.ncore.clear();  // set_ecp sets it again
+  Options o = opt;
+  if (o.grid_pruning == GridPruning::Auto) o.grid_pruning = GridPruning::Core;  // Options::grid_pruning
   SCF scf(m0, load_basis(m0, basis), o);
   std::vector<bite::EcpCenter> ecp = load_ecp(m0, basis);
   if (!ecp.empty()) scf.set_ecp(std::move(ecp));

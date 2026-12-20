@@ -97,7 +97,8 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     plan_.xc = std::max(0.0, plan_.total - plan_.jk - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf);
     Timer tm("xc_setup");  // grid_build is timed inside
     xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, plan_.xc / kMB,
-                                       opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted);
+                                       opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted,
+                                       opt.grid_pruning);
   }
   if (opt.verbosity >= 2)
     std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, XC %.0f (AO cache %.0f, "

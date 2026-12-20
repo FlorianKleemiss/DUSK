@@ -232,9 +232,11 @@ HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const He
   return res;
 }
 
-HessianResult hessian_fd(const Molecule& m, const std::string& basis, const Options& o, const HessianOptions& ho) {
+HessianResult hessian_fd(const Molecule& m, const std::string& basis, const Options& opt, const HessianOptions& ho) {
   Molecule m0 = m;
   m0.ncore.clear();  // set_ecp sets it again
+  Options o = opt;
+  if (o.grid_pruning == GridPruning::Auto) o.grid_pruning = GridPruning::Core;  // Options::grid_pruning
   return hessian_fd_scf(m0, [&](const Molecule& g) {
     SCF scf(g, load_basis(g, basis), o);
     std::vector<bite::EcpCenter> ecp = load_ecp(g, basis);
@@ -250,6 +252,7 @@ HessianResult hessian_fd(const Input& in, const HessianOptions& ho) {
   bool first = true;
   return hessian_fd_scf(m0, [&](const Molecule& g) {
     Input c = in;
+    if (c.options.grid_pruning == GridPruning::Auto) c.options.grid_pruning = GridPruning::Core;  // Options::grid_pruning
     for (std::size_t a = 0; a < g.atoms.size(); ++a) c.positions[a] = g.atoms[a].position;
     if (!first) c.start.reset();
     first = false;

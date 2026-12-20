@@ -1096,12 +1096,79 @@ TEST_CASE("capi: relativity, solvent, COSX and ri_mixed_precision reach Options;
   }
 }
 
+TEST_CASE("capi: grid_pruning reaches Options; dusk_frequencies runs on the core-refined grid under AUTO, as hessian_fd") {
+  dusk_options d;
+  REQUIRE(dusk_options_default(&d) == 0);
+  CHECK(d.grid_pruning == DUSK_GRID_PRUNING_AUTO);
+  CHECK(DUSK_GRID_PRUNING_AUTO == static_cast<int>(GridPruning::Auto));
+  CHECK(DUSK_GRID_PRUNING_ON == static_cast<int>(GridPruning::On));
+  CHECK(DUSK_GRID_PRUNING_OFF == static_cast<int>(GridPruning::Off));
+  CHECK(DUSK_GRID_PRUNING_CORE == static_cast<int>(GridPruning::Core));
+  const auto mol = water();
+  dusk_options o = tight_c(false);
+  o.method = "pbe";
+  Options co = tight();
+  co.method = "pbe";
+  {  // the energy of each setting equals the C++ one; AUTO is ON bit for bit, OFF and CORE other grids
+    double e[4];
+    for (int p : {DUSK_GRID_PRUNING_AUTO, DUSK_GRID_PRUNING_ON, DUSK_GRID_PRUNING_OFF, DUSK_GRID_PRUNING_CORE}) {
+      CAPTURE(p);
+      Handle h{create(mol, "sto-3g")};
+      REQUIRE(h.p);
+      o.grid_pruning = p;
+      dusk_result r;
+      REQUIRE(c_run(h.p, o, r) == 0);
+      co.grid_pruning = static_cast<GridPruning>(p);
+      CHECK(r.energy == run(mol, "sto-3g", co).energy);
+      e[p] = r.energy;
+    }
+    CHECK(e[DUSK_GRID_PRUNING_AUTO] == e[DUSK_GRID_PRUNING_ON]);
+    CHECK(std::abs(e[DUSK_GRID_PRUNING_OFF] - e[DUSK_GRID_PRUNING_ON]) > 1e-9);
+    CHECK(e[DUSK_GRID_PRUNING_CORE] != e[DUSK_GRID_PRUNING_ON]);
+  }
+  {  // dusk_frequencies: AUTO gives hessian_fd's Hessian (Core), ON the pruned one of hessian_fd with On
+    Handle h{create(mol, "sto-3g")};
+    REQUIRE(h.p);
+    std::vector<double> H[2];
+    for (int k = 0; k < 2; ++k) {
+      o.grid_pruning = k == 0 ? DUSK_GRID_PRUNING_AUTO : DUSK_GRID_PRUNING_ON;
+      REQUIRE(dusk_set_options(h.p, &o) == 0);
+      H[k].assign(81, 0.0);
+      REQUIRE(dusk_frequencies(h.p, nullptr, nullptr, nullptr, 0, H[k].data(), H[k].size()) == 0);
+      co.grid_pruning = k == 0 ? GridPruning::Auto : GridPruning::On;
+      CHECK(max_diff(H[k].data(), hessian_fd(mol, "sto-3g", co).hessian.a) <= 1e-10);
+    }
+    co.grid_pruning = GridPruning::Core;
+    CHECK(max_diff(H[0].data(), hessian_fd(mol, "sto-3g", co).hessian.a) <= 1e-10);
+    CHECK(max_diff(H[0].data(), H[1]) > 1e-8);  // the two grids
+  }
+  {  // out of range: refused, the live options unchanged
+    Handle h{create(mol, "sto-3g")};
+    REQUIRE(h.p);
+    for (int bad : {-1, 4}) {
+      o.grid_pruning = bad;
+      CHECK(dusk_set_options(h.p, &o) == DUSK_ERR_INVALID_ARGUMENT);
+      CHECK(std::string(dusk_last_error()).find("grid_pruning") != std::string::npos);
+    }
+  }
+  {  // a dusk_options that ends before grid_pruning keeps AUTO (the tail, -1 if it were read, is refused otherwise)
+    dusk_options t = tight_c(false);
+    std::memset(reinterpret_cast<char*>(&t) + offsetof(dusk_options, grid_pruning), 0xFF,
+                sizeof t - offsetof(dusk_options, grid_pruning));
+    t.struct_size = offsetof(dusk_options, grid_pruning);
+    Handle h{create(mol, "sto-3g")};
+    REQUIRE(h.p);
+    CHECK(dusk_set_options(h.p, &t) == 0);
+  }
+}
+
 TEST_CASE("capi: a dusk_options of the previous size keeps the new defaults") {
   // the appended fields start where the previous version ended (its last field reserved4), and the previous
   // dusk_result ended at e_dispersion: no earlier field has moved
   static_assert(offsetof(dusk_options, relativity) == offsetof(dusk_options, reserved4) + sizeof(int));
   static_assert(offsetof(dusk_result, e_solvent) == offsetof(dusk_result, e_dispersion) + sizeof(double));
-  static_assert(sizeof(dusk_options) == offsetof(dusk_options, ri_mixed_precision) + sizeof(int));  // no tail padding
+  static_assert(offsetof(dusk_options, grid_pruning) == offsetof(dusk_options, ri_mixed_precision) + sizeof(int));
+  static_assert(sizeof(dusk_options) == offsetof(dusk_options, reserved5) + sizeof(int));  // no tail padding
   static_assert(offsetof(dusk_result, hessian_eigenvalue_converged) == offsetof(dusk_result, e_solvent) + sizeof(double));
   static_assert(sizeof(dusk_result) - offsetof(dusk_result, hessian_eigenvalue_converged) <= sizeof(double));  // int + padding
   const std::size_t prev = offsetof(dusk_options, relativity);

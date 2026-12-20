@@ -231,7 +231,7 @@ std::vector<double> lebedev(int n) {
   throw std::invalid_argument("lebedev: no rule with " + std::to_string(n) + " points");
 }
 
-Grid make_grid(const Molecule& mol, int level, int threads, int radial_points) {
+Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, GridPruning pruning) {
   if (level < 1 || level > 5) throw std::invalid_argument("grid_level must be 1..5");
   if (radial_points < 0) throw std::invalid_argument("grid_radial_points must be >= 0");
   // radial points per level for H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn, Fr-Og. Rb-Xe and Cs-Rn have more than K-Kr:
@@ -245,9 +245,13 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points) {
   static constexpr int kLadder[] = {50, 110, 194, 302, 434, 1454};  // largest Lebedev rule of a level: kLadder[level]
   // pruning region bounds in units of the Bragg radius (NWChem / occ values) for H-He, Li-Ne and Na onwards
   static constexpr double bounds[3][4] = {{0.25, 0.5, 1.0, 4.5}, {0.1667, 0.5, 0.9, 3.5}, {0.1, 0.4, 0.8, 2.5}};
-  const bool prune = level < 5;
+  const bool prune = pruning != GridPruning::Off && level < 5;
   const int k = level;
-  const int region_rule[5] = {0, std::max(0, std::min(1, k - 1)), k - 1, k, k - 1};
+  // Lebedev rule of each region (index into kLadder). The two innermost regions have 50 / 110 points on every level,
+  // which the analytic Hessian's fixed grid feels (5-17 cm^-1 from finite differences with grid response, meta-GGAs
+  // most; docs/user-guide.md "Grid"): GridPruning::Core gives them the third region's rule (k - 1)
+  int region_rule[5] = {0, std::max(0, std::min(1, k - 1)), k - 1, k, k - 1};
+  if (pruning == GridPruning::Core) region_rule[0] = region_rule[1] = k - 1;
 
   const std::size_t na = mol.atoms.size();
   std::vector<double> R, aij, rinv;
