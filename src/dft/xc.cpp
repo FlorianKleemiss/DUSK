@@ -694,8 +694,9 @@ double densities_lr(const Block& B, const std::vector<Matrix>& L, double fac, bo
 }
 
 // Vb[s] (upper triangle, nb x nb) = phi0^T Z + Z^T phi0 (+ sum_c phi_c^T (w vt_s / 2) phi_c with tau),
-// Z = w (vr_s/2 phi0 + g_s . grad phi); vr[p][s], g[s][c][p], vt[p][s] (null without tau). One dsyr2k over the
-// stacked components: exactly symmetric, half the flops of the general product.
+// Z = w (vr_s/2 phi0 + g_s . grad phi); vr[p][s], g[s][c][p], vt[p][s] (null without tau). One product over the
+// stacked components: T = A^T Z (dgemm, the flops of dsyr2k; MKL's dsyr2k ran slower for these shapes, alanine
+// PBE0/TZVP SCF 0.986x), Vb = the upper triangle of T + T^T: exactly symmetric.
 // vl[p][s] (null without the laplacian; needs vt): adds w vl_s (phi0^T lap phi + lap phi^T phi0 + 2 sum_c phi_c^T phi_c),
 // the derivative of lap rho; its first part goes into Z, its second rides with the tau term.
 // sel (null: all of B's functions): only the functions B.bf[sel[i]] (sel ascending local indices; Vb is nsel x nsel).
@@ -734,8 +735,13 @@ static void potential_impl(const Block& B, std::size_t ns, const double* vr, con
         double* z = &Z[(c * np + p) * m];
         for (std::size_t j = 0; j < m; ++j) z[j] = t * fc[col(j)];
       }
-    cblas_dsyr2k(CblasRowMajor, CblasUpper, CblasTrans, (int)m, (int)rows, 1.0, A, (int)m, Z.data(), (int)m, 0.0,
-                 Vb + s * m * m, (int)m);
+    thread_local std::vector<double> T;
+    grow(T, m * m);
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)m, (int)m, (int)rows, 1.0, A, (int)m, Z.data(), (int)m,
+                0.0, T.data(), (int)m);
+    double* V = Vb + s * m * m;
+    for (std::size_t i = 0; i < m; ++i)
+      for (std::size_t j = i; j < m; ++j) V[i * m + j] = T[i * m + j] + T[j * m + i];
   }
 }
 
