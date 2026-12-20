@@ -1032,6 +1032,20 @@ integrals) it is NOT faster than `dusk::cc` (tables in `docs/HANDOVER.md`, "Loca
 exact integrals only; DFT and RI references throw `std::invalid_argument`. `triples = true` (with `ccsd`) adds a (T)
 per cluster, `r.e_triples` (not MP2-corrected); without truncation it equals the canonical (T).
 
+When local correlation pays: only when the clusters are clearly smaller than the molecule. With the defaults
+(`pair_threshold = 0`, `domain_threshold = 0`, which NoSpherA2's `ccsd_local` keeps) every cluster holds all active
+occupied orbitals and the whole basis, and only the virtual space is cut (`lno_threshold`); the run is then slower than
+`dusk::cc`, and the verbosity-1 line "local correlation gains nothing here ..." (`r.clusters_untruncated`) says so
+(clusters average >= 90 % of both the active occupied orbitals and the basis functions; closed shell with `ccsd`). Measured
+(8 threads, unrelaxed CCSD densities, lno 1e-6; wall time, canonical = `dusk::cc` energy run, no density):
+alanine def2-SVP (18 active occupied, 119 basis functions): local 147 s, canonical density 57 s; `pair_threshold` 1e-5 /
+1e-4: 157 / 159 s (clusters 18 / 14.9 occupied); `domain_threshold` 0.02 adds a 13 s projection and takes 226 s (the
+clusters still span all 13 atoms, 119 functions). `domain_threshold` alone never shortens a cluster, it needs a
+`pair_threshold` that drops orbitals first. Cyclic water trimer def2-SVP: local 18.8 s, with `pair_threshold` 1e-4 9.8 s
+(8.5 of 12 occupied; the correlation energy moves by 2e-4 Eh), canonical CCSD 1.7 s. Use `dusk::cc` (NoSpherA2: `-occ`
+with `ccsd`, not `ccsd_local`) at these sizes; the defaults stay because a change would change NoSpherA2's densities.
+Raw numbers: `bench/20261220-ab5` and `bench/20261220-scout7-local` on the cluster.
+
 Unrelaxed densities (closed shell, exact integrals; `density = true`, default off):
 
 ```cpp

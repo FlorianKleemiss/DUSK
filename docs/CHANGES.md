@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Local correlation says at verbosity >= 1 when its clusters gain nothing ("local correlation gains nothing here: the
+  clusters average N of M occupied orbitals and ...; cc() gives the canonical density faster", closed shell, `ccsd`),
+  and `LocalCorrelationResult::clusters_untruncated` reports it (clusters average >= 90 % of the active occupied orbitals
+  and of the basis functions). No default changes: `domain_threshold` 0.02 on alanine def2-SVP is slower (226 s) than the
+  defaults (147 s) and truncates nothing; measured numbers in the user guide. Test "local: the note on untruncated
+  clusters". [claude/ab5-local-screening]
 - The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
   than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
   benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)
