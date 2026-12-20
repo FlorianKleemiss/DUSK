@@ -609,11 +609,15 @@ inline void streamed_add(const std::string& spec, const Tensor& Ck, std::size_t 
     return;
   }
   std::string po;
-  const Tensor part = einsum_product(spec, Ck, Xu, 1.0, po);
-  if (oa != std::string::npos) return permute_add_axis(out, oa, k0, part, po, sc);
-  if (order.empty()) order = po, out.dim = part.dim;  // out is still zero: only its shape changes
-  if (po == order) axpy(1.0, part.d, out.d);
-  else permute_add(part, po, order, out);
+  Tensor part = einsum_product(spec, Ck, Xu, 1.0, po);
+  if (oa != std::string::npos) {
+    permute_add_axis(out, oa, k0, part, po, sc);
+  } else {
+    if (order.empty()) order = po, out.dim = part.dim;  // out is still zero: only its shape changes
+    if (po == order) axpy(1.0, part.d, out.d);
+    else permute_add(part, po, order, out);
+  }
+  give(std::move(part.d));  // back to the pool, as einsum gave its product back after permuting it (the next batch's slices)
 }
 inline void streamed_finish(const std::string& spec, Tensor& out, const std::string& order) {
   const std::string sc = spec.substr(spec.find("->") + 2);
