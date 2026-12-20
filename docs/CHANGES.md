@@ -21,7 +21,7 @@ covers it. Commits and branches in brackets.
   the water pyscf cases of test_cc_t_density.cpp now run this route. Peak RSS and wall, def2-SVP, all electrons, 8
   threads, default memory_mb 8000 (`dusk_post ... cc 0 new T`), before (spin-orbital) -> after, median of 3: CH3CHO
   5.09 GB, 109 s -> 1.05 GB, 2.4 s (0.73 GB of it the kept triples; CCSD density + (T) energy: 0.37 GB, 1.7 s);
-  benzene (not finished within 25 min, scout SC6) -> 3.7 GB, 68 s (CCSD density + (T) energy 3.1 GB, 31 s); alanine (spin-orbital not run: its
+  benzene (not finished in 110 min, peak RSS >= 44.5 GB when stopped) -> 3.7 GB, 68 s (CCSD density + (T) energy 3.1 GB, 31 s); alanine (spin-orbital not run: its
   (2v)^4 block alone is 10 GB) -> 4.2 GB, 117 s (4.2 GB, 68 s). The (T) part costs 4-5 times the (T) energy (benzene 46
   s against 10 s, alanine 74 s against 19 s, triples recomputed; CH3CHO 0.7 s against 0.14 s, kept). When the triples
   are recomputed, the occupied-block pass also does the first loop's work (each triple built three times, not four) over

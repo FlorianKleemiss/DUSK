@@ -881,7 +881,7 @@ step does about twice the matrix products of the (T) energy per occupied triple 
 a second pass over the triples (see "Memory of the CCSD(T) density" below), and the Lambda equations are those of the
 CCSD density with a constant extra term. RHF, def2-SVP, all electrons, 8 threads, default `memory_mb`, CCSD(T) density
 against CCSD density + (T) energy: CH3CHO 2.4 s, 1.05 GB against 1.7 s, 0.37 GB (spin-orbital route before
-2026-12-20: 109 s, 5.1 GB); benzene 68 s, 3.7 GB against 31 s, 3.1 GB; alanine 117 s, 4.2 GB against 68 s, 4.2 GB.
+2026-12-20: 109 s, 5.1 GB); benzene 68 s, 3.7 GB against 31 s, 3.1 GB (spin-orbital: not done in 110 min, >= 44.5 GB); alanine 117 s, 4.2 GB against 68 s, 4.2 GB.
 
 Which coupled-cluster density is which:
 
