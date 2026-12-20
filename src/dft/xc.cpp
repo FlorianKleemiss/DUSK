@@ -246,6 +246,8 @@ struct XC::Impl {
   std::vector<double> err_acc;
   double bound = 0;
   bool incremental = false;  // the state above is kept (and counted against cache_mb) only when this is set
+  bool low_rank_on = true;   // evaluate: densities from a low-rank factor of D where cheaper (set_low_rank)
+  std::size_t low_rank_used = 0;
 
   // Fills the per-block shell and function lists of one grid
   void block_lists(const Grid& g, const std::vector<double>& R, std::vector<std::vector<std::size_t>>& sh,
@@ -427,6 +429,8 @@ void XC::suspend_ao_cache(bool off) {
 std::size_t XC::buffer_bytes() const { return (std::size_t)impl_->buf_bytes; }
 std::size_t XC::work_bytes() const { return (std::size_t)impl_->work_bytes; }
 double XC::incremental_bound() const { return impl_->bound; }
+std::size_t XC::low_rank() const { return impl_->low_rank_used; }
+void XC::set_low_rank(bool on) { impl_->low_rank_on = on; }
 bool XC::analytic_kernel() const {
   if (impl_->lapl) return false;
   for (const auto& fns : impl_->fun)
@@ -541,6 +545,121 @@ void densities_factored(const Block& B, const std::vector<Matrix>& Co, const std
       for (int c = 0; c < 3; ++c) grad[(s * 3 + c) * np + p] = 2 * fac * g[c];
     }
   }
+}
+
+// D ~= L L^T (L: nbf x r, row-major) by Cholesky with complete pivoting, right-looking (the whole remaining matrix is
+// updated, so what is left out is known): stops once the largest remaining diagonal is at most kLrStop max_i D_ii.
+// Returns r, or 0 with L empty when more than rcap columns would be needed or a remaining element exceeds kLrKeep
+// max_i D_ii (D not positive semidefinite to that tolerance) or D is not symmetric to it. An SCF density C_occ C_occ^T
+// gives r = nocc; a zero matrix r = 0 with L empty and true in `zero`.
+constexpr double kLrStop = 1e-14, kLrKeep = 1e-13;
+std::size_t low_rank_factor(const Matrix& D, std::size_t rcap, Matrix& L, bool& zero) {
+  const std::size_t n = D.rows;
+  L = Matrix();
+  zero = false;
+  double dmax = 0;
+  for (std::size_t i = 0; i < n; ++i) dmax = std::max(dmax, D(i, i));
+  if (!(dmax > 0)) {  // a zero (or not positive semidefinite) matrix: zero only if every element is
+    zero = la::maxabs(D) == 0;
+    return 0;
+  }
+  const double stop = kLrStop * dmax, keep = kLrKeep * dmax;
+  // the elimination reads the pivot columns only: a D that is not symmetric (to keep) is left to the dense route
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < i; ++j)
+      if (std::abs(D(i, j) - D(j, i)) > keep) return 0;
+  std::vector<double> A(D.a), cols;  // cols: column k of L at [k * n + i]
+  std::vector<char> used(n, 0);
+  std::size_t r = 0;
+  for (;;) {
+    std::size_t q = n;
+    double best = stop;
+    for (std::size_t i = 0; i < n; ++i)
+      if (!used[i] && A[i * n + i] > best) best = A[i * n + i], q = i;
+    if (q == n) break;
+    if (r == rcap) return 0;
+    used[q] = 1;
+    cols.resize((r + 1) * n);
+    double* l = &cols[r * n];
+    const double s = 1 / std::sqrt(best);
+    for (std::size_t i = 0; i < n; ++i) l[i] = used[i] && i != q ? 0.0 : A[i * n + q] * s;
+#pragma omp parallel for schedule(static) if (n >= 512)
+    for (std::ptrdiff_t i = 0; i < (std::ptrdiff_t)n; ++i) {
+      if (used[i]) continue;
+      double* a = &A[i * n];
+      const double li = l[i];
+      for (std::size_t j = 0; j < n; ++j) a[j] -= li * l[j];
+    }
+    for (std::size_t i = 0; i < n; ++i) A[q * n + i] = A[i * n + q] = 0.0;
+    ++r;
+  }
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; !used[i] && j < n; ++j)
+      if (!used[j] && std::abs(A[i * n + j]) > keep) return 0;
+  L = Matrix(n, r);
+  for (std::size_t k = 0; k < r; ++k)
+    for (std::size_t i = 0; i < n; ++i) L.a[i * r + k] = cols[k * n + i];
+  return r;
+}
+
+// densities() of M[s] = L[s] L[s]^T (low_rank_factor; an empty L[s] is a zero matrix), L_b the block's rows of L.
+// LDA, GGA: X0 = phi0 L_b (np x nb x r), rho = fac sum_i X0^2; GGA also Y = X0 L_b^T (np x r x nb, = phi0 M_b) and
+// grad_c = 2 fac sum_j Y phi_c as densities() does: 2 np nb r against np nb^2. Meta-GGA: X_c = phi_c L_b for the value
+// and the gradient (4 np x nb x r against 4 np x nb x nb), grad_c = 2 fac sum_i X0 Xc, tau = fac / 2 sum_c sum_i Xc^2.
+// Same values up to rounding (and the factor's tolerance); no laplacian.
+double densities_lr(const Block& B, const std::vector<Matrix>& L, double fac, bool with_tau, std::vector<double>& Lb,
+                    std::vector<double>& X, std::vector<double>& rho, std::vector<double>& grad, std::vector<double>& tau) {
+  const std::size_t np = B.np, nb = B.nb, ns = L.size(), rows = with_tau ? 4 * np : np;
+  rho.assign(ns * np, 0.0), grad.assign(ns * 3 * np, 0.0), tau.assign(ns * np, 0.0);
+  for (std::size_t s = 0; s < ns; ++s) {
+    const std::size_t r = L[s].cols;
+    if (r == 0) continue;
+    const bool gga = B.deriv && !with_tau;
+    Lb.resize(nb * r), X.resize(rows * r + (gga ? np * nb : 0));
+    for (std::size_t i = 0; i < nb; ++i) std::copy_n(L[s].a.data() + B.bf[i] * r, r, &Lb[i * r]);
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)r, (int)nb, 1.0, B.ao, (int)nb, Lb.data(),
+                (int)r, 0.0, X.data(), (int)r);
+    if (gga) {
+      double* Y = X.data() + np * r;
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)np, (int)nb, (int)r, 1.0, X.data(), (int)r, Lb.data(),
+                  (int)r, 0.0, Y, (int)nb);
+      for (std::size_t p = 0; p < np; ++p) {
+        const double *x0 = &X[p * r], *y = Y + p * nb, *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb,
+                     *fz = B.phi(3) + p * nb;
+        double v = 0, gx = 0, gy = 0, gz = 0;
+#pragma omp simd reduction(+ : v)
+        for (std::size_t i = 0; i < r; ++i) v += x0[i] * x0[i];
+#pragma omp simd reduction(+ : gx, gy, gz)
+        for (std::size_t j = 0; j < nb; ++j) gx += y[j] * fx[j], gy += y[j] * fy[j], gz += y[j] * fz[j];
+        rho[s * np + p] = fac * v;
+        grad[(s * 3 + 0) * np + p] = 2 * fac * gx, grad[(s * 3 + 1) * np + p] = 2 * fac * gy,
+                                grad[(s * 3 + 2) * np + p] = 2 * fac * gz;
+      }
+      continue;
+    }
+    for (std::size_t p = 0; p < np; ++p) {
+      const double* x0 = &X[p * r];
+      double v = 0;
+      if (B.deriv) {
+        const double *x1 = &X[(np + p) * r], *x2 = &X[(2 * np + p) * r], *x3 = &X[(3 * np + p) * r];
+        double gx = 0, gy = 0, gz = 0, t = 0;
+#pragma omp simd reduction(+ : v, gx, gy, gz, t)
+        for (std::size_t i = 0; i < r; ++i)
+          v += x0[i] * x0[i], gx += x0[i] * x1[i], gy += x0[i] * x2[i], gz += x0[i] * x3[i],
+              t += x1[i] * x1[i] + x2[i] * x2[i] + x3[i] * x3[i];
+        grad[(s * 3 + 0) * np + p] = 2 * fac * gx, grad[(s * 3 + 1) * np + p] = 2 * fac * gy,
+                                grad[(s * 3 + 2) * np + p] = 2 * fac * gz;
+        if (with_tau) tau[s * np + p] = 0.5 * fac * t;
+      } else {
+#pragma omp simd reduction(+ : v)
+        for (std::size_t i = 0; i < r; ++i) v += x0[i] * x0[i];
+      }
+      rho[s * np + p] = fac * v;
+    }
+  }
+  double m = 0;
+  for (std::size_t p = 0; p < np; ++p) m = std::max(m, ns == 2 ? rho[p] + rho[np + p] : rho[p]);
+  return m;
 }
 
 // Vb[s] (upper triangle, nb x nb) = phi0^T Z + Z^T phi0 (+ sum_c phi_c^T (w vt_s / 2) phi_c with tau),
@@ -776,6 +895,26 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
   I.Vref.clear();
   const bool inc = I.incremental && incremental && Vold.size() == (std::size_t)ns && Vold[0].rows == n && I.bound <= kIncCap;
 
+  // D[s] = L L^T of rank r (an SCF density: r = the occupied orbitals): a block's densities from L (densities_lr)
+  // instead of phi D where that is the smaller product by kLrGain (the narrow products run slower per flop): LDA and
+  // meta-GGA r against nb, GGA 2 r against nb. Not with the laplacian. lr: the factors; lr_r = the largest rank.
+  constexpr double kLrGain = 1.25;
+  const std::size_t rows_d = 1, rows_lr = deriv && fam != 2 ? 2 : 1;
+  std::vector<Matrix> lr;
+  std::size_t lr_r = 0;
+  if (!I.lapl && I.low_rank_on) {
+    std::size_t nbmax = 0;
+    for (const auto& b : I.bfs) nbmax = std::max(nbmax, b.size());
+    const std::size_t rcap = (std::size_t)(rows_d * nbmax / (kLrGain * rows_lr));
+    lr.resize(ns);
+    for (int s = 0; s < ns && !lr.empty(); ++s) {
+      bool zero = false;
+      const std::size_t r = low_rank_factor(D[s], rcap, lr[s], zero);
+      if (r == 0 && !zero) lr.clear();
+      lr_r = std::max(lr_r, r);
+    }
+  }
+  I.low_rank_used = lr.empty() ? 0 : lr_r;
   Vxc = over_blocks(I.blockbuf, I.bfs, I.chunk_end, n, ns, I.threads, [&](int tid, std::size_t k, double* Vb) -> const std::vector<std::size_t>* {
     thread_local std::vector<double> aobuf, Dl, X, rho, grad, tau, lap, rin, sigma, tin, lapl, zk, vrho, vsigma, vtau,
         vlapl, gv, z1, vr1, vs1, vl1, vt1, Z, sub;
@@ -796,7 +935,9 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
     }
     const auto c1 = clk::now();
     // restricted: the total density
-    const double rmax = densities(B, D, pol ? 1.0 : 2.0, fam == 2, Dl, X, rho, grad, tau, I.lapl ? &lap : nullptr);
+    const bool use_lr = !lr.empty() && kLrGain * rows_lr * lr_r < rows_d * nb;
+    const double rmax = use_lr ? densities_lr(B, lr, pol ? 1.0 : 2.0, fam == 2, Dl, X, rho, grad, tau)
+                               : densities(B, D, pol ? 1.0 : 2.0, fam == 2, Dl, X, rho, grad, tau, I.lapl ? &lap : nullptr);
     for (std::size_t p = 0; p < np; ++p) Nb[k] += B.w[p] * (pol ? rho[p] + rho[np + p] : rho[p]);
     // libxc would return zeros at every point: no energy, no potential (exact); incremental: the potential drops to zero
     const bool zero = rmax < cut;

@@ -174,6 +174,23 @@ TEST_CASE("local: localisation of the water dimer matches pyscf") {
   check_localisation(scf, hf, Localization::Boys, 2, kDimer, "water dimer");
 }
 
+// AB5: the flag behind the verbosity-1 note "local correlation gains nothing here" (clusters >= 90 % of the canonical space).
+TEST_CASE("local: the note on untruncated clusters") {
+  const Molecule mol = from_file("water_dimer.xyz");
+  Options so = scf_options();
+  so.verbosity = 1;  // the note goes to stdout
+  SCF scf(mol, load_basis(mol, "def2-svp"), so);
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  LocalCorrelationOptions o{.frozen_core = 2, .lno_threshold = 0, .ccsd = true};
+  CHECK(local_correlation(scf, hf, o).clusters_untruncated);  // every cluster is the whole dimer
+  o.pair_threshold = 1e-3, o.domain_threshold = 0.1;
+  const LocalCorrelationResult r = local_correlation(scf, hf, o);
+  CHECK_FALSE(r.clusters_untruncated);  // weak inter-monomer pairs dropped: one monomer per cluster
+  o.ccsd = false;
+  CHECK_FALSE(local_correlation(scf, hf, o).clusters_untruncated);  // MP2 only: not assessed
+}
+
 TEST_CASE("local: untruncated LNO-MP2 and LNO-CCSD reproduce canonical MP2 and CCSD, water") {
   const Molecule mol = from_file("water.xyz");
   SCF scf(mol, load_basis(mol, "def2-svp"), scf_options());

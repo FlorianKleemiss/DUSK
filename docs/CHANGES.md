@@ -11,6 +11,50 @@ covers it. Commits and branches in brackets.
   value) missed real need (benzene def2-SVP relaxed CCSD: peak 3576 MB against estimate 2657). Spill Auto estimate and
   results unchanged. Test "cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its
   estimate". Measured peaks in the report of AB4 (`$D/bench/ab4`).
+- Faster DFT SCF for small and medium molecules (NoSpherA2 `-occ` HAR wavefunctions): `XC::evaluate` factors each
+  density D = L L^T (pivoted Cholesky; an SCF density has rank nocc) and takes a grid block's density from phi L
+  (LDA, meta-GGA: np x nb x r; GGA: phi0 L, then (phi0 L) L^T for the gradient, 2 np nb r) instead of phi D (np nb^2)
+  where that product is smaller by 1.25. A D that is not positive semidefinite (to 1e-13 max D_ii), laplacian
+  meta-GGAs and blocks without the saving keep the dense route bit for bit. Same values up to rounding: E_xc and Vxc
+  of water def2-TZVP within 2e-15 / 9e-16 (LDA, PBE, r2SCAN, B3LYP, one and two spins); alanine PBE0 def2-TZVP RI SCF
+  energy changes by 7e-12 Eh, gly3 by 8e-12 Eh. XC density time alanine -50 %, gly3 -31 % (head node, 4 threads).
+  Test "dft: densities from the low-rank factor of D equal the dense route". [claude/ac2-occ-har-scf]
+- Unrelaxed CCSD(T) density of a UHF reference on the spin-blocked route (AB2; NoSpherA2 `ccsd(t)` on a doublet or
+  triplet, which sets `triples_density`): `cc()` with `triples_density`, an unrestricted reference, `spin_adapted`
+  (default), no `relaxed_density` and no `frozen_orbital_perturbation` now runs the spin-blocked CCSD and Lambda
+  equations (cc_uhf.cpp) instead of the full spin-orbital ones. The (T) energy and its derivatives come from the
+  spin-orbital formula (`ccdetail::triples_energy`, new overload on `TriplesSlices`) on t1, t2, <ij||ab> and the (T)
+  slices assembled from the spin blocks, with the matrix products restricted to the spin blocks that are not zero
+  (`TriplesSlices::sectors`); dE/dt is mapped back to the stored t2 blocks (abab: the four mixed blocks summed) as the
+  constant Lambda source, dE/df into the density. The (T) part's memory (`uhf_triples_density_bytes`, 8 (3 o v^3 +
+  5 o^2 v^2 + o^3 v) bytes over spin orbitals) is checked before any integral: refused above twice `memory_mb`, a
+  note above it. Also on every route: the recomputed rows of the occupied (T) block no longer take two integer
+  divisions per element, and their o x o product runs on the BLAS threads (it ran on one). UHF def2-SVP, all
+  electrons, 16 threads, default `memory_mb`, wall / peak RSS before -> after (same node, alternating, n = 3): allyl
+  205 s / 6.8 GB -> 78 s / 3.1 GB, NO2 32 s / 8.1 GB -> 15 s / 7.0 GB (triples kept within `memory_mb`);
+  1-methylallyl not done in 51 min / >= 16.9 GB -> 628 s / 6.8 GB (n = 1); allyl on one thread 285 s. Same density as the
+  spin-orbital route (OH, CH2 triplet, both (T) choices, frozen core: <= 6.4e-13; CH3, NO2 frozen core in slow-cc) and
+  as pyscf (OH, CH3; NO2 dipole 1.1e-9 a.u. at nfc 0 and 1, outside the tests); 1 vs 16 threads 1.9e-16. Tests "cc:
+  UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one (frozen core too)",
+  "slow-cc: UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one, CH3 and NO2",
+  "cc: ccsdt-density OH UHF against pyscf", "cc: ccsdt-density options that do not fit are refused" (no test
+  compares time or memory). [claude/ab2-uhf-ccsd-t-density]
+- UHF CCSD(T) density (AB2 review): the CCSD blocks (ovvv, vovv, vvvo, <ab||cd> and their read buffers) are placed in
+  memory or on disk by `memory_mb` less the (T) derivatives' estimate, since they stay through the (T) part (Lambda
+  reads them). Before, allyl def2-SVP at `memory_mb` = the estimate (979 MB) peaked at 1598 MB RSS (blocks in memory on
+  top of the (T) buffers; Y1 allows 979 + 380). Same density. Test "cc: UHF CCSD(T) density with memory_mb at its (T)
+  estimate (CCSD blocks on disk) equals the in-memory run". [claude/ab2-uhf-ccsd-t-density]
+- A UHF/UKS singlet (nalpha = nbeta) without `stability_check` and `broken_symmetry` that converged to the spin-restricted
+  solution (max|D_alpha - D_beta| < 1e-8) prints, at verbosity >= 1, "UHF converged to the restricted solution;
+  stability_check = true (or broken_symmetry) looks for a lower broken-symmetry one" (N2 at 2.5 A: -108.0040 vs -108.6699
+  with stability). Note only, no result changes, no Result flag. Test "hard: UHF singlet on the restricted solution is
+  reported". [claude/ac4-uhf-singlet-note]
+- Local correlation says at verbosity >= 1 when its clusters gain nothing ("local correlation gains nothing here: the
+  clusters average N of M occupied orbitals and ...; cc() gives the canonical density faster", closed shell, `ccsd`),
+  and `LocalCorrelationResult::clusters_untruncated` reports it (clusters average >= 90 % of the active occupied orbitals
+  and of the basis functions). No default changes: `domain_threshold` 0.02 on alanine def2-SVP is slower (226 s) than the
+  defaults (147 s) and truncates nothing; measured numbers in the user guide. Test "local: the note on untruncated
+  clusters". [claude/ab5-local-screening]
 - Relaxed CCSD(T) closed-shell estimate (`closed_shell_relaxed_bytes(..., true)`) also counts the (T) derivative with
   respect to (ia|bc) (o v^3): it is held beside the reverse pass's own (ia|bc) derivatives, so benzene def2-SVP at
   memory_mb = the old estimate (2729 MB) peaked in that pass 0.48 GB above it (8 threads; RSS and heap traces in
@@ -47,6 +91,16 @@ covers it. Commits and branches in brackets.
   that exceeds memory_mb is refused before the CC iterations" asks for the spin-orbital route explicitly, the closed-shell
   refusal test covers CCSD(T). UHF and `spin_adapted = false` keep the spin-orbital route.
   [claude/aa4-cc-rhf-relaxed-triples]
+- CC tape contractions whose operand was copied into dgemm order (the o v^3 integrals against singles and doubles) run
+  as loops of dgemms on strided views when a time model says that is faster (AA3, docs/performance.md): closed-shell
+  CCSD density (NoSpherA2 `ccsd`) `t_tn_permute` -35 to -40 %, wall time benzene / alanine def2-SVP 0.92-0.94x at the
+  default memory_mb, 0.97-0.99x at 1600; local -occ density (alanine LNO-CCSD) 0.90-0.93x. The sums run in another order: densities change by <= 3e-16 (unrelaxed), 6e-15
+  (relaxed alanine), energies not in the printed digits. Peak RSS: alanine lower, benzene at memory_mb 1600 +50 MB.
+  Test "cc: einsum through strided dgemm loops equals the permuted-copy path to 1e-14 (all 4-index orders)"; extents 1
+  and odd extents: "cc: strided dgemm loops over labels of extent 1 and odd extents equal the permuted-copy path to
+  1e-14"; config B (OpenBLAS's count set to 1 before the parallel loops, else 210 threaded dgemms from inside them in
+  that test): "cc: strided dgemm loops make no threaded OpenBLAS call from inside their OpenMP regions (config B)".
+  [claude/aa3-tape-operand-permutes]
 - The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
   than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
   benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)

@@ -201,6 +201,24 @@ struct TriplesGrad {
 double triples_energy(const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tensor& gvovv, const tn::Tensor& govoo,
                       const tn::Tensor& goovv, const tn::Tensor& fov, const std::vector<double>& eo,
                       const std::vector<double>& ev, TriplesGrad* grad = nullptr, std::vector<std::vector<double>>* t3 = nullptr);
+/// The slices of the (T) inputs that triples_energy reads, cut once (o occupied, v virtual spin orbitals):
+/// Vi[i] (v x v^2) = <ei||bc> [e][bc], Ti[i] (o x v^2) = t2 [i][m][bc], Y[j o + k] (o x v) = <ma||jk> [m][a].
+struct TriplesSlices {
+  std::vector<Matrix> Vi, Ti, Y;
+  // spin order: the first oa occupied and the first va virtual spin orbitals are alpha, the rest beta. With `sectors`
+  // the products of triples_energy skip the spin blocks that are zero (S_z conservation): the same results, about a
+  // fifth of the matrix-product work
+  bool sectors = false;
+  std::size_t oa = 0, va = 0;
+};
+/// Bytes the CCSD(T) density of the spin-blocked UHF route (cc_uhf.cpp) holds for the (T) derivatives at least (no, nv:
+/// active occupied and virtual spin orbitals; fock_blocks: CCOptions::triples_semicanonical); checked before any integral.
+double uhf_triples_density_bytes(std::size_t no, std::size_t nv, bool fock_blocks);
+/// triples_energy on slices the caller has cut (the spin-blocked UHF route assembles them from its spin blocks, so no
+/// dense <ei||bc> is held beside them); t2 must be the tensor the Ti were cut from.
+double triples_energy(const TriplesSlices& sl, const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tensor& goovv,
+                      const tn::Tensor& fov, const std::vector<double>& eo, const std::vector<double>& ev, TriplesGrad* grad = nullptr,
+                      std::vector<std::vector<double>>* t3 = nullptr);
 
 // Pulay DIIS on flat vectors; the error vector is the Jacobi step. The overlaps <e_i|e_j> are kept, so a step reads each
 // stored vector once: the error vectors for the new overlaps, the amplitudes for the combination. With the history in

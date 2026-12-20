@@ -38,6 +38,7 @@
 // measured: dimer lno 1e-6 dipole error 7.0e-4 au against 2.8e-4 au with 2). Without truncation s_i^cl = s_i.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -1027,6 +1028,20 @@ LocalCorrelationResult local_correlation(SCF& scf, const Result& hf, const Local
     res.e_ccsd += res.e_ccsd_lmo[i];
   }
   if (opt.ccsd) res.e_ccsd_corrected = res.e_ccsd + (res.e_mp2_full - res.e_mp2);
+  if (opt.ccsd && o > 0) {
+    double occ_sum = 0, bf_sum = 0;
+    std::size_t nclus = 0;
+    for (std::size_t i = 0; i < o; ++i)
+      if (res.n_bf[i] > 0) occ_sum += res.n_occ[i], bf_sum += res.n_bf[i], ++nclus;
+    if (nclus > 0) {
+      const double nc = static_cast<double>(nclus), nb = static_cast<double>(scf.basis().nbf());
+      res.clusters_untruncated = occ_sum >= 0.9 * static_cast<double>(o) * nc && bf_sum >= 0.9 * nb * nc;
+      if (res.clusters_untruncated && scf.options().verbosity >= 1)
+        std::printf("     local correlation gains nothing here: the clusters average %.1f of %zu occupied orbitals and %.0f of %.0f basis "
+                    "functions; cc() gives the canonical density faster\n",
+                    occ_sum / nc, o, bf_sum / nc, nb);
+    }
+  }
   if (opt.density) {
     // HF alpha density (frozen core included) plus half of the spin-summed correlation shares, per spin
     auto spin_density = [&](const Matrix& Dcorr) {

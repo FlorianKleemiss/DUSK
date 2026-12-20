@@ -96,7 +96,7 @@ Frequently used fields:
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
 | `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products |
 | `damping`, `level_shift` | 0 | for difficult cases |
-| `stability_check` | false | lowest orbital-Hessian eigenvalue after convergence; follows saddle points downhill |
+| `stability_check` | false | lowest orbital-Hessian eigenvalue after convergence; follows saddle points downhill; a UHF singlet that converged to the restricted solution without it prints a note at verbosity 1 |
 | `broken_symmetry` | 0 | degrees of HOMO-LUMO mixing in the UHF guess, to reach broken-symmetry solutions |
 | `grid_level` | 3 | DFT grid, 1 (coarse) .. 5 (reference) |
 | `grid_radial_points` | 0 | radial points per atom instead of the level's count (0 = from the level); SCAN wants 300 to 400 where level 5 has 150 |
@@ -896,8 +896,12 @@ differences; the perturbed (T) is evaluated in the semicanonical basis of f + V)
 core; frozen-core orbitals keep occupation 1. An RHF reference runs the closed-shell (spin-adapted) CCSD and Lambda
 equations with the (T) derivatives typed for spatial orbitals (since 2026-12-20; same density as the spin-orbital route
 to 1.3e-12, test "cc: closed-shell CCSD(T) unrelaxed density equals the spin-orbital route (frozen core too)"); a UHF
-reference, `spin_adapted = false` and `frozen_orbital_perturbation` run the spin-orbital equations on full
-spin-orbital tensors. `triples_density` without `triples` and `density` throws `std::invalid_argument`. Cost: the (T)
+reference runs the spin-blocked CCSD and Lambda equations, with the (T) energy and its derivatives from the
+spin-orbital formula on t1, t2 and the (T) integral slices assembled from the spin blocks (since 2026-12-20; same
+density as the spin-orbital route to 6.4e-13, test "cc: UHF CCSD(T) unrelaxed density through the spin-blocked route
+equals the spin-orbital one (frozen core too)"; memory and timings below); `spin_adapted = false` and
+`frozen_orbital_perturbation` run the spin-orbital equations on full spin-orbital tensors. `triples_density` without
+`triples` and `density` throws `std::invalid_argument`. Cost: the (T)
 step does about twice the matrix products of the (T) energy per occupied triple and, for the occupied-occupied block,
 a second pass over the triples (see "Memory of the CCSD(T) density" below), and the Lambda equations are those of the
 CCSD density with a constant extra term. RHF, def2-SVP, all electrons, 8 threads, default `memory_mb`, CCSD(T) density
@@ -927,6 +931,20 @@ are recomputed, the pass over the occupied block also does the work of the first
 times), over batches of pairs (j, k) whose rows (16 o v^3 bytes per pair) take what `memory_mb` leaves. Water dimer cc-pVDZ, 2 frozen: 3.9 GB
 kept (peak 1.6 -> 4.9 GB), the (T) step
 0.57 [0.34, 0.79] of its old time (n = 5, `docs/performance.md`). Lower `memory_mb` to trade the memory for time.
+
+On the spin-blocked route (UHF) the (T) step is that of the spin-orbital route (same keep rule, o and v spin orbitals),
+on spin-orbital copies of t1, t2, <ij||ab> and the (T) slices, with the matrix products restricted to the spin blocks
+that are not zero. It holds at least 8 (3 o v^3 + 5 o^2 v^2 + o^3 v) bytes (the slices of <ei||bc>, the rows of t and
+z over every occupied spin orbital for the occupied block, t2-sized copies and derivatives; 11/8 o v^3 instead of
+3 o v^3 with `triples_semicanonical = false`). This is checked before any integral as for the relaxed density: above
+`memory_mb` a note at verbosity >= 1, above twice `memory_mb` `std::runtime_error` (allyl def2-SVP: 1.0 GB, at the
+default `memory_mb` 8000 the triples are recomputed; NO2: kept). UHF, def2-SVP, all electrons, 16 threads, default
+`memory_mb`, `dusk_post <xyz> def2-svp uhf 2 cc 0 new T` (bench/geom), wall and peak RSS, spin-blocked route against
+the spin-orbital route of before 2026-12-20 (same node, alternating, n = 3): allyl 78 s, 3.1 GB against 205 s, 6.8 GB;
+NO2 15 s, 7.0 GB (triples kept) against 32 s, 8.1 GB; 1-methylallyl 628 s, 6.8 GB (n = 1) against not done in 51 min, >= 16.9 GB (its (T) step on about one core:
+the spin-orbital route held more than `memory_mb`, leaving no room for further threads). The (T)
+step is most of it (allyl 64 of 78 s; its occupied-block pass recomputes every triple three times when they are not
+kept); allyl on one thread 285 s, 1.7 GB.
 
 ```cpp
 dusk::CCResult r = dusk::cc(scf, hf, {.frozen_core = 1, .triples_density = true, .relaxed_density = true});
@@ -1046,6 +1064,20 @@ has a Mulliken population above it and computes the cluster integrals in that sm
 integrals) it is NOT faster than `dusk::cc` (tables in `docs/HANDOVER.md`, "Local correlation"). Hartree-Fock with
 exact integrals only; DFT and RI references throw `std::invalid_argument`. `triples = true` (with `ccsd`) adds a (T)
 per cluster, `r.e_triples` (not MP2-corrected); without truncation it equals the canonical (T).
+
+When local correlation pays: only when the clusters are clearly smaller than the molecule. With the defaults
+(`pair_threshold = 0`, `domain_threshold = 0`, which NoSpherA2's `ccsd_local` keeps) every cluster holds all active
+occupied orbitals and the whole basis, and only the virtual space is cut (`lno_threshold`); the run is then slower than
+`dusk::cc`, and the verbosity-1 line "local correlation gains nothing here ..." (`r.clusters_untruncated`) says so
+(clusters average >= 90 % of both the active occupied orbitals and the basis functions; closed shell with `ccsd`). Measured
+(8 threads, unrelaxed CCSD densities, lno 1e-6; wall time, canonical = `dusk::cc` energy run, no density):
+alanine def2-SVP (18 active occupied, 119 basis functions): local 147 s, canonical density 57 s; `pair_threshold` 1e-5 /
+1e-4: 157 / 159 s (clusters 18 / 14.9 occupied); `domain_threshold` 0.02 adds a 13 s projection and takes 226 s (the
+clusters still span all 13 atoms, 119 functions). `domain_threshold` alone never shortens a cluster, it needs a
+`pair_threshold` that drops orbitals first. Cyclic water trimer def2-SVP: local 18.8 s, with `pair_threshold` 1e-4 9.8 s
+(8.5 of 12 occupied; the correlation energy moves by 2e-4 Eh), canonical CCSD 1.7 s. Use `dusk::cc` (NoSpherA2: `-occ`
+with `ccsd`, not `ccsd_local`) at these sizes; the defaults stay because a change would change NoSpherA2's densities.
+Raw numbers: `bench/20261220-ab5` and `bench/20261220-scout7-local` on the cluster.
 
 Unrelaxed densities (closed shell, exact integrals; `density = true`, default off):
 
