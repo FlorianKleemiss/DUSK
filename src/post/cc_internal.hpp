@@ -35,8 +35,9 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt);
 namespace ccdetail {
 
 /// The relaxed-density pieces (gamma, W; cc_relaxed.hpp) of closed-shell CCSD from the spin-adapted equations, without
-/// the orbital response (no Z-vector yet; cc() still takes the spin-orbital route for relaxed_density). opt.triples
-/// adds the (T) energy to `res` only, not to the pieces. res (optional): the CCSD result with the unrelaxed density.
+/// the orbital response (the Z-vector: ccrelax::closed_shell_relaxed_density). With opt.triples_density those of
+/// CCSD(T) (AA4), else opt.triples adds the (T) energy to `res` only. res (optional): the result with the unrelaxed
+/// density.
 ccrelax::Pieces closed_shell_relaxed_pieces(SCF& scf, const Result& hf, const CCOptions& opt, CCResult* res = nullptr);
 
 struct ClosedShellAmplitudes {
@@ -160,6 +161,13 @@ struct ClosedShellTriplesGrad {
   double keep_bytes = HUGE_VAL;
   bool verbose = false, kept = false;
   tn::Tensor t1, t2, fov, foo, fvv;
+  /// relaxed density (AA4): with `ints` set by the caller also the derivatives with respect to the three integral
+  /// tensors, in their layouts (ovvv [i][a][b][c] = dE/d(ia|bc), ovoo [i][a][j][k], ovov [i][a][j][b]). They are the
+  /// derivatives of the function the code evaluates, which equals E when (ia|jb) = (jb|ia): only their part with the
+  /// symmetry of the integrals is meaningful (all that the orbital response uses). Each further thread of the first
+  /// loop holds its own copy (counted against keep_bytes).
+  bool ints = false;
+  tn::Tensor ovvv, ovoo, ovov;
 };
 /// (T) energy of canonical closed-shell orbitals (the value of cc_rhf.cpp's triples(), rounding aside) and its
 /// derivatives into `grad`; ovvv [i][a][b][c] = (ia|bc), ovoo [i][a][j][k] = (ia|jk), ovov [i][a][j][b] = (ia|jb),

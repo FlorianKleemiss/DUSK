@@ -432,8 +432,12 @@ double triple_tY(std::size_t i, std::size_t j, std::size_t k, const Tensor& t1, 
 // the tape takes t2). Per term of triples_w (permutation n: (x, y, z) of (i, j, k), the same (p, q, r) of (a, b, c)),
 // Xp [p][q][r] = X in that letter order, then
 //   G2 [y][z][f][r] += sum_pq (xp|qf) Xp [p q][r],   G2 [m][z][q][r] -= sum_p (xp|ym) Xp [p][q r].
+// With Gvvv / Gooov (relaxed density) also the adjoint in the integrals (ovvv [x][p][q][f] = (xp|qf), ooov [x][y][p][m]
+// = (xp|ym)):
+//   Gvvv [x][p q][f] += sum_r Xp [p q][r] t2[y][z][f][r],   Gooov [x][y][p][m] -= sum_qr Xp [p][q r] t2[m][z][q][r].
 void triples_w_adjoint(std::size_t i, std::size_t j, std::size_t k, const Vec& X, const double* const* ovvv, const Tensor& ooov,
-                       std::size_t o, std::size_t v, Vec& Xp, double* G2) {
+                       std::size_t o, std::size_t v, Vec& Xp, double* G2, const Tensor* t2 = nullptr, double* Gvvv = nullptr,
+                       double* Gooov = nullptr) {
   const std::size_t vv = v * v;
   const std::size_t ijk[3] = {i, j, k}, stride[3] = {vv, v, 1};
   static const int perm[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
@@ -450,6 +454,12 @@ void triples_w_adjoint(std::size_t i, std::size_t j, std::size_t k, const Vec& X
                 G2 + (y * o + z) * vv, (int)v);
     cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)o, (int)vv, (int)v, -1.0, &ooov.d[(x * o + y) * v * o], (int)o, Xp.data(),
                 (int)vv, 1.0, G2 + z * vv, (int)(o * vv));
+    if (Gvvv)
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)vv, (int)v, (int)v, 1.0, Xp.data(), (int)v, &t2->d[(y * o + z) * vv],
+                  (int)v, 1.0, Gvvv + x * vv * v, (int)v);
+    if (Gooov)
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)o, (int)vv, -1.0, Xp.data(), (int)vv, &t2->d[z * vv],
+                  (int)(o * vv), 1.0, Gooov + (x * o + y) * v * o, (int)o);
   }
 }
 
@@ -463,9 +473,13 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
   const Tensor ooov = tn::permute(ovoo, "iajm", "ijam");  // [i][j][a][m] = (ia|jm)
   std::vector<const double*> sl(o);
   for (std::size_t x = 0; x < o; ++x) sl[x] = ovvv.d.data() + x * vvv;
-  const bool blocks = grad.fock_blocks;
+  const bool blocks = grad.fock_blocks, ints = grad.ints;
   grad.t1 = tn::make(t1.dim), grad.t2 = tn::make(t2.dim), grad.fov = tn::make(t1.dim);
   grad.foo = tn::make({o, o}), grad.fvv = tn::make({v, v});
+  // relaxed density: dE/d(ia|bc) and dE/d(ia|jb) in place, dE/d(ia|jm) in the layout of ooov (turned at the end)
+  Tensor gooov;
+  grad.ovvv = ints ? tn::make(ovvv.dim) : Tensor{}, grad.ovov = ints ? tn::make(ovov.dim) : Tensor{}, grad.ovoo = Tensor{};
+  if (ints) gooov = tn::make(ooov.dim);
 
   struct Triple {
     std::size_t i, j, k;
@@ -482,7 +496,8 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
   // recomputes them and does the work of the first loop as well, at the triples i <= j <= k it meets (fused: one W
   // build per triple fewer)
   const double scratch = 8.0 * 6 * double(vvv);  // S, W, Tt, Yt, X, Xp
-  const double acc = 8.0 * double(t2.d.size() + 2 * t1.d.size() + vv + o);
+  const double acc = 8.0 * double(t2.d.size() + 2 * t1.d.size() + vv + o) +
+                     (ints ? 8.0 * double(ovvv.d.size() + ooov.d.size() + ovov.d.size()) : 0.0);
   const double pair_bytes = 16.0 * double(o * vvv);
   const double own = 8.0 * double(ooov.d.size()) + acc + scratch + (blocks ? pair_bytes : 0.0);
   const double need = 16.0 * double(ntri) * double(vvv);
@@ -501,21 +516,25 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
   int nt = nt_all;
   if (std::isfinite(grad.keep_bytes)) nt = static_cast<int>(std::clamp(1.0 + std::floor(std::max(rest, 0.0) / (acc + scratch)), 1.0, double(nt)));
   struct Sums {
-    Tensor t1, t2, fov, fvv;
+    Tensor t1, t2, fov, fvv, ovvv, ooov, ovov;
     Vec eo;
   };
   std::vector<Sums> extra(static_cast<std::size_t>(nt > 1 ? nt - 1 : 0));
   Vec geo(o, 0.0);  // dE/de_i (canonical formula, without the oo pass)
   Vec et(ntri, 0.0);
-  struct Out {  // where a thread adds
-    Tensor *t1, *t2, *fov, *fvv;
+  struct Out {  // where a thread adds (the integral ones null without grad.ints)
+    Tensor *t1, *t2, *fov, *fvv, *ovvv, *ooov, *ovov;
     Vec* eo;
   };
   auto out_of = [&](int me) {
-    if (me == 0) return Out{&grad.t1, &grad.t2, &grad.fov, &grad.fvv, &geo};
+    if (me == 0) return Out{&grad.t1, &grad.t2, &grad.fov, &grad.fvv, ints ? &grad.ovvv : nullptr, ints ? &gooov : nullptr,
+                            ints ? &grad.ovov : nullptr, &geo};
     Sums& a = extra[static_cast<std::size_t>(me - 1)];
-    if (a.t1.d.empty()) a.t1 = tn::make(t1.dim), a.t2 = tn::make(t2.dim), a.fov = tn::make(t1.dim), a.fvv = tn::make({v, v}), a.eo.assign(o, 0.0);
-    return Out{&a.t1, &a.t2, &a.fov, &a.fvv, &a.eo};
+    if (a.t1.d.empty()) {
+      a.t1 = tn::make(t1.dim), a.t2 = tn::make(t2.dim), a.fov = tn::make(t1.dim), a.fvv = tn::make({v, v}), a.eo.assign(o, 0.0);
+      if (ints) a.ovvv = tn::make(ovvv.dim), a.ooov = tn::make(ooov.dim), a.ovov = tn::make(ovov.dim);
+    }
+    return Out{&a.t1, &a.t2, &a.fov, &a.fvv, ints ? &a.ovvv : nullptr, ints ? &a.ooov : nullptr, ints ? &a.ovov : nullptr, &a.eo};
   };
   // the first loop's work for the triple n = (i <= j <= k) from its t~ (Tt) and Y (Yt): the energy summand e, the
   // derivatives in t1, t2, f_ia, the vv block and the oo diagonal; X, Xp scratch of v^3
@@ -531,19 +550,23 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
         X[(a * v + b) * v + c] = f3 * (P + Tt[(a * v + b) * v + c]);
       }
     });
-    triples_w_adjoint(i, j, k, X, sl.data(), ooov, o, v, Xp, g.t2->d.data());
-    // V: t1 and f_ia
+    triples_w_adjoint(i, j, k, X, sl.data(), ooov, o, v, Xp, g.t2->d.data(), &t2, g.ovvv ? g.ovvv->d.data() : nullptr,
+                      g.ooov ? g.ooov->d.data() : nullptr);
+    // V: t1 and f_ia; relaxed density also (ia|jb), (ia|kc), (jb|kc)
     auto gi = [&](std::size_t p, std::size_t a, std::size_t q, std::size_t b) { return ovov.d[((p * v + a) * o + q) * v + b]; };
+    auto at = [&](std::size_t p, std::size_t a, std::size_t q, std::size_t b) { return ((p * v + a) * o + q) * v + b; };
     const double* tij = &t2.d[(i * o + j) * vv];
     const double* tik = &t2.d[(i * o + k) * vv];
     const double* tjk = &t2.d[(j * o + k) * vv];
     double* g1 = g.t1->d.data();
     double* gf = g.fov->d.data();
+    double* gg = g.ovov ? g.ovov->d.data() : nullptr;
+    const double* u1 = t1.d.data();
     double s = 0;
     for (std::size_t a = 0; a < v; ++a)
       for (std::size_t b = 0; b < v; ++b) {
         const double gab = gi(i, a, j, b);
-        double sa = 0, sa_f = 0, sb = 0, sb_f = 0;
+        double sa = 0, sa_f = 0, sb = 0, sb_f = 0, sg = 0;
         for (std::size_t c = 0; c < v; ++c) {
           const double tt = f3 * Tt[(a * v + b) * v + c];
           s += Tt[(a * v + b) * v + c] * Yt[(a * v + b) * v + c];
@@ -551,9 +574,15 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
           gf[k * v + c] += tt * tij[a * v + b];
           sb += tt * gi(i, a, k, c), sb_f += tt * tik[a * v + c];
           sa += tt * gi(j, b, k, c), sa_f += tt * tjk[b * v + c];
+          if (gg) {
+            sg += tt * u1[k * v + c];
+            gg[at(i, a, k, c)] += tt * u1[j * v + b];
+            gg[at(j, b, k, c)] += tt * u1[i * v + a];
+          }
         }
         g1[j * v + b] += sb, gf[j * v + b] += sb_f;
         g1[i * v + a] += sa, gf[i * v + a] += sa_f;
+        if (gg) gg[at(i, a, j, b)] += sg;
       }
     // vv block: the three slots, sum_bc t~_abc Y_dbc + sum_bc t~_bac Y_bdc + sum_bc t~_bca Y_bcd
     double* gv = g.fvv->d.data();
@@ -574,6 +603,12 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
       for (std::size_t m = 0; m < a.t2.d.size(); ++m) grad.t2.d[m] += a.t2.d[m];
       for (std::size_t m = 0; m < a.fvv.d.size(); ++m) grad.fvv.d[m] += a.fvv.d[m];
       for (std::size_t m = 0; m < o; ++m) geo[m] += a.eo[m];
+      if (ints) {
+        for (std::size_t m = 0; m < a.ovvv.d.size(); ++m) grad.ovvv.d[m] += a.ovvv.d[m];
+        for (std::size_t m = 0; m < a.ooov.d.size(); ++m) gooov.d[m] += a.ooov.d[m];
+        for (std::size_t m = 0; m < a.ovov.d.size(); ++m) grad.ovov.d[m] += a.ovov.d[m];
+      }
+      a = Sums{};  // each further thread's copies go as soon as they are added
     }
     std::vector<Sums>().swap(extra);
   };
@@ -692,6 +727,7 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
         if (a != d) grad.fvv.d[a * v + d] = 0.0;
     for (std::size_t m = 0; m < o; ++m) grad.foo.d[m * o + m] = geo[m];
   }
+  if (ints) grad.ovoo = tn::permute(gooov, "ijam", "iajm");  // [i][a][j][m] = dE/d(ia|jm)
   return e / 3.0;
 }
 
@@ -1394,8 +1430,11 @@ namespace {
 // disk when it does not fit what memory_mb leaves). (ia|bc) on disk is read whole for this pass (as for (T)).
 // shortcut: the pass holds every intermediate of one residual and the o v^3 derivatives of (ia|bc), upgrade with a
 // stream_leaf gradient callback when (ia|bc) on disk is the regime that matters
+// tg (CCSD(T), AA4): L also holds E_(T); its derivatives with respect to the Fock blocks and the integrals (tg->ints)
+// are added to gamma and to the blocks (the integral ones are moved out of tg).
 ccrelax::Pieces relaxed_pieces(Tape& T, const Consts& c, std::size_t base, const Tensor& t1, const Tensor& t2, const Tensor& l1,
-                               const Tensor& l2, SCF& scf, const Wavefunction& w, std::size_t nfc, double held) {
+                               const Tensor& l2, SCF& scf, const Wavefunction& w, std::size_t nfc, double held,
+                               ccdetail::ClosedShellTriplesGrad* tg = nullptr) {
   Timer tm("cc_relaxed_pieces");
   const std::size_t n = w.nmo, no = t1.dim[0], nv = t1.dim[1], na = no + nv;
   T.reset(base);
@@ -1423,15 +1462,30 @@ ccrelax::Pieces relaxed_pieces(Tape& T, const Consts& c, std::size_t base, const
   ccrelax::Pieces pc;
   pc.gamma = Matrix(n, n);
   {
-    const Matrix gam = density_from_gradients(T, cr, no, nv);  // spin-summed, E's f_ov term included (L holds E)
+    Matrix gam = density_from_gradients(T, cr, no, nv);  // spin-summed, E's f_ov term included (L holds E)
+    if (tg) {  // + dE_(T)/df symmetrised, as for the unrelaxed CCSD(T) density
+      for (std::size_t i = 0; i < no; ++i)
+        for (std::size_t j = 0; j < no; ++j) gam(i, j) += 0.5 * (tg->foo.d[i * no + j] + tg->foo.d[j * no + i]);
+      for (std::size_t a = 0; a < nv; ++a)
+        for (std::size_t b = 0; b < nv; ++b) gam(no + a, no + b) += 0.5 * (tg->fvv.d[a * nv + b] + tg->fvv.d[b * nv + a]);
+      for (std::size_t i = 0; i < no; ++i)
+        for (std::size_t a = 0; a < nv; ++a) gam(i, no + a) += 0.5 * tg->fov.d[i * nv + a], gam(no + a, i) += 0.5 * tg->fov.d[i * nv + a];
+    }
     for (std::size_t p = 0; p < na; ++p)
       for (std::size_t q = 0; q < na; ++q) pc.gamma(nfc + p, nfc + q) = gam(p, q);
   }
-  // dL/d(pq|rs) per chemists' block from the leaves (load_constants: what each leaf holds)
+  // dL/d(pq|rs) per chemists' block from the leaves (load_constants: what each leaf holds); with (T) its derivatives
+  // with respect to (ia|bc), (ia|jk) and (ia|jb) are the starting values of those blocks
   auto g = [&](int var) -> const Tensor& { return T.g[var]; };
   auto blk = [&](std::size_t d0, std::size_t d1, std::size_t d2, std::size_t d3) { return tn::make({d0, d1, d2, d3}); };
-  Tensor Gov = blk(no, nv, no, nv), Goovv = blk(no, no, nv, nv), Govvo = blk(no, nv, nv, no), Govvv = blk(no, nv, nv, nv),
-         Govoo = blk(no, nv, no, no), Goooo = blk(no, no, no, no);
+  auto from_tg = [&](Tensor* x, std::size_t d0, std::size_t d1, std::size_t d2, std::size_t d3) {
+    if (tg && tg->ints && x && !x->d.empty()) return std::move(*x);
+    return blk(d0, d1, d2, d3);
+  };
+  Tensor Gov = from_tg(tg ? &tg->ovov : nullptr, no, nv, no, nv), Goovv = blk(no, no, nv, nv), Govvo = blk(no, nv, nv, no),
+         Govvv = from_tg(tg ? &tg->ovvv : nullptr, no, nv, nv, nv), Govoo = from_tg(tg ? &tg->ovoo : nullptr, no, nv, no, no),
+         Goooo = blk(no, no, no, no);
+  if (tg && !tg->ints) throw std::logic_error("cc: relaxed CCSD(T) pieces without the (T) integral derivatives");
   auto add4 = [](Tensor& dst, const Tensor& src, double f, auto idx) {  // dst[idx(i, j, k, l)] += f src[i][j][k][l]
     if (src.d.empty()) return;
     const std::size_t d0 = src.dim[0], d1 = src.dim[1], d2 = src.dim[2], d3 = src.dim[3];
@@ -1508,7 +1562,8 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   if (pieces) {
     const double o = static_cast<double>(no), v = static_cast<double>(nv);
     const double own = 8 * (37 * o * o * v * v + o * o * o * o + 2 * o * o * o * v);
-    copt.memory_mb = std::max(0.0, copt.memory_mb - (ccrelax::closed_shell_relaxed_bytes(n, no, nv) - own) / 1048576.0);
+    copt.memory_mb =
+        std::max(0.0, copt.memory_mb - (ccrelax::closed_shell_relaxed_bytes(n, no, nv, opt.triples_density) - own) / 1048576.0);
   }
 
   Tape T;
@@ -1576,6 +1631,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
     const Tensor ovvv_read = c.s_ovvv ? tn::read(*c.s_ovvv, 0, no) : Tensor{};
     const Tensor& ovvv = c.s_ovvv ? ovvv_read : T.v[c.ovvv];
     tg.fock_blocks = opt.triples_semicanonical;
+    tg.ints = pieces != nullptr;  // relaxed density: also dE_(T)/d(ia|bc), d(ia|jk), d(ia|jb)
     tg.verbose = scf.options().verbosity >= 1;
     // memory_mb less what this path holds while the triples run (the function subtracts its own buffers)
     // shortcut: the SCF's own holdings (stored integrals) are not counted, as in cc()
@@ -1602,6 +1658,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   // ---- Lambda: stationarity of L in t ----
   const Lambda lam = solve_lambda(T, amp, D1, D2, no, nv, opt, diis_dir, opt.triples_density ? &tg : nullptr);
   res.iterations_lambda = lam.iterations;
+  tg.t1 = Tensor{}, tg.t2 = Tensor{};  // the Lambda source is not needed any more
 
   // ---- density: dL/df_pq at the converged t and lam is the spin-summed gamma_pq (T.g holds it from the last pass) ----
   Timer tm_density("cc_density");
@@ -1622,9 +1679,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   for (std::size_t p = 0; p < nocc; ++p) M(p, p) += 1.0;  // HF occupations, frozen core included
   res.D[0] = la::gemm(la::gemm(w.C[0], false, M, false), false, w.C[0], true);
   res.D[1] = res.D[0];
-  // shortcut: the relaxed pieces have no (T) terms (cc() routes relaxed CCSD(T) to the spin orbitals), upgrade: AA4
-  if (pieces && opt.triples_density) throw std::logic_error("cc: closed-shell relaxed pieces without the (T) terms");
-  if (pieces) *pieces = relaxed_pieces(T, c, base, t1, t2, lam.l1, lam.l2, scf, w, nfc, held);
+  if (pieces) *pieces = relaxed_pieces(T, c, base, t1, t2, lam.l1, lam.l2, scf, w, nfc, held, opt.triples_density ? &tg : nullptr);
   return res;
 }
 
@@ -1632,7 +1687,7 @@ namespace ccdetail {
 ccrelax::Pieces closed_shell_relaxed_pieces(SCF& scf, const Result& hf, const CCOptions& opt, CCResult* res) {
   if (hf.wfn.unrestricted) throw std::invalid_argument("cc: closed-shell relaxed pieces need a restricted reference");
   CCOptions o = opt;
-  o.density = true, o.relaxed_density = false, o.triples_density = false;
+  o.density = true, o.relaxed_density = false, o.triples_density = opt.triples_density && opt.triples;
   ccrelax::Pieces p;
   CCResult r = cc_closed_shell(scf, hf, o, &p);
   if (res) *res = std::move(r);
