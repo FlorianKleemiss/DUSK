@@ -279,11 +279,8 @@ LambdaDensity solve_lambda_density(Tape& T, const Consts& c, const Amplitudes& a
   return r;
 }
 
-// Slices of the (T) inputs, cut once: Vi[i] (v x v^2) = <ei||bc> [e][bc], Ti[i] (o x v^2) = t2 [i][m][bc],
-// Y[j o + k] (o x v) = <ma||jk> [m][a].
-struct TriplesSlices {
-  std::vector<Matrix> Vi, Ti, Y;
-};
+// Slices of the (T) inputs, cut once (ccdetail::TriplesSlices)
+using ccdetail::TriplesSlices;
 TriplesSlices triples_slices(const Tensor& t2, const Tensor& gvovv, const Tensor& govoo, std::size_t o, std::size_t v) {
   const std::size_t vv = v * v;
   TriplesSlices s;
@@ -410,14 +407,19 @@ namespace ccdetail {
 // doubles per triple, TriplesGrad::keep_bytes), else recomputed there, three times per triple.
 double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, const Tensor& govoo, const Tensor& goovv,
                       const Tensor& fov, const Vec& eo, const Vec& ev, TriplesGrad* grad, std::vector<Vec>* t3) {
+  return triples_energy(triples_slices(t2, gvovv, govoo, eo.size(), ev.size()), t1, t2, goovv, fov, eo, ev, grad, t3);
+}
+
+double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t2, const Tensor& goovv, const Tensor& fov,
+                      const Vec& eo, const Vec& ev, TriplesGrad* grad, std::vector<Vec>* t3) {
   const std::size_t o = eo.size(), v = ev.size(), vv = v * v;
-  const TriplesSlices sl = triples_slices(t2, gvovv, govoo, o, v);
   const std::vector<Matrix>& Vi = sl.Vi;
   const std::vector<Matrix>& Y = sl.Y;
+  const std::vector<std::size_t> dim_vovv = {v, o, v, v}, dim_ovoo = {o, v, o, o};  // of <ei||bc> and <ma||jk>
   if (grad) {
     grad->t1 = tn::make(t1.dim), grad->t2 = tn::make(t2.dim), grad->fov = tn::make(t1.dim);
     grad->eo.assign(o, 0.0), grad->ev.assign(v, 0.0);
-    if (grad->ints) grad->gvovv = tn::make(gvovv.dim), grad->govoo = tn::make(govoo.dim), grad->goovv = tn::make(goovv.dim);
+    if (grad->ints) grad->gvovv = tn::make(dim_vovv), grad->govoo = tn::make(dim_ovoo), grad->goovv = tn::make(goovv.dim);
     if (grad->fock_blocks) grad->foo = tn::make({o, o}), grad->fvv = tn::make({v, v});
   }
   const bool blocks = grad && grad->fock_blocks;
@@ -461,7 +463,7 @@ double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, c
   int nt = omp_get_max_threads();
   if (grad && std::isfinite(grad->keep_bytes)) {
     double per = 8.0 * double(7 * vvv + t2.d.size() + 2 * t1.d.size() + o + v + (blocks ? vv : 0));
-    if (grad->ints) per += 8.0 * double(gvovv.d.size() + govoo.d.size() + goovv.d.size() + o * v);
+    if (grad->ints) per += 8.0 * double(o * v * vv + o * o * o * v + goovv.d.size() + o * v);
     nt = static_cast<int>(std::clamp(1.0 + std::floor(std::max(rest, 0.0) / per), 1.0, double(nt)));
   }
   nt = std::max(1, std::min<int>(nt, static_cast<int>(std::max<std::size_t>(ntri, 1))));
@@ -489,7 +491,7 @@ double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, c
         if (me == 0) return;
         A->t1 = tn::make(t1.dim), A->t2 = tn::make(t2.dim), A->fov = tn::make(t1.dim);
         A->eo.assign(o, 0.0), A->ev.assign(v, 0.0);
-        if (grad->ints) A->gvovv = tn::make(gvovv.dim), A->govoo = tn::make(govoo.dim), A->goovv = tn::make(goovv.dim);
+        if (grad->ints) A->gvovv = tn::make(dim_vovv), A->govoo = tn::make(dim_ovoo), A->goovv = tn::make(goovv.dim);
         if (blocks) A->fvv = tn::make({v, v});
       }
     });
@@ -800,8 +802,8 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
     }
   }
 
-  // the closed-shell path has the unrelaxed (T) density but no frozen-orbital perturbation and no relaxed (T) density,
-  // the spin-blocked one none of the three: such jobs take the spin orbitals
+  // the closed-shell and the spin-blocked path have the unrelaxed (T) density but no frozen-orbital perturbation and no
+  // relaxed (T) density (the spin-blocked one no relaxed density at all): such jobs take the spin orbitals
   if (closed_relaxed) {
     ccrelax::Pieces pc;
     CCResult res = cc_closed_shell(scf, hf, opt, &pc);
@@ -812,7 +814,7 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   }
   if (opt.spin_adapted && !opt.frozen_orbital_perturbation && !opt.relaxed_density) {
     if (!w.unrestricted) return cc_closed_shell(scf, hf, opt);
-    if (!opt.triples_density) return cc_spin_blocked(scf, hf, opt);
+    return cc_spin_blocked(scf, hf, opt);
   }
   // spin orbitals: occupied first, then virtual; each is (spin, MO index)
   std::optional<Timer> tm_integrals(std::in_place, "cc_integrals");  // the stage names of cc_rhf.cpp and cc_uhf.cpp
