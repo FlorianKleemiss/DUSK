@@ -400,7 +400,8 @@ double triples(const Tensor& t1, const Tensor& t2, const OvvvRows& ovvv, const T
 //   dE/df_il = - sum_{jk abc} t~^{ijk}_abc Y^{ljk}_abc,   dE/df_ad = + sum_{ijk bc} t~^{ijk}_abc Y^{ijk}_dbc,
 // whose diagonals are the derivatives of the canonical formula with respect to e_i and e_a. The vv block comes with
 // the loop over i <= j <= k; the oo block pairs the triples (i, j, k), (l, j, k) and takes a second loop over (j <= k,
-// every i): over t~ and Y kept from the first loop (2 v^3 doubles per triple) when they fit keep_bytes, else recomputed.
+// every i): over t~ and Y kept from the first loop (2 v^3 doubles per triple) when they fit keep_bytes, else recomputed
+// there, and then the first loop's work is done in that loop too (at i <= j), so each triple is built three times.
 
 // t~ = P(W)/D into Tt and Y = (W + V)/D into Yt of the ordered triple (i, j, k) (W from triples_w, S scratch); returns
 // the summand of triples(), sum_abc R V / D with its arithmetic
@@ -477,12 +478,15 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
   const std::size_t ntri = tr.size();
 
   // t~ and Y of every triple kept for the oo pass when they fit keep_bytes less this function's own buffers (ooov,
-  // the derivative tensors, the rows of the oo pass and the first thread's scratch); otherwise that pass recomputes them
+  // the derivative tensors, the rows of one pair of the oo pass and the first thread's scratch); otherwise the oo pass
+  // recomputes them and does the work of the first loop as well, at the triples i <= j <= k it meets (fused: one W
+  // build per triple fewer)
   const double scratch = 8.0 * 6 * double(vvv);  // S, W, Tt, Yt, X, Xp
-  const double acc = 8.0 * double(t2.d.size() + 2 * t1.d.size() + vv + o * o);
-  const double own = 8.0 * double(ooov.d.size()) + acc + scratch + (blocks ? 16.0 * double(o * vvv) : 0.0);
+  const double acc = 8.0 * double(t2.d.size() + 2 * t1.d.size() + vv + o);
+  const double pair_bytes = 16.0 * double(o * vvv);
+  const double own = 8.0 * double(ooov.d.size()) + acc + scratch + (blocks ? pair_bytes : 0.0);
   const double need = 16.0 * double(ntri) * double(vvv);
-  const bool keep = blocks && need + own <= grad.keep_bytes;
+  const bool keep = blocks && need + own <= grad.keep_bytes, fused = blocks && !keep;
   const double rest = grad.keep_bytes - own - (keep ? need : 0.0);
   grad.kept = keep;
   if (blocks && !keep && grad.verbose)
@@ -490,143 +494,161 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
                 need / 1048576.0);
   Vec Tk(keep ? ntri * vvv : 0), Yk(keep ? ntri * vvv : 0);
 
-  // first loop: one triple per iteration, threads over the triples (static round robin, so the sums do not depend on
-  // timing); each further thread keeps its own derivative sums (as many threads as keep_bytes leaves room for), added
-  // in thread order at the end, the first thread's are grad's own tensors
-  int nt = threads > 0 ? threads : omp_get_max_threads();
+  // The derivative sums of the first loop's work: one set per thread (as many threads as keep_bytes leaves room for),
+  // added in thread order at the end; the first thread's are grad's own tensors. Threads take the tasks in static round
+  // robin, so the sums do not depend on timing.
+  const int nt_all = threads > 0 ? threads : omp_get_max_threads();
+  int nt = nt_all;
   if (std::isfinite(grad.keep_bytes)) nt = static_cast<int>(std::clamp(1.0 + std::floor(std::max(rest, 0.0) / (acc + scratch)), 1.0, double(nt)));
-  struct Acc {
+  struct Sums {
     Tensor t1, t2, fov, fvv;
     Vec eo;
   };
-  std::vector<Acc> extra(static_cast<std::size_t>(nt > 1 ? nt - 1 : 0));
+  std::vector<Sums> extra(static_cast<std::size_t>(nt > 1 ? nt - 1 : 0));
   Vec geo(o, 0.0);  // dE/de_i (canonical formula, without the oo pass)
   Vec et(ntri, 0.0);
-  {
+  struct Out {  // where a thread adds
+    Tensor *t1, *t2, *fov, *fvv;
+    Vec* eo;
+  };
+  auto out_of = [&](int me) {
+    if (me == 0) return Out{&grad.t1, &grad.t2, &grad.fov, &grad.fvv, &geo};
+    Sums& a = extra[static_cast<std::size_t>(me - 1)];
+    if (a.t1.d.empty()) a.t1 = tn::make(t1.dim), a.t2 = tn::make(t2.dim), a.fov = tn::make(t1.dim), a.fvv = tn::make({v, v}), a.eo.assign(o, 0.0);
+    return Out{&a.t1, &a.t2, &a.fov, &a.fvv, &a.eo};
+  };
+  // the first loop's work for the triple n = (i <= j <= k) from its t~ (Tt) and Y (Yt): the energy summand e, the
+  // derivatives in t1, t2, f_ia, the vv block and the oo diagonal; X, Xp scratch of v^3
+  auto unique_work = [&](std::size_t n, double e, const double* Tt, const double* Yt, Vec& X, Vec& Xp, const Out& g) {
+    const std::size_t i = tr[n].i, j = tr[n].j, k = tr[n].k;
+    const double mult = i == k ? 1.0 : (i == j || j == k) ? 3.0 : 6.0, f3 = mult / 3.0;
+    et[n] = mult * e;
+    // X = mult (P(Y) + t~)/3 into the adjoint of triples_w
+    for_abc_tiled(v, [&](std::size_t a, std::size_t b, std::size_t c0, std::size_t c1) {
+      for (std::size_t c = c0; c < c1; ++c) {
+        const double P = 4 * Yt[(a * v + b) * v + c] + Yt[(b * v + c) * v + a] + Yt[(c * v + a) * v + b] -
+                         2 * (Yt[(a * v + c) * v + b] + Yt[(c * v + b) * v + a] + Yt[(b * v + a) * v + c]);
+        X[(a * v + b) * v + c] = f3 * (P + Tt[(a * v + b) * v + c]);
+      }
+    });
+    triples_w_adjoint(i, j, k, X, sl.data(), ooov, o, v, Xp, g.t2->d.data());
+    // V: t1 and f_ia
+    auto gi = [&](std::size_t p, std::size_t a, std::size_t q, std::size_t b) { return ovov.d[((p * v + a) * o + q) * v + b]; };
+    const double* tij = &t2.d[(i * o + j) * vv];
+    const double* tik = &t2.d[(i * o + k) * vv];
+    const double* tjk = &t2.d[(j * o + k) * vv];
+    double* g1 = g.t1->d.data();
+    double* gf = g.fov->d.data();
+    double s = 0;
+    for (std::size_t a = 0; a < v; ++a)
+      for (std::size_t b = 0; b < v; ++b) {
+        const double gab = gi(i, a, j, b);
+        double sa = 0, sa_f = 0, sb = 0, sb_f = 0;
+        for (std::size_t c = 0; c < v; ++c) {
+          const double tt = f3 * Tt[(a * v + b) * v + c];
+          s += Tt[(a * v + b) * v + c] * Yt[(a * v + b) * v + c];
+          g1[k * v + c] += tt * gab;
+          gf[k * v + c] += tt * tij[a * v + b];
+          sb += tt * gi(i, a, k, c), sb_f += tt * tik[a * v + c];
+          sa += tt * gi(j, b, k, c), sa_f += tt * tjk[b * v + c];
+        }
+        g1[j * v + b] += sb, gf[j * v + b] += sb_f;
+        g1[i * v + a] += sa, gf[i * v + a] += sa_f;
+      }
+    // vv block: the three slots, sum_bc t~_abc Y_dbc + sum_bc t~_bac Y_bdc + sum_bc t~_bca Y_bcd
+    double* gv = g.fvv->d.data();
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)vv, f3, Tt, (int)vv, Yt, (int)vv, 1.0, gv, (int)v);
+    for (std::size_t b = 0; b < v; ++b)
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)v, f3, Tt + b * vv, (int)v, Yt + b * vv, (int)v, 1.0, gv,
+                  (int)v);
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)v, (int)v, (int)vv, f3, Tt, (int)v, Yt, (int)v, 1.0, gv, (int)v);
+    // oo diagonal (canonical formula): - <t~, Y> for each slot
+    Vec& ge = *g.eo;
+    ge[i] -= f3 * s, ge[j] -= f3 * s, ge[k] -= f3 * s;
+  };
+
+  auto reduce = [&] {  // the further threads' sums into grad's, in thread order
+    for (Sums& a : extra) {
+      if (a.t1.d.empty()) continue;
+      for (std::size_t m = 0; m < a.t1.d.size(); ++m) grad.t1.d[m] += a.t1.d[m], grad.fov.d[m] += a.fov.d[m];
+      for (std::size_t m = 0; m < a.t2.d.size(); ++m) grad.t2.d[m] += a.t2.d[m];
+      for (std::size_t m = 0; m < a.fvv.d.size(); ++m) grad.fvv.d[m] += a.fvv.d[m];
+      for (std::size_t m = 0; m < o; ++m) geo[m] += a.eo[m];
+    }
+    std::vector<Sums>().swap(extra);
+  };
+
+  if (!fused) {  // first loop: one triple per task
     OmpExceptions ex;
     blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
     {
       const int saved = blas::set_num_threads_local(1);
-      const int me = omp_get_thread_num();
-      Tensor *g1 = &grad.t1, *g2 = &grad.t2, *gf = &grad.fov, *gv = &grad.fvv;
-      Vec* ge = &geo;
+      Out g{};
       Vec S, W, Tt, Yt, X, Xp;
       ex.run([&] {
-        if (me > 0) {
-          Acc& a = extra[static_cast<std::size_t>(me - 1)];
-          a.t1 = tn::make(t1.dim), a.t2 = tn::make(t2.dim), a.fov = tn::make(t1.dim), a.fvv = tn::make({v, v}), a.eo.assign(o, 0.0);
-          g1 = &a.t1, g2 = &a.t2, gf = &a.fov, gv = &a.fvv, ge = &a.eo;
-        }
+        g = out_of(omp_get_thread_num());
         S.resize(vvv), W.resize(vvv), Tt.resize(vvv), Yt.resize(vvv), X.resize(vvv), Xp.resize(vvv);
       });
 #pragma omp for schedule(static, 1)
       for (std::ptrdiff_t n = 0; n < (std::ptrdiff_t)ntri; ++n)
         ex.run([&] {
           const std::size_t i = tr[n].i, j = tr[n].j, k = tr[n].k;
-          const double mult = i == k ? 1.0 : (i == j || j == k) ? 3.0 : 6.0, f3 = mult / 3.0;
-          et[n] = mult * triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, Tt.data(), Yt.data());
+          const double e = triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, Tt.data(), Yt.data());
           if (keep) {
             std::copy(Tt.begin(), Tt.end(), Tk.begin() + n * vvv);
             std::copy(Yt.begin(), Yt.end(), Yk.begin() + n * vvv);
           }
-          // X = mult (P(Y) + t~)/3 into the adjoint of triples_w
-          for_abc_tiled(v, [&](std::size_t a, std::size_t b, std::size_t c0, std::size_t c1) {
-            for (std::size_t c = c0; c < c1; ++c) {
-              const double P = 4 * Yt[(a * v + b) * v + c] + Yt[(b * v + c) * v + a] + Yt[(c * v + a) * v + b] -
-                               2 * (Yt[(a * v + c) * v + b] + Yt[(c * v + b) * v + a] + Yt[(b * v + a) * v + c]);
-              X[(a * v + b) * v + c] = f3 * (P + Tt[(a * v + b) * v + c]);
-            }
-          });
-          triples_w_adjoint(i, j, k, X, sl.data(), ooov, o, v, Xp, g2->d.data());
-          // V: t1 and f_ov
-          auto g = [&](std::size_t p, std::size_t a, std::size_t q, std::size_t b) { return ovov.d[((p * v + a) * o + q) * v + b]; };
-          const double* tij = &t2.d[(i * o + j) * vv];
-          const double* tik = &t2.d[(i * o + k) * vv];
-          const double* tjk = &t2.d[(j * o + k) * vv];
-          double s = 0;
-          for (std::size_t a = 0; a < v; ++a)
-            for (std::size_t b = 0; b < v; ++b) {
-              const double gab = g(i, a, j, b);
-              double sa = 0, sa_f = 0, sb = 0, sb_f = 0;
-              for (std::size_t c = 0; c < v; ++c) {
-                const double tt = f3 * Tt[(a * v + b) * v + c];
-                s += Tt[(a * v + b) * v + c] * Yt[(a * v + b) * v + c];
-                g1->d[k * v + c] += tt * gab;
-                gf->d[k * v + c] += tt * tij[a * v + b];
-                sb += tt * g(i, a, k, c), sb_f += tt * tik[a * v + c];
-                sa += tt * g(j, b, k, c), sa_f += tt * tjk[b * v + c];
-              }
-              g1->d[j * v + b] += sb, gf->d[j * v + b] += sb_f;
-              g1->d[i * v + a] += sa, gf->d[i * v + a] += sa_f;
-            }
-          // vv block: the three slots, sum_bc t~_abc Y_dbc + sum_bc t~_bac Y_bdc + sum_bc t~_bca Y_bcd
-          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)vv, f3, Tt.data(), (int)vv, Yt.data(), (int)vv, 1.0,
-                      gv->d.data(), (int)v);
-          for (std::size_t b = 0; b < v; ++b)
-            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)v, f3, &Tt[b * vv], (int)v, &Yt[b * vv], (int)v,
-                        1.0, gv->d.data(), (int)v);
-          cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)v, (int)v, (int)vv, f3, Tt.data(), (int)v, Yt.data(), (int)v, 1.0,
-                      gv->d.data(), (int)v);
-          // oo diagonal (canonical formula): - <t~, Y> for each slot
-          (*ge)[i] -= f3 * s, (*ge)[j] -= f3 * s, (*ge)[k] -= f3 * s;
+          unique_work(static_cast<std::size_t>(n), e, Tt.data(), Yt.data(), X, Xp, g);
         });
       blas::set_num_threads_local(saved);
     }
     ex.rethrow();
+    reduce();
   }
-  for (const Acc& a : extra) {
-    for (std::size_t m = 0; m < a.t1.d.size(); ++m) grad.t1.d[m] += a.t1.d[m], grad.fov.d[m] += a.fov.d[m];
-    for (std::size_t m = 0; m < a.t2.d.size(); ++m) grad.t2.d[m] += a.t2.d[m];
-    for (std::size_t m = 0; m < a.fvv.d.size(); ++m) grad.fvv.d[m] += a.fvv.d[m];
-    for (std::size_t m = 0; m < o; ++m) geo[m] += a.eo[m];
-  }
-  std::vector<Acc>().swap(extra);
-  double e = 0;
-  for (double x : et) e += x;
 
-  if (!blocks) {  // the canonical formula: diagonal elements (denominator) only
-    for (std::size_t a = 0; a < v; ++a)
-      for (std::size_t d = 0; d < v; ++d)
-        if (a != d) grad.fvv.d[a * v + d] = 0.0;
-    for (std::size_t m = 0; m < o; ++m) grad.foo.d[m * o + m] = geo[m];
-    return e / 3.0;
-  }
-  // oo block: per pair j <= k (the pair (k, j) gives the same), t~ and Y of (i, j, k) for every i, kept or recomputed.
-  // Pairs in batches, so that the tasks (pair, i) outnumber the threads (o alone may not): twice the threads, as many
-  // as what keep_bytes leaves (one pair counted in `own`); every task writes its own rows, so any schedule gives the
-  // same rows, and the products are added pair by pair in order.
-  Timer tm("cc_triples_oo");
-  std::vector<std::pair<std::size_t, std::size_t>> pairs;
-  for (std::size_t j = 0; j < o; ++j)
-    for (std::size_t k = j; k < o; ++k) pairs.emplace_back(j, k);
-  const int nt_all = threads > 0 ? threads : omp_get_max_threads();
-  const double pair_bytes = 16.0 * double(o * vvv);
-  std::size_t nb = std::max<std::size_t>(1, (2 * static_cast<std::size_t>(nt_all) + o - 1) / o);
-  if (std::isfinite(grad.keep_bytes)) nb = std::min<std::size_t>(nb, 1 + static_cast<std::size_t>(std::max(rest, 0.0) / pair_bytes));
-  nb = std::min(nb, pairs.size());
-  Vec TT(nb * o * vvv), YY(nb * o * vvv);
-  for (std::size_t p0 = 0; p0 < pairs.size(); p0 += nb) {
-    const std::size_t np = std::min(nb, pairs.size() - p0);
-    OmpExceptions ex;
-    {
-      blas::ThreadScope serial_blas(1);
-#pragma omp parallel num_threads(nt_all)
+  if (blocks) {
+    // oo block: per pair j <= k (the pair (k, j) gives the same), t~ and Y of (i, j, k) for every i, kept or recomputed
+    // (fused: and the first loop's work where i <= j). Pairs in batches, so that the tasks (pair, i) outnumber the
+    // threads (o alone may not): twice the threads, as many as keep_bytes leaves (one pair counted in `own`); every
+    // task writes its own rows, the products are added pair by pair in order.
+    Timer tm("cc_triples_oo");
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    for (std::size_t j = 0; j < o; ++j)
+      for (std::size_t k = j; k < o; ++k) pairs.emplace_back(j, k);
+    const int ntoo = fused ? nt : nt_all;
+    std::size_t nb = std::max<std::size_t>(1, (2 * static_cast<std::size_t>(ntoo) + o - 1) / o);
+    if (std::isfinite(grad.keep_bytes)) {  // fused: the further threads' sums are held during this pass
+      const double left = rest - (fused ? double(nt - 1) * (acc + scratch) : 0.0);
+      nb = std::min<std::size_t>(nb, 1 + static_cast<std::size_t>(std::max(left, 0.0) / pair_bytes));
+    }
+    nb = std::min(nb, pairs.size());
+    Vec TT(nb * o * vvv), YY(nb * o * vvv);
+    for (std::size_t p0 = 0; p0 < pairs.size(); p0 += nb) {
+      const std::size_t np = std::min(nb, pairs.size() - p0);
+      OmpExceptions ex;
       {
-        const int saved = blas::set_num_threads_local(1);
-        Vec S, W;
-        if (!keep) ex.run([&] { S.resize(vvv), W.resize(vvv); });
-#pragma omp for schedule(dynamic, 1)
-        for (std::ptrdiff_t task = 0; task < (std::ptrdiff_t)(np * o); ++task)
-          ex.run([&] {
-            const std::size_t q = static_cast<std::size_t>(task) / o, i = static_cast<std::size_t>(task) % o;
+        blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(ntoo)
+        {
+          const int saved = blas::set_num_threads_local(1);
+          Out g{};
+          Vec S, W, X, Xp;
+          if (fused)
+            ex.run([&] {
+              g = out_of(omp_get_thread_num());
+              S.resize(vvv), W.resize(vvv), X.resize(vvv), Xp.resize(vvv);
+            });
+          auto task = [&](std::size_t t) {
+            const std::size_t q = t / o, i = t % o;
             const std::size_t j = pairs[p0 + q].first, k = pairs[p0 + q].second;
             double *tt = &TT[(q * o + i) * vvv], *yy = &YY[(q * o + i) * vvv];
-            if (!keep) {
-              triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, tt, yy);
+            if (fused) {
+              const double e = triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, tt, yy);
+              if (i <= j) unique_work(id[(i * o + j) * o + k], e, tt, yy, X, Xp, g);
               return;
             }
-            // the kept triple, sorted; its slot q holds the slot s[q].second of (i, j, k)
+            // the kept triple, sorted; its slot m holds the slot s[m].second of (i, j, k)
             std::array<std::pair<std::size_t, int>, 3> s = {{{i, 0}, {j, 1}, {k, 2}}};
             std::sort(s.begin(), s.end());
             std::size_t st[3];
@@ -641,14 +663,33 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
                   yy[(a * v + b) * v + c] = Yk[base + c * st[2]];
                 }
               }
-          });
-        blas::set_num_threads_local(saved);
+          };
+          if (fused) {
+#pragma omp for schedule(static, 1)
+            for (std::ptrdiff_t t = 0; t < (std::ptrdiff_t)(np * o); ++t) ex.run([&] { task(static_cast<std::size_t>(t)); });
+          } else {
+#pragma omp for schedule(dynamic, 1)
+            for (std::ptrdiff_t t = 0; t < (std::ptrdiff_t)(np * o); ++t) ex.run([&] { task(static_cast<std::size_t>(t)); });
+          }
+          blas::set_num_threads_local(saved);
+        }
       }
+      ex.rethrow();
+      for (std::size_t q = 0; q < np; ++q)
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)o, (int)o, (int)vvv,
+                    pairs[p0 + q].first < pairs[p0 + q].second ? -2.0 : -1.0, &TT[q * o * vvv], (int)vvv, &YY[q * o * vvv], (int)vvv,
+                    1.0, grad.foo.d.data(), (int)o);
     }
-    ex.rethrow();
-    for (std::size_t q = 0; q < np; ++q)
-      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)o, (int)o, (int)vvv, pairs[p0 + q].first < pairs[p0 + q].second ? -2.0 : -1.0,
-                  &TT[q * o * vvv], (int)vvv, &YY[q * o * vvv], (int)vvv, 1.0, grad.foo.d.data(), (int)o);
+  }
+
+  reduce();  // fused (the others did it after the first loop)
+  double e = 0;
+  for (double x : et) e += x;
+  if (!blocks) {  // the canonical formula: diagonal elements (denominator) only
+    for (std::size_t a = 0; a < v; ++a)
+      for (std::size_t d = 0; d < v; ++d)
+        if (a != d) grad.fvv.d[a * v + d] = 0.0;
+    for (std::size_t m = 0; m < o; ++m) grad.foo.d[m * o + m] = geo[m];
   }
   return e / 3.0;
 }

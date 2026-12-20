@@ -378,17 +378,23 @@ TEST_CASE("cc: closed-shell (T) derivatives are the finite differences of its en
   }
   std::printf("cc PRINT closed-shell (T) dE/de_p: worst relative diff to Richardson %.2e\n", worst);
   CHECK(worst < 1e-7);
-  // kept and recomputed occupied block
-  ccdetail::ClosedShellTriplesGrad r;
-  r.keep_bytes = 1.0;  // nothing fits: recomputed, one thread
-  const double e1 = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, ovoo, ovov, eo, ev, 3, r);
-  REQUIRE_FALSE(r.kept);
-  double dd = 0;
-  for (const auto& [x, y] : {std::pair{&g.foo, &r.foo}, std::pair{&g.fvv, &r.fvv}, std::pair{&g.t1, &r.t1}, std::pair{&g.t2, &r.t2}})
-    for (std::size_t m = 0; m < x->d.size(); ++m) dd = std::max(dd, std::abs(x->d[m] - y->d[m]));
-  std::printf("cc PRINT closed-shell (T) kept / recomputed: E diff %.2e, max derivative diff %.2e\n", e0 - e1, dd);
-  CHECK(std::abs(e0 - e1) < 1e-12);
-  CHECK(dd < 1e-12);
+  // kept and recomputed occupied block (then the first loop's work is done in that pass): with nothing to spare (one
+  // thread, one pair at a time) and with 1e5 bytes (the triples need 69120, the function's own buffers 32576: three
+  // threads with their own sums, two pairs at a time)
+  for (double keep_bytes : {1.0, 1e5}) {
+    ccdetail::ClosedShellTriplesGrad r;
+    r.keep_bytes = keep_bytes;
+    const double e1 = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, ovoo, ovov, eo, ev, 3, r);
+    REQUIRE_FALSE(r.kept);
+    double dd = 0;
+    for (const auto& [x, y] : {std::pair{&g.foo, &r.foo}, std::pair{&g.fvv, &r.fvv}, std::pair{&g.t1, &r.t1}, std::pair{&g.t2, &r.t2},
+                               std::pair{&g.fov, &r.fov}})
+      for (std::size_t m = 0; m < x->d.size(); ++m) dd = std::max(dd, std::abs(x->d[m] - y->d[m]));
+    std::printf("cc PRINT closed-shell (T) kept / recomputed (keep_bytes %g): E diff %.2e, max derivative diff %.2e\n", keep_bytes,
+                e0 - e1, dd);
+    CHECK(std::abs(e0 - e1) < 1e-12);
+    CHECK(dd < 1e-12);
+  }
 }
 
 // The closed-shell CCSD(T) density (spin-adapted equations, cc_rhf.cpp) against the spin-orbital route
