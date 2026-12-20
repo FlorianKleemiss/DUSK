@@ -11,6 +11,17 @@ covers it. Commits and branches in brackets.
   value) missed real need (benzene def2-SVP relaxed CCSD: peak 3576 MB against estimate 2657). Spill Auto estimate and
   results unchanged. Test "cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its
   estimate". Measured peaks in the report of AB4 (`$D/bench/ab4`).
+- Slow tests split into per-area ctest entries (AB1): the single `slow` entry (`dusk_tests -tc=slow*`) hit the 3600 s per-test
+  timeout inside test_jk in a full verify (job 2697201) and the remaining cases never ran. Now 35 entries (labels `slow` and
+  `slow-<area>`, e.g. `ctest -L slow-cc`; the dft, gradient, hessian areas in case groups plus a remainder entry that excludes
+  the groups, so no case can fall out), each with TIMEOUT 3600, PROCESSORS 4-8 and OMP_NUM_THREADS of the same size, run by
+  `ctest -L slow -j16`; wall of the full verify 72 min (A) / 77 min (B), the slow part of it ~65 min. Longest entries A / B (s):
+  slow-lindep 1228 / 1275 (8 threads, was 2078 at 4), slow-hessian-rik5 915 / 939, slow-hessian-charges5 814 / 870,
+  slow-hessian-rest 808 / 832, slow-hessian-mgga 779 / 877, slow-gradient-lapl 625 / 661, slow-dft-sad 537 / 630,
+  slow-response 374 / 531; all others below 500 s on both; all at most 36 % of the timeout. Before the split: dft 2009 s,
+  gradient 1372 s (B 1917 s), hessian beyond 3000 s as single entries. All 103 cases are kept, none weakened. Test: the new
+  fast entry `slow-guard` (every `slow-*` case is in exactly one entry; a new `slow-<area>` prefix must be added to
+  `DUSK_SLOW_AREAS` in tests/CMakeLists.txt). [ab1-slow-label-split]
 - Faster DFT SCF for small and medium molecules (NoSpherA2 `-occ` HAR wavefunctions): `XC::evaluate` factors each
   density D = L L^T (pivoted Cholesky; an SCF density has rank nocc) and takes a grid block's density from phi L
   (LDA, meta-GGA: np x nb x r; GGA: phi0 L, then (phi0 L) L^T for the gradient, 2 np nb r) instead of phi D (np nb^2)
