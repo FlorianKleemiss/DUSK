@@ -25,6 +25,42 @@ covers it. Commits and branches in brackets.
   "slow-cc: UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one, CH3 and NO2",
   "cc: ccsdt-density OH UHF against pyscf", "cc: ccsdt-density options that do not fit are refused" (no test
   compares time or memory). [claude/ab2-uhf-ccsd-t-density]
+- Relaxed CCSD(T) closed-shell estimate (`closed_shell_relaxed_bytes(..., true)`) also counts the (T) derivative with
+  respect to (ia|bc) (o v^3): it is held beside the reverse pass's own (ia|bc) derivatives, so benzene def2-SVP at
+  memory_mb = the old estimate (2729 MB) peaked in that pass 0.48 GB above it (8 threads; RSS and heap traces in
+  `$D/bench/aa4rev`). The (T) step of the CCSD(T) density also subtracts the converged t1, t2 (held beside the tape)
+  from what memory_mb leaves it. Review of AA4. Test "cc: closed-shell relaxed density that exceeds memory_mb is refused
+  before the CC iterations" (the estimate in the message).
+- Relaxed CCSD(T) density of an RHF reference on the closed-shell route (AA4; NoSpherA2 `ccsd(t)` with `ccsd_density =
+  "relaxed"`): `cc()` with `relaxed_density` and `triples_density`, a restricted reference and `spin_adapted` (default) now
+  runs the spin-adapted CCSD, Lambda and relaxed pass of Z1/Z2 instead of the spin-orbital equations (no (2 nmo)^4
+  blocks, no nmo^4 MO integrals). `ccdetail::triples_closed_shell_grad` gains the derivatives of the closed-shell (T)
+  energy with respect to (ia|bc) and (ia|jk) (the adjoint of the W build) and (ia|jb) (V) (`ClosedShellTriplesGrad::ints`);
+  they start the chemists' derivative blocks of W, the (T) Fock derivatives go into gamma, and with
+  `triples_semicanonical = false` the closed-shell Z-vector step fixes the active occupied-occupied and virtual-virtual
+  rotations as the spin-orbital route does. Estimate (`closed_shell_relaxed_bytes(..., true)`): the CCSD one plus
+  8 (2 o^2 v^2 + 2 o^3 v) bytes for the (T) derivatives held through Lambda and the pass (CH3CHO / benzene / alanine
+  def2-SVP all electrons 483 / 2729 / 3541 MB), Y1 rule as before. Same density as the spin-orbital route: <= 6.4e-13
+  (water def2-SVP, frozen core 0/1, invariant and canonical-formula (T)), CH3CHO <= 4.2e-13 (slow-cc); dipole against the
+  finite-field derivative of E_CCSD(T) 1.4e-9 a.u. (water def2-SVP, frozen core 0/1, slow-cc; STO-3G 6.2e-11); CH3CHO
+  at the bench's default convergence: relaxed dipole within 9.5e-11 a.u., Tr(D h) 1.1e-10 of the spin-orbital route. Peak RSS and wall, def2-SVP,
+  all electrons, 8 threads, default memory_mb 8000 (`dusk_post ... cc 0 so|new Tr`, AA1's review commits merged),
+  before (spin-orbital, n = 1) -> after (median of 3): CH3CHO 6.2 GB, 195 s -> 1.09 GB, 3.1 s; benzene (spin-orbital
+  estimate 72 GB: refused at the default; the unrelaxed spin-orbital (T) density alone did not finish in 110 min, AA1)
+  -> 4.27 GB, 86 s ((T) step 58 s); alanine (estimate 90 GB, refused) -> 5.01 GB, 148 s ((T) step 95 s). The adjoint in
+  the integrals doubles the adjoint work of the (T) step (per occupied triple 12 more dgemm, as many as one W build).
+  At memory_mb = the estimate / half of it: CH3CHO 488 / 396 MB, benzene 3154 / 3020 MB (152 / 258 s), alanine 3785 /
+  3722 MB (227 / 422 s); the same relaxed dipole and Tr(D h) to 1e-12 at every memory_mb. Benzene at its estimate is
+  0.43 GB above it (before AA1's review commits 0.60 GB): the (T) step plans its threads and oo-pass rows within all of
+  memory_mb, as for the unrelaxed CCSD(T) density (0.53 GB above the same memory_mb before that review; RSS traces in
+  `$D/bench/aa4`). Tests "cc:
+  closed-shell (T) integral derivatives are the finite differences of its energy; kept equals recomputed", "cc:
+  closed-shell relaxed CCSD(T) density equals the spin-orbital route (frozen core too)" (frozen core 1 also with the
+  blocks on disk, triples recomputed), "slow-cc: closed-shell relaxed CCSD(T) density equals the spin-orbital route,
+  CH3CHO (frozen core too)", the field checks of test_cc_relaxed.cpp (RHF ones now on this route); "cc: relaxed density
+  that exceeds memory_mb is refused before the CC iterations" asks for the spin-orbital route explicitly, the closed-shell
+  refusal test covers CCSD(T). UHF and `spin_adapted = false` keep the spin-orbital route.
+  [claude/aa4-cc-rhf-relaxed-triples]
 - The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
   than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
   benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)

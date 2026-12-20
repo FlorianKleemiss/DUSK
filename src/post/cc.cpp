@@ -833,14 +833,14 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   if (opt.relaxed_density && !opt.density) throw std::invalid_argument("cc: relaxed_density needs density");
   if (opt.relaxed_density && opt.frozen_orbital_perturbation)
     throw std::invalid_argument("cc: relaxed_density cannot be combined with frozen_orbital_perturbation");
-  // the relaxed density of a restricted reference without the (T) density takes the closed-shell route (spin-adapted
-  // equations, Z-vector from AO J/K builds); the others the spin-orbital one. Either is checked before any integral
+  // the relaxed CCSD or CCSD(T) density of a restricted reference takes the closed-shell route (spin-adapted equations,
+  // Z-vector from AO J/K builds; (T) since AA4); the others the spin-orbital one. Either is checked before any integral
   // against kRelaxedOverMemory memory_mb.
-  const bool closed_relaxed = opt.relaxed_density && opt.spin_adapted && !w.unrestricted && !opt.triples_density;
+  const bool closed_relaxed = opt.relaxed_density && opt.spin_adapted && !w.unrestricted;
   double relaxed_need = 0;
   if (opt.relaxed_density) {
     const std::size_t o = static_cast<std::size_t>(w.nalpha + w.nbeta - 2 * nfc), v = 2 * w.nmo - static_cast<std::size_t>(w.nalpha + w.nbeta);
-    relaxed_need = closed_relaxed ? ccrelax::closed_shell_relaxed_bytes(w.nmo, o / 2, v / 2)
+    relaxed_need = closed_relaxed ? ccrelax::closed_shell_relaxed_bytes(w.nmo, o / 2, v / 2, opt.triples_density)
                                   : ccrelax::relaxed_bytes(w.nmo, w.unrestricted, o, v, static_cast<std::size_t>(nfc), opt.triples_density);
     const double mb = scf.options().memory_mb, need_mb = std::ceil(relaxed_need / 1048576.0);
     if (relaxed_need > ccrelax::kRelaxedOverMemory * mb * 1048576.0) {
@@ -880,14 +880,16 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
     }
   }
 
-  // the closed-shell and the spin-blocked path have the unrelaxed (T) density but no frozen-orbital perturbation and no
-  // relaxed (T) density (the spin-blocked one no relaxed density at all): such jobs take the spin orbitals
+  // the closed-shell path has the unrelaxed and relaxed (T) densities, the spin-blocked one the unrelaxed (T) density
+  // but no relaxed density; neither has a frozen-orbital perturbation: such jobs take the spin orbitals
   if (closed_relaxed) {
     ccrelax::Pieces pc;
     CCResult res = cc_closed_shell(scf, hf, opt, &pc);
     tn::pool_trim();  // the Z-vector's J/K builder does not use the tape: it gets memory_mb, not the pool's free buffers
     ccrelax::trim_heap();
-    res.D_relaxed = ccrelax::closed_shell_relaxed_density(scf, w, static_cast<std::size_t>(nfc), pc);
+    // the canonical (T) formula is not invariant to occupied-occupied and virtual-virtual rotations (as below)
+    res.D_relaxed = ccrelax::closed_shell_relaxed_density(scf, w, static_cast<std::size_t>(nfc), pc,
+                                                          opt.triples_density && !opt.triples_semicanonical);
     return res;
   }
   if (opt.spin_adapted && !opt.frozen_orbital_perturbation && !opt.relaxed_density) {

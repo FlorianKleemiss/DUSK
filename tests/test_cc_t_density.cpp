@@ -399,6 +399,82 @@ TEST_CASE("cc: closed-shell (T) derivatives are the finite differences of its en
   }
 }
 
+// AA4 (relaxed CCSD(T)): the derivatives of the closed-shell (T) energy with respect to (ia|bc), (ia|jk) and (ia|jb)
+// (grad.ints) on made-up inputs as above. E is quadratic in the integrals (W linear in (ia|bc), (ia|jk); V linear in
+// (ia|jb)), so a central difference along a direction equals the directional derivative to rounding. The direction in
+// (ia|jb) keeps its pair symmetry (the evaluated function equals E only there); (ia|bc) and (ia|jk) arbitrary. Also:
+// ints on changes no other derivative and the energy, and kept equals recomputed for them. Tolerances fixed before the
+// run: 1e-9 relative (quadratic), 1e-12 (same arithmetic).
+TEST_CASE("cc: closed-shell (T) integral derivatives are the finite differences of its energy; kept equals recomputed") {
+  const std::size_t o = 4, v = 6;
+  auto fill = [](tn::Tensor& t, double scale, double seed) {
+    for (std::size_t m = 0; m < t.d.size(); ++m) t.d[m] = scale * std::sin(seed + 0.731 * double(m) + 0.013 * double(m * m % 97));
+  };
+  auto pair_symmetric = [&](tn::Tensor& t) {  // [i][a][j][b] = [j][b][i][a]
+    for (std::size_t i = 0; i < o; ++i)
+      for (std::size_t a = 0; a < v; ++a)
+        for (std::size_t j = 0; j < o; ++j)
+          for (std::size_t b = 0; b < v; ++b) t.d[((j * v + b) * o + i) * v + a] = t.d[((i * v + a) * o + j) * v + b];
+  };
+  tn::Tensor t1 = tn::make({o, v}), t2 = tn::make({o, o, v, v}), ovvv = tn::make({o, v, v, v}), ovoo = tn::make({o, v, o, o}),
+             ovov = tn::make({o, v, o, v});
+  fill(t1, 0.02, 0.1), fill(t2, 0.05, 0.7), fill(ovvv, 0.3, 1.3), fill(ovoo, 0.3, 2.1), fill(ovov, 0.3, 2.9);
+  pair_symmetric(ovov);
+  const std::vector<double> eo = {-1.3, -0.9, -0.62, -0.41}, ev = {0.15, 0.27, 0.4, 0.66, 0.9, 1.4};
+  tn::Tensor d3 = tn::make(ovvv.dim), d4 = tn::make(ovoo.dim), d5 = tn::make(ovov.dim);
+  fill(d3, 1.0, 5.1), fill(d4, 1.0, 5.9), fill(d5, 1.0, 6.7);
+  pair_symmetric(d5);
+  for (const bool blocks : {true, false}) {
+    CAPTURE(blocks);
+    ccdetail::ClosedShellTriplesGrad plain, g;
+    plain.fock_blocks = g.fock_blocks = blocks;
+    g.ints = true;
+    const double e_plain = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, ovoo, ovov, eo, ev, 3, plain);
+    const double e0 = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, ovoo, ovov, eo, ev, 3, g);
+    REQUIRE(g.kept == blocks);  // the canonical formula has no occupied-block pass to keep them for
+    REQUIRE(g.ovvv.d.size() == ovvv.d.size());
+    REQUIRE(g.ovoo.d.size() == ovoo.d.size());
+    REQUIRE(g.ovov.d.size() == ovov.d.size());
+    double same = std::abs(e_plain - e0);
+    for (const auto& [x, y] : {std::pair{&g.foo, &plain.foo}, std::pair{&g.fvv, &plain.fvv}, std::pair{&g.t1, &plain.t1},
+                               std::pair{&g.t2, &plain.t2}, std::pair{&g.fov, &plain.fov}})
+      for (std::size_t m = 0; m < x->d.size(); ++m) same = std::max(same, std::abs(x->d[m] - y->d[m]));
+    CHECK(same < 1e-12);
+    double an = 0;
+    for (std::size_t m = 0; m < d3.d.size(); ++m) an += g.ovvv.d[m] * d3.d[m];
+    for (std::size_t m = 0; m < d4.d.size(); ++m) an += g.ovoo.d[m] * d4.d[m];
+    for (std::size_t m = 0; m < d5.d.size(); ++m) an += g.ovov.d[m] * d5.d[m];
+    const double h = 1e-3;
+    auto shifted = [&](double x) {
+      tn::Tensor a3 = ovvv, a4 = ovoo, a5 = ovov;
+      for (std::size_t m = 0; m < a3.d.size(); ++m) a3.d[m] += x * d3.d[m];
+      for (std::size_t m = 0; m < a4.d.size(); ++m) a4.d[m] += x * d4.d[m];
+      for (std::size_t m = 0; m < a5.d.size(); ++m) a5.d[m] += x * d5.d[m];
+      ccdetail::ClosedShellTriplesGrad r;
+      r.fock_blocks = false;
+      return ccdetail::triples_closed_shell_grad(t1, t2, a3, a4, a5, eo, ev, 2, r);
+    };
+    const double fd = (shifted(h) - shifted(-h)) / (2 * h);
+    std::printf("cc PRINT closed-shell (T) dE along the integrals (fock_blocks %d): analytic %.12e, FD %.12e, diff %.2e; ints on "
+                "changes the rest by %.2e\n",
+                int(blocks), an, fd, an - fd, same);
+    CHECK(std::abs(an) > 1e-3);
+    CHECK(std::abs(an - fd) < 1e-9 * std::abs(an));
+    // recomputed (one thread, one pair at a time: keep_bytes 1) and three threads with their own sums (1e6 bytes)
+    for (double keep_bytes : {1.0, 1e6}) {
+      ccdetail::ClosedShellTriplesGrad r;
+      r.fock_blocks = blocks, r.ints = true, r.keep_bytes = keep_bytes;
+      ccdetail::triples_closed_shell_grad(t1, t2, ovvv, ovoo, ovov, eo, ev, 3, r);
+      double dd = 0;
+      for (const auto& [x, y] : {std::pair{&g.ovvv, &r.ovvv}, std::pair{&g.ovoo, &r.ovoo}, std::pair{&g.ovov, &r.ovov}})
+        for (std::size_t m = 0; m < x->d.size(); ++m) dd = std::max(dd, std::abs(x->d[m] - y->d[m]));
+      std::printf("cc PRINT closed-shell (T) integral derivatives, keep_bytes %g (kept %d): max diff to the default %.2e\n", keep_bytes,
+                  int(r.kept), dd);
+      CHECK(dd < 1e-12);
+    }
+  }
+}
+
 // The closed-shell CCSD(T) density (spin-adapted equations, cc_rhf.cpp) against the spin-orbital route
 // (spin_adapted = false). Both solve their own amplitude and Lambda equations (conv_residual 1e-12), so they agree to
 // that, not to rounding. Tolerance fixed before the run: 1e-10 (AO density elements, energies).
