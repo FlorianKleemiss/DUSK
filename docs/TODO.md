@@ -32,7 +32,7 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   iteration; (b) glibc keeps freed o^2 v^2 buffers (below its 32 MB dynamic mmap threshold): MALLOC_MMAP_THRESHOLD_=1 MB
   gave benzene 1600 2.50 GB instead of 2.84 (before V2) but 62 % more wall time; malloc_trim not tried.
 - Relaxed CC density (Y1, 2026-12-19; Z2, 2026-12-20): since Z2 an RHF reference without the (T) density takes the
-  closed-shell route below (steps 1-3, 5); UHF, relaxed CCSD(T) and `spin_adapted = false` still run the spin-orbital
+  closed-shell route below (steps 1-5; relaxed CCSD(T) since AA4); UHF and `spin_adapted = false` still run the spin-orbital
   equations (integral blocks (2 nmo)^4 in size, plus their derivatives from the reverse pass with the integrals on, plus
   all nmo^4 MO integrals); since Y1 that route never forms the dense (2 nmo)^4 two-particle derivative or <tq||rs>
   (chunks of q). Either route refuses a job whose estimate exceeds twice `memory_mb` up front with the memory it needs (an
@@ -60,8 +60,12 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   4. (T): the closed-shell (T) with derivatives with respect to t, f and (ia|bc), (ia|jk), (ia|jb) (the spin-orbital
      `triples_energy` gradient as the reference); before that, relaxed CCSD(T) stays on the spin-orbital route.
      Done for t and f (AA1, 2026-12-20: `ccdetail::triples_closed_shell_grad`, the unrelaxed CCSD(T) density of an RHF
-     reference runs closed-shell); open: the integral derivatives (the adjoint of `triples_w` in (ia|bc) and (ia|jk),
-     V in (ia|jb)) into Z1/Z2's W and gamma (AA4). Possible speed-ups of the (T) density when the triples do not fit
+     reference runs closed-shell); the integral derivatives (the adjoint of `triples_w` in (ia|bc) and (ia|jk), V in
+     (ia|jb)) into Z1/Z2's W and gamma: done by AA4, 2026-12-20 (`ClosedShellTriplesGrad::ints`; cc() routes relaxed
+     CCSD(T) of an RHF reference to the closed-shell path; test "cc: closed-shell relaxed CCSD(T) density equals the
+     spin-orbital route (frozen core too)"). Open: the (T) step of the relaxed density plans within all of memory_mb
+     (0.43 GB above the estimate for benzene at memory_mb = estimate, as the unrelaxed one); the adjoint in (ia|bc) could
+     pair the two terms of triples_w_adjoint that share the occupied index x (half the writes of its v^3 output). Possible speed-ups of the (T) density when the triples do not fit
      memory_mb: keep as many as fit and recompute the rest; or fuse the first loop into the occupied-block pass
      (saves the first loop's W build, about a sixth of the (T) part).
   5. Tests: equal to the spin-orbital relaxed density (water, CH3CHO def2-SVP, <= 1e-10) and the field-derivative checks
