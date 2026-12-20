@@ -22,11 +22,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/timer.hpp"
+#include "integrals/jk.hpp"
 
 namespace dusk::ccrelax {
 namespace {
@@ -420,6 +423,114 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
     D[s] = la::gemm(la::gemm(C, false, M, false), false, C, true);
   }
   return D;
+}
+
+double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v) {
+  const double O = double(o), V = double(v);
+  const double d = 5 * O * V * V * V + kClosedShellOOVV * O * O * V * V + 4 * O * O * O * V + 2 * O * O * O * O;
+  return 8.0 * d + closed_shell_w_chunk_bytes(nmo, o + v);
+}
+
+std::array<Matrix, 2> closed_shell_relaxed_density(SCF& scf, const Wavefunction& w, std::size_t nfc, const Pieces& pc) {
+  if (w.unrestricted) throw std::logic_error("ccrelax: closed_shell_relaxed_density needs a restricted reference");
+  Timer tm("cc_relaxed_zvector");
+  const std::size_t n = w.nmo, nocc = static_cast<std::size_t>(w.nalpha), nvir = n - nocc;
+  const Vec& e = w.eps[0];
+  const Matrix& C = w.C[0];
+  const Matrix& W = pc.W;  // [t][p], spin-summed
+  // B (spin-summed): gs = gamma + gamma^T = 2 gamma in the occupied-occupied and virtual-virtual blocks (frozen core
+  // rows of gamma are zero), the frozen core-active occupied rotations fixed by f_ci = 0 (W_ic = 0: c is not active)
+  Matrix B(n, n);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t q = 0; q < n; ++q)
+      if ((p < nocc) == (q < nocc)) B(p, q) = 2 * pc.gamma(p, q);
+  for (std::size_t c = 0; c < nfc; ++c)
+    for (std::size_t i = nfc; i < nocc; ++i) B(c, i) = B(i, c) = -W(c, i) / (e[c] - e[i]);
+
+  // G[X]_ai = sum_rt (4 (ai|rt) - (ar|it) - (at|ir)) X_rt / 2 for symmetric X, i.e. C^T (2 J - K)[C X C^T] C: the spin
+  // sum of R^alpha[X / 2, X / 2] (cc_relaxed.cpp l.9) times 2. As mp2.cpp: one exact builder for the SCF's options, X
+  // scaled to max |X| = 1 for the build (the builders screen against an absolute threshold) and the result scaled back.
+  const std::unique_ptr<JKBuilder> jk = make_jk(scf.basis(), nullptr, scf.options());
+  auto G = [&](const Matrix& X) {
+    double xmax = 0;
+    for (double x : X.a) xmax = std::max(xmax, std::abs(x));
+    if (xmax == 0) return Matrix(n, n);
+    Matrix Xs = X;
+    for (double& x : Xs.a) x /= xmax;
+    std::vector<Matrix> D{la::gemm(la::gemm(C, false, Xs, false), false, C, true)}, J, K;
+    jk->build(D, &J, &K);
+    Matrix F = J[0];
+    for (std::size_t m = 0; m < F.a.size(); ++m) F.a[m] = 2 * J[0].a[m] - K[0].a[m];
+    Matrix out = la::gemm(la::gemm(C, true, F, false), false, C, false);
+    for (double& x : out.a) x *= xmax;
+    return out;
+  };
+
+  // ---- Z-vector: unknowns T_ai (i: every occupied orbital, frozen core included), A T = rhs ----
+  const std::size_t N = nvir * nocc;
+  auto at = [&](std::size_t a, std::size_t i) { return a * nocc + i; };
+  Vec rhs(N), diag(N);
+  {
+    const Matrix GB = G(B);
+    for (std::size_t a = 0; a < nvir; ++a)
+      for (std::size_t i = 0; i < nocc; ++i) {
+        const std::size_t pa = nocc + a;
+        rhs[at(a, i)] = -(GB(pa, i) + W(pa, i) - W(i, pa));
+        diag[at(a, i)] = e[pa] - e[i];
+      }
+  }
+  auto apply_A = [&](const Vec& k) {
+    Matrix X(n, n);
+    for (std::size_t a = 0; a < nvir; ++a)
+      for (std::size_t i = 0; i < nocc; ++i) X(nocc + a, i) = X(i, nocc + a) = k[at(a, i)];
+    const Matrix GX = G(X);
+    Vec y(N);
+    for (std::size_t a = 0; a < nvir; ++a)
+      for (std::size_t i = 0; i < nocc; ++i) y[at(a, i)] = diag[at(a, i)] * k[at(a, i)] + GX(nocc + a, i);
+    return y;
+  };
+  auto dot = [&](const Vec& x, const Vec& y) {
+    double d = 0;
+    for (std::size_t m = 0; m < N; ++m) d += x[m] * y[m];
+    return d;
+  };
+  // preconditioned conjugate gradients (A is symmetric positive definite for a stable RHF solution), the threshold of
+  // relaxed_density
+  Vec z(N, 0.0), r = rhs, pr(N), dir(N);
+  for (std::size_t m = 0; m < N; ++m) pr[m] = r[m] / diag[m];
+  dir = pr;
+  double rz = dot(r, pr);
+  const double gnorm = std::sqrt(dot(rhs, rhs));
+  bool ok = gnorm == 0.0;
+  for (int it = 0; it < 200 && !ok; ++it) {
+    const Vec Ad = apply_A(dir);
+    const double alpha = rz / dot(dir, Ad);
+    for (std::size_t m = 0; m < N; ++m) {
+      z[m] += alpha * dir[m];
+      r[m] -= alpha * Ad[m];
+    }
+    if (std::sqrt(dot(r, r)) < 1e-12 * std::max(gnorm, 1e-3)) {
+      ok = true;
+      break;
+    }
+    for (std::size_t m = 0; m < N; ++m) pr[m] = r[m] / diag[m];
+    const double rz_new = dot(r, pr);
+    for (std::size_t m = 0; m < N; ++m) dir[m] = pr[m] + rz_new / rz * dir[m];
+    rz = rz_new;
+  }
+  if (!ok) throw std::runtime_error("cc: the Z-vector (CPHF) equations of the relaxed density did not converge");
+
+  // alpha = beta = half the spin-summed MO density 2 [occupied] + (B + T) / 2
+  Matrix M(n, n);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t q = 0; q < n; ++q) M(p, q) = 0.25 * B(p, q) + (p == q && p < nocc ? 1.0 : 0.0);
+  for (std::size_t a = 0; a < nvir; ++a)
+    for (std::size_t i = 0; i < nocc; ++i) {
+      M(nocc + a, i) += 0.25 * z[at(a, i)];
+      M(i, nocc + a) += 0.25 * z[at(a, i)];
+    }
+  const Matrix D = la::gemm(la::gemm(C, false, M, false), false, C, true);
+  return {D, D};
 }
 
 }  // namespace dusk::ccrelax

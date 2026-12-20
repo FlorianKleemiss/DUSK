@@ -97,6 +97,28 @@ double closed_shell_w_chunk_bytes(std::size_t nmo, std::size_t nact);
 /// (no + nv).
 Matrix closed_shell_w(const ClosedShellGamma& in, MOBlock& ints);
 
+/// o^2 v^2 tensors the closed-shell relaxed route holds at its peak besides the o v^3 ones (closed_shell_relaxed_bytes).
+inline constexpr double kClosedShellOOVV = 40;
+
+/// Bytes cc() needs at least for the orbital-relaxed density of a restricted reference on the closed-shell route (o
+/// active occupied and v virtual spatial orbitals, nmo in all): what cannot go to disk. The CCSD blocks and working set
+/// the closed-shell solver keeps in memory (cc_rhf.cpp ccsd_base_budget), and, for the one reverse pass with the integral
+/// leaves on, (ia|bc) read whole with its spin-adapted copy, both derivatives and the summed block (5 o v^3), the
+/// intermediates of one residual with their derivatives and the two factors of dL/d(ac|bd) (all in kClosedShellOOVV
+/// o^2 v^2), the o^3 v and o^4 blocks with their derivatives, and closed_shell_w's chunk. (ac|bd), the (q t|r s) rows of W
+/// and the AO integrals of the Z-vector's J/K builds go to disk or are made integral-direct when they do not fit, so
+/// they are not counted. Checked against measured peaks (Z2, docs/CHANGES.md).
+double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v);
+
+/// The orbital response of closed-shell CCSD from its spin-summed pieces (closed_shell_relaxed_pieces): the
+/// stationarity conditions above in spatial orbitals with spin-summed B, T and W (each twice the alpha one), the
+/// frozen core-active occupied rotations fixed directly (B_ci = -W_ci / (e_c - e_i)), and the Z-vector
+/// (e_a - e_i) T_ai + G[T]_ai = -(G[B]_ai + W_ai - W_ia) with G[X] = C^T (2 J - K)[C X C^T] C from AO J/K builds (an
+/// exact builder for the SCF's options, as mp2.cpp: no stored MO integrals). nfc: frozen core orbitals. Returns the AO
+/// spin densities (alpha = beta, HF part included), as relaxed_density. Not for (T) (L must be invariant to occupied-
+/// occupied and virtual-virtual rotations). Throws std::runtime_error if the Z-vector does not converge.
+std::array<Matrix, 2> closed_shell_relaxed_density(SCF& scf, const Wavefunction& w, std::size_t nfc, const Pieces& pc);
+
 /// AO spin densities D with Tr(D V) = dL/dx for H + x V in the SCF (HF part included, symmetric).
 /// Throws std::runtime_error (degenerate orbitals with `canonical` that are not harmless, Z-vector not converged).
 std::array<Matrix, 2> relaxed_density(const Input& in);

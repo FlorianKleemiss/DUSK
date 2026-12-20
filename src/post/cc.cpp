@@ -753,19 +753,31 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   if (opt.relaxed_density && !opt.density) throw std::invalid_argument("cc: relaxed_density needs density");
   if (opt.relaxed_density && opt.frozen_orbital_perturbation)
     throw std::invalid_argument("cc: relaxed_density cannot be combined with frozen_orbital_perturbation");
-  // the spin-orbital route of the relaxed density: checked before any integral against kRelaxedOverMemory memory_mb
+  // the relaxed density of a restricted reference without the (T) density takes the closed-shell route (spin-adapted
+  // equations, Z-vector from AO J/K builds); the others the spin-orbital one. Either is checked before any integral
+  // against kRelaxedOverMemory memory_mb.
+  const bool closed_relaxed = opt.relaxed_density && opt.spin_adapted && !w.unrestricted && !opt.triples_density;
   double relaxed_need = 0;
   if (opt.relaxed_density) {
     const std::size_t o = static_cast<std::size_t>(w.nalpha + w.nbeta - 2 * nfc), v = 2 * w.nmo - static_cast<std::size_t>(w.nalpha + w.nbeta);
-    relaxed_need = ccrelax::relaxed_bytes(w.nmo, w.unrestricted, o, v, static_cast<std::size_t>(nfc), opt.triples_density);
+    relaxed_need = closed_relaxed ? ccrelax::closed_shell_relaxed_bytes(w.nmo, o / 2, v / 2)
+                                  : ccrelax::relaxed_bytes(w.nmo, w.unrestricted, o, v, static_cast<std::size_t>(nfc), opt.triples_density);
     const double mb = scf.options().memory_mb, need_mb = std::ceil(relaxed_need / 1048576.0);
     if (relaxed_need > ccrelax::kRelaxedOverMemory * mb * 1048576.0) {
       char msg[512];
-      std::snprintf(msg, sizeof msg,
-                    "cc: the orbital-relaxed density needs about %.0f MB (spin-orbital equations: %zu occupied and %zu virtual "
-                    "spin orbitals, integrals and their derivatives in memory), more than %g times memory_mb = %g; it runs "
-                    "with memory_mb >= %.0f (over memory_mb, with a note) and within memory_mb >= %.0f, or use the unrelaxed density",
-                    need_mb, o, v, ccrelax::kRelaxedOverMemory, mb, std::ceil(need_mb / ccrelax::kRelaxedOverMemory), need_mb);
+      if (closed_relaxed)
+        std::snprintf(msg, sizeof msg,
+                      "cc: the orbital-relaxed density needs about %.0f MB (closed-shell equations: %zu occupied and %zu virtual "
+                      "orbitals, the blocks with three virtual indices and their derivatives in memory), more than %g times "
+                      "memory_mb = %g; it runs with memory_mb >= %.0f (over memory_mb, with a note) and within memory_mb >= %.0f, "
+                      "or use the unrelaxed density",
+                      need_mb, o / 2, v / 2, ccrelax::kRelaxedOverMemory, mb, std::ceil(need_mb / ccrelax::kRelaxedOverMemory), need_mb);
+      else
+        std::snprintf(msg, sizeof msg,
+                      "cc: the orbital-relaxed density needs about %.0f MB (spin-orbital equations: %zu occupied and %zu virtual "
+                      "spin orbitals, integrals and their derivatives in memory), more than %g times memory_mb = %g; it runs "
+                      "with memory_mb >= %.0f (over memory_mb, with a note) and within memory_mb >= %.0f, or use the unrelaxed density",
+                      need_mb, o, v, ccrelax::kRelaxedOverMemory, mb, std::ceil(need_mb / ccrelax::kRelaxedOverMemory), need_mb);
       throw std::runtime_error(msg);
     }
     if (relaxed_need > mb * 1048576.0 && scf.options().verbosity >= 1)
@@ -788,8 +800,14 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
     }
   }
 
-  // the closed-shell and the spin-blocked paths have no (T) density, no frozen-orbital perturbation and no relaxed
-  // density: such jobs take the spin orbitals
+  // the closed-shell and the spin-blocked paths have no (T) density and no frozen-orbital perturbation, the spin-blocked
+  // one no relaxed density: such jobs take the spin orbitals
+  if (closed_relaxed) {
+    ccrelax::Pieces pc;
+    CCResult res = cc_closed_shell(scf, hf, opt, &pc);
+    res.D_relaxed = ccrelax::closed_shell_relaxed_density(scf, w, static_cast<std::size_t>(nfc), pc);
+    return res;
+  }
   if (opt.spin_adapted && !opt.triples_density && !opt.frozen_orbital_perturbation && !opt.relaxed_density)
     return w.unrestricted ? cc_spin_blocked(scf, hf, opt) : cc_closed_shell(scf, hf, opt);
   // spin orbitals: occupied first, then virtual; each is (spin, MO index)
