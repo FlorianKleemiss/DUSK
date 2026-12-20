@@ -427,6 +427,30 @@ TEST_CASE("cc: closed-shell CCSD(T) unrelaxed density equals the spin-orbital ro
   closed_vs_spin_orbital(water_svp(), 0, false);
 }
 
+// The closed-shell CCSD(T) density with the blocks on disk (memory_mb 0.05: (ac|bd), (ia|bc) and the DIIS history on
+// disk, (ia|bc) read back whole for the (T) derivatives, the triples recomputed on one thread) equals the default run
+// (in memory, triples kept). Tolerance fixed before the run: 1e-10 (another order of the sums, amplitudes converged to
+// 1e-12).
+TEST_CASE("cc: closed-shell CCSD(T) density with the blocks on disk equals the in-memory run") {
+  Sys s("water", "def2-svp", read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/water.xyz", 0, 1), false);
+  CCOptions o;
+  o.frozen_core = 1, o.conv_energy = 1e-13, o.conv_residual = 1e-12, o.triples_density = true;
+  const CCResult ref = cc(s.scf, s.hf, o);
+  s.scf.options().memory_mb = 0.05;
+  s.scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
+  REQUIRE(ccdetail::ccsd_ovvv_on_disk(4, 19, s.scf.options()));  // water def2-SVP, one frozen: 4 occupied, 19 virtual
+  const CCResult disk = cc(s.scf, s.hf, o);
+  double dd = 0;
+  for (int sp = 0; sp < 2; ++sp)
+    for (std::size_t m = 0; m < ref.D[sp].a.size(); ++m) dd = std::max(dd, std::abs(ref.D[sp].a[m] - disk.D[sp].a[m]));
+  std::printf("cc PRINT closed-shell CCSD(T) density water nfc 1, blocks on disk: E diff %.2e, max |D| diff %.2e (kept %d / %d)\n",
+              disk.e_total - ref.e_total, dd, int(ref.triples_kept), int(disk.triples_kept));
+  CHECK(ref.triples_kept);
+  CHECK_FALSE(disk.triples_kept);
+  CHECK(std::abs(disk.e_total - ref.e_total) < 1e-10);
+  CHECK(dd < 1e-10);
+}
+
 TEST_CASE("slow-cc: closed-shell CCSD(T) unrelaxed density equals the spin-orbital route, CH3CHO frozen core") {
   Sys s("ch3cho", "def2-svp",
         make_mol({{6, {0.0, 0.0, 0.0}}, {8, {0.0, 1.21, 0.0}}, {1, {0.942, -0.585, 0.0}}, {6, {-1.286, -0.792, 0.0}},
