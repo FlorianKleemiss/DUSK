@@ -1702,7 +1702,9 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   for (std::size_t p = 0; p < nocc; ++p) M(p, p) += 1.0;  // HF occupations, frozen core included
   res.D[0] = la::gemm(la::gemm(w.C[0], false, M, false), false, w.C[0], true);
   res.D[1] = res.D[0];
-  if (pieces) *pieces = relaxed_pieces(T, c, base, t1, t2, lam.l1, lam.l2, scf, w, nfc, held, opt.triples_density ? &tg : nullptr);
+  // the packed (ac|bd) is held by the vvvv functor through the pass, outside Tape::bytes() (as the (T) plan counts it)
+  if (pieces)
+    *pieces = relaxed_pieces(T, c, base, t1, t2, lam.l1, lam.l2, scf, w, nfc, held + c.vvvv_bytes, opt.triples_density ? &tg : nullptr);
   return res;
 }
 
