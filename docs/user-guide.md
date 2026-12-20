@@ -2036,7 +2036,7 @@ dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=pbe grid=4 task=freq
 dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp post=ccsd frozen_core=1 density=relaxed
 #   post.ccsd.e_total -76.17175672740, post.ccsd.densities.relaxed.dipole[2] -0.801035
 
-# CCSD(T): unrelaxed (triples_density) and relaxed density (spin-orbital route; relaxed (T) is not covered here)
+# CCSD(T): unrelaxed (triples_density) and relaxed density (RHF: closed-shell route, (T) included; AA4)
 dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp "post=ccsd(t)" frozen_core=1 density=both
 #   post.ccsd(t).e_total -76.17474258607 (e_triples -0.00298586),
 #   dipole[2] unrelaxed -0.795693, relaxed -0.795585
