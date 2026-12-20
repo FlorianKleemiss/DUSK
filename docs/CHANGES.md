@@ -5,6 +5,14 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Faster DFT SCF (XC block loop; NoSpherA2 `-occ` HAR wavefunctions): block scratch is grown, never shrunk (vector::resize
+  zero-filled it anew on most blocks; the AO cache is allocated without zero-fill), incremental passes read the kept
+  functions' AO components in place instead of gathering all of them, the scatter into Vxc adds whole runs of functions,
+  the Vxc block product is a dgemm plus symmetrisation instead of dsyr2k, and each accumulation chunk computes its
+  largest blocks first. alanine / gly3 PBE0 def2-TZVP RI SCF 0.950x / 0.928x (config A, 8 threads), SCF energies
+  bit-identical on config A, within 7e-12 Eh on config B. Tests "dft: AO cache and thread count do not change E_xc,
+  Vxc or the response", "dft: incremental Vxc has the same E_xc and stays within its bound", "dft: Vxc is the
+  derivative of E_xc". [claude/ad1-vxc-assembly]
 - Faster DFT SCF for small and medium molecules (NoSpherA2 `-occ` HAR wavefunctions): `XC::evaluate` factors each
   density D = L L^T (pivoted Cholesky; an SCF density has rank nocc) and takes a grid block's density from phi L
   (LDA, meta-GGA: np x nb x r; GGA: phi0 L, then (phi0 L) L^T for the gradient, 2 np nb r) instead of phi D (np nb^2)

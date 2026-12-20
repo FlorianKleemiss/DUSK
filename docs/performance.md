@@ -1,6 +1,43 @@
 # DUSK performance report
 
-The first section is the newest measurement (CCSD density: operand permutations into strided dgemm loops, AA3, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (NoSpherA2 `-occ` HAR SCF: XC block loop, AD1, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## NoSpherA2 `-occ` HAR SCF: XC block loop without zero-fill, dgemm assembly, largest blocks first (2026-12-20, AD1, branch `claude/ad1-vxc-assembly`)
+
+Follow-up of AC2 (cases `ac2-alanine-tzvp-pbe0-ri`, `ac2-gly3-tzvp-pbe0-ri`; base claude/integration 756f327). Re-profile
+at the base (prof.sh, alanine, 8 threads, AKL006 shared; `$D/bench/20261220-084145-prof-*`), top 5 by self time: MKL
+dgemm kernels (kernel_0_b0 10.7, nocopy_nn_b0 7.7, kernel_0 6.6, nocopy_nt_b1 5.0 %), libc 10.0 %, `densities_lr`
+5.5 %, the incremental subset gather in the XC block lambda 4.9 %, the `over_blocks` scatter 4.5 %. Stage cpu of the
+XC loop (alanine): AO values 0.46 / density 2.40 / libxc 0.83 / Vxc assembly 3.63 s. libc by caller (a script that
+walks the gperftools stacks, `$D/logs/ad1/callers.py`): `vector::resize` zero-fill in `ao_block` 2.0 % (AO cache and
+uncached-block buffer), RI-K `exchange` 1.3 % (src/integrals, not touched here), the subset buffer 0.6 %, the chunk
+triangles 0.4 %.
+
+Changes (src/dft/xc.cpp, each bit-identical except the dgemm one):
+1. Block scratch grown, never shrunk (`grow`): a thread_local buffer resized down and up again was zero-filled anew
+   whenever a block was larger than the one before; the AO cache vectors use a default-initialising allocator
+   (`bite::ao_values` writes every element). Incremental passes: `potential()` takes the kept functions as an index
+   list, Z reads their components in place and only the rows of the product (the value; with tau the gradient too)
+   are gathered (was all 4-5 components). The scatter adds each run of consecutive global indices (a shell) as one
+   contiguous, vectorised piece. ab n = 5: alanine 0.972 [0.963, 0.981], gly3 0.962 [0.952, 0.973].
+2. Vxc block product T = A^T Z by dgemm, Vb = upper(T + T^T) (the flops of dsyr2k): alanine 0.986 [0.981, 0.992],
+   gly3 no difference (on top of 1).
+3. `over_blocks` hands each chunk's blocks to the dynamic schedule largest first (by function count), so a chunk does
+   not end on a big block while the other threads wait at the barrier; the scatter still adds in block order:
+   alanine 0.979 [0.976, 0.983] (on top of 1+2), gly3 no difference.
+
+Total, ab.sh n = 5, config A, 8 threads, exclusive Debug node AKL006 (`$D/bench/20261220-091832-ad1-final`): alanine
+0.950 [0.943, 0.958], gly3 0.928 [0.902, 0.954], RESULT 2 faster / 0 slower; SCF energies bit-identical (largest
+difference 0). Config B (GCC + OpenBLAS, 8 threads, shared AKL014 at load 42, n = 5 interleaved, `$D/logs/ad1/b`):
+alanine 0.959 [0.854, 1.077], gly3 0.939 [0.902, 0.977]; energies 2e-13 / 7e-12 Eh apart (OpenBLAS dsyr2k against
+dgemm rounding). Profile after (`$D/bench/20261220-092253-prof-*`): libc 10.0 -> 6.4 % (no XC caller left above
+0.2 %), the subset gather gone, Vxc assembly cpu 3.63 -> 3.40 s. The response (TDDFT, Hessian) and VV10 passes use
+the same `potential()` and `over_blocks` (slow-dft, slow-hessian pass).
+
+Not done: SAD per HAR cycle (option c) is 1.3 % of the alanine run (the guess's 13 % is its full Fock build), no cache.
+Screening functions in full passes with the incremental bound would keep 87 % of the assembly flops at 1e-12 and
+76 % at 1e-10 (alanine, instrumented run): not worth the inexactness. What remains in the XC loop is the dgemm
+work (density and assembly), the memory-bound Z build and gradient dots, and the deterministic scatter (~4 %).
 
 ## CCSD density: operand permutations into strided dgemm loops (2026-12-20, backlog AA3, branch `claude/aa3-tape-operand-permutes`)
 
