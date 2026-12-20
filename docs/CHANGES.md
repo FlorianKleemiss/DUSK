@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Relaxed CCSD(T) closed-shell estimate (`closed_shell_relaxed_bytes(..., true)`) also counts the (T) derivative with
+  respect to (ia|bc) (o v^3): it is held beside the reverse pass's own (ia|bc) derivatives, so benzene def2-SVP at
+  memory_mb = the old estimate (2729 MB) peaked in that pass 0.48 GB above it (8 threads; RSS and heap traces in
+  `$D/bench/aa4rev`). The (T) step of the CCSD(T) density also subtracts the converged t1, t2 (held beside the tape)
+  from what memory_mb leaves it. Review of AA4. Test "cc: closed-shell relaxed density that exceeds memory_mb is refused
+  before the CC iterations" (the estimate in the message).
 - Relaxed CCSD(T) density of an RHF reference on the closed-shell route (AA4; NoSpherA2 `ccsd(t)` with `ccsd_density =
   "relaxed"`): `cc()` with `relaxed_density` and `triples_density`, a restricted reference and `spin_adapted` (default) now
   runs the spin-adapted CCSD, Lambda and relaxed pass of Z1/Z2 instead of the spin-orbital equations (no (2 nmo)^4

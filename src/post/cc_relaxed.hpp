@@ -120,8 +120,8 @@ inline constexpr double kClosedShellTriplesOOVV = 2;
 /// o^2 v^2), the o^3 v and o^4 blocks with their derivatives, and closed_shell_w's chunk. (ac|bd), the (q t|r s) rows of W
 /// and the AO integrals of the Z-vector's J/K builds go to disk or are made integral-direct when they do not fit, so
 /// they are not counted. Checked against measured peaks (Z2, docs/CHANGES.md). triples_density (relaxed CCSD(T), AA4):
-/// plus the (T) derivatives held through the Lambda iterations and the reverse pass (kClosedShellTriplesOOVV o^2 v^2,
-/// 2 o^3 v); the kept triples and the further threads' sums of the (T) pass only take what memory_mb leaves.
+/// plus the (T) derivatives held through the Lambda iterations and the reverse pass (o v^3, kClosedShellTriplesOOVV
+/// o^2 v^2, 2 o^3 v); the kept triples and the further threads' sums of the (T) pass only take what memory_mb leaves.
 double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v, bool triples_density = false);
 
 /// The orbital response of closed-shell CCSD or CCSD(T) from its spin-summed pieces (closed_shell_relaxed_pieces): the

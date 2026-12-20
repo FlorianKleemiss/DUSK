@@ -1658,8 +1658,9 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
     // memory_mb less what this path holds while the triples run (the function subtracts its own buffers)
     // shortcut: the SCF's own holdings (stored integrals) are not counted, as in cc()
     auto bytes = [](const Tensor& x) { return 8.0 * double(x.d.size()); };
-    tg.keep_bytes = scf.options().memory_mb * 1048576.0 -
-                    (T.bytes() + c.vvvv_bytes + read_buffers + 8.0 * double(D1.size() + D2.size()) + bytes(ovvv_read));
+    // (the converged amplitudes t1, t2 are held beside the tape, as the DIIS solver returns them)
+    tg.keep_bytes = scf.options().memory_mb * 1048576.0 - (T.bytes() + c.vvvv_bytes + read_buffers + 8.0 * double(D1.size() + D2.size()) +
+                                                           bytes(ovvv_read) + bytes(t1) + bytes(t2));
     res.e_triples = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, T.v[c.ovoo], T.v[c.ovov], eo, ev, scf.options().threads, tg);
     res.e_total += res.e_triples;
     res.triples_kept = tg.kept;

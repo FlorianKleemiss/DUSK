@@ -437,9 +437,11 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
 double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v, bool triples_density) {
   const double O = double(o), V = double(v);
   double d = 5 * O * V * V * V + kClosedShellOOVV * O * O * V * V + 4 * O * O * O * V + 2 * O * O * O * O;
-  // (T): its derivatives held from the triples through the reverse pass besides the blocks above (the (ia|bc) one
-  // becomes the pass's own derivative block): (ia|jb), (ia|jk), the (ia|jk) copy they are turned from, Fock blocks
-  if (triples_density) d += kClosedShellTriplesOOVV * O * O * V * V + 2 * O * O * O * V + O * V + O * O + V * V;
+  // (T): its derivatives held from the triples through the reverse pass besides the blocks above: (ia|bc) (it becomes
+  // the derivative block after the pass, but during the pass it is held beside the tape's (ia|bc) derivatives: benzene
+  // def2-SVP at memory_mb = the estimate without it peaked 0.48 GB above it, review of AA4), (ia|jb), (ia|jk), the
+  // (ia|jk) copy they are turned from, Fock blocks
+  if (triples_density) d += O * V * V * V + kClosedShellTriplesOOVV * O * O * V * V + 2 * O * O * O * V + O * V + O * O + V * V;
   return 8.0 * d + closed_shell_w_chunk_bytes(nmo, o + v);
 }
 
