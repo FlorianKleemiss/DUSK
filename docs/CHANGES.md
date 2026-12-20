@@ -77,6 +77,12 @@ covers it. Commits and branches in brackets.
   density equals the spin-orbital route (frozen core too)", "cc: closed-shell CCSD(T) density with the blocks on disk
   equals the in-memory run", slow-cc CH3CHO; "cc: triples density with the triples kept
   equals the recomputed one" asks for the spin-orbital route explicitly now. [claude/aa1-cc-rhf-triples-density]
+- ctest `python` now runs (AB3): it skipped in every static build (no `DUSK_PYTHON_LIB`), so the ctypes mirror of the C API
+  and its `check_layout()` (161 fields against dusk.h) were never executed. A static Linux test build now compiles
+  position-independent and links `tests/libdusk_py.so` from the static archive (whole-archive, link only; option
+  `DUSK_PYTHON_TEST_SHARED`, default ON; `-DDUSK_PYTHON_LIB=` still wins). Covered by ctest `python` (passed in verify fast,
+  A and B); no layout drift found.
+
 - Energy-only DF-CCSD / DF-(T) memory (AA5): `df_correlation` with `ccsd` and no `density` (RHF and UHF) now estimates its
   memory (fitted (pq|rs), integral blocks and amplitudes, as the density's estimate without the Lambda terms and with
   three v^4) before any integral: refused with a message naming the needed `memory_mb` and `cc()` above twice
