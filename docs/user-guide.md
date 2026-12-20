@@ -96,7 +96,7 @@ Frequently used fields:
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
 | `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products |
 | `damping`, `level_shift` | 0 | for difficult cases |
-| `stability_check` | false | lowest orbital-Hessian eigenvalue after convergence; follows saddle points downhill |
+| `stability_check` | false | lowest orbital-Hessian eigenvalue after convergence; follows saddle points downhill; a UHF singlet that converged to the restricted solution without it prints a note at verbosity 1 |
 | `broken_symmetry` | 0 | degrees of HOMO-LUMO mixing in the UHF guess, to reach broken-symmetry solutions |
 | `grid_level` | 3 | DFT grid, 1 (coarse) .. 5 (reference) |
 | `grid_radial_points` | 0 | radial points per atom instead of the level's count (0 = from the level); SCAN wants 300 to 400 where level 5 has 150 |
