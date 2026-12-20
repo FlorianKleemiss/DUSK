@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- A UHF/UKS singlet (nalpha = nbeta) without `stability_check` and `broken_symmetry` that converged to the spin-restricted
+  solution (max|D_alpha - D_beta| < 1e-8) prints, at verbosity >= 1, "UHF converged to the restricted solution;
+  stability_check = true (or broken_symmetry) looks for a lower broken-symmetry one" (N2 at 2.5 A: -108.0040 vs -108.6699
+  with stability). Note only, no result changes, no Result flag. Test "hard: UHF singlet on the restricted solution is
+  reported". [claude/ac4-uhf-singlet-note]
 - Local correlation says at verbosity >= 1 when its clusters gain nothing ("local correlation gains nothing here: the
   clusters average N of M occupied orbitals and ...; cc() gives the canonical density faster", closed shell, `ccsd`),
   and `LocalCorrelationResult::clusters_untruncated` reports it (clusters average >= 90 % of the active occupied orbitals

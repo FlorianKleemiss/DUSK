@@ -7,7 +7,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <numbers>
+#include <string>
+
+#include <unistd.h>
 
 #include "doctest.h"
 
@@ -486,4 +490,47 @@ TEST_CASE("hard: near_linear_dependence is set for the two-centre s-g basis, not
   const Result rw = run(water(), "def2-svp", tight());
   MESSAGE("HARD | smallest kept overlap eigenvalue | two-centre s-g ", sci(rb.smallest_overlap_eigenvalue), " | water def2-svp ", sci(rw.smallest_overlap_eigenvalue));
   CHECK(!rw.near_linear_dependence);
+}
+
+TEST_CASE("hard: UHF singlet on the restricted solution is reported") {
+  // N2 at 2.5 A: UHF without stability_check stays on the restricted solution and says so (verbosity 1); with
+  // stability_check, and for a doublet, there is no note. The note changes no result.
+  const auto run_logged = [](const Molecule& mol, Options o, const char* name, Result& out) {
+    o.verbosity = 1;
+    const std::string log = (temp_dir() / name).string();
+    std::fflush(stdout);
+    const int saved = dup(fileno(stdout));
+    std::FILE* f = std::freopen(log.c_str(), "w", stdout);
+    REQUIRE(f != nullptr);
+    try {
+      out = SCF(mol, load_basis(mol, "def2-svp"), o).run();
+    } catch (...) {
+      std::fflush(stdout), dup2(saved, fileno(stdout)), close(saved);
+      throw;
+    }
+    std::fflush(stdout), dup2(saved, fileno(stdout)), close(saved);
+    std::ifstream in(log);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  const std::string key = "UHF converged to the restricted solution";
+  const Molecule n2 = make_mol({{7, {0, 0, 0}}, {7, {0, 0, 2.5}}});
+  Options o = tight(true);
+  o.second_order = SecondOrder::Off;
+  o.max_iterations = 300;
+  Result plain, stab, dub;
+  const std::string t_plain = run_logged(n2, o, "ac4_plain.txt", plain);
+  REQUIRE(plain.converged);
+  CHECK(t_plain.find(key) != std::string::npos);
+  Options q = o;
+  q.verbosity = 0;
+  CHECK(SCF(n2, load_basis(n2, "def2-svp"), q).run().energy == plain.energy);  // verbosity does not change the result
+  o.stability_check = true;
+  const std::string t_stab = run_logged(n2, o, "ac4_stab.txt", stab);
+  REQUIRE(stab.converged);
+  CHECK(t_stab.find(key) == std::string::npos);
+  CHECK(stab.energy < plain.energy - 1e-3);
+  Options d = tight(true);
+  const std::string t_dub = run_logged(methyl(), d, "ac4_doublet.txt", dub);
+  REQUIRE(dub.converged);
+  CHECK(t_dub.find(key) == std::string::npos);
 }
