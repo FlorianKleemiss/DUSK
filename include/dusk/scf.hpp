@@ -184,6 +184,9 @@ class SCF {
   const Options& options() const;
   /// Auxiliary basis for density fitting (JKMethod::RI or Auto).
   void set_aux_basis(bite::Basis aux);
+  /// True when run() builds J and K by density fitting: Options::jk == RI, or Auto with set_aux_basis (and no
+  /// set_jk_builder). The correlated methods refuse such a reference, as they refuse jk == RI.
+  bool density_fitted() const;
   /// Auxiliary basis of Options::hessian_df (any fitting basis, usually the same set as set_aux_basis would take).
   void set_hessian_aux_basis(bite::Basis aux);
   /// Effective core potentials (see dusk/ecp.hpp, load_ecp): adds the ECP matrix to the core Hamiltonian and reduces
