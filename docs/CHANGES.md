@@ -19,6 +19,10 @@ covers it. Commits and branches in brackets.
   core)", "dh: relaxed density of a spin-component-scaled double hybrid and with an RI MP2 part (water)", "slow-dh:
   relaxed B2PLYP density dipole is dE/dF (CH3CHO RKS, frozen core 0 and 1)", "cli: density=relaxed with a double hybrid
   gives double_hybrid's relaxed density (water B2PLYP)". Not in the C API (it has no MP2 density either).
+  Review fixes: the Z-vector right-hand side is scaled to max 1, its residual is max(1e-9, 10 integral_threshold), and
+  `z_vector` multiplies unit search directions (absolute J/K screening made it fail at integral_threshold 1e-8 to 1e-12);
+  tests "dh: relaxed density at the default integral threshold (CH3CHO def2-SVP B2PLYP)", "dh: relaxed density at
+  integral_threshold 1e-8 and 1e-10 (water B2PLYP, exact and RI MP2 part)".
 
 - Documentation only (AE4): user guide, geometry optimisation, now states the geometry accuracy of the default
   `opt_convergence = normal` (geomeTRIC GAU, identical thresholds to the reference): water HF/def2-SVP distances 4.3e-4 A
