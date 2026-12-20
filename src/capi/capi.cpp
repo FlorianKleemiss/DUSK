@@ -572,8 +572,10 @@ int dusk_freq_options_init(dusk_freq_options* out, size_t struct_size) {
   return guard([&] {
     const dusk::HessianOptions d;
     const dusk::ThermoOptions t;
+    const dusk::HessianAnalyticOptions a;
     const dusk_freq_options full{sizeof(dusk_freq_options), d.step, t.temperature, t.pressure, t.symmetry_number,
-                                  d.grid_response, d.verbosity, 0, t.qrrho_freq0, t.qrrho_bav, t.symmetry_tolerance, 0, 0};
+                                  d.grid_response, d.verbosity, 0, t.qrrho_freq0, t.qrrho_bav, t.symmetry_tolerance, 0, 0,
+                                  DUSK_FREQ_FD, a.cphf_max_iterations, a.cphf_tolerance, a.cphf_batch, 0};
     return init_sized(out, struct_size, full);
   });
 }
@@ -585,7 +587,7 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
   return guard([&] {
     auto& h = need(scf);
     dusk_freq_options c;
-    dusk_freq_options_default(&c);
+    dusk_freq_options_init(&c, sizeof c);  // every default: an older struct_size overwrites its own head only
     if (freq) {
       if (freq->struct_size < kMinStructSize) bad("dusk_freq_options.struct_size not set (use dusk_freq_options_default)");
       std::memcpy(&c, freq, std::min(freq->struct_size, sizeof c));
@@ -598,6 +600,10 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
     if (!finite_positive(c.qrrho_freq0)) bad("invalid dusk_freq_options.qrrho_freq0 (finite and > 0)");
     if (!(c.qrrho_bav >= 0) || !std::isfinite(c.qrrho_bav)) bad("invalid dusk_freq_options.qrrho_bav (finite and >= 0)");
     if (!finite_positive(c.symmetry_tolerance)) bad("invalid dusk_freq_options.symmetry_tolerance (finite and > 0)");
+    if (c.method != DUSK_FREQ_FD && c.method != DUSK_FREQ_ANALYTIC) bad("invalid dusk_freq_options.method (DUSK_FREQ_*)");
+    if (c.cphf_max_iterations < 1) bad("invalid dusk_freq_options.cphf_max_iterations (>= 1)");
+    if (!finite_positive(c.cphf_tolerance)) bad("invalid dusk_freq_options.cphf_tolerance (finite and > 0)");
+    if (c.cphf_batch < 0) bad("invalid dusk_freq_options.cphf_batch (>= 0)");
     dusk::ThermoOptions to;
     to.temperature = c.temperature, to.pressure = c.pressure, to.symmetry_number = c.symmetry_number;
     to.symmetry_tolerance = c.symmetry_tolerance;
@@ -611,7 +617,15 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
     const size_t n3 = 3 * m0.atoms.size();
     need_room(frequencies, nfrequencies, n3, true, "dusk_frequencies frequencies");
     need_room(hessian, nhessian, n3 * n3, true, "dusk_frequencies hessian");
-    const dusk::HessianResult hr = dusk::hessian_fd_scf(m0, [&](const dusk::Molecule& m) { return scf_at(h, m); }, ho);
+    dusk::HessianResult hr;
+    if (c.method == DUSK_FREQ_ANALYTIC) {
+      dusk::HessianAnalyticOptions hao;
+      hao.cphf_tolerance = c.cphf_tolerance, hao.cphf_max_iterations = c.cphf_max_iterations;
+      hao.cphf_batch = c.cphf_batch, hao.verbosity = c.verbosity;
+      hr = dusk::hessian_analytic(*h.scf, result_of(h), hao);  // the handle's geometry and last run
+    } else {
+      hr = dusk::hessian_fd_scf(m0, [&](const dusk::Molecule& m) { return scf_at(h, m); }, ho);
+    }
     const dusk::Frequencies f = dusk::frequencies(hr.molecule, hr.hessian);
     const dusk::Thermo t = dusk::thermo(hr.molecule, f, hr.energy, to);
     write_out(frequencies, nfrequencies, f.frequencies);
@@ -624,6 +638,7 @@ int dusk_frequencies(dusk_scf* scf, const dusk_freq_options* freq, dusk_freq_res
       o.imaginary = f.imaginary;
       o.linear = f.linear;
       o.evaluations = hr.evaluations;
+      o.cphf_iterations = hr.cphf_iterations;
       o.asymmetry = hr.asymmetry;
       o.zpe = t.zpe, o.e_trans = t.e_trans, o.e_rot = t.e_rot, o.e_vib = t.e_vib;
       o.s_elec = t.s_elec, o.s_trans = t.s_trans, o.s_rot = t.s_rot, o.s_vib = t.s_vib;
