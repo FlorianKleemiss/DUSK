@@ -142,8 +142,16 @@ of e_total - e_scf). The MP2 part moves the dipole by 1.6e-2 (water), 1.4e-2 (OH
 tr(D S) = N per spin (1e-10), symmetry, and for B2PLYP D_KS + c (mp2 relaxed - D_KS) = D_relaxed (1e-12). The HF-MP2
 path is unchanged: dusk_cli `post=mp2 density=both` (water RHF frozen core 1; water cation UHF) writes byte-identical
 densities before and after. Not compared with pyscf: pyscf 2.15.1 has no double-hybrid relaxed density (the `dh`
-add-on is not installed). Not derivative-checked: the meta-GGA PWPB95 (its kernel is analytic in `response_products`,
-the code path is the same).
+add-on is not installed).
+
+Independent review check (dusk_cli, def2-SVP, grid 2, frozen core 1, all three field components, Richardson over
+h = 1e-4, 2e-4): NH3 B2PLYP total <= 3.7e-9 au (MP2 part <= 5e-11), same with the RI MP2 part (def2-svp-rifit) <= 3.7e-9
+(<= 5e-11); NH2 UKS PWPB95 (meta-GGA kernel, c_ss = 0) <= 2.4e-9 (<= 3.0e-9); NH2 UKS DSD-PBEP86 MP2 part <= 1.1e-9, its
+SCF part -8.7e-7 along x, the same with the claude/integration build (pre-existing; there water DSD-PBEP86 at another
+geometry is 6.1e-6 off). The Z-vector right-hand side is scaled to max 1: unscaled, the solve failed at the default
+integral_threshold 1e-12 (CH3CHO def2-SVP / def2-TZVP B2PLYP; test "dh: relaxed density at the default integral
+threshold (CH3CHO def2-SVP B2PLYP)"). Peak memory CH3CHO def2-TZVP B2PLYP: 2.28 GB with or without the relaxed density
+(exact MP2 part, default memory_mb), 0.23 GB at memory_mb = 100, RI 0.65 / 0.25 GB.
 
 ## Not done (shortcuts in the code)
 
