@@ -1356,6 +1356,25 @@ TEST_CASE("capi: dusk_frequencies with method analytic equals hessian_analytic; 
   CHECK(max_diff(H2.data(), ch.hessian.a) <= 1e-3);  // and near the analytic one
 }
 
+TEST_CASE("capi: dusk_frequencies method analytic refuses what hessian_analytic refuses with an error code, not an exception") {
+  const auto mol = water();
+  Handle h{create(mol, "sto-3g")};
+  REQUIRE(h.p);
+  dusk_options o = tight_c(false);
+  o.method = "scan-l";  // a laplacian meta-GGA: no analytic Hessian
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  dusk_result res;
+  res.struct_size = sizeof res;
+  REQUIRE(dusk_run(h.p, &res) == 0);
+  dusk_freq_options q;
+  REQUIRE(dusk_freq_options_default(&q) == 0);
+  q.method = DUSK_FREQ_ANALYTIC;
+  std::vector<double> freq(9), H(81);
+  CHECK(dusk_frequencies(h.p, &q, nullptr, freq.data(), 9, H.data(), 81) == DUSK_ERR_FAILED);
+  CHECK(std::string(dusk_last_error()).find("laplacian") != std::string::npos);
+  CHECK(std::string(dusk_last_error()).find("hessian_analytic") != std::string::npos);
+}
+
 TEST_CASE("capi: dusk_optimize and dusk_frequencies check their arguments and refuse what has no gradient") {
   const auto mol = water();
   Handle h{create(mol, "sto-3g")};
