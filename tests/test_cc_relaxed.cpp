@@ -285,6 +285,56 @@ TEST_CASE("cc: closed-shell relaxed density that exceeds memory_mb is refused be
   CHECK(ccrelax::closed_shell_relaxed_bytes(24, 5, 19, true) > ccrelax::closed_shell_relaxed_bytes(24, 5, 19, false));
 }
 
+// AE1: the relaxed density of a UHF reference runs on the spin blocks throughout (cc_uhf.cpp: one spin-blocked reverse
+// pass with the integral leaves on gives gamma and W) and has its own estimate (ccrelax::uhf_relaxed_bytes) with the same
+// rule: refused above kRelaxedOverMemory times memory_mb with the memory it needs, runs from half of it on. The estimate
+// is far below that of the spin-orbital route it replaces (allyl def2-SVP counts: about a tenth).
+TEST_CASE("cc: UHF relaxed density on the spin blocks that exceeds memory_mb is refused before the CC iterations") {
+  const Molecule mol = oh();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(true));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  scf.options().scratch_dir = temp_dir().string();
+  const std::size_t n = r.wfn.nmo, o[2] = {5, 4}, v[2] = {n - 5, n - 4};  // OH: 5 alpha, 4 beta electrons
+  for (const bool triples : {false, true}) {
+    CAPTURE(triples);
+    const CCOptions o1{.max_iter = 1, .triples_density = triples, .relaxed_density = true};
+    auto message = [&] {
+      try {
+        cc(scf, r, o1);
+      } catch (const std::runtime_error& e) {
+        return std::string(e.what());
+      }
+      return std::string("no exception");
+    };
+    scf.options().memory_mb = 0.25;
+    const std::string refused = message();
+    INFO(refused);
+    const std::string over = "it runs with memory_mb >= ", within = "within memory_mb >= ";
+    const std::size_t at = refused.find(over), at2 = refused.find(within);
+    REQUIRE(at != std::string::npos);
+    REQUIRE(at2 != std::string::npos);
+    CHECK(refused.find("spin-blocked equations") != std::string::npos);
+    const double half = std::stod(refused.substr(at + over.size())), need = std::stod(refused.substr(at2 + within.size()));
+    CHECK(need == std::ceil(ccrelax::uhf_relaxed_bytes(n, o, v, triples, false) / 1048576.0));
+    CHECK(half == std::ceil(need / ccrelax::kRelaxedOverMemory));
+    scf.options().memory_mb = half;  // over memory_mb: runs with a note
+    CHECK(message() == "cc: the CCSD amplitude equations did not converge");
+    scf.options().memory_mb = 0.98 * (need - 1) / ccrelax::kRelaxedOverMemory;
+    CHECK(message().find("spin-blocked equations") != std::string::npos);
+  }
+  // allyl def2-SVP (67 orbitals, 12 alpha and 11 beta electrons): the spin blocks against the spin-orbital route
+  const std::size_t ao[2] = {12, 11}, av[2] = {55, 56};
+  for (const bool triples : {false, true}) {
+    const double blocked = ccrelax::uhf_relaxed_bytes(67, ao, av, triples, false);
+    const double so = ccrelax::relaxed_bytes(67, true, 23, 111, 0, triples);
+    std::printf("cc PRINT relaxed UHF estimate allyl def2-SVP %s: spin blocks %.0f MB, spin orbitals %.0f MB\n",
+                triples ? "CCSD(T)" : "CCSD", blocked / 1048576.0, so / 1048576.0);
+    CHECK(blocked < 0.25 * so);
+  }
+}
+
 // AB4: with spill = Never nothing goes to disk, so the estimate also counts the packed (ac|bd) and 2 o v^3 more; spill Auto
 // is unchanged, and cc() refuses with the larger need.
 TEST_CASE("cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its estimate") {
@@ -610,10 +660,10 @@ TEST_CASE("slow-cc: closed-shell relaxed CCSD density equals pyscf's, CH3CHO (fr
   pyscf_check("ch3cho", acetaldehyde(), 1);
 }
 
-// AC1: the relaxed density of an unrestricted reference takes CCSD, (T) and Lambda from the spin blocks (cc_uhf.cpp)
-// and one spin-orbital reverse pass of the Lagrangian at them; spin_adapted = false keeps the spin-orbital iterations
-// (the route before). Both converged to residuals below 1e-12: the same densities and energies. Tolerance fixed before
-// the run: 1e-10.
+// AC1, AE1: the relaxed density of an unrestricted reference takes CCSD, (T), Lambda and (AE1) the reverse pass of the
+// Lagrangian with the integral leaves on (gamma, W) from the spin blocks (cc_uhf.cpp), no spin-orbital CCSD tensor;
+// spin_adapted = false keeps the spin-orbital iterations and reverse pass (the route before AC1). Both converged to
+// residuals below 1e-12: the same densities and energies. Tolerance fixed before the run: 1e-10.
 namespace {
 Molecule ch2_triplet() { return make_mol({{6, {0, 0, 0}}, {1, {0, 0.991, 0.421}}, {1, {0, -0.991, 0.421}}}, 0, 3); }
 Molecule no2() { return make_mol({{7, {0, 0, 0}}, {8, {0, 1.100, 0.464}}, {8, {0, -1.100, 0.464}}}, 0, 2); }
@@ -651,6 +701,31 @@ TEST_CASE("cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the 
 TEST_CASE("cc: UHF relaxed CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)") {
   blocked_vs_spin_orbital("oh", oh(), "def2-svp", 0, true);
   blocked_vs_spin_orbital("ch2 triplet", ch2_triplet(), "def2-svp", 1, true);
+}
+
+// AE1: the spin-blocked reverse pass and add_w (threaded integral rows, dgemm) on one thread give the default run's
+// relaxed CCSD(T) density (OH def2-SVP, frozen core) to rounding. Tolerance fixed before the run: 1e-12.
+TEST_CASE("cc: UHF relaxed CCSD(T) density on the spin blocks on one thread equals the default run") {
+  const Molecule mol = oh();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(true));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const CCOptions o{.frozen_core = 1, .conv_energy = 1e-13, .conv_residual = 1e-12, .triples_density = true, .relaxed_density = true};
+  const CCResult ref = cc(scf, r, o);
+  const int nt = omp_get_max_threads();
+  omp_set_num_threads(1);
+  CCResult one;
+  try {
+    one = cc(scf, r, o);
+  } catch (...) {
+    omp_set_num_threads(nt);
+    throw;
+  }
+  omp_set_num_threads(nt);
+  const double d = std::max(max_diff(one.D_relaxed[0], ref.D_relaxed[0]), max_diff(one.D_relaxed[1], ref.D_relaxed[1]));
+  std::printf("cc PRINT relaxed UHF CCSD(T) oh nfc 1 spin blocks: 1 against %d threads %.2e\n", nt, d);
+  CHECK(d < 1e-12);
 }
 
 TEST_CASE("slow-cc: UHF relaxed CCSD and CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route, NO2") {
