@@ -1105,6 +1105,14 @@ Result SCF::Impl::run() {
     r.s_squared = sz * sz + 0.5 * (nalpha + nbeta) - la::dot(O, O);
     if (opt.verbosity >= 1) std::printf("     <S^2> = %.4f (exact %.4f)\n", r.s_squared, sz * (sz + 1));
   }
+  // an unrestricted singlet that stayed on the spin-restricted solution may be a saddle point of the UHF energy
+  if (opt.verbosity >= 1 && uhf && !rohf && r.converged && nalpha == nbeta && nalpha > 0 && !opt.stability_check &&
+      opt.broken_symmetry == 0 && D[0].size() == D[1].size()) {
+    double dmax = 0;
+    for (std::size_t i = 0; i < D[0].size(); ++i) dmax = std::max(dmax, std::abs(D[0].a[i] - D[1].a[i]));
+    if (dmax < 1e-8)
+      std::printf("     UHF converged to the restricted solution; stability_check = true (or broken_symmetry) looks for a lower broken-symmetry one\n");
+  }
 
   Wavefunction& wf = r.wfn;
   wf.nbf = n;

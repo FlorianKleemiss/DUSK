@@ -143,6 +143,10 @@ struct LocalCorrelationResult {
   /// Closed-shell clusters whose CCSD ran on the per-block route (exact integrals, no domain): their dense CCSD did not
   /// fit memory_mb, so their integral blocks came one by one, (ac|bd) and (ia|bc) on disk when needed (cc()'s route).
   int n_block_clusters = 0;
+  /// Closed shell, ccsd: the clusters average >= 90 % of the active occupied orbitals and of the basis functions, so the
+  /// local route gains nothing over dusk::cc (alanine def2-SVP, lno 1e-6, pair / domain thresholds 0: 147 s against 57 s for
+  /// the canonical density). Also printed at verbosity >= 1.
+  bool clusters_untruncated = false;
   Matrix pair_energies;                       ///< e_ij of the full local MP2 (nact x nact; E_i = sum_j e_ij)
   int nvir = 0;
   LocalizedOrbitals orbitals;

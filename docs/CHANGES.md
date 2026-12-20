@@ -30,6 +30,17 @@ covers it. Commits and branches in brackets.
   reads them). Before, allyl def2-SVP at `memory_mb` = the estimate (979 MB) peaked at 1598 MB RSS (blocks in memory on
   top of the (T) buffers; Y1 allows 979 + 380). Same density. Test "cc: UHF CCSD(T) density with memory_mb at its (T)
   estimate (CCSD blocks on disk) equals the in-memory run". [claude/ab2-uhf-ccsd-t-density]
+- A UHF/UKS singlet (nalpha = nbeta) without `stability_check` and `broken_symmetry` that converged to the spin-restricted
+  solution (max|D_alpha - D_beta| < 1e-8) prints, at verbosity >= 1, "UHF converged to the restricted solution;
+  stability_check = true (or broken_symmetry) looks for a lower broken-symmetry one" (N2 at 2.5 A: -108.0040 vs -108.6699
+  with stability). Note only, no result changes, no Result flag. Test "hard: UHF singlet on the restricted solution is
+  reported". [claude/ac4-uhf-singlet-note]
+- Local correlation says at verbosity >= 1 when its clusters gain nothing ("local correlation gains nothing here: the
+  clusters average N of M occupied orbitals and ...; cc() gives the canonical density faster", closed shell, `ccsd`),
+  and `LocalCorrelationResult::clusters_untruncated` reports it (clusters average >= 90 % of the active occupied orbitals
+  and of the basis functions). No default changes: `domain_threshold` 0.02 on alanine def2-SVP is slower (226 s) than the
+  defaults (147 s) and truncates nothing; measured numbers in the user guide. Test "local: the note on untruncated
+  clusters". [claude/ab5-local-screening]
 - Relaxed CCSD(T) closed-shell estimate (`closed_shell_relaxed_bytes(..., true)`) also counts the (T) derivative with
   respect to (ia|bc) (o v^3): it is held beside the reverse pass's own (ia|bc) derivatives, so benzene def2-SVP at
   memory_mb = the old estimate (2729 MB) peaked in that pass 0.48 GB above it (8 threads; RSS and heap traces in
@@ -66,6 +77,16 @@ covers it. Commits and branches in brackets.
   that exceeds memory_mb is refused before the CC iterations" asks for the spin-orbital route explicitly, the closed-shell
   refusal test covers CCSD(T). UHF and `spin_adapted = false` keep the spin-orbital route.
   [claude/aa4-cc-rhf-relaxed-triples]
+- CC tape contractions whose operand was copied into dgemm order (the o v^3 integrals against singles and doubles) run
+  as loops of dgemms on strided views when a time model says that is faster (AA3, docs/performance.md): closed-shell
+  CCSD density (NoSpherA2 `ccsd`) `t_tn_permute` -35 to -40 %, wall time benzene / alanine def2-SVP 0.92-0.94x at the
+  default memory_mb, 0.97-0.99x at 1600; local -occ density (alanine LNO-CCSD) 0.90-0.93x. The sums run in another order: densities change by <= 3e-16 (unrelaxed), 6e-15
+  (relaxed alanine), energies not in the printed digits. Peak RSS: alanine lower, benzene at memory_mb 1600 +50 MB.
+  Test "cc: einsum through strided dgemm loops equals the permuted-copy path to 1e-14 (all 4-index orders)"; extents 1
+  and odd extents: "cc: strided dgemm loops over labels of extent 1 and odd extents equal the permuted-copy path to
+  1e-14"; config B (OpenBLAS's count set to 1 before the parallel loops, else 210 threaded dgemms from inside them in
+  that test): "cc: strided dgemm loops make no threaded OpenBLAS call from inside their OpenMP regions (config B)".
+  [claude/aa3-tape-operand-permutes]
 - The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
   than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
   benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)
