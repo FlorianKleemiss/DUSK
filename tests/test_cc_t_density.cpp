@@ -348,6 +348,7 @@ TEST_CASE("cc: closed-shell (T) derivatives are the finite differences of its en
   ccdetail::ClosedShellTriplesGrad g;
   const double e0 = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, ovoo, ovov, eo, ev, 3, g);
   REQUIRE(g.kept);
+  CHECK(g.threads_used == 3);
   // directional derivative in (t1, t2)
   tn::Tensor d1 = tn::make({o, v}), d2 = tn::make({o, o, v, v});
   fill(d1, 1.0, 3.7), fill(d2, 1.0, 4.3);
@@ -386,6 +387,7 @@ TEST_CASE("cc: closed-shell (T) derivatives are the finite differences of its en
     r.keep_bytes = keep_bytes;
     const double e1 = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, ovoo, ovov, eo, ev, 3, r);
     REQUIRE_FALSE(r.kept);
+    CHECK(r.threads_used == (keep_bytes < 2 ? 1 : 3));
     double dd = 0;
     for (const auto& [x, y] : {std::pair{&g.foo, &r.foo}, std::pair{&g.fvv, &r.fvv}, std::pair{&g.t1, &r.t1}, std::pair{&g.t2, &r.t2},
                                std::pair{&g.fov, &r.fov}})

@@ -58,6 +58,8 @@ struct Consts {  // tape variables of the constants
   // relaxed density (relaxed_pieces): called in the reverse pass with dL/d(vvvv applied to tau) and tau, the two
   // factors of dL/d(ac|bd), which is never formed
   std::function<void(const Tensor& g, const Tensor& tau)> vvvv_grad;
+  // bytes of (ac|bd) packed in memory (vvvv_packed; not a tape variable, so not in Tape::bytes()); 0 as rows or on disk
+  double vvvv_bytes = 0;
 };
 struct Res {
   int E, Om1, Om2;
@@ -515,6 +517,10 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
   const int nt_all = threads > 0 ? threads : omp_get_max_threads();
   int nt = nt_all;
   if (std::isfinite(grad.keep_bytes)) nt = static_cast<int>(std::clamp(1.0 + std::floor(std::max(rest, 0.0) / (acc + scratch)), 1.0, double(nt)));
+  grad.threads_used = nt;
+  if (nt < nt_all && grad.verbose)
+    std::printf("     (T) density: memory_mb leaves room for %d of %d threads (each further one holds %.0f MB)\n", nt, nt_all,
+                (acc + scratch) / 1048576.0);
   struct Sums {
     Tensor t1, t2, fov, fvv, ovvv, ooov, ovov;
     Vec eo;
@@ -640,6 +646,9 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
     }
     ex.rethrow();
     reduce();
+    // the threads' sums and scratch went back to their malloc arenas, which glibc keeps: the oo pass's rows are planned
+    // within keep_bytes without them (measured: CH3CHO def2-TZVP, memory_mb 8000, 0.6 GB more at that pass)
+    ccrelax::trim_heap();
   }
 
   if (blocks) {
@@ -789,6 +798,12 @@ Consts load_constants(Tape& T, const std::function<Tensor(const char*)>& block, 
 //   out_ab = sum_{c<=d} S x+_cd + sum_{c<d} A x-_cd, x+_cd = x_cd + x_dc (x_cc for c = d), x-_cd = x_cd - x_dc,
 // so that out_ba = (S part) - (A part). Half the memory and half the flops of the one dgemm with the whole block
 // (benchmark 2026-12-05: that dgemm was the largest single cost of the CCSD iterations).
+// bytes vvvv_packed holds for v virtual orbitals: its symmetric and antisymmetric parts in the pairs (c, d)
+double vvvv_packed_bytes(std::size_t v) {
+  const double np = 0.5 * double(v) * double(v + 1), nm = 0.5 * double(v) * double(v - 1);
+  return 8.0 * (np * np + nm * nm);
+}
+
 std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v) {
   struct Packed {
     std::size_t v, np, nm;
@@ -894,7 +909,9 @@ Consts load_constants(Tape& T, const Vec& g, std::size_t n, std::size_t off_o, s
         }
     return t;
   };
-  return load_constants(T, block, vvvv_packed(block("vvvv"), nv), no, nv, std::move(foo), std::move(fvv));
+  Consts c = load_constants(T, block, vvvv_packed(block("vvvv"), nv), no, nv, std::move(foo), std::move(fvv));
+  c.vvvv_bytes = vvvv_packed_bytes(nv);
+  return c;
 }
 
 // X [i][j][c][d] -> sum_cd (ac|bd) X_ijcd from the rows of B = (ac|bd) [a][c][b][d] (in memory or on disk), read in
@@ -1244,8 +1261,10 @@ Consts block_constants(Tape& T, const bite::Basis& basis, const Options& opt, co
   grouped("oaoa", {"ovov", "ovoo", "oooo"}, 0.0);
   made["ovvo"] = tn::permute(made.at("ovov"), "iajb", "iabj");
   if (ovvv_disk) ovvv_batch = ovvv_block->batch(vvvv_budget / 3);
-  return load_constants(T, [&](const char* b) { return take(b); }, std::move(vvvv), no, nv, std::move(foo), std::move(fvv),
-                        ovvv_block, ovvv_batch);
+  Consts c = load_constants(T, [&](const char* b) { return take(b); }, std::move(vvvv), no, nv, std::move(foo), std::move(fvv),
+                            ovvv_block, ovvv_batch);
+  if (vvvv_in_memory) c.vvvv_bytes = vvvv_packed_bytes(nv);
+  return c;
 }
 
 }  // namespace
@@ -1626,6 +1645,9 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   if (opt.triples && opt.triples_density) {
     Timer tm("cc_triples");
     tn::pool_trim();  // (T) does not use the tape: its memory is what memory_mb leaves, not the pool's
+    // nor the heap pages the pool and the iterations freed (glibc keeps them): the triples are planned within memory_mb
+    // without them (measured: CH3CHO def2-TZVP, memory_mb 8000, kept triples: peak 9.8 GB without the trim)
+    ccrelax::trim_heap();
     const Vec eo(eps.begin() + nfc, eps.begin() + nocc), ev(eps.begin() + nocc, eps.end());
     // (ia|bc) on disk (per-block route): read whole for the derivatives, as for the relaxed pieces
     const Tensor ovvv_read = c.s_ovvv ? tn::read(*c.s_ovvv, 0, no) : Tensor{};
@@ -1636,7 +1658,8 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
     // memory_mb less what this path holds while the triples run (the function subtracts its own buffers)
     // shortcut: the SCF's own holdings (stored integrals) are not counted, as in cc()
     auto bytes = [](const Tensor& x) { return 8.0 * double(x.d.size()); };
-    tg.keep_bytes = scf.options().memory_mb * 1048576.0 - (T.bytes() + read_buffers + 8.0 * double(D1.size() + D2.size()) + bytes(ovvv_read));
+    tg.keep_bytes = scf.options().memory_mb * 1048576.0 -
+                    (T.bytes() + c.vvvv_bytes + read_buffers + 8.0 * double(D1.size() + D2.size()) + bytes(ovvv_read));
     res.e_triples = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, T.v[c.ovoo], T.v[c.ovov], eo, ev, scf.options().threads, tg);
     res.e_total += res.e_triples;
     res.triples_kept = tg.kept;

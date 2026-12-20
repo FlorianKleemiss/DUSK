@@ -34,6 +34,21 @@ covers it. Commits and branches in brackets.
   that exceeds memory_mb is refused before the CC iterations" asks for the spin-orbital route explicitly, the closed-shell
   refusal test covers CCSD(T). UHF and `spin_adapted = false` keep the spin-orbital route.
   [claude/aa4-cc-rhf-relaxed-triples]
+- The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
+  than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
+  benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)
+  derivatives are the finite differences of its energy; kept equals recomputed" checks the thread count
+  (`ClosedShellTriplesGrad::threads_used`). [claude/aa1-cc-rhf-triples-density]
+- Closed-shell CCSD(T) density within `memory_mb` (review of AA1): the (T) part plans its kept triples, its threads and
+  the rows of the occupied-block pass within `memory_mb` less what `cc()` holds, but (ac|bd), packed in memory, is no
+  tape variable and was not counted, and the heap pages freed by the CCSD iterations and by the first loop's threads
+  stayed with the process (glibc). Now counted, and the heap is trimmed before (T) and after its first loop. CH3CHO
+  def2-TZVP, all electrons, 16 threads, peak RSS at memory_mb 16000 / 8000 (the default) / 4000 / 1500: before 9972 /
+  9842 / 4761 / 2276 MB, now 8950 / 8520 / 4038 / 2261 MB (at 8000 0.19 GB of the 0.52 GB above memory_mb are the
+  SCF's stored integrals, which `cc()` does not count); benzene def2-SVP at 8000: 4.2 GB, 59 s. Same density (<= 2.1e-16).
+  Tests "cc: closed-shell CCSD(T) density with the blocks on disk equals the in-memory run", "cc: closed-shell CCSD(T)
+  unrelaxed density equals the spin-orbital route (frozen core too)" (no test compares memory).
+  [claude/aa1-cc-rhf-triples-density]
 - Unrelaxed CCSD(T) density of an RHF reference on the closed-shell route (AA1; NoSpherA2 `ccsd(t)`, which sets
   `triples_density`): `cc()` with `triples_density`, a restricted reference, `spin_adapted` (default), no
   `relaxed_density` and no `frozen_orbital_perturbation` now runs the spin-adapted CCSD and Lambda equations instead of
