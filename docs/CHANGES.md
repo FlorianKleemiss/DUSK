@@ -13,6 +13,43 @@ covers it. Commits and branches in brackets.
   bit-identical on config A, within 7e-12 Eh on config B. Tests "dft: AO cache and thread count do not change E_xc,
   Vxc or the response", "dft: incremental Vxc has the same E_xc and stays within its bound", "dft: Vxc is the
   derivative of E_xc". [claude/ad1-vxc-assembly]
+- Faster orbital-relaxed CCSD and CCSD(T) densities of a UHF reference (AC1; NoSpherA2 `ccsd_density = "relaxed"` on
+  a doublet or triplet): `cc()` with `relaxed_density`, an unrestricted reference, `spin_adapted` (default) and no
+  `frozen_orbital_perturbation` now solves CCSD, (T) and Lambda with the spin-blocked equations (cc_uhf.cpp, as the
+  unrelaxed density) instead of on full spin-orbital tensors; the converged t and lambda are written into spin-orbital
+  tensors (the mixed blocks as antisymmetric copies of abab), one spin-orbital residual is recorded at them and one
+  reverse pass of the Lagrangian with the integral leaves on gives gamma and dL/d<pq||rs> for the unchanged orbital
+  response (`ccrelax::relaxed_density`); with `triples_density` the spin-blocked (T) step also differentiates with
+  respect to <ei||bc>, <ma||jk>, <ij||ab>. Memory estimate, Y1 refusal and the spin-orbital blocks of the response
+  are unchanged; `spin_adapted = false` keeps the old route. Same densities as that route to <= 1.2e-12 (CH3, CH2
+  triplet, OH, NO2, allyl def2-SVP, CCSD and CCSD(T), frozen core 0/1, converged to 1e-12); dipole of OH UHF def2-SVP
+  vs finite field 1.7e-9 a.u. (CCSD and CCSD(T)). UHF def2-SVP, all electrons, 16 threads, wall / peak RSS before ->
+  after (new: median of 3): NO2 CCSD 11.9 s / 1.98 GB -> 5.6 s / 1.77 GB, CCSD(T) 26.0 s / 8.27 GB -> 14.0 s / 7.79 GB;
+  allyl CCSD 72.4 s / 7.26 GB -> 18.1 s / 7.26 GB, CCSD(T) 208 s / 7.76 GB -> 89 s / 7.48 GB (n = 1);
+  1-methylallyl CCSD at memory_mb 27000 (estimate 24.6 GB) 264 s / 24.0 GB -> 61 s / 24.0 GB, at 13500 (over, with a
+  note) 57 s / 23.2 GB; allyl on one thread 62 s (density equal to 16 threads to 2e-16); at the default convergence
+  the two routes' densities differ by <= 7.3e-11.
+  Tests "cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)",
+  "cc: UHF relaxed CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)",
+  "slow-cc: UHF relaxed CCSD and CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route, NO2"; the
+  field-derivative tests of OH and CH3 UHF. [claude/ac1-uhf-relaxed-ccsd]
+- Closed-shell relaxed CCSD and CCSD(T) estimate with `spill = Never` (AB4): `closed_shell_relaxed_bytes(..., spill_never)`
+  adds the packed (ac|bd) (v^4/2 and a little more) and 2 o v^3 ((ia|bc) with the solver's copy) that then stay in memory
+  through the reverse pass; they were missing, so the refusal beyond twice `memory_mb` (Y1 rule, message names the needed
+  value) missed real need (benzene def2-SVP relaxed CCSD: peak 3576 MB against estimate 2657). Spill Auto estimate and
+  results unchanged. Test "cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its
+  estimate". Measured peaks in the report of AB4 (`$D/bench/ab4`).
+- Slow tests split into per-area ctest entries (AB1): the single `slow` entry (`dusk_tests -tc=slow*`) hit the 3600 s per-test
+  timeout inside test_jk in a full verify (job 2697201) and the remaining cases never ran. Now 35 entries (labels `slow` and
+  `slow-<area>`, e.g. `ctest -L slow-cc`; the dft, gradient, hessian areas in case groups plus a remainder entry that excludes
+  the groups, so no case can fall out), each with TIMEOUT 3600, PROCESSORS 4-8 and OMP_NUM_THREADS of the same size, run by
+  `ctest -L slow -j16`; wall of the full verify 72 min (A) / 77 min (B), the slow part of it ~65 min. Longest entries A / B (s):
+  slow-lindep 1228 / 1275 (8 threads, was 2078 at 4), slow-hessian-rik5 915 / 939, slow-hessian-charges5 814 / 870,
+  slow-hessian-rest 808 / 832, slow-hessian-mgga 779 / 877, slow-gradient-lapl 625 / 661, slow-dft-sad 537 / 630,
+  slow-response 374 / 531; all others below 500 s on both; all at most 36 % of the timeout. Before the split: dft 2009 s,
+  gradient 1372 s (B 1917 s), hessian beyond 3000 s as single entries. All 103 cases are kept, none weakened. Test: the new
+  fast entry `slow-guard` (every `slow-*` case is in exactly one entry; a new `slow-<area>` prefix must be added to
+  `DUSK_SLOW_AREAS` in tests/CMakeLists.txt). [ab1-slow-label-split]
 - Faster DFT SCF for small and medium molecules (NoSpherA2 `-occ` HAR wavefunctions): `XC::evaluate` factors each
   density D = L L^T (pivoted Cholesky; an SCF density has rank nocc) and takes a grid block's density from phi L
   (LDA, meta-GGA: np x nb x r; GGA: phi0 L, then (phi0 L) L^T for the gradient, 2 np nb r) instead of phi D (np nb^2)
@@ -21,6 +58,31 @@ covers it. Commits and branches in brackets.
   of water def2-TZVP within 2e-15 / 9e-16 (LDA, PBE, r2SCAN, B3LYP, one and two spins); alanine PBE0 def2-TZVP RI SCF
   energy changes by 7e-12 Eh, gly3 by 8e-12 Eh. XC density time alanine -50 %, gly3 -31 % (head node, 4 threads).
   Test "dft: densities from the low-rank factor of D equal the dense route". [claude/ac2-occ-har-scf]
+- Unrelaxed CCSD(T) density of a UHF reference on the spin-blocked route (AB2; NoSpherA2 `ccsd(t)` on a doublet or
+  triplet, which sets `triples_density`): `cc()` with `triples_density`, an unrestricted reference, `spin_adapted`
+  (default), no `relaxed_density` and no `frozen_orbital_perturbation` now runs the spin-blocked CCSD and Lambda
+  equations (cc_uhf.cpp) instead of the full spin-orbital ones. The (T) energy and its derivatives come from the
+  spin-orbital formula (`ccdetail::triples_energy`, new overload on `TriplesSlices`) on t1, t2, <ij||ab> and the (T)
+  slices assembled from the spin blocks, with the matrix products restricted to the spin blocks that are not zero
+  (`TriplesSlices::sectors`); dE/dt is mapped back to the stored t2 blocks (abab: the four mixed blocks summed) as the
+  constant Lambda source, dE/df into the density. The (T) part's memory (`uhf_triples_density_bytes`, 8 (3 o v^3 +
+  5 o^2 v^2 + o^3 v) bytes over spin orbitals) is checked before any integral: refused above twice `memory_mb`, a
+  note above it. Also on every route: the recomputed rows of the occupied (T) block no longer take two integer
+  divisions per element, and their o x o product runs on the BLAS threads (it ran on one). UHF def2-SVP, all
+  electrons, 16 threads, default `memory_mb`, wall / peak RSS before -> after (same node, alternating, n = 3): allyl
+  205 s / 6.8 GB -> 78 s / 3.1 GB, NO2 32 s / 8.1 GB -> 15 s / 7.0 GB (triples kept within `memory_mb`);
+  1-methylallyl not done in 51 min / >= 16.9 GB -> 628 s / 6.8 GB (n = 1); allyl on one thread 285 s. Same density as the
+  spin-orbital route (OH, CH2 triplet, both (T) choices, frozen core: <= 6.4e-13; CH3, NO2 frozen core in slow-cc) and
+  as pyscf (OH, CH3; NO2 dipole 1.1e-9 a.u. at nfc 0 and 1, outside the tests); 1 vs 16 threads 1.9e-16. Tests "cc:
+  UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one (frozen core too)",
+  "slow-cc: UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one, CH3 and NO2",
+  "cc: ccsdt-density OH UHF against pyscf", "cc: ccsdt-density options that do not fit are refused" (no test
+  compares time or memory). [claude/ab2-uhf-ccsd-t-density]
+- UHF CCSD(T) density (AB2 review): the CCSD blocks (ovvv, vovv, vvvo, <ab||cd> and their read buffers) are placed in
+  memory or on disk by `memory_mb` less the (T) derivatives' estimate, since they stay through the (T) part (Lambda
+  reads them). Before, allyl def2-SVP at `memory_mb` = the estimate (979 MB) peaked at 1598 MB RSS (blocks in memory on
+  top of the (T) buffers; Y1 allows 979 + 380). Same density. Test "cc: UHF CCSD(T) density with memory_mb at its (T)
+  estimate (CCSD blocks on disk) equals the in-memory run". [claude/ab2-uhf-ccsd-t-density]
 - A UHF/UKS singlet (nalpha = nbeta) without `stability_check` and `broken_symmetry` that converged to the spin-restricted
   solution (max|D_alpha - D_beta| < 1e-8) prints, at verbosity >= 1, "UHF converged to the restricted solution;
   stability_check = true (or broken_symmetry) looks for a lower broken-symmetry one" (N2 at 2.5 A: -108.0040 vs -108.6699

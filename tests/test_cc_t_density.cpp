@@ -490,9 +490,9 @@ static void closed_vs_spin_orbital(Sys& sys, int nfc, bool semicanonical) {
   for (int s = 0; s < 2; ++s)
     for (std::size_t m = 0; m < a.D[s].a.size(); ++m)
       dd = std::max(dd, std::abs(a.D[s].a[m] - b.D[s].a[m])), big = std::max(big, std::abs(a.D[s].a[m]));
-  std::printf("cc PRINT closed-shell vs spin-orbital CCSD(T) density %s, %d frozen, %s (T): E_(T) %.12f diff %.2e, E diff %.2e, "
+  std::printf("cc PRINT %s vs spin-orbital CCSD(T) density %s, %d frozen, %s (T): E_(T) %.12f diff %.2e, E diff %.2e, "
               "max |D| diff %.2e (max |D| %.2f)\n",
-              sys.name.c_str(), nfc, semicanonical ? "invariant" : "canonical-formula", a.e_triples, a.e_triples - b.e_triples,
+              sys.hf.wfn.unrestricted ? "spin-blocked" : "closed-shell", sys.name.c_str(), nfc, semicanonical ? "invariant" : "canonical-formula", a.e_triples, a.e_triples - b.e_triples,
               a.e_total - b.e_total, dd, big);
   CHECK(std::abs(a.e_triples - b.e_triples) < kRouteTol);
   CHECK(std::abs(a.e_total - b.e_total) < kRouteTol);
@@ -503,6 +503,24 @@ TEST_CASE("cc: closed-shell CCSD(T) unrelaxed density equals the spin-orbital ro
   closed_vs_spin_orbital(water_svp(), 0, true);
   closed_vs_spin_orbital(water_svp(), 1, true);
   closed_vs_spin_orbital(water_svp(), 0, false);
+}
+
+// The same for a UHF reference: the spin-blocked route (cc_uhf.cpp: spin-blocked CCSD and Lambda, the (T) derivatives
+// of the spin-orbital formula on tensors assembled from the spin blocks, mapped back as the Lambda source and the
+// density) against the spin-orbital route. Doublet and triplet, both (T) choices, frozen core. Tolerance as above.
+TEST_CASE("cc: UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one (frozen core too)") {
+  closed_vs_spin_orbital(oh_svp(), 0, true);
+  closed_vs_spin_orbital(oh_svp(), 1, true);
+  closed_vs_spin_orbital(oh_svp(), 0, false);
+  Sys ch2("ch2", "def2-svp", make_mol({{6, {0.0, 0.0, 0.0}}, {1, {0.992, 0.0, 0.421}}, {1, {-0.992, 0.0, 0.421}}}, 0, 3), true);
+  closed_vs_spin_orbital(ch2, 1, true);
+}
+
+TEST_CASE("slow-cc: UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one, CH3 and NO2") {
+  Sys ch3("ch3", "def2-svp", methyl(), true);
+  closed_vs_spin_orbital(ch3, 0, true);
+  Sys no2("no2", "def2-svp", make_mol({{7, {0.0, 0.0, 0.0}}, {8, {1.1023, 0.0, 0.4669}}, {8, {-1.1023, 0.0, 0.4669}}}, 0, 2), true);
+  closed_vs_spin_orbital(no2, 1, true);
 }
 
 // The closed-shell CCSD(T) density with the blocks on disk (memory_mb 0.05: (ac|bd), (ia|bc) and the DIIS history on
@@ -525,6 +543,33 @@ TEST_CASE("cc: closed-shell CCSD(T) density with the blocks on disk equals the i
               disk.e_total - ref.e_total, dd, int(ref.triples_kept), int(disk.triples_kept));
   CHECK(ref.triples_kept);
   CHECK_FALSE(disk.triples_kept);
+  CHECK(std::abs(disk.e_total - ref.e_total) < 1e-10);
+  CHECK(dd < 1e-10);
+}
+
+// The same for a UHF reference: memory_mb at the estimate of the (T) derivatives leaves the CCSD blocks nothing, so
+// ovvv, vovv, vvvo, vvvv and the DIIS history go to disk (the blocks stay through the (T) derivatives: without that
+// reservation their memory came on top of the estimate). Same density as the in-memory run; tolerance as above.
+TEST_CASE("cc: UHF CCSD(T) density with memory_mb at its (T) estimate (CCSD blocks on disk) equals the in-memory run") {
+  Sys& s = oh_svp();
+  CCOptions o;
+  o.conv_energy = 1e-13, o.conv_residual = 1e-12, o.triples_density = true;
+  const CCResult ref = cc(s.scf, s.hf, o);
+  const double mb = s.scf.options().memory_mb;
+  const std::string scratch = s.scf.options().scratch_dir;
+  s.scf.options().memory_mb = ccdetail::uhf_triples_density_bytes(9, 29, true) / 1048576.0;  // OH def2-SVP: 9 occupied, 29 virtual
+  s.scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
+  Options left = s.scf.options();
+  left.memory_mb = 0;  // what the (T) derivatives leave the CCSD blocks
+  const std::size_t no[2] = {5, 4}, nv[2] = {14, 15};
+  REQUIRE(ccdetail::ccsd_uhf_ovvv_on_disk(no, nv, left));
+  const CCResult disk = cc(s.scf, s.hf, o);
+  s.scf.options().memory_mb = mb, s.scf.options().scratch_dir = scratch;
+  double dd = 0;
+  for (int sp = 0; sp < 2; ++sp)
+    for (std::size_t m = 0; m < ref.D[sp].a.size(); ++m) dd = std::max(dd, std::abs(ref.D[sp].a[m] - disk.D[sp].a[m]));
+  std::printf("cc PRINT UHF CCSD(T) density OH, memory_mb at the (T) estimate: E diff %.2e, max |D| diff %.2e\n",
+              disk.e_total - ref.e_total, dd);
   CHECK(std::abs(disk.e_total - ref.e_total) < 1e-10);
   CHECK(dd < 1e-10);
 }
@@ -556,6 +601,12 @@ TEST_CASE("cc: ccsdt-density options that do not fit are refused") {
   Matrix skew = position(s.basis, 2);
   skew(0, 1) += 1e-3;
   CHECK_THROWS_AS(cc(s.scf, s.hf, {.density = false, .frozen_orbital_perturbation = &skew}), std::invalid_argument);
+  // the spin-blocked UHF route checks the (T) derivatives' memory before any integral: OH needs about 8 MB
+  const double need = ccdetail::uhf_triples_density_bytes(9, 29, true) / 1048576.0, mb = s.scf.options().memory_mb;
+  CHECK(need > 2.0);
+  s.scf.options().memory_mb = need / 2.5;
+  CHECK_THROWS_AS(cc(s.scf, s.hf, {.triples_density = true}), std::runtime_error);
+  s.scf.options().memory_mb = mb;
 }
 
 TEST_CASE("slow-cc: ccsdt-density water RHF frozen core against pyscf") { compare(water_svp(), 1); }

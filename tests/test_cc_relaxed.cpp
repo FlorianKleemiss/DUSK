@@ -285,6 +285,39 @@ TEST_CASE("cc: closed-shell relaxed density that exceeds memory_mb is refused be
   CHECK(ccrelax::closed_shell_relaxed_bytes(24, 5, 19, true) > ccrelax::closed_shell_relaxed_bytes(24, 5, 19, false));
 }
 
+// AB4: with spill = Never nothing goes to disk, so the estimate also counts the packed (ac|bd) and 2 o v^3 more; spill Auto
+// is unchanged, and cc() refuses with the larger need.
+TEST_CASE("cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its estimate") {
+  const Molecule mol = water_mol();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  for (const bool triples : {false, true}) {
+    CAPTURE(triples);
+    const double v = 19, o = 5, np = 0.5 * v * (v + 1), nm = 0.5 * v * (v - 1);
+    const double autob = ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, 5, 19, triples);
+    const double never = ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, 5, 19, triples, true);
+    CHECK(autob == ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, 5, 19, triples, false));
+    CHECK(never - autob == doctest::Approx(8 * (2 * o * v * v * v + np * np + nm * nm)));
+    scf.options().scratch_dir = temp_dir().string();
+    scf.options().memory_mb = 0.25;
+    for (const Spill sp : {Spill::Auto, Spill::Never}) {
+      scf.options().spill = sp;
+      std::string msg;
+      try {
+        cc(scf, r, CCOptions{.max_iter = 1, .triples_density = triples, .relaxed_density = true});
+      } catch (const std::runtime_error& e) {
+        msg = e.what();
+      }
+      const std::string within = "within memory_mb >= ";
+      const std::size_t at = msg.find(within);
+      REQUIRE(at != std::string::npos);
+      CHECK(std::stod(msg.substr(at + within.size())) == std::ceil((sp == Spill::Never ? never : autob) / 1048576.0));
+    }
+  }
+}
+
 // relaxed_density builds the symmetrised two-particle derivative and <tq||rs> a few q at a time (relaxed_chunk_cap, 256
 // MB); these molecules fit one chunk. One q per chunk must give the same density up to rounding (the sum over q is split
 // into other gemm calls): UHF with frozen core and the (T) part, and RHF.
@@ -575,4 +608,53 @@ TEST_CASE("cc: closed-shell relaxed CCSD density equals pyscf's (water, frozen c
 TEST_CASE("slow-cc: closed-shell relaxed CCSD density equals pyscf's, CH3CHO (frozen core 0 and 1)") {
   pyscf_check("ch3cho", acetaldehyde(), 0);
   pyscf_check("ch3cho", acetaldehyde(), 1);
+}
+
+// AC1: the relaxed density of an unrestricted reference takes CCSD, (T) and Lambda from the spin blocks (cc_uhf.cpp)
+// and one spin-orbital reverse pass of the Lagrangian at them; spin_adapted = false keeps the spin-orbital iterations
+// (the route before). Both converged to residuals below 1e-12: the same densities and energies. Tolerance fixed before
+// the run: 1e-10.
+namespace {
+Molecule ch2_triplet() { return make_mol({{6, {0, 0, 0}}, {1, {0, 0.991, 0.421}}, {1, {0, -0.991, 0.421}}}, 0, 3); }
+Molecule no2() { return make_mol({{7, {0, 0, 0}}, {8, {0, 1.100, 0.464}}, {8, {0, -1.100, 0.464}}}, 0, 2); }
+
+void blocked_vs_spin_orbital(const char* name, const Molecule& mol, const char* basis_name, int nfc, bool triples) {
+  constexpr double kRouteTol = 1e-10;
+  const auto basis = load_basis(mol, basis_name);
+  SCF scf(mol, basis, conv(true));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  CCOptions o{.frozen_core = nfc, .conv_energy = 1e-13, .conv_residual = 1e-12, .triples = triples};
+  o.relaxed_density = true;
+  o.triples_density = triples;
+  const CCResult a = cc(scf, r, o);
+  o.spin_adapted = false;
+  const CCResult b = cc(scf, r, o);
+  check_shape(scf, r.wfn, a.D_relaxed);
+  double dr = 0, du = 0;
+  for (int s = 0; s < 2; ++s) dr = std::max(dr, max_diff(a.D_relaxed[s], b.D_relaxed[s])), du = std::max(du, max_diff(a.D[s], b.D[s]));
+  const double de = std::abs(a.e_total - b.e_total);
+  std::printf("cc PRINT relaxed %s %s %s nfc %d, spin blocks vs spin orbitals: |D_relaxed| %.2e, |D| %.2e, |E| %.2e\n",
+              triples ? "CCSD(T)" : "CCSD", name, basis_name, nfc, dr, du, de);
+  CHECK(dr < kRouteTol);
+  CHECK(du < kRouteTol);
+  CHECK(de < kRouteTol);
+}
+}  // namespace
+
+TEST_CASE("cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)") {
+  blocked_vs_spin_orbital("ch3", methyl(), "def2-svp", 0, false);
+  blocked_vs_spin_orbital("ch3", methyl(), "def2-svp", 1, false);
+  blocked_vs_spin_orbital("ch2 triplet", ch2_triplet(), "def2-svp", 1, false);
+}
+
+TEST_CASE("cc: UHF relaxed CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)") {
+  blocked_vs_spin_orbital("oh", oh(), "def2-svp", 0, true);
+  blocked_vs_spin_orbital("ch2 triplet", ch2_triplet(), "def2-svp", 1, true);
+}
+
+TEST_CASE("slow-cc: UHF relaxed CCSD and CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route, NO2") {
+  blocked_vs_spin_orbital("no2", no2(), "def2-svp", 0, false);
+  blocked_vs_spin_orbital("no2", no2(), "def2-svp", 1, false);
+  blocked_vs_spin_orbital("no2", no2(), "def2-svp", 1, true);
 }
