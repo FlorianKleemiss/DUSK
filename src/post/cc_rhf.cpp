@@ -387,6 +387,264 @@ double triples(const Tensor& t1, const Tensor& t2, const OvvvRows& ovvv, const T
   return e / 3.0;
 }
 
+// ---- CCSD(T) density: derivatives of the (T) energy above ----
+// Over all ordered (i, j, k): E = 1/3 sum_ijk <P(W), Y>, Y = (W + V)/D, with P(X)_abc = 4 X_abc + X_bca + X_cab
+// - 2 X_acb - 2 X_cba - 2 X_bac (R above; self-adjoint over abc). With t~ = P(W)/D:
+//   dE = <dW, X> + 1/3 <dV, t~>,   X = (P(Y) + t~)/3,
+// W, V, t~, Y and X unchanged under the simultaneous permutations of (ia)(jb)(kc), so the functional of an ordered
+// triple is the same for all its orderings: the sums run over i <= j <= k, weighted by the number of distinct
+// orderings (as triples()). dW is the adjoint of triples_w; dV = (ia|jb) dt_kc + (ia|kc) dt_jb + (jb|kc) dt_ia plus
+// the disconnected f_ov term of the spin-orbital formula, f_kc t_ij^ab + f_jb t_ik^ac + f_ia t_jk^bc (f_ov is zero
+// here: its derivative only). Fock blocks (cc.cpp above triples_energy): the orbital-invariant (T) is
+// 1/3 <P(W)| Dt^-1 |W + V>, so with the three slots equal by the symmetry
+//   dE/df_il = - sum_{jk abc} t~^{ijk}_abc Y^{ljk}_abc,   dE/df_ad = + sum_{ijk bc} t~^{ijk}_abc Y^{ijk}_dbc,
+// whose diagonals are the derivatives of the canonical formula with respect to e_i and e_a. The vv block comes with
+// the loop over i <= j <= k; the oo block pairs the triples (i, j, k), (l, j, k) and takes a second loop over (j <= k,
+// every i): over t~ and Y kept from the first loop (2 v^3 doubles per triple) when they fit keep_bytes, else recomputed.
+
+// t~ = P(W)/D into Tt and Y = (W + V)/D into Yt of the ordered triple (i, j, k) (W from triples_w, S scratch); returns
+// the summand of triples(), sum_abc R V / D with its arithmetic
+double triple_tY(std::size_t i, std::size_t j, std::size_t k, const Tensor& t1, const Tensor& t2, const double* const* sl,
+                 const Tensor& ooov, const Tensor& ovov, const Vec& eo, const Vec& ev, Vec& S, Vec& W, Vec& Tt, Vec& Yt) {
+  const std::size_t o = eo.size(), v = ev.size();
+  triples_w(i, j, k, t2, sl, ooov, o, v, S, W);
+  const double dijk = eo[i] + eo[j] + eo[k];
+  auto g = [&](std::size_t p, std::size_t a, std::size_t q, std::size_t b) { return ovov.d[((p * v + a) * o + q) * v + b]; };
+  double e = 0;
+  for_abc_tiled(v, [&](std::size_t a, std::size_t b, std::size_t c0, std::size_t c1) {
+    const double gab = g(i, a, j, b), tjb = t1.d[j * v + b], tia = t1.d[i * v + a];
+    for (std::size_t c = c0; c < c1; ++c) {
+      const double wabc = W[(a * v + b) * v + c];
+      const double V = wabc + gab * t1.d[k * v + c] + g(i, a, k, c) * tjb + g(j, b, k, c) * tia;
+      const double R = 4 * wabc + W[(b * v + c) * v + a] + W[(c * v + a) * v + b] -
+                       2 * (W[(a * v + c) * v + b] + W[(c * v + b) * v + a] + W[(b * v + a) * v + c]);
+      const double d = dijk - ev[a] - ev[b] - ev[c];
+      e += R * V / d;
+      Tt[(a * v + b) * v + c] = R / d;
+      Yt[(a * v + b) * v + c] = V / d;
+    }
+  });
+  return e;
+}
+
+// G2 += (dW/dt2)^T X for the ordered triple (i, j, k): the adjoint of triples_w in t2 (every element independent, as
+// the tape takes t2). Per term of triples_w (permutation n: (x, y, z) of (i, j, k), the same (p, q, r) of (a, b, c)),
+// Xp [p][q][r] = X in that letter order, then
+//   G2 [y][z][f][r] += sum_pq (xp|qf) Xp [p q][r],   G2 [m][z][q][r] -= sum_p (xp|ym) Xp [p][q r].
+void triples_w_adjoint(std::size_t i, std::size_t j, std::size_t k, const Vec& X, const double* const* ovvv, const Tensor& ooov,
+                       std::size_t o, std::size_t v, Vec& Xp, double* G2) {
+  const std::size_t vv = v * v;
+  const std::size_t ijk[3] = {i, j, k}, stride[3] = {vv, v, 1};
+  static const int perm[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+  for (const auto& p : perm) {
+    const std::size_t x = ijk[p[0]], y = ijk[p[1]], z = ijk[p[2]];
+    const std::size_t s0 = stride[p[0]], s1 = stride[p[1]], s2 = stride[p[2]];
+    for (std::size_t u = 0; u < v; ++u)
+      for (std::size_t w = 0; w < v; ++w) {
+        const double* src = &X[u * s0 + w * s1];
+        double* dst = &Xp[(u * v + w) * v];
+        for (std::size_t r = 0; r < v; ++r) dst[r] = src[r * s2];
+      }
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)v, (int)v, (int)vv, 1.0, ovvv[x], (int)v, Xp.data(), (int)v, 1.0,
+                G2 + (y * o + z) * vv, (int)v);
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)o, (int)vv, (int)v, -1.0, &ooov.d[(x * o + y) * v * o], (int)o, Xp.data(),
+                (int)vv, 1.0, G2 + z * vv, (int)(o * vv));
+  }
+}
+
+}  // namespace
+
+namespace ccdetail {
+
+double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tensor& ovvv, const Tensor& ovoo, const Tensor& ovov,
+                                 const Vec& eo, const Vec& ev, int threads, ClosedShellTriplesGrad& grad) {
+  const std::size_t o = eo.size(), v = ev.size(), vv = v * v, vvv = v * vv;
+  const Tensor ooov = tn::permute(ovoo, "iajm", "ijam");  // [i][j][a][m] = (ia|jm)
+  std::vector<const double*> sl(o);
+  for (std::size_t x = 0; x < o; ++x) sl[x] = ovvv.d.data() + x * vvv;
+  const bool blocks = grad.fock_blocks;
+  grad.t1 = tn::make(t1.dim), grad.t2 = tn::make(t2.dim), grad.fov = tn::make(t1.dim);
+  grad.foo = tn::make({o, o}), grad.fvv = tn::make({v, v});
+
+  struct Triple {
+    std::size_t i, j, k;
+  };
+  std::vector<Triple> tr;
+  std::vector<std::size_t> id(o * o * o, 0);  // position of the triple i <= j <= k in tr (and among the kept ones)
+  for (std::size_t i = 0; i < o; ++i)
+    for (std::size_t j = i; j < o; ++j)
+      for (std::size_t k = j; k < o; ++k) id[(i * o + j) * o + k] = tr.size(), tr.push_back({i, j, k});
+  const std::size_t ntri = tr.size();
+
+  // t~ and Y of every triple kept for the oo pass when they fit keep_bytes less this function's own buffers (ooov,
+  // the derivative tensors, the rows of the oo pass and the first thread's scratch); otherwise that pass recomputes them
+  const double scratch = 8.0 * 6 * double(vvv);  // S, W, Tt, Yt, X, Xp
+  const double acc = 8.0 * double(t2.d.size() + 2 * t1.d.size() + vv + o * o);
+  const double own = 8.0 * double(ooov.d.size()) + acc + scratch + (blocks ? 16.0 * double(o * vvv) : 0.0);
+  const double need = 16.0 * double(ntri) * double(vvv);
+  const bool keep = blocks && need + own <= grad.keep_bytes;
+  const double rest = grad.keep_bytes - own - (keep ? need : 0.0);
+  grad.kept = keep;
+  if (blocks && !keep && grad.verbose)
+    std::printf("     (T) density: the triples need %.0f MB, more than memory_mb leaves: recomputed for the occupied block\n",
+                need / 1048576.0);
+  Vec Tk(keep ? ntri * vvv : 0), Yk(keep ? ntri * vvv : 0);
+
+  // first loop: one triple per iteration, threads over the triples (static round robin, so the sums do not depend on
+  // timing); each further thread keeps its own derivative sums (as many threads as keep_bytes leaves room for), added
+  // in thread order at the end, the first thread's are grad's own tensors
+  int nt = threads > 0 ? threads : omp_get_max_threads();
+  if (std::isfinite(grad.keep_bytes)) nt = static_cast<int>(std::clamp(1.0 + std::floor(std::max(rest, 0.0) / (acc + scratch)), 1.0, double(nt)));
+  struct Acc {
+    Tensor t1, t2, fov, fvv;
+    Vec eo;
+  };
+  std::vector<Acc> extra(static_cast<std::size_t>(nt > 1 ? nt - 1 : 0));
+  Vec geo(o, 0.0);  // dE/de_i (canonical formula, without the oo pass)
+  Vec et(ntri, 0.0);
+  {
+    OmpExceptions ex;
+    blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
+#pragma omp parallel num_threads(nt)
+    {
+      const int saved = blas::set_num_threads_local(1);
+      const int me = omp_get_thread_num();
+      Tensor *g1 = &grad.t1, *g2 = &grad.t2, *gf = &grad.fov, *gv = &grad.fvv;
+      Vec* ge = &geo;
+      Vec S, W, Tt, Yt, X, Xp;
+      ex.run([&] {
+        if (me > 0) {
+          Acc& a = extra[static_cast<std::size_t>(me - 1)];
+          a.t1 = tn::make(t1.dim), a.t2 = tn::make(t2.dim), a.fov = tn::make(t1.dim), a.fvv = tn::make({v, v}), a.eo.assign(o, 0.0);
+          g1 = &a.t1, g2 = &a.t2, gf = &a.fov, gv = &a.fvv, ge = &a.eo;
+        }
+        S.resize(vvv), W.resize(vvv), Tt.resize(vvv), Yt.resize(vvv), X.resize(vvv), Xp.resize(vvv);
+      });
+#pragma omp for schedule(static, 1)
+      for (std::ptrdiff_t n = 0; n < (std::ptrdiff_t)ntri; ++n)
+        ex.run([&] {
+          const std::size_t i = tr[n].i, j = tr[n].j, k = tr[n].k;
+          const double mult = i == k ? 1.0 : (i == j || j == k) ? 3.0 : 6.0, f3 = mult / 3.0;
+          et[n] = mult * triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, Tt, Yt);
+          if (keep) {
+            std::copy(Tt.begin(), Tt.end(), Tk.begin() + n * vvv);
+            std::copy(Yt.begin(), Yt.end(), Yk.begin() + n * vvv);
+          }
+          // X = mult (P(Y) + t~)/3 into the adjoint of triples_w
+          for_abc_tiled(v, [&](std::size_t a, std::size_t b, std::size_t c0, std::size_t c1) {
+            for (std::size_t c = c0; c < c1; ++c) {
+              const double P = 4 * Yt[(a * v + b) * v + c] + Yt[(b * v + c) * v + a] + Yt[(c * v + a) * v + b] -
+                               2 * (Yt[(a * v + c) * v + b] + Yt[(c * v + b) * v + a] + Yt[(b * v + a) * v + c]);
+              X[(a * v + b) * v + c] = f3 * (P + Tt[(a * v + b) * v + c]);
+            }
+          });
+          triples_w_adjoint(i, j, k, X, sl.data(), ooov, o, v, Xp, g2->d.data());
+          // V: t1 and f_ov
+          auto g = [&](std::size_t p, std::size_t a, std::size_t q, std::size_t b) { return ovov.d[((p * v + a) * o + q) * v + b]; };
+          const double* tij = &t2.d[(i * o + j) * vv];
+          const double* tik = &t2.d[(i * o + k) * vv];
+          const double* tjk = &t2.d[(j * o + k) * vv];
+          double s = 0;
+          for (std::size_t a = 0; a < v; ++a)
+            for (std::size_t b = 0; b < v; ++b) {
+              const double gab = g(i, a, j, b);
+              double sa = 0, sa_f = 0, sb = 0, sb_f = 0;
+              for (std::size_t c = 0; c < v; ++c) {
+                const double tt = f3 * Tt[(a * v + b) * v + c];
+                s += Tt[(a * v + b) * v + c] * Yt[(a * v + b) * v + c];
+                g1->d[k * v + c] += tt * gab;
+                gf->d[k * v + c] += tt * tij[a * v + b];
+                sb += tt * g(i, a, k, c), sb_f += tt * tik[a * v + c];
+                sa += tt * g(j, b, k, c), sa_f += tt * tjk[b * v + c];
+              }
+              g1->d[j * v + b] += sb, gf->d[j * v + b] += sb_f;
+              g1->d[i * v + a] += sa, gf->d[i * v + a] += sa_f;
+            }
+          // vv block: the three slots, sum_bc t~_abc Y_dbc + sum_bc t~_bac Y_bdc + sum_bc t~_bca Y_bcd
+          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)vv, f3, Tt.data(), (int)vv, Yt.data(), (int)vv, 1.0,
+                      gv->d.data(), (int)v);
+          for (std::size_t b = 0; b < v; ++b)
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)v, (int)v, (int)v, f3, &Tt[b * vv], (int)v, &Yt[b * vv], (int)v,
+                        1.0, gv->d.data(), (int)v);
+          cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)v, (int)v, (int)vv, f3, Tt.data(), (int)v, Yt.data(), (int)v, 1.0,
+                      gv->d.data(), (int)v);
+          // oo diagonal (canonical formula): - <t~, Y> for each slot
+          (*ge)[i] -= f3 * s, (*ge)[j] -= f3 * s, (*ge)[k] -= f3 * s;
+        });
+      blas::set_num_threads_local(saved);
+    }
+    ex.rethrow();
+  }
+  for (const Acc& a : extra) {
+    for (std::size_t m = 0; m < a.t1.d.size(); ++m) grad.t1.d[m] += a.t1.d[m], grad.fov.d[m] += a.fov.d[m];
+    for (std::size_t m = 0; m < a.t2.d.size(); ++m) grad.t2.d[m] += a.t2.d[m];
+    for (std::size_t m = 0; m < a.fvv.d.size(); ++m) grad.fvv.d[m] += a.fvv.d[m];
+    for (std::size_t m = 0; m < o; ++m) geo[m] += a.eo[m];
+  }
+  std::vector<Acc>().swap(extra);
+  double e = 0;
+  for (double x : et) e += x;
+
+  if (!blocks) {  // the canonical formula: diagonal elements (denominator) only
+    for (std::size_t a = 0; a < v; ++a)
+      for (std::size_t d = 0; d < v; ++d)
+        if (a != d) grad.fvv.d[a * v + d] = 0.0;
+    for (std::size_t m = 0; m < o; ++m) grad.foo.d[m * o + m] = geo[m];
+    return e / 3.0;
+  }
+  // oo block: per pair j <= k (the pair (k, j) gives the same), t~ and Y of (i, j, k) for every i, kept or recomputed
+  Timer tm("cc_triples_oo");
+  Vec TT(o * vvv), YY(o * vvv);
+  for (std::size_t j = 0; j < o; ++j)
+    for (std::size_t k = j; k < o; ++k) {
+      OmpExceptions ex;
+      {
+        blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(nt)
+        {
+          const int saved = blas::set_num_threads_local(1);
+          Vec S, W, Tt, Yt;
+          if (!keep) ex.run([&] { S.resize(vvv), W.resize(vvv), Tt.resize(vvv), Yt.resize(vvv); });
+#pragma omp for schedule(static, 1)
+          for (std::ptrdiff_t ii = 0; ii < (std::ptrdiff_t)o; ++ii)
+            ex.run([&] {
+              const std::size_t i = static_cast<std::size_t>(ii);
+              double *tt = &TT[i * vvv], *yy = &YY[i * vvv];
+              if (!keep) {
+                triple_tY(i, j, k, t1, t2, sl.data(), ooov, ovov, eo, ev, S, W, Tt, Yt);
+                std::copy(Tt.begin(), Tt.end(), tt), std::copy(Yt.begin(), Yt.end(), yy);
+                return;
+              }
+              // the kept triple sorted; slot q of it holds the slot `from[q]` of (i, j, k)
+              std::array<std::pair<std::size_t, int>, 3> s = {{{i, 0}, {j, 1}, {k, 2}}};
+              std::sort(s.begin(), s.end());
+              std::size_t st[3];
+              const std::size_t stride[3] = {vv, v, 1};
+              for (int q = 0; q < 3; ++q) st[s[q].second] = stride[q];
+              const std::size_t at = id[(s[0].first * o + s[1].first) * o + s[2].first] * vvv;
+              for (std::size_t a = 0; a < v; ++a)
+                for (std::size_t b = 0; b < v; ++b) {
+                  const std::size_t base = at + a * st[0] + b * st[1];
+                  for (std::size_t c = 0; c < v; ++c) {
+                    tt[(a * v + b) * v + c] = Tk[base + c * st[2]];
+                    yy[(a * v + b) * v + c] = Yk[base + c * st[2]];
+                  }
+                }
+            });
+          blas::set_num_threads_local(saved);
+        }
+      }
+      ex.rethrow();
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)o, (int)o, (int)vvv, j < k ? -2.0 : -1.0, TT.data(), (int)vvv,
+                  YY.data(), (int)vvv, 1.0, grad.foo.d.data(), (int)o);
+    }
+  return e / 3.0;
+}
+
+}  // namespace ccdetail
+
+namespace {
+
 // The tape constants from the integral blocks: block("ovvo") etc. gives (pq|rs) with p, q, r, s in the active occupied
 // ('o', no of them) or virtual ('v', nv) orbitals as a tensor [p][q][r][s]; vvvv applies (ac|bd) (see Consts). foo
 // (no x no) and fvv (nv x nv) are the Fock blocks, f_ov is zero.
@@ -681,9 +939,10 @@ struct Lambda {
 };
 
 // Lambda: stationarity of L = E + lam . Omega in t, Jacobi + DIIS on lam = lam + sym(dL/dt) / D. Afterwards T.g holds
-// dL/d(everything) at the converged lam (the last backward pass).
+// dL/d(everything) at the converged lam (the last backward pass). tg (CCSD(T) density, else nullptr): L gets E_(T)
+// added, its t derivatives a constant source of the equations.
 Lambda solve_lambda(Tape& T, const Amplitudes& amp, const Vec& D1, const Vec& D2, std::size_t no, std::size_t nv, const CCOptions& opt,
-                    std::optional<std::string> diis_dir = std::nullopt) {
+                    std::optional<std::string> diis_dir = std::nullopt, const ccdetail::ClosedShellTriplesGrad* tg = nullptr) {
   const Tensor &t1 = amp.t1, &t2 = amp.t2;
   auto swap_pairs = [&](const Tensor& A, std::size_t i, std::size_t j, std::size_t a, std::size_t b) {
     return A.d[((j * no + i) * nv + b) * nv + a];
@@ -708,6 +967,10 @@ Lambda solve_lambda(Tape& T, const Amplitudes& amp, const Vec& D1, const Vec& D2
   for (int it = 1; it <= opt.max_iter; ++it) {
     T.v[r.vl1] = l1, T.v[r.vl2] = l2;
     T.backward(r.L);
+    if (tg) {  // L = E_CCSD + E_(T) + lam . Omega: dE_(T)/dt is a constant source
+      for (std::size_t m = 0; m < tg->t1.d.size(); ++m) T.g[amp.a1].d[m] += tg->t1.d[m];
+      for (std::size_t m = 0; m < tg->t2.d.size(); ++m) T.g[amp.a2].d[m] += tg->t2.d[m];
+    }
     const Tensor &g1 = T.g[amp.a1], &g2 = T.g[amp.a2];
     Tensor r1 = g1, r2{t2.dim, tn::take(t2.d.size(), false)};  // r2: the part of g2 with the symmetry of t2
 #pragma omp parallel for collapse(2) schedule(static) if (no * no * nv * nv >= 262144)
@@ -1237,7 +1500,24 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   res.e_ccsd = res.e_hf + res.e_ccsd_corr;
   res.e_total = res.e_ccsd;
 
-  if (opt.triples) {
+  ccdetail::ClosedShellTriplesGrad tg;  // dE_(T)/d(t1, t2, f); filled for the CCSD(T) density only
+  if (opt.triples && opt.triples_density) {
+    Timer tm("cc_triples");
+    tn::pool_trim();  // (T) does not use the tape: its memory is what memory_mb leaves, not the pool's
+    const Vec eo(eps.begin() + nfc, eps.begin() + nocc), ev(eps.begin() + nocc, eps.end());
+    // (ia|bc) on disk (per-block route): read whole for the derivatives, as for the relaxed pieces
+    const Tensor ovvv_read = c.s_ovvv ? tn::read(*c.s_ovvv, 0, no) : Tensor{};
+    const Tensor& ovvv = c.s_ovvv ? ovvv_read : T.v[c.ovvv];
+    tg.fock_blocks = opt.triples_semicanonical;
+    tg.verbose = scf.options().verbosity >= 1;
+    // memory_mb less what this path holds while the triples run (the function subtracts its own buffers)
+    // shortcut: the SCF's own holdings (stored integrals) are not counted, as in cc()
+    auto bytes = [](const Tensor& x) { return 8.0 * double(x.d.size()); };
+    tg.keep_bytes = scf.options().memory_mb * 1048576.0 - (T.bytes() + read_buffers + 8.0 * double(D1.size() + D2.size()) + bytes(ovvv_read));
+    res.e_triples = ccdetail::triples_closed_shell_grad(t1, t2, ovvv, T.v[c.ovoo], T.v[c.ovov], eo, ev, scf.options().threads, tg);
+    res.e_total += res.e_triples;
+    res.triples_kept = tg.kept;
+  } else if (opt.triples) {
     Timer tm("cc_triples");
     tn::pool_trim();  // (T) does not use the tape: its memory is what memory_mb leaves, not the pool's
     const Vec eo(eps.begin() + nfc, eps.begin() + nocc), ev(eps.begin() + nocc, eps.end());
@@ -1253,20 +1533,30 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   if (!opt.density) return res;
 
   // ---- Lambda: stationarity of L in t ----
-  const Lambda lam = solve_lambda(T, amp, D1, D2, no, nv, opt, diis_dir);
+  const Lambda lam = solve_lambda(T, amp, D1, D2, no, nv, opt, diis_dir, opt.triples_density ? &tg : nullptr);
   res.iterations_lambda = lam.iterations;
 
   // ---- density: dL/df_pq at the converged t and lam is the spin-summed gamma_pq (T.g holds it from the last pass) ----
   Timer tm_density("cc_density");
   Matrix M(n, n);
   {
-    const Matrix gam = density_from_gradients(T, c, no, nv);  // spin-summed, active orbitals; M is the alpha density
+    Matrix gam = density_from_gradients(T, c, no, nv);  // spin-summed, active orbitals; M is the alpha density
+    if (opt.triples_density) {  // + dE_(T)/df, symmetrised as the rest: oo and vv blocks, f_ia (disconnected triples)
+      for (std::size_t i = 0; i < no; ++i)
+        for (std::size_t j = 0; j < no; ++j) gam(i, j) += 0.5 * (tg.foo.d[i * no + j] + tg.foo.d[j * no + i]);
+      for (std::size_t a = 0; a < nv; ++a)
+        for (std::size_t b = 0; b < nv; ++b) gam(no + a, no + b) += 0.5 * (tg.fvv.d[a * nv + b] + tg.fvv.d[b * nv + a]);
+      for (std::size_t i = 0; i < no; ++i)
+        for (std::size_t a = 0; a < nv; ++a) gam(i, no + a) += 0.5 * tg.fov.d[i * nv + a], gam(no + a, i) += 0.5 * tg.fov.d[i * nv + a];
+    }
     for (std::size_t p = 0; p < no + nv; ++p)
       for (std::size_t q = 0; q < no + nv; ++q) M(nfc + p, nfc + q) = 0.5 * gam(p, q);
   }
   for (std::size_t p = 0; p < nocc; ++p) M(p, p) += 1.0;  // HF occupations, frozen core included
   res.D[0] = la::gemm(la::gemm(w.C[0], false, M, false), false, w.C[0], true);
   res.D[1] = res.D[0];
+  // shortcut: the relaxed pieces have no (T) terms (cc() routes relaxed CCSD(T) to the spin orbitals), upgrade: AA4
+  if (pieces && opt.triples_density) throw std::logic_error("cc: closed-shell relaxed pieces without the (T) terms");
   if (pieces) *pieces = relaxed_pieces(T, c, base, t1, t2, lam.l1, lam.l2, scf, w, nfc, held);
   return res;
 }
