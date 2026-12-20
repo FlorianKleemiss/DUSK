@@ -55,6 +55,35 @@ constexpr std::size_t kChunkBlocksPerThread = 8;  // 8 against 4: 0.96x on sucro
 // of the assembly work than 1e-12 / 1e-9); tie them to the SCF thresholds if a looser convergence should buy more speed.
 constexpr double kIncTheta = 1e-12, kIncCap = 1e-9;
 
+// Block scratch that is overwritten before it is read: grown, never shrunk. vector::resize zero-fills every element it
+// adds, so a thread_local buffer resized down and up again for blocks of varying size was zero-filled anew on most
+// blocks (memset was a visible share of the XC pass). Capacity: at most the largest request (the same as before).
+inline void grow(std::vector<double>& v, std::size_t n) {
+  if (v.size() < n) v.resize(n);
+}
+
+// std::allocator that default-initialises: resize leaves new doubles unset (the AO cache, written whole right after)
+template <class T>
+struct NoInitAlloc : std::allocator<T> {
+  template <class U>
+  struct rebind {
+    using other = NoInitAlloc<U>;
+  };
+  NoInitAlloc() = default;
+  template <class U>
+  NoInitAlloc(const NoInitAlloc<U>&) noexcept {}
+  template <class U>
+  void construct(U* p) noexcept {
+    ::new ((void*)p) U;
+  }
+  template <class U, class... A>
+  void construct(U* p, A&&... a) {
+    ::new ((void*)p) U(std::forward<A>(a)...);
+  }
+  friend bool operator==(const NoInitAlloc&, const NoInitAlloc&) { return true; }
+};
+using AoVec = std::vector<double, NoInitAlloc<double>>;
+
 int family_of(int libxc_family) {
   switch (libxc_family) {
     case XC_FAMILY_LDA: case XC_FAMILY_HYB_LDA: return 0;
@@ -222,7 +251,7 @@ struct XC::Impl {
   std::vector<char> keep;   // per block: its AO values are cached
   std::size_t cache_bytes = 0;
   bool cache_off = false;   // XC::suspend_ao_cache: nothing is kept or read from ao while set
-  std::vector<std::vector<double>> ao;
+  std::vector<AoVec> ao;
   std::vector<std::size_t> chunk_end;  // accumulation chunks: blocks [chunk_end[i-1], chunk_end[i])
   // the block triangles of one chunk stay allocated for the life of the XC object; buf_bytes (counted in cache_mb) is
   // what they can grow to. shortcut: a budget below kChunkBytes does not limit them (they may take about kChunkBytes
@@ -381,21 +410,23 @@ struct XC::Impl {
     const std::size_t p0 = grid.block[k], np = grid.block[k + 1] - p0, nb = bfs[k].size();
     const bool kept = keep[k] && !cache_off;
     if (kept && !ao[k].empty()) return ao[k].data();
-    std::vector<double>& out = kept ? ao[k] : buf;  // each block is written by one thread per pass
-    out.resize(ncomp * np * nb);
+    // each block is written by one thread per pass; neither buffer is zero-filled (ao_values writes every element)
+    double* out;
+    if (kept) ao[k].resize(ncomp * np * nb), out = ao[k].data();
+    else grow(buf, ncomp * np * nb), out = buf.data();
     if (!lapl) {
-      bite::ao_values(basis, shells[k], np, &grid.xyz[3 * p0], deriv, out.data());
-      return out.data();
+      bite::ao_values(basis, shells[k], np, &grid.xyz[3 * p0], deriv, out);
+      return out;
     }
     // bite's order 2: value | x y z | xx xy xz yy yz zz. Kept: value | x y z | laplacian
     thread_local std::vector<double> d2;
     const std::size_t n = np * nb;
-    d2.resize(10 * n);
+    grow(d2, 10 * n);
     bite::ao_values(basis, shells[k], np, &grid.xyz[3 * p0], 2, d2.data());
-    std::copy_n(d2.data(), 4 * n, out.data());
+    std::copy_n(d2.data(), 4 * n, out);
     const double *xx = &d2[4 * n], *yy = &d2[7 * n], *zz = &d2[9 * n];
     for (std::size_t i = 0; i < n; ++i) out[4 * n + i] = xx[i] + yy[i] + zz[i];
-    return out.data();
+    return out;
   }
 
   double nl_evaluate(const XC& xc, const std::vector<Matrix>& D, std::vector<Matrix>& V);
@@ -424,7 +455,7 @@ std::size_t XC::ao_cache_bytes() const { return impl_->cache_off ? 0 : impl_->ca
 void XC::suspend_ao_cache(bool off) {
   impl_->cache_off = off;
   if (off)
-    for (auto& v : impl_->ao) std::vector<double>().swap(v);
+    for (auto& v : impl_->ao) AoVec().swap(v);
 }
 std::size_t XC::buffer_bytes() const { return (std::size_t)impl_->buf_bytes; }
 std::size_t XC::work_bytes() const { return (std::size_t)impl_->work_bytes; }
@@ -464,7 +495,7 @@ double densities(const Block& B, const std::vector<Matrix>& M, double fac, bool 
   const std::size_t np = B.np, nb = B.nb, ns = M.size(), rows = with_tau ? 4 * np : np;
   rho.assign(ns * np, 0.0), grad.assign(ns * 3 * np, 0.0), tau.assign(ns * np, 0.0);
   if (lap) lap->assign(ns * np, 0.0);
-  Dl.resize(nb * nb), X.resize(rows * nb);
+  grow(Dl, nb * nb), grow(X, rows * nb);
   for (std::size_t s = 0; s < ns; ++s) {
     for (std::size_t i = 0; i < nb; ++i) {
       const double* src = M[s].a.data() + B.bf[i] * M[s].cols;
@@ -615,7 +646,7 @@ double densities_lr(const Block& B, const std::vector<Matrix>& L, double fac, bo
     const std::size_t r = L[s].cols;
     if (r == 0) continue;
     const bool gga = B.deriv && !with_tau;
-    Lb.resize(nb * r), X.resize(rows * r + (gga ? np * nb : 0));
+    grow(Lb, nb * r), grow(X, rows * r + (gga ? np * nb : 0));
     for (std::size_t i = 0; i < nb; ++i) std::copy_n(L[s].a.data() + B.bf[i] * r, r, &Lb[i * r]);
     cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)r, (int)nb, 1.0, B.ao, (int)nb, Lb.data(),
                 (int)r, 0.0, X.data(), (int)r);
@@ -667,38 +698,60 @@ double densities_lr(const Block& B, const std::vector<Matrix>& L, double fac, bo
 // stacked components: exactly symmetric, half the flops of the general product.
 // vl[p][s] (null without the laplacian; needs vt): adds w vl_s (phi0^T lap phi + lap phi^T phi0 + 2 sum_c phi_c^T phi_c),
 // the derivative of lap rho; its first part goes into Z, its second rides with the tau term.
-void potential(const Block& B, std::size_t ns, const double* vr, const double* g, const double* vt, const double* vl,
-               double* Vb, std::vector<double>& Z) {
+// sel (null: all of B's functions): only the functions B.bf[sel[i]] (sel ascending local indices; Vb is nsel x nsel).
+// Z reads their components in place; only the rows the product takes (the value, with tau also the gradient) are
+// gathered into A. Each element is the same expression of the same operands as for a block gathered whole.
+template <class Col>
+static void potential_impl(const Block& B, std::size_t ns, const double* vr, const double* g, const double* vt,
+                           const double* vl, double* Vb, std::vector<double>& Z, const double* A, std::size_t m, Col col) {
   const std::size_t np = B.np, nb = B.nb, rows = vt ? 4 * np : np;
-  Z.resize(rows * nb);
+  grow(Z, rows * m);
   for (std::size_t s = 0; s < ns; ++s) {
     for (std::size_t p = 0; p < np; ++p) {
       const double v = 0.5 * vr[p * ns + s], w = B.w[p];
       double gc[3] = {0, 0, 0};
       for (int c = 0; c < 3 * B.deriv; ++c) gc[c] = g[(s * 3 + c) * np + p];
       const double* f0 = B.phi(0) + p * nb;
-      double* z = &Z[p * nb];
+      double* z = &Z[p * m];
       if (B.deriv) {
         const double *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb, *fz = B.phi(3) + p * nb;
-        for (std::size_t j = 0; j < nb; ++j) z[j] = w * (v * f0[j] + gc[0] * fx[j] + gc[1] * fy[j] + gc[2] * fz[j]);
+        for (std::size_t j = 0; j < m; ++j) {
+          const std::size_t i = col(j);
+          z[j] = w * (v * f0[i] + gc[0] * fx[i] + gc[1] * fy[i] + gc[2] * fz[i]);
+        }
       } else
-        for (std::size_t j = 0; j < nb; ++j) z[j] = w * v * f0[j];
+        for (std::size_t j = 0; j < m; ++j) z[j] = w * v * f0[col(j)];
       if (vl) {
         const double l = w * vl[p * ns + s];
         const double* fl = B.phi(4) + p * nb;
-        for (std::size_t j = 0; j < nb; ++j) z[j] += l * fl[j];
+        for (std::size_t j = 0; j < m; ++j) z[j] += l * fl[col(j)];
       }
     }
     for (int c = 1; vt && c < 4; ++c)
       for (std::size_t p = 0; p < np; ++p) {
         const double t = B.w[p] * (0.25 * vt[p * ns + s] + (vl ? vl[p * ns + s] : 0.0));  // syr2k doubles it
         const double* fc = B.phi(c) + p * nb;
-        double* z = &Z[(c * np + p) * nb];
-        for (std::size_t j = 0; j < nb; ++j) z[j] = t * fc[j];
+        double* z = &Z[(c * np + p) * m];
+        for (std::size_t j = 0; j < m; ++j) z[j] = t * fc[col(j)];
       }
-    cblas_dsyr2k(CblasRowMajor, CblasUpper, CblasTrans, (int)nb, (int)rows, 1.0, B.ao, (int)nb, Z.data(),
-                 (int)nb, 0.0, Vb + s * nb * nb, (int)nb);
+    cblas_dsyr2k(CblasRowMajor, CblasUpper, CblasTrans, (int)m, (int)rows, 1.0, A, (int)m, Z.data(), (int)m, 0.0,
+                 Vb + s * m * m, (int)m);
   }
+}
+
+void potential(const Block& B, std::size_t ns, const double* vr, const double* g, const double* vt, const double* vl,
+               double* Vb, std::vector<double>& Z, const std::vector<std::size_t>* sel = nullptr,
+               std::vector<double>* Abuf = nullptr) {
+  if (!sel) return potential_impl(B, ns, vr, g, vt, vl, Vb, Z, B.ao, B.nb, [](std::size_t j) { return j; });
+  const std::size_t np = B.np, nb = B.nb, m = sel->size(), rows = vt ? 4 * np : np;
+  const std::size_t* ix = sel->data();
+  grow(*Abuf, rows * m);
+  for (std::size_t q = 0; q < rows; ++q) {  // rows of the stacked components 0..rows/np-1
+    const double* src = B.ao + q * nb;
+    double* dst = Abuf->data() + q * m;
+    for (std::size_t j = 0; j < m; ++j) dst[j] = src[ix[j]];
+  }
+  potential_impl(B, ns, vr, g, vt, vl, Vb, Z, Abuf->data(), m, [ix](std::size_t j) { return ix[j]; });
 }
 
 // libxc input layout: rho[p][s], sigma[p][aa ab bb], tau[p][s]
@@ -834,6 +887,7 @@ static std::vector<Matrix> over_blocks(std::vector<std::vector<double>>& buf, co
   {
     const int tid = omp_get_thread_num(), nth = omp_get_num_threads();
     const int saved = blas::set_num_threads_local(1);  // sequential BLAS inside our own parallel region
+    std::vector<std::size_t> rs;                       // runs of a block's functions (scatter)
     std::size_t c0 = 0;
     for (const std::size_t c1 : chunk_end) {
 #pragma omp for schedule(dynamic, 1)
@@ -842,24 +896,36 @@ static std::vector<Matrix> over_blocks(std::vector<std::vector<double>>& buf, co
         used[k - c0] = nullptr;
         ex.run([&] {
           omp_fault_point(2);
-          // grown to the exact size (resize may double the capacity): the buffers stay within what chunk_blocks counted
+          // grown to the exact size (resize may double the capacity): the buffers stay within what chunk_blocks counted;
+          // never shrunk (a resize down and up again zero-filled it anew; every body overwrites what it returns)
           const std::size_t need = ns * bfs[k].size() * bfs[k].size();
-          if (b.capacity() < need) std::vector<double>(need).swap(b);
-          b.resize(need);
+          if (b.size() < need) std::vector<double>(need).swap(b);
           used[k - c0] = body(tid, (std::size_t)k, b.data());
         });
       }
-      // scatter: this thread owns the global rows r with r % nth == tid
+      // scatter: this thread owns the global rows r with r % nth == tid. A block's functions come in runs of
+      // consecutive global indices (whole shells): rs[r] = the first local index of run r (rs.back() = nb), each run
+      // added as one contiguous (vectorised) piece of the row; the same additions as element by element
       for (std::size_t k = c0; k < c1; ++k) {
         if (!used[k - c0]) continue;
         const std::vector<std::size_t>& bf = *used[k - c0];
         const std::size_t nb = bf.size();
+        rs.clear();
+        for (std::size_t j = 0; j < nb; ++j)
+          if (j == 0 || bf[j] != bf[j - 1] + 1) rs.push_back(j);
+        rs.push_back(nb);
         for (int s = 0; s < ns; ++s)
-          for (std::size_t i = 0; i < nb; ++i) {
+          for (std::size_t i = 0, r0 = 0; i < nb; ++i) {
+            while (rs[r0 + 1] <= i) ++r0;  // the run holding i
             if (bf[i] % nth != (std::size_t)tid) continue;
             double* row = &V[s](bf[i], 0);
             const double* src = &buf[k - c0][(s * nb + i) * nb];
-            for (std::size_t j = i; j < nb; ++j) row[bf[j]] += src[j];
+            for (std::size_t r = r0; r + 1 < rs.size(); ++r) {
+              const std::size_t a = std::max(rs[r], i), e = rs[r + 1];
+              double* dst = row + bf[a];
+#pragma omp simd
+              for (std::size_t j = a; j < e; ++j) dst[j - a] += src[j];
+            }
           }
       }
 #pragma omp barrier
@@ -918,6 +984,7 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
   Vxc = over_blocks(I.blockbuf, I.bfs, I.chunk_end, n, ns, I.threads, [&](int tid, std::size_t k, double* Vb) -> const std::vector<std::size_t>* {
     thread_local std::vector<double> aobuf, Dl, X, rho, grad, tau, lap, rin, sigma, tin, lapl, zk, vrho, vsigma, vtau,
         vlapl, gv, z1, vr1, vs1, vl1, vt1, Z, sub;
+    thread_local std::vector<std::size_t> sel;  // the kept functions of an incremental pass, local indices
     const std::size_t p0 = G.block[k], np = G.block[k + 1] - p0, nb = I.bfs[k].size();
     I.drop_kind[k] = 0;
     if (nb == 0) return nullptr;
@@ -985,7 +1052,6 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
     double* const vq[4] = {vrho.data(), gv.data(), vtau.data(), vlapl.data()};
     const std::size_t vlen[4] = {ns * np, deriv ? ns * 3 * np : 0, fam == 2 ? ns * np : 0, I.lapl ? ns * np : 0};
     const std::vector<std::size_t>* out = &I.bfs[k];
-    std::optional<Block> Bsub;
     std::vector<double>* Rp = I.incremental ? &I.vref[k] : nullptr;
     if (!inc) {
       if (Rp) {
@@ -1039,22 +1105,14 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
       // vref + dv: exactly what Vref holds after this pass
       for (std::size_t q = 0, at = 0; q < 4; at += vlen[q++])
         for (std::size_t i = 0; i < vlen[q]; ++i) R[at + i] += vq[q][i];
-      if (kept.size() < nb) {
-        const std::size_t nk = kept.size();
-        sub.resize(I.ncomp * np * nk);
-        for (int c = 0; c < I.ncomp; ++c)
-          for (std::size_t p = 0; p < np; ++p) {
-            const double* src = B.phi(c) + p * nb;
-            double* dst = &sub[(c * np + p) * nk];
-            for (std::size_t j = 0; j < nk; ++j) dst[j] = src[kept[j]];
-          }
+      if (kept.size() < nb) {  // potential() of the subset; the returned list names the global functions
+        sel.assign(kept.begin(), kept.end());
         for (std::size_t& j : kept) j = I.bfs[k][j];
-        Bsub.emplace(Block{sub.data(), np, nk, kept, B.w, deriv, I.lapl});
         out = &kept;
       }
     }
-    potential(Bsub ? *Bsub : B, ns, vrho.data(), gv.data(), fam == 2 ? vtau.data() : nullptr,
-              I.lapl ? vlapl.data() : nullptr, Vb, Z);
+    potential(B, ns, vrho.data(), gv.data(), fam == 2 ? vtau.data() : nullptr, I.lapl ? vlapl.data() : nullptr, Vb, Z,
+              out != &I.bfs[k] ? &sel : nullptr, &sub);
     const auto c4 = clk::now();
     cpu[tid][0] += secs(c0, c1), cpu[tid][1] += secs(c1, c2), cpu[tid][2] += secs(c2, c3), cpu[tid][3] += secs(c3, c4);
     return out;
