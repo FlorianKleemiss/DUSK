@@ -2,6 +2,40 @@
 
 The first section is the newest measurement (CCSD density tape permutations, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
 
+## NoSpherA2 `-occ` HAR SCF: profile and low-rank XC densities (2026-12-20, backlog AC2, branch `claude/ac2-occ-har-scf`)
+
+Question: NoSpherA2 `-occ` (HAR wavefunction; alanine PBE0 def2-TZVP, RI def2-universal-jkfit, grid 3, DUSK default
+Options) spends ~96 % of its run in the DUSK SCF (scout SC8). Bench cases `ac2-alanine-tzvp-pbe0-ri` (228 bf, 13 it.)
+and `ac2-gly3-tzvp-pbe0-ri` (469 bf, 12 it.), `dusk_bench`, 8 threads, AKL006 (shared), config A; prof.sh (gperftools)
++ stage timers. Base claude/integration 576ccb8; raw: `$D/bench/20261220-07{2602,2706,4700}-prof-*`, `$D/logs/ac2/`.
+
+| share of wall_run (8 thr.) | alanine base | alanine new | gly3 base |
+|---|---|---|---|
+| wall_run | 1.88 s | 1.63 s | 8.49 s |
+| XC block loop (15 passes: guess, 13 it., 1 response) | 69 % | 65 % | 49 % |
+| - of its cpu: density phi D / Vxc assembly / libxc / AO values | 44 / 40 / 9 / 7 % | 33 / 50 / 11 / 6 % | 48 / 42 / 5 / 5 % |
+| J/K build (RI-K 13 %, of it dgemm 9 %; RI-J 3 %) | 16 % | 18 % | 36 % |
+| guess (SAD + its Fock build) | 13 % | 14 % | 12 % |
+| B tensor, Fock diagonalisation, grid, DIIS | 4, 4, 3, 1 % | 4, 4, 3, 1 % | 6, 4, 2, 0 % |
+
+Top 5 by self time, alanine base: MKL dgemm kernels 35.5 % (nocopy_nn 17.5, kernel_0_b0 7.1, kernel_0 6.1, nt_b1 4.8),
+libc 9.6 %, `densities` 9.1 %, `over_blocks` 5.1 %, the XC block lambda 4.1 % (RI-K lambda 3.1 %). Everything is DUSK
+code or MKL called by DUSK; BITE's share is the B tensor and the grid (< 8 %): no BITE request.
+
+Change (`XC::evaluate`): D[s] = L L^T by pivoted Cholesky (rank nocc for an SCF density), and a block's density from
+phi0 L (np nb r) plus (phi0 L) L^T for the gradient dots (GGA, 2 np nb r against np nb^2; LDA and meta-GGA np nb r and
+4 np nb r against nb^2) where 1.25 times that is below the dense product. Dense route unchanged for non-PSD D, the
+laplacian and blocks without the saving. Alanine density cpu 4.03 -> 2.40 s. `ab.sh` n = 5 (shared AKL006, 8 threads):
+alanine 0.884 [0.814, 0.959], gly3 0.942 [0.928, 0.956], RESULT 2 faster / 0 slower; largest energy difference
+1.3e-11 Eh. Config B (head node, 4 threads, n = 5 interleaved): alanine 0.895 [0.772, 1.037], density cpu -38 %,
+energy 5e-12 Eh apart. Water def2-TZVP E_xc / Vxc of both routes within 2e-15 / 9e-16 (new test). The gain shrinks
+with size: nocc grows while the functions per block saturate (sucrose-size molecules stay on the dense route).
+
+Not changed, for NoSpherA2: `-occ` starts every HAR cycle from SAD (no `set_guess`, 13 iterations); a patch proposal
+that seeds the SCF from the previous cycle's `<stem>.owf.fchk` (existing `dusk_guess_from_fchk`, silent SAD fallback,
+`scf.guess = "sad"` to switch off) is `$D/logs/ac2/nosphera2_occ_warm_start.patch` (not compiled). The Vxc assembly
+(phi^T Z, now the largest XC part) has no factored form.
+
 ## CCSD density: tape permutations (2026-12-20, backlog Z7, branch `claude/z7-cc-tape-permutes`)
 
 Question: how much of NoSpherA2's closed-shell CCSD density (`cc`, Lambda + density, no (T)) is tensor permutation, and
