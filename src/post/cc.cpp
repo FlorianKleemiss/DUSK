@@ -519,7 +519,8 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
   }
   Vec et(ntri, 0.0);
   OmpExceptions ex;
-  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
+  std::optional<Timer> tm_first(std::in_place, "t3_first");
+  std::optional<blas::ThreadScope> serial_blas(std::in_place, 1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel num_threads(nt)
   {
     const int saved = blas::set_num_threads_local(1);  // sequential BLAS inside our own parallel region
@@ -636,6 +637,8 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
     blas::set_num_threads_local(saved);
   }
   ex.rethrow();
+  serial_blas.reset();
+  tm_first.reset();
   double e = 0;
   for (double x : et) e += x;
   if (grad) {  // the threads' sums in thread order
@@ -667,33 +670,40 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
           std::fill_n(Tr.a.begin() + r * vvv, vvv, 0.0);
           std::fill_n(Zr.a.begin() + r * vvv, vvv, 0.0);
         }
-        OmpExceptions ex2;
-        blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
+        {
+          Timer tm_rows("t3_oo_rows");
+          OmpExceptions ex2;
+          blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
 #pragma omp parallel for schedule(static, 1) num_threads(nt)
-        for (std::ptrdiff_t ii = 0; ii < (std::ptrdiff_t)o; ++ii)
-          ex2.run([&] {
-            const std::size_t i = (std::size_t)ii;
-            if (i == j || i == k) return;
-            if (keep) {  // the kept triple of {i, j, k} in ascending order; (j, i, k) is odd, (j, k, i) even
-              const std::size_t at = id[i < j ? (i * o + j) * o + k : i < k ? (j * o + i) * o + k : (j * o + k) * o + i];
-              const double sg = j < i && i < k ? -1.0 : 1.0;
-              for (std::size_t n = 0; n < vvv; ++n) Tr(i, n) = sg * Tk[at * vvv + n], Zr(i, n) = sg * Zk[at * vvv + n];
-              return;
-            }
-            const int saved = blas::set_num_threads_local(1);
-            std::array<Vec, 4>& s = scratch[omp_get_thread_num()];
-            for (Vec& x : s) x.resize(vvv);
-            triples_cv(i, j, k, t1, t2, goovv, fov, sl, o, v, s[0], s[1], s[2], s[3]);
-            for (std::size_t a = 0; a < v; ++a)
-              for (std::size_t bc = 0; bc < vv; ++bc) {
-                const std::size_t n = a * vv + bc;
-                const double d = eo[i] + eo[j] + eo[k] - ev[a] - ev[bc / v] - ev[bc % v];
-                Tr(i, n) = s[0][n] / d;
-                Zr(i, n) = (s[0][n] + s[1][n]) / d;
+          for (std::ptrdiff_t ii = 0; ii < (std::ptrdiff_t)o; ++ii)
+            ex2.run([&] {
+              const std::size_t i = (std::size_t)ii;
+              if (i == j || i == k) return;
+              if (keep) {  // the kept triple of {i, j, k} in ascending order; (j, i, k) is odd, (j, k, i) even
+                const std::size_t at = id[i < j ? (i * o + j) * o + k : i < k ? (j * o + i) * o + k : (j * o + k) * o + i];
+                const double sg = j < i && i < k ? -1.0 : 1.0;
+                for (std::size_t n = 0; n < vvv; ++n) Tr(i, n) = sg * Tk[at * vvv + n], Zr(i, n) = sg * Zk[at * vvv + n];
+                return;
               }
-            blas::set_num_threads_local(saved);
-          });
-        ex2.rethrow();
+              const int saved = blas::set_num_threads_local(1);
+              std::array<Vec, 4>& s = scratch[omp_get_thread_num()];
+              for (Vec& x : s) x.resize(vvv);
+              triples_cv(i, j, k, t1, t2, goovv, fov, sl, o, v, s[0], s[1], s[2], s[3]);
+              for (std::size_t a = 0; a < v; ++a)
+                for (std::size_t b = 0; b < v; ++b) {
+                  const double dab = eo[i] + eo[j] + eo[k] - ev[a] - ev[b];
+                  const std::size_t n0 = (a * v + b) * v;
+                  for (std::size_t c = 0; c < v; ++c) {
+                    const double d = dab - ev[c];
+                    Tr(i, n0 + c) = s[0][n0 + c] / d;
+                    Zr(i, n0 + c) = (s[0][n0 + c] + s[1][n0 + c]) / d;
+                  }
+                }
+              blas::set_num_threads_local(saved);
+            });
+          ex2.rethrow();
+        }
+        Timer tm_gemm("t3_oo_gemm");  // threaded BLAS (outside the scope above)
         const Matrix G = la::gemm(Tr, false, Zr, true);
         for (std::size_t n = 0; n < o * o; ++n) grad->foo.d[n] -= G.a[n] / 6;
       }

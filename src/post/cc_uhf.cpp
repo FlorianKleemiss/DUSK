@@ -430,6 +430,7 @@ void scatter(const std::array<Tensor, 16>& blocks, const SpinOrbitals& so, const
 double triples_density_so(const std::array<Tensor, 2>& t1, TriplesBlocks& tb, const std::array<Vec, 2>& eo, const std::array<Vec, 2>& ev,
                           const SpinOrbitals& so, double memory_bytes, double held, ccdetail::TriplesGrad& tg) {
   const std::size_t O = so.O, V = so.V, VV = V * V;
+  std::optional<Timer> tm(std::in_place, "t3_assemble");
   Tensor T1 = tn::make({O, V}), T2 = tn::make({O, O, V, V}), G = tn::make({O, O, V, V});
   for (int s = 0; s < 2; ++s)
     for (std::size_t i = 0; i < so.o[s]; ++i)
@@ -459,6 +460,7 @@ double triples_density_so(const std::array<Tensor, 2>& t1, TriplesBlocks& tb, co
   ccrelax::trim_heap();  // what the copies above freed: the triples are planned within memory_mb without it
   // memory_mb less the caller's holdings and these copies (triples_energy subtracts the slices and its own buffers)
   tg.keep_bytes = memory_bytes - held - 8.0 * double(T1.d.size() + T2.d.size() + G.d.size() + fov.d.size());
+  tm.reset();
   return ccdetail::triples_energy(sl, T1, T2, G, fov, e_o, e_v, &tg);
 }
 
