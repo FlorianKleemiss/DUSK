@@ -746,7 +746,7 @@ double triples_energy(const TriplesSlices& sl, const Tensor& t1, const Tensor& t
           // hand-over per call, 6x slower than MKL on allyl), so fixed chunks of the summed index (independent of the
           // thread count), each a sequential dgemm into its own o x o buffer, added in chunk order
           Timer tm_gemm("t3_oo_gemm");
-          const std::size_t nch = std::min<std::size_t>(vvv, 16), cl = (vvv + nch - 1) / nch;
+          const std::size_t nch = std::max<std::size_t>(1, std::min<std::size_t>(vvv, 16)), cl = (vvv + nch - 1) / nch;
           std::vector<double> part(nch * o * o, 0.0);
           OmpExceptions ex3;
           blas::ThreadScope serial_blas(1);  // set before the region (OpenBLAS: one global count)
