@@ -33,7 +33,10 @@ default benzene 0.916 [0.888, 0.943] (0.940 [0.930, 0.950]), alanine 0.929 [0.91
 memory_mb 1600 (first version, exclusive, `...-050935-aa3-1600`) benzene 0.975 [0.966, 0.983], alanine 0.992 [0.984,
 0.999]; largest energy difference 0. MKL keeps per-thread packing buffers for the one-thread dgemms: kept, they cost
 benzene at 1600 0.1-0.2 GB of peak, so each thread frees them at the end of a parallel loop (no measurable cost); about
-50 MB more peak remains there (water at 1 MB: 18 -> 34 MB, the per-thread BLAS state), alanine is lower at both sizes.
+55 MB more peak remains there (2413 -> 2470 MB, old median of 8 runs 2413, range 2348-2449): glibc's per-thread malloc
+arenas of the worker threads (with `MALLOC_ARENA_MAX=1` new 2398 against old 2413 MB); water at 1 MB 15 -> 32 MB (the
+per-thread BLAS state). Alanine is lower at both sizes. Open: a lower peak there needs the one-thread dgemms off the
+worker threads' arenas (`cblas_dgemm_batch_strided` under MKL, not tried).
 
 ## CCSD density: tape permutations (2026-12-20, backlog Z7, branch `claude/z7-cc-tape-permutes`)
 
