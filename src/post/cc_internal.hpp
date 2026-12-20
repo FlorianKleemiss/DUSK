@@ -200,13 +200,15 @@ struct TriplesGrad {
   bool verbose = false, kept = false;
   tn::Tensor foo, fvv;
   // relaxed density: with `ints` set by the caller also the derivatives with respect to the three integral blocks
+  // (gvovv: [e][x][b][c], or with TriplesSlices::sectors by spin blocks as the slices Vi, vovv_slice_offset)
   bool ints = false;
   tn::Tensor gvovv, govoo, goovv;
 };
 /// What cc_spin_blocked gives back (`out`) for the orbital-relaxed density of cc() (AE1): the pieces of the orbital
 /// response (cc_relaxed.cpp) from one spin-blocked reverse pass of the Lagrangian with the integral leaves on and, for
 /// the CCSD(T) density, from the (T) step's integral derivatives cut into spin blocks; no spin-orbital tensor of the
-/// CCSD part (the (T) step keeps its spin-orbital slices and derivatives, ccdetail::uhf_triples_density_bytes).
+/// CCSD part (the (T) step keeps spin-orbital t2, <ij||ab>, <ma||jk> and their derivatives; <ei||bc>, its derivative
+/// and the kept triples by spin blocks; ccdetail::uhf_triples_density_bytes).
 struct SpinBlockedAmplitudes {
   /// per spin (nmo x nmo, MO indices): the correlation part of the unrelaxed one-particle density, (gamma + gamma^T) / 2
   /// of cc_relaxed.cpp (HF occupations not included; frozen core rows and columns zero)
@@ -227,13 +229,39 @@ struct TriplesSlices {
   std::vector<Matrix> Vi, Ti, Y;
   // spin order: the first oa occupied and the first va virtual spin orbitals are alpha, the rest beta. With `sectors`
   // the products of triples_energy skip the spin blocks that are zero (S_z conservation): the same results, about a
-  // fifth of the matrix-product work
+  // fifth of the matrix-product work; Vi[x] is then stored by spin blocks (one row, vovv_block_offset; about 3/8 of
+  // v^3), and the triples kept for the occupied block and its rows by the spin boxes of abc (about 3/8 of v^3 or less)
   bool sectors = false;
   std::size_t oa = 0, va = 0;
 };
+/// The <ex||bc> slice of an occupied spin orbital x of spin sx stored by spin blocks (TriplesSlices::sectors): the
+/// blocks (se, sb), sc = se + sx - sb, of the S_z-conserving spin patterns, in the order se, sb = (0, 0), (0, 1), (1, 0),
+/// (1, 1), each [e][b][c] over the orbitals of its spins (va alpha, vb beta virtual). The offset of block (se, sb);
+/// past the last one (the slice's size) for a pattern that is not stored (se = 2).
+inline std::size_t vovv_block_offset(int sx, int se, int sb, std::size_t va, std::size_t vb) {
+  const std::size_t n[2] = {va, vb};
+  std::size_t off = 0;
+  for (int e = 0; e < 2; ++e)
+    for (int b = 0; b < 2; ++b) {
+      const int c = e + sx - b;
+      if (c < 0 || c > 1) continue;
+      if (e == se && b == sb) return off;
+      off += n[e] * n[b] * n[c];
+    }
+  return off;
+}
+/// The start of x's slice when the slices of all o occupied spin orbitals (oa alpha first) are stored one after the
+/// other by spin blocks (dE/d<ex||bc> of TriplesGrad with sectors), v virtual spin orbitals of which va alpha.
+inline std::size_t vovv_slice_offset(std::size_t x, std::size_t oa, std::size_t va, std::size_t v) {
+  const std::size_t s0 = vovv_block_offset(0, 2, 2, va, v - va), s1 = vovv_block_offset(1, 2, 2, va, v - va);
+  return x < oa ? x * s0 : oa * s0 + (x - oa) * s1;
+}
+inline std::size_t vovv_slices_size(std::size_t oa, std::size_t o, std::size_t va, std::size_t v) {
+  return vovv_slice_offset(o, oa, va, v);
+}
 /// Bytes the CCSD(T) density of the spin-blocked UHF route (cc_uhf.cpp) holds for the (T) derivatives at least (no, nv:
-/// active occupied and virtual spin orbitals; fock_blocks: CCOptions::triples_semicanonical); checked before any integral.
-double uhf_triples_density_bytes(std::size_t no, std::size_t nv, bool fock_blocks);
+/// active occupied and virtual orbitals per spin; fock_blocks: CCOptions::triples_semicanonical); checked before any integral.
+double uhf_triples_density_bytes(const std::size_t* no, const std::size_t* nv, bool fock_blocks);
 /// triples_energy on slices the caller has cut (the spin-blocked UHF route assembles them from its spin blocks, so no
 /// dense <ei||bc> is held beside them); t2 must be the tensor the Ti were cut from.
 double triples_energy(const TriplesSlices& sl, const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tensor& goovv,

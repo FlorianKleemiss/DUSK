@@ -581,7 +581,8 @@ TEST_CASE("cc: UHF CCSD(T) density with memory_mb at its (T) estimate (CCSD bloc
   const CCResult ref = cc(s.scf, s.hf, o);
   const double mb = s.scf.options().memory_mb;
   const std::string scratch = s.scf.options().scratch_dir;
-  s.scf.options().memory_mb = ccdetail::uhf_triples_density_bytes(9, 29, true) / 1048576.0;  // OH def2-SVP: 9 occupied, 29 virtual
+  const std::size_t oo[2] = {5, 4}, ov[2] = {14, 15};  // OH def2-SVP: 5 + 4 occupied, 14 + 15 virtual
+  s.scf.options().memory_mb = ccdetail::uhf_triples_density_bytes(oo, ov, true) / 1048576.0;
   s.scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
   Options left = s.scf.options();
   left.memory_mb = 0;  // what the (T) derivatives leave the CCSD blocks
@@ -592,8 +593,11 @@ TEST_CASE("cc: UHF CCSD(T) density with memory_mb at its (T) estimate (CCSD bloc
   double dd = 0;
   for (int sp = 0; sp < 2; ++sp)
     for (std::size_t m = 0; m < ref.D[sp].a.size(); ++m) dd = std::max(dd, std::abs(ref.D[sp].a[m] - disk.D[sp].a[m]));
-  std::printf("cc PRINT UHF CCSD(T) density OH, memory_mb at the (T) estimate: E diff %.2e, max |D| diff %.2e\n",
-              disk.e_total - ref.e_total, dd);
+  std::printf("cc PRINT UHF CCSD(T) density OH, memory_mb at the (T) estimate: E diff %.2e, max |D| diff %.2e (kept %d / %d)\n",
+              disk.e_total - ref.e_total, dd, int(ref.triples_kept), int(disk.triples_kept));
+  // AG2: the triples kept by their spin boxes in the default run, recomputed (rows by spin boxes) at the estimate
+  CHECK(ref.triples_kept);
+  CHECK_FALSE(disk.triples_kept);
   CHECK(std::abs(disk.e_total - ref.e_total) < 1e-10);
   CHECK(dd < 1e-10);
 }
@@ -625,8 +629,9 @@ TEST_CASE("cc: ccsdt-density options that do not fit are refused") {
   Matrix skew = position(s.basis, 2);
   skew(0, 1) += 1e-3;
   CHECK_THROWS_AS(cc(s.scf, s.hf, {.density = false, .frozen_orbital_perturbation = &skew}), std::invalid_argument);
-  // the spin-blocked UHF route checks the (T) derivatives' memory before any integral: OH needs about 8 MB
-  const double need = ccdetail::uhf_triples_density_bytes(9, 29, true) / 1048576.0, mb = s.scf.options().memory_mb;
+  // the spin-blocked UHF route checks the (T) derivatives' memory before any integral: OH needs about 5 MB
+  const std::size_t oo[2] = {5, 4}, ov[2] = {14, 15};
+  const double need = ccdetail::uhf_triples_density_bytes(oo, ov, true) / 1048576.0, mb = s.scf.options().memory_mb;
   CHECK(need > 2.0);
   s.scf.options().memory_mb = need / 2.5;
   CHECK_THROWS_AS(cc(s.scf, s.hf, {.triples_density = true}), std::runtime_error);
