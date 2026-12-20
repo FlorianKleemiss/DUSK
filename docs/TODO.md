@@ -32,8 +32,9 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   iteration; (b) glibc keeps freed o^2 v^2 buffers (below its 32 MB dynamic mmap threshold): MALLOC_MMAP_THRESHOLD_=1 MB
   gave benzene 1600 2.50 GB instead of 2.84 (before V2) but 62 % more wall time; malloc_trim not tried.
 - Relaxed CC density (Y1, 2026-12-19; Z2, 2026-12-20): since Z2 an RHF reference without the (T) density takes the
-  closed-shell route below (steps 1-5; relaxed CCSD(T) since AA4); UHF and `spin_adapted = false` still run the spin-orbital
-  equations (integral blocks (2 nmo)^4 in size, plus their derivatives from the reverse pass with the integrals on, plus
+  closed-shell route below (steps 1-5; relaxed CCSD(T) since AA4); UHF takes CCSD, (T) and Lambda from the spin blocks
+  since AC1 (2026-12-20; allyl def2-SVP relaxed CCSD 72 -> 18 s) but its orbital response, and all of `spin_adapted =
+  false`, still run the spin-orbital equations (integral blocks (2 nmo)^4 in size, plus their derivatives from the reverse pass with the integrals on, plus
   all nmo^4 MO integrals); since Y1 that route never forms the dense (2 nmo)^4 two-particle derivative or <tq||rs>
   (chunks of q). Either route refuses a job whose estimate exceeds twice `memory_mb` up front with the memory it needs (an
   exception to the rule above; the closed-shell estimate counts only what cannot go to disk). Plan for the closed-shell relaxed route (size L; steps 1-2 done by Z1, 2026-12-20, internal only:
@@ -69,7 +70,11 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
      memory_mb: keep as many as fit and recompute the rest; or fuse the first loop into the occupied-block pass
      (saves the first loop's W build, about a sixth of the (T) part).
   5. Tests: equal to the spin-orbital relaxed density (water, CH3CHO def2-SVP, <= 1e-10) and the field-derivative checks
-     of test_cc_relaxed.cpp; the UHF spin-blocked route (cc_uhf.cpp) the same way afterwards.
+     of test_cc_relaxed.cpp; the UHF spin-blocked route (cc_uhf.cpp) the same way afterwards. UHF part 1 done by AC1
+     (2026-12-20): amplitudes, (T) derivatives and lambda from cc_uhf.cpp, one spin-orbital residual and reverse pass
+     at them. Open (UHF): the reverse pass with the integrals on and ccrelax still hold the spin-orbital blocks, their
+     derivatives and all nmo^4 MO integrals (peak unchanged: allyl 7.3 GB, 1-methylallyl estimate 24.6 GB); a spin-blocked
+     pass with the integral leaves on (Blocks of cc_uhf.cpp) plus a UHF Z-vector from AO J/K builds (as Z2) would remove them.
 - RI gradient (2026-12-03): no throw; B streamed for (ij|P) (the exact-K gradient branch went with the exact-K substitution, 2026-12-19).
   Its Y (nocc nbf naux) is always held.
 - A same-sitting cluster A/B of `spill` Never vs Always on gly15 HF RI with a small `memory_mb` and `scratch_dir` on

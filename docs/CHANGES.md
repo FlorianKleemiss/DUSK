@@ -5,6 +5,26 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Faster orbital-relaxed CCSD and CCSD(T) densities of a UHF reference (AC1; NoSpherA2 `ccsd_density = "relaxed"` on
+  a doublet or triplet): `cc()` with `relaxed_density`, an unrestricted reference, `spin_adapted` (default) and no
+  `frozen_orbital_perturbation` now solves CCSD, (T) and Lambda with the spin-blocked equations (cc_uhf.cpp, as the
+  unrelaxed density) instead of on full spin-orbital tensors; the converged t and lambda are written into spin-orbital
+  tensors (the mixed blocks as antisymmetric copies of abab), one spin-orbital residual is recorded at them and one
+  reverse pass of the Lagrangian with the integral leaves on gives gamma and dL/d<pq||rs> for the unchanged orbital
+  response (`ccrelax::relaxed_density`); with `triples_density` the spin-blocked (T) step also differentiates with
+  respect to <ei||bc>, <ma||jk>, <ij||ab>. Memory estimate, Y1 refusal and the spin-orbital blocks of the response
+  are unchanged; `spin_adapted = false` keeps the old route. Same densities as that route to <= 1.2e-12 (CH3, CH2
+  triplet, OH, NO2, allyl def2-SVP, CCSD and CCSD(T), frozen core 0/1, converged to 1e-12); dipole of OH UHF def2-SVP
+  vs finite field 1.7e-9 a.u. (CCSD and CCSD(T)). UHF def2-SVP, all electrons, 16 threads, wall / peak RSS before ->
+  after (new: median of 3): NO2 CCSD 11.9 s / 1.98 GB -> 5.6 s / 1.77 GB, CCSD(T) 26.0 s / 8.27 GB -> 14.0 s / 7.79 GB;
+  allyl CCSD 72.4 s / 7.26 GB -> 18.1 s / 7.26 GB, CCSD(T) 208 s / 7.76 GB -> 89 s / 7.48 GB (n = 1);
+  1-methylallyl CCSD at memory_mb 27000 (estimate 24.6 GB) 264 s / 24.0 GB -> 61 s / 24.0 GB, at 13500 (over, with a
+  note) 57 s / 23.2 GB; allyl on one thread 62 s (density equal to 16 threads to 2e-16); at the default convergence
+  the two routes' densities differ by <= 7.3e-11.
+  Tests "cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)",
+  "cc: UHF relaxed CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)",
+  "slow-cc: UHF relaxed CCSD and CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route, NO2"; the
+  field-derivative tests of OH and CH3 UHF. [claude/ac1-uhf-relaxed-ccsd]
 - Faster DFT SCF for small and medium molecules (NoSpherA2 `-occ` HAR wavefunctions): `XC::evaluate` factors each
   density D = L L^T (pivoted Cholesky; an SCF density has rank nocc) and takes a grid block's density from phi L
   (LDA, meta-GGA: np x nb x r; GGA: phi0 L, then (phi0 L) L^T for the gradient, 2 np nb r) instead of phi D (np nb^2)

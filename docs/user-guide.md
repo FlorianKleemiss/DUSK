@@ -961,8 +961,9 @@ orbital-invariant (T) needs nothing for the rotations among occupied and among v
 `.triples_semicanonical = false` those are fixed by the canonical conditions instead, and the relaxed density comes out
 the same either way (test "cc: relaxed-density triples is the same for the invariant and the canonical (T) density"). RHF and UHF, with or without frozen core. Relaxed CCSD on an RHF reference
 runs the closed-shell (spin-adapted) equations since 2026-12-20, its Z-vector from AO J/K builds, and so does relaxed
-CCSD(T) (`triples_density`) since AA4; a UHF reference and `spin_adapted = false` run the spin-orbital equations (both
-routes give the same density: 2e-13 for water def2-SVP, CCSD(T) 6.4e-13; tests "cc: closed-shell relaxed CCSD density
+CCSD(T) (`triples_density`) since AA4; a UHF reference takes CCSD, (T) and Lambda from the spin-blocked equations and
+the orbital response from the spin-orbital route (since AC1, 2026-12-20, below), and `spin_adapted = false` runs the
+spin-orbital equations throughout (all routes give the same density: 2e-13 for water def2-SVP, CCSD(T) 6.4e-13; tests "cc: closed-shell relaxed CCSD density
 equals the spin-orbital route (frozen core too)" and "cc: closed-shell relaxed CCSD(T) density equals the spin-orbital
 route (frozen core too)"; against pyscf's relaxed CCSD density (`pyscf.grad.ccsd`) test "cc: closed-shell relaxed CCSD
 density equals pyscf's (water, frozen core 0 and 1)", CH3CHO in slow-cc). Checked against central differences of the energy in a field
@@ -999,7 +1000,20 @@ so|new Tr`, median of 3): CH3CHO 6.2 GB, 195 s (spin-orbital route, n = 1) -> 1.
 estimate / half of it: CH3CHO 488 / 396 MB, benzene 3154 / 3020 MB, alanine 3785 / 3722 MB; benzene at its estimate
 is 0.43 GB above it, from the (T) step, which plans its threads and rows within all of `memory_mb` (as the unrelaxed
 CCSD(T) density does).
-Spin-orbital route (UHF, `spin_adapted = false`): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
+UHF route (since AC1, 2026-12-20): the spin-blocked CCSD and Lambda equations of the unrelaxed density (cc_uhf.cpp;
+with `triples_density` also the (T) step of the unrelaxed UHF CCSD(T) density, which then also differentiates with
+respect to the integrals), the converged t and lambda written into spin-orbital tensors, one spin-orbital residual
+recorded at them and one reverse pass of the Lagrangian with the integral leaves on; the rest as the spin-orbital route
+below. Memory and its estimate are those of the spin-orbital route (its integral blocks and their derivatives dominate;
+the spin-blocked stage runs before them, within `memory_mb`). Same density as `spin_adapted = false` to <= 1.2e-12
+(CH3, CH2 triplet, OH, NO2, allyl def2-SVP, CCSD and CCSD(T), frozen core 0 and 1, amplitudes converged to 1e-12;
+tests "cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)", its
+CCSD(T) twin, NO2 in slow-cc); the field-derivative tests of OH and CH3 UHF run this route. Wall / peak RSS, def2-SVP,
+all electrons, 16 threads, default `memory_mb` (`dusk_post ... uhf 2 cc 0 so|new dr|Tr`, new: median of 3):
+NO2 CCSD 11.9 s / 1.98 GB -> 5.6 s / 1.77 GB, CCSD(T) 26.0 s / 8.27 GB -> 14.0 s / 7.79 GB; allyl CCSD 72.4 s /
+7.26 GB -> 18.1 s / 7.26 GB (frozen core 54.3 -> 14.9 s), CCSD(T) 208 s / 7.76 GB -> 89 s / 7.48 GB (n = 1); 1-methylallyl CCSD (estimate 24.6 GB, refused
+at the default) at memory_mb 27000: 264 s / 24.0 GB -> 61 s / 24.0 GB, at 13500 (over, with a note) 57 s / 23.2 GB. The stage `cc_lambda` includes the spin-orbital reverse pass.
+Spin-orbital route (UHF with `spin_adapted = false`; the orbital response of the UHF route): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
 (derivatives as large as the spin-orbital integral blocks), plus a Z-vector solve; the symmetrised two-particle
 derivative and the integrals with one general index are built for a few indices at a time (at most 256 MB, never as
 (2 nmo)^4 arrays, since 2026-12-19). Memory: with o, v the active occupied and virtual spin orbitals, about
