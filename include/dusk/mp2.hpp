@@ -46,8 +46,12 @@ struct MP2Result {
 /// Coulomb/exchange. Throws std::invalid_argument otherwise, std::runtime_error if the Z-vector solve fails.
 /// The relaxed density is the derivative density: its dipole is the derivative of the total MP2 energy with respect
 /// to an electric field. Orbitals are the canonical HF ones, so a frozen core is the lowest orbitals by energy.
-/// Also accepted: the SCF part of a double hybrid (any J/K method) with relaxed = false; the result is then the
-/// unscaled MP2 on the Kohn-Sham orbitals and eigenvalues (no singles term), as double_hybrid uses it.
+/// Also accepted: the SCF part of a double hybrid (any J/K method), Restricted or Unrestricted; the result is then the
+/// unscaled MP2 on the Kohn-Sham orbitals and eigenvalues (no singles term), as double_hybrid uses it. Its D_relaxed is
+/// D_KS plus the unscaled relaxed MP2 correction, whose Z-vector uses the KS orbital Hessian and the KS Fock response
+/// (J - K + XC kernel of the SCF part, its own J/K builders): D_KS + c (D_relaxed - D_KS) is the relaxed density of a
+/// double hybrid with one scale c = c_os = c_ss (B2PLYP family). For any double hybrid use double_hybrid with
+/// DoubleHybridOptions::relaxed_density.
 /// RestrictedOpen reference (experimental ROHF): the semicanonical ROHF-MP2 of pyscf and ORCA (RMP2 of Knowles et al.,
 /// docs/user-guide.md "MP2 on an ROHF reference"), energy only (as density = false): `relaxed` must be false
 /// (std::invalid_argument otherwise) and D_unrelaxed stays empty; a frozen core is the lowest
@@ -64,12 +68,15 @@ MP2Result mp2(SCF& scf, const Result& hf, const MP2Options& options = {});
 ///   double e = dusk::double_hybrid(scf, r, {.aux_basis = &ri}).e_total;   // or {} for exact integrals
 ///
 /// Parameters and their sources: docs/double-hybrids.md. Gradients and response properties of double hybrids are
-/// refused (SCF::gradient, response products).
+/// refused (SCF::gradient, response products); the relaxed density is DoubleHybridOptions::relaxed_density.
 struct DoubleHybridOptions {
   /// RI basis of the MP2 part (e.g. "def2-svp-rifit", the def2/C sets); nullptr: exact four-index integrals
   const bite::Basis* aux_basis = nullptr;
   /// frozen core orbitals per spin; -1: chemical_core(scf.molecule()) (ECP cores taken into account)
   int frozen_core = -1;
+  /// also the relaxed one-particle density DoubleHybridResult::D_relaxed (an MP2 Lagrangian and a KS Z-vector solve:
+  /// about the cost of a relaxed MP2 density, mp2 with relaxed = true); the energies are those without it
+  bool relaxed_density = false;
 };
 
 struct DoubleHybridResult {
@@ -80,6 +87,11 @@ struct DoubleHybridResult {
   double e_dispersion = 0;             ///< D4 that is part of the functional (revdsd-pbep86-d4), else 0
   double e_total = 0;                  ///< e_scf + e_pt2 + e_dispersion: the double-hybrid energy
   int frozen_core = 0;                 ///< frozen orbitals per spin that were used
+  /// with DoubleHybridOptions::relaxed_density, else empty: the relaxed AO spin densities of the double hybrid (index 0
+  /// alpha, 1 beta, both filled for a restricted reference), D_KS + the c_ss / c_os weighted relaxed MP2 correction on
+  /// the KS reference (frozen core and aux_basis as for the energy). Its dipole is the field derivative of e_total;
+  /// trace(D S) = N. This is the density for property and X-ray structure-factor work (NoSpherA2 -occ).
+  std::array<Matrix, 2> D_relaxed;
 };
 
 /// The chemical core: orbitals per spin a frozen-core correlation treatment leaves out, summed over the atoms.

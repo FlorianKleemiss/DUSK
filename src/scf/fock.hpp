@@ -113,4 +113,16 @@ class FockModel {
 /// The Fock model of scf's last run(), for dusk/response.hpp; throws as response_products documents.
 FockModel& response_model(SCF& scf, const Result& r);
 
+/// While one of these lives on the calling thread, response_model (and so response_products and z_vector) also serves
+/// the SCF part of a double hybrid instead of refusing it: for callers that add the MP2 part's response themselves (the
+/// relaxed double-hybrid density in post/mp2.cpp). Nests.
+class ScfPartResponse {
+ public:
+  ScfPartResponse();
+  ~ScfPartResponse();
+  ScfPartResponse(const ScfPartResponse&) = delete;
+  ScfPartResponse& operator=(const ScfPartResponse&) = delete;
+  static bool active();
+};
+
 }  // namespace dusk

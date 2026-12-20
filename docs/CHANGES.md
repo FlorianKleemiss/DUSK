@@ -26,6 +26,24 @@ covers it. Commits and branches in brackets.
   "UHF CCSD(T) density with memory_mb at its (T) estimate" (now also checks kept triples in the default run and
   recomputed ones at the estimate), the UHF spin-blocked vs spin-orbital (T) density and relaxed-density tests of
   test_cc_t_density, test_cc_relaxed and test_cc_spin_blocked. Benchmarks: bench/20261220-ag2 of the run directory.
+- Relaxed density of double hybrids (AH1; for NoSpherA2 `-occ` with `method = "b2plyp"` and the other DHs):
+  `dusk::double_hybrid(scf, r, {.relaxed_density = true}).D_relaxed` (AO, per spin, total) is D_KS plus the relaxed
+  MP2 correction on the KS reference, same- and opposite-spin parts weighted by c_ss and c_os (B2PLYP family and
+  DSD/SCS alike), with the KS Fock response (J, exact exchange, XC kernel of the SCF part) in the Lagrangian and the KS
+  orbital Hessian (`z_vector`) in the Z-vector; RKS and UKS, exact or RI (`aux_basis`) MP2 part, any J/K in the SCF part.
+  `mp2(scf, r, {.relaxed = true})` on a double-hybrid reference is no longer refused (unscaled correction).
+  `dusk_cli method=b2plyp density=relaxed` prints and dumps it (`double_hybrid.densities`, `double_hybrid_relaxed`).
+  Dipole minus the Richardson finite field of e_total (def2-SVP, grid 2): water B2PLYP frozen core 0 / 1 1.2e-10 /
+  1.2e-10 au, OH UKS -6.9e-10, RI MP2 part 1.0e-10, CH3CHO frozen core 0 / 1 -8.8e-12 / -2.2e-11; DSD-PBEP86 MP2 part -3.3e-9 (its SCF part alone is
+  8.4e-7 au off its own finite field on grid 2, pre-existing, docs/double-hybrids.md). HF-MP2 densities byte-identical
+  (dusk_cli RHF frozen core 1 and UHF). Tests "dh: relaxed B2PLYP density dipole is dE/dF (water RKS, OH UKS, frozen
+  core)", "dh: relaxed density of a spin-component-scaled double hybrid and with an RI MP2 part (water)", "slow-dh:
+  relaxed B2PLYP density dipole is dE/dF (CH3CHO RKS, frozen core 0 and 1)", "cli: density=relaxed with a double hybrid
+  gives double_hybrid's relaxed density (water B2PLYP)". Not in the C API (it has no MP2 density either).
+  Review fixes: the Z-vector right-hand side is scaled to max 1, its residual is max(1e-9, 10 integral_threshold), and
+  `z_vector` multiplies unit search directions (absolute J/K screening made it fail at integral_threshold 1e-8 to 1e-12);
+  tests "dh: relaxed density at the default integral threshold (CH3CHO def2-SVP B2PLYP)", "dh: relaxed density at
+  integral_threshold 1e-8 and 1e-10 (water B2PLYP, exact and RI MP2 part)".
 
 - Documentation only (AE4): user guide, geometry optimisation, now states the geometry accuracy of the default
   `opt_convergence = normal` (geomeTRIC GAU, identical thresholds to the reference): water HF/def2-SVP distances 4.3e-4 A
