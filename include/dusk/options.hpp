@@ -19,6 +19,12 @@ enum class JKMethod {
   COSX
 };
 enum class Guess { Core, SAD, SmallBasis, Read };
+/// Angular pruning of the DFT grid (Options::grid_pruning; docs/user-guide.md "Grid").
+enum class GridPruning {
+  On,   ///< grid levels 1-4: smaller Lebedev rules near the nucleus and far out (the default; level 5 is never pruned)
+  Off,  ///< every radial shell of an atom has the level's largest Lebedev rule
+  Core  ///< as On, with the rule of the third region (not 50 / 110 points) in the two regions nearest the nucleus
+};
 /// What a builder does with data that does not fit Options::memory_mb but could be kept on disk (in scratch_dir).
 enum class Spill {
   Auto,    ///< write it once and read it back while reading is measured cheaper than recomputing (docs/conventions.md)
@@ -194,6 +200,14 @@ struct Options {
   /// the angular rules stay those of grid_level. 0 = from the level. SCAN needs more than level 5 gives: 300 to 400
   /// (water: 2.5e-7 and 5e-8 Eh from the converged value, level 5 2.3e-5; docs/crosscheck.md).
   int grid_radial_points = 0;
+  /// Angular pruning of the DFT grid at levels 1-4 (level 5 is never pruned). On (default, the grid of before): the
+  /// Lebedev rules of the two regions nearest the nucleus are 50 / 110 points at every level; Core: those regions get
+  /// the rule of the third region (alanine 1.2-1.5x the points of On at levels 2-4); Off: the level's largest rule
+  /// everywhere (1.7-1.9x). Core or Off shrink the gap between analytic (fixed-grid) and finite-difference
+  /// (grid-response) frequencies of an open-shell meta-GGA (CH2 triplet TPSS 10-14 -> 2-3 cm^-1 at levels 2-4), not that
+  /// of closed-shell molecules (alanine PBE / TPSS: the same gap with all three); docs/user-guide.md "Angular pruning and
+  /// frequencies". Not applied to the VV10 or COSX grids.
+  GridPruning grid_pruning = GridPruning::On;
   /// Grid of the VV10 double integral (functionals with VV10 non-local correlation only): 1..5, or 0 = two levels
   /// below grid_level, at least 1. Its cost grows with the square of the number of grid points.
   int nl_grid_level = 0;

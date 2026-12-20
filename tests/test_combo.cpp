@@ -94,6 +94,19 @@ TEST_CASE("mp2: refusals on RI, DFT and ROHF-for-CC references, one per correlat
     refuses([&] { df_correlation(k.scf, k.r, {}); }, "exact integrals");
     refuses([&] { local_correlation(k.scf, k.r); }, "exact integrals");
   }
+  {  // R5: RI through JKMethod::Auto with an auxiliary basis (accepted before 2026-12-20; the relaxed CC density's
+     // Z-vector then used exact J/K on RI-JK orbitals)
+    Run k(mol, "sto-3g", ref_opt("hf", JKMethod::Auto), true);
+    CHECK(k.scf.density_fitted());
+    refuses([&] { mp2(k.scf, k.r); }, "exact integrals");
+    refuses([&] { cc(k.scf, k.r, {.density = true, .relaxed_density = true}); }, "exact integrals");
+    refuses([&] { df_correlation(k.scf, k.r, {}); }, "exact integrals");
+    refuses([&] { local_correlation(k.scf, k.r); }, "exact integrals");
+  }
+  {  // without an auxiliary basis Auto is exact
+    Run k(mol, "sto-3g", ref_opt("hf", JKMethod::Auto));
+    CHECK(!k.scf.density_fitted());
+  }
 }
 
 TEST_CASE("cc: a COSX reference is refused by CC, DF and local correlation (R5)") {

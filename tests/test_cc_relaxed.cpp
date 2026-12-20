@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include <omp.h>
+
 #include "doctest.h"
 
 #include <bite/drivers.hpp>
@@ -18,6 +20,7 @@
 #include "core/linalg.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/perturbation.hpp"
+#include "post/cc_internal.hpp"
 #include "post/cc_relaxed.hpp"
 
 using namespace dusk;
@@ -239,6 +242,43 @@ TEST_CASE("cc: relaxed density that exceeds memory_mb is refused before the CC i
   CHECK(message().find("orbital-relaxed density needs about ") != std::string::npos);
 }
 
+// The closed-shell route (RHF, no (T) density) has its own estimate (ccrelax::closed_shell_relaxed_bytes) and the same
+// rule: refused above kRelaxedOverMemory times memory_mb with the memory it needs, runs from half of it on.
+TEST_CASE("cc: closed-shell relaxed density that exceeds memory_mb is refused before the CC iterations") {
+  const Molecule mol = water_mol();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  scf.options().scratch_dir = temp_dir().string();  // blocks on disk at small memory_mb: not the working directory
+  const CCOptions o{.max_iter = 1, .relaxed_density = true};
+  auto message = [&] {
+    try {
+      cc(scf, r, o);
+    } catch (const std::runtime_error& e) {
+      return std::string(e.what());
+    }
+    return std::string("no exception");
+  };
+  scf.options().memory_mb = 0.25;
+  const std::string refused = message();
+  INFO(refused);
+  const std::string over = "it runs with memory_mb >= ", within = "within memory_mb >= ";
+  const std::size_t at = refused.find(over), at2 = refused.find(within);
+  REQUIRE(at != std::string::npos);
+  REQUIRE(at2 != std::string::npos);
+  CHECK(refused.find("closed-shell equations") != std::string::npos);
+  const double half = std::stod(refused.substr(at + over.size())), need = std::stod(refused.substr(at2 + within.size()));
+  // water def2-SVP: 5 occupied, 19 virtual orbitals
+  CHECK(need == std::ceil(ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, 5, 19) / 1048576.0));
+  CHECK(half == std::ceil(need / ccrelax::kRelaxedOverMemory));
+  const std::string ran = "cc: the CCSD amplitude equations did not converge";
+  scf.options().memory_mb = half;  // over memory_mb: runs with a note
+  CHECK(message() == ran);
+  scf.options().memory_mb = 0.98 * (need - 1) / ccrelax::kRelaxedOverMemory;
+  CHECK(message().find("closed-shell equations") != std::string::npos);
+}
+
 // relaxed_density builds the symmetrised two-particle derivative and <tq||rs> a few q at a time (relaxed_chunk_cap, 256
 // MB); these molecules fit one chunk. One q per chunk must give the same density up to rounding (the sum over q is split
 // into other gemm calls): UHF with frozen core and the (T) part, and RHF.
@@ -296,4 +336,210 @@ TEST_CASE("slow-cc: relaxed-density OH UHF frozen core is the field derivative o
 // dipole is zero by symmetry (to the 1e-8 of the rounded geometry), so this is a weak check of the density itself.
 TEST_CASE("slow-cc: relaxed-density CH3 UHF frozen core is the field derivative of the CCSD(T) energy") {
   field_check("ch3", methyl(), "def2-svp", true, 1, false, true, false);
+}
+
+// Z1: the closed-shell (spin-adapted) pass of the relaxed density gives the Lagrangian derivatives gamma = sym(dL/df) and
+// W_tp = dL/dU_tp through the integrals (cc_relaxed.cpp l.10) that the spin-orbital route gives summed over the spins.
+// Both solve their own amplitude and Lambda equations (conv_residual 1e-12), so they agree to that, not to rounding.
+// Tolerance fixed before the run: 1e-10.
+namespace {
+Molecule acetaldehyde() {
+  return make_mol({{6, {0.0, 0.0, 0.0}}, {8, {0.0, 1.21, 0.0}}, {1, {0.942, -0.585, 0.0}}, {6, {-1.286, -0.792, 0.0}},
+                   {1, {-2.144, -0.115, 0.0}}, {1, {-1.317, -1.440, 0.880}}, {1, {-1.317, -1.440, -0.880}}});
+}
+
+void pieces_check(const char* name, const Molecule& mol, int nfc, bool tight_memory) {
+  constexpr double kPiecesTol = 1e-10;
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const CCOptions o{.frozen_core = nfc, .conv_energy = 1e-13, .conv_residual = 1e-12, .relaxed_density = true};
+  CCOptions o_so = o;
+  o_so.spin_adapted = false;  // the spin-orbital route (cc() takes the closed-shell one for RHF since Z2)
+  ccrelax::Pieces so;
+  ccrelax::pieces_sink() = &so;
+  CCResult so_res;
+  try {
+    so_res = cc(scf, r, o_so);
+  } catch (...) {
+    ccrelax::pieces_sink() = nullptr;
+    throw;
+  }
+  ccrelax::pieces_sink() = nullptr;
+  CCResult cs_res;
+  const ccrelax::Pieces cs = ccdetail::closed_shell_relaxed_pieces(scf, r, o, &cs_res);
+  double wmax = 0;
+  for (double x : so.W.a) wmax = std::max(wmax, std::abs(x));
+  const double dg = max_diff(so.gamma, cs.gamma), dw = max_diff(so.W, cs.W);
+  std::printf("cc PRINT relaxed pieces %s nfc %d: |gamma cs - so| %.2e, |W cs - so| %.2e (max |W| %.2e), E %.2e\n", name, nfc, dg,
+              dw, wmax, std::abs(so_res.e_ccsd - cs_res.e_ccsd));
+  CHECK(wmax > 1e-3);
+  CHECK(dg < kPiecesTol);
+  CHECK(dw < kPiecesTol);
+  // Z2: cc() routes the relaxed density of an RHF reference to the closed-shell equations (Z-vector from AO J/K builds)
+  const CCResult cr = cc(scf, r, o);
+  check_shape(scf, r.wfn, cr.D_relaxed);
+  const double dd = std::max(max_diff(cr.D_relaxed[0], so_res.D_relaxed[0]), max_diff(cr.D_relaxed[1], so_res.D_relaxed[1]));
+  const double drel = std::max(max_diff(cr.D_relaxed[0], cr.D[0]), max_diff(cr.D_relaxed[1], cr.D[1]));
+  std::printf("cc PRINT relaxed density %s nfc %d: |D_relaxed cs - so| %.2e (relaxation %.2e), |D cs - so| %.2e, E %.2e\n", name, nfc,
+              dd, drel, std::max(max_diff(cr.D[0], so_res.D[0]), max_diff(cr.D[1], so_res.D[1])), std::abs(so_res.e_ccsd - cr.e_ccsd));
+  CHECK(drel > 1e-4);  // the orbital response is there
+  CHECK(dd < kPiecesTol);
+  CHECK(std::abs(so_res.e_ccsd - cr.e_ccsd) < kPiecesTol);
+  if (!tight_memory) return;
+  // (ia|bc), (ac|bd) and (q t|r s) on disk, W one q per chunk: the same pieces to the solver's convergence
+  scf.options().memory_mb = 0.05;
+  scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
+  const std::size_t no = static_cast<std::size_t>(r.wfn.nalpha - nfc), nv = r.wfn.nmo - static_cast<std::size_t>(r.wfn.nalpha);
+  REQUIRE(ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()));
+  const double cap = ccrelax::relaxed_chunk_cap();
+  ccrelax::relaxed_chunk_cap() = 1;
+  ccrelax::Pieces disk;
+  try {
+    disk = ccdetail::closed_shell_relaxed_pieces(scf, r, o);
+  } catch (...) {
+    ccrelax::relaxed_chunk_cap() = cap;
+    throw;
+  }
+  ccrelax::relaxed_chunk_cap() = cap;
+  const double dg2 = max_diff(disk.gamma, cs.gamma), dw2 = max_diff(disk.W, cs.W);
+  std::printf("cc PRINT relaxed pieces %s nfc %d on disk, one q per chunk: |gamma - in memory| %.2e, |W - in memory| %.2e\n", name,
+              nfc, dg2, dw2);
+  CHECK(dg2 < kPiecesTol);
+  CHECK(dw2 < kPiecesTol);
+}
+}  // namespace
+
+// Z1 named these "(gamma, W) equal the spin-orbital ones"; since Z2 they also compare the relaxed density cc() gives.
+TEST_CASE("cc: closed-shell relaxed CCSD density equals the spin-orbital route (frozen core too)") {
+  pieces_check("water", water_mol(), 0, true);
+  pieces_check("water", water_mol(), 1, false);
+}
+
+// The closed-shell relaxed route of cc() on one thread and on several, and at half its estimate as memory_mb (the
+// CCSD part plans within memory_mb less what the relaxed pass adds, so (ac|bd), (ia|bc) and the DIIS history go to disk
+// and the pass reads (ia|bc) back whole; the integral rows of W on disk): the same density. Tolerances fixed before
+// the run: 1e-12 for the thread counts (the same equations, rounding only), 1e-10 for the disk run (another order of
+// the sums, amplitudes converged to 1e-12 as in pieces_check).
+TEST_CASE("cc: closed-shell relaxed CCSD density on one thread and with the blocks on disk equals the default run") {
+  const Molecule mol = water_mol();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const CCOptions o{.frozen_core = 1, .conv_energy = 1e-13, .conv_residual = 1e-12, .relaxed_density = true};
+  const CCResult ref = cc(scf, r, o);
+  check_shape(scf, r.wfn, ref.D_relaxed);
+  auto diff = [&](const CCResult& c) {
+    return std::max({max_diff(c.D_relaxed[0], ref.D_relaxed[0]), max_diff(c.D_relaxed[1], ref.D_relaxed[1]),
+                     std::abs(c.e_ccsd - ref.e_ccsd)});
+  };
+  const int nt = omp_get_max_threads();
+  omp_set_num_threads(1);
+  CCResult one;
+  try {
+    one = cc(scf, r, o);
+  } catch (...) {
+    omp_set_num_threads(nt);
+    throw;
+  }
+  omp_set_num_threads(nt);
+  // water def2-SVP, one frozen core orbital: 4 occupied, 19 virtual orbitals
+  const std::size_t no = 4, nv = 19;
+  const double need = ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, no, nv);
+  scf.options().memory_mb = std::ceil(need / 1048576.0) / ccrelax::kRelaxedOverMemory;
+  scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
+  {  // what cc_closed_shell leaves the CCSD part (memory_mb less the relaxed pass beyond the solver's own blocks)
+    const double oo = double(no * no), vv = double(nv * nv), own = 8 * (37 * oo * vv + oo * oo + 2 * oo * double(no * nv));
+    Options left = scf.options();
+    left.memory_mb = std::max(0.0, left.memory_mb - (need - own) / 1048576.0);
+    REQUIRE(ccdetail::ccsd_ovvv_on_disk(no, nv, left));
+  }
+  const CCResult disk = cc(scf, r, o);
+  std::printf("cc PRINT closed-shell relaxed density water nfc 1: 1 against %d threads %.2e, memory_mb %.2f (blocks on disk) %.2e\n", nt,
+              diff(one), scf.options().memory_mb, diff(disk));
+  CHECK(diff(one) < 1e-12);
+  CHECK(diff(disk) < 1e-10);
+}
+
+TEST_CASE("slow-cc: closed-shell relaxed CCSD density equals the spin-orbital route, CH3CHO (frozen core too)") {
+  pieces_check("ch3cho", acetaldehyde(), 0, false);
+  pieces_check("ch3cho", acetaldehyde(), 1, false);
+}
+
+// Z2: the closed-shell relaxed CCSD density against pyscf 2.15.1's (pyscf.grad.ccsd Gradients.rdm1_relaxed, its CPHF
+// refined to a residual far below 1e-10; tools/gen_cc_relaxed_refs.py -> tests/ref/cc_relaxed_density.inc). Only AO-order
+// and MO-phase independent quantities: energy, dipole, Tr(D h), natural occupations and |D_MO| of the alpha density.
+// Tolerance fixed before the comparison: 1e-8 (as the DF-CCSD density against pyscf).
+namespace {
+struct RelaxedRef {
+  const char* mol;
+  int nfc;
+  double e_hf, e_ccsd;
+  std::array<double, 3> mu;
+  double tr_h;
+  std::vector<double> occ, abs_mo;
+};
+
+const std::vector<RelaxedRef>& relaxed_refs() {
+  static const std::vector<RelaxedRef> r = {
+#include "ref/cc_relaxed_density.inc"
+  };
+  return r;
+}
+
+void pyscf_check(const char* name, const Molecule& mol, int nfc) {
+  constexpr double kPyscfTol = 1e-8;
+  const RelaxedRef* rp = nullptr;
+  for (const RelaxedRef& x : relaxed_refs())
+    if (std::string(name) == x.mol && nfc == x.nfc) rp = &x;
+  REQUIRE(rp != nullptr);
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const CCResult c = cc(scf, r, {.frozen_core = nfc, .conv_energy = 1e-13, .conv_residual = 1e-12, .relaxed_density = true});
+  check_shape(scf, r.wfn, c.D_relaxed);
+  const std::size_t n = basis.nbf();
+  const auto m = bite::multipole(basis, {0, 0, 0}, 1);
+  double dmu = 0;
+  for (int x = 0; x < 3; ++x) {
+    Matrix M(n, n);
+    std::copy(m.begin() + x * n * n, m.begin() + (x + 1) * n * n, M.a.begin());
+    double mu = 0;
+    for (int s = 0; s < 2; ++s) mu -= la::dot(c.D_relaxed[s], M);
+    for (const auto& a : mol.atoms) mu += a.Z * a.position[x];
+    dmu = std::max(dmu, std::abs(mu - rp->mu[x]));
+  }
+  const double trh = la::dot(c.D_relaxed[0], scf.core_hamiltonian()) + la::dot(c.D_relaxed[1], scf.core_hamiltonian());
+  const Matrix SC = la::gemm(scf.overlap(), false, r.wfn.C[0], false);
+  const Matrix G = la::gemm(la::gemm(SC, true, c.D_relaxed[0], false), false, SC, false);  // alpha, MO basis
+  std::vector<double> occ;
+  la::eigh(G, occ);
+  REQUIRE(occ.size() == rp->occ.size());
+  REQUIRE(G.a.size() == rp->abs_mo.size());
+  double docc = 0, dmo = 0;
+  for (std::size_t k = 0; k < occ.size(); ++k) docc = std::max(docc, std::abs(occ[k] - rp->occ[k]));
+  for (std::size_t k = 0; k < G.a.size(); ++k) dmo = std::max(dmo, std::abs(std::abs(G.a[k]) - rp->abs_mo[k]));
+  const double de = std::abs(c.e_ccsd_corr - rp->e_ccsd);
+  std::printf("cc PRINT relaxed vs pyscf %s nfc %d: E_HF diff %.2e, E_CCSD diff %.2e, dipole %.2e, Tr(D h) %.2e, occupations %.2e, "
+              "|D_MO| %.2e\n",
+              name, nfc, std::abs(r.energy - rp->e_hf), de, dmu, std::abs(trh - rp->tr_h), docc, dmo);
+  CHECK(de < kPyscfTol);
+  CHECK(dmu < kPyscfTol);
+  CHECK(std::abs(trh - rp->tr_h) < kPyscfTol);
+  CHECK(docc < kPyscfTol);
+  CHECK(dmo < kPyscfTol);
+}
+}  // namespace
+
+TEST_CASE("cc: closed-shell relaxed CCSD density equals pyscf's (water, frozen core 0 and 1)") {
+  pyscf_check("water", water_mol(), 0);
+  pyscf_check("water", water_mol(), 1);
+}
+
+TEST_CASE("slow-cc: closed-shell relaxed CCSD density equals pyscf's, CH3CHO (frozen core 0 and 1)") {
+  pyscf_check("ch3cho", acetaldehyde(), 0);
+  pyscf_check("ch3cho", acetaldehyde(), 1);
 }

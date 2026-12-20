@@ -12,6 +12,52 @@ covers it. Commits and branches in brackets.
   alanine def2-SVP nfc 6, 3967 MB vs 3903 MB (CCSD and (T)); acetaldehyde nfc 2, 316 MB vs 342 MB above the SCF.
   Energies bit-identical. Test: "df: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)".
   [aa5-df-ccsd-energy-memory]
+- Closed-shell relaxed CCSD density within `memory_mb` (review of Z2): at memory_mb = the estimate the peak was 1.2-1.7
+  GB above it, since the CCSD part planned (ac|bd) / (ia|bc) in memory and its pool within all of memory_mb and kept
+  them through the relaxed pass, and glibc kept the freed o^2 v^2 buffers of the iterations and the reverse pass under
+  the integral rows of W. Now the CCSD part plans within memory_mb less what the relaxed pass adds, the heap is trimmed
+  (glibc malloc_trim) before the reverse pass, W and the Z-vector, and the estimate counts 60 instead of 56 o^2 v^2
+  (alanine was 0.40 GB above it at half). Peak RSS, def2-SVP, chemical core frozen, 16 threads, before -> after (MB) at
+  memory_mb = estimate: CH3CHO 538 -> 424 (estimate 385 -> 391), benzene 2734 -> 1909 (1537 -> 1597), alanine 3751 ->
+  2562 (2092 -> 2182); at half of it 539 -> 424, 1789 -> 1833, 2360 -> 2498; at the default 8000 551 -> 458, 4.6 -> 3.8
+  GB, 5.8 -> 4.6 GB. So the peak stays within max(estimate, memory_mb) + 0.38 GB, of which the process with its SCF
+  object is 0.20-0.23 GB. Cost: at memory_mb = estimate the blocks now go to disk (benzene 21 -> 70 s, alanine 40 -> 98
+  s); default unchanged (15 s, 32 s). Densities equal to 8e-14 across these memory_mb, 1 against 16 threads 2e-15
+  (CH3CHO) and 7e-14 (benzene), against the spin-orbital route 1.8e-11 (benzene), 6.1e-11 (alanine); against pyscf
+  2.15.1's relaxed CCSD density (bench geometries, CC converged to 1e-12): alanine dipole <= 1.3e-10 a.u., E_CCSD
+  1.0e-11 (benzene 1.0e-11; its dipole is zero by symmetry); UHF, relaxed CCSD(T) and `spin_adapted = false` relaxed
+  densities byte-identical to claude/integration (CH3 UHF, water RHF). Test "cc: closed-shell relaxed CCSD density on
+  one thread and with the blocks on disk equals the default run" (1e-12 / 1e-10). [claude/z2-cc-rhf-relaxed-route]
+- Correlated methods refuse a density-fitted reference also when it comes from `jk = Auto` with `SCF::set_aux_basis`
+  (before only `jk = RI` and COSX were refused; with Auto the CC / MP2 part ran with exact integrals on RI-JK orbitals,
+  and the relaxed densities' Z-vectors with exact J/K on them). New `SCF::density_fitted()`. Test test_combo "mp2:
+  refusals on RI, DFT and ROHF-for-CC references, one per correlation method (R5, R9)" (Auto block, relaxed CC
+  included). [claude/z2-cc-rhf-relaxed-route]
+
+- `Options::grid_pruning` (W2): angular pruning of the DFT grid at levels 1-4, `On` (default: the grid and every
+  energy of before, bit for bit; NoSpherA2 unchanged), `Core` (the two regions nearest each nucleus get the third
+  region's Lebedev rule instead of 50 / 110 points) or `Off` (the level's largest rule on every shell). C API
+  `dusk_options.grid_pruning` (appended with `reserved5`; `DUSK_GRID_PRUNING_ON` / `_OFF` / `_CORE`; an older
+  struct_size keeps On), python ctypes mirror, CLI `grid_pruning=on|off|core`; the SCF rebuilds its grid when it
+  changes. Measured analytic-vs-finite-difference frequency gaps (def2-SVP, levels 2 / 3 / 4): CH2 triplet TPSS
+  10.6 / 14.5 / 10.4 cm^-1 On, 2.4 / 2.7 / 1.6 Core, 1.8 / 3.2 / 2.4 Off; alanine at its minimum unchanged by the
+  pruning (PBE 7.1 / 16.5 / 0.66 with all three, TPSS 44.8 / 12.0 / 2.1 On, 44.0 / 11.2 / 3.2 Core); Core / Off cost 1.05-1.6x / 1.25-1.9x the analytic Hessian. So
+  Hessian and frequency runs keep `On`; the user guide (section 3, "Angular pruning and frequencies") has the table
+  and advises grid 5 (or 4 for GGAs) for analytic frequencies, `grid_pruning=core` for open-shell meta-GGAs below 5.
+  Tests "dft: grid_pruning: the default On is the pruned grid and energy bit for bit; Core and Off have more points;
+  level 5 unpruned", "hessian: grid_pruning Core and Off shrink the analytic / finite-difference frequency gap of the
+  pruned grid (CH2 triplet TPSS, grid 3)", "cli: grid_pruning=on|off|core reaches the grid ...", "capi: grid_pruning
+  reaches Options and dusk_frequencies", python `check_layout`. [w2-hessian-grid-pruning]
+- C API, dusk_cli and python mirror (AA2): `dusk_freq_options` gains `method` (`DUSK_FREQ_FD` default / `DUSK_FREQ_ANALYTIC`:
+  `hessian_analytic` on the handle's last run), `cphf_max_iterations`, `cphf_tolerance`, `cphf_batch`; `dusk_freq_result`
+  gains `cphf_iterations` (appended; older `struct_size` keeps finite differences and writes no new field; the python
+  `FreqOptions`/`FreqResult` follow, `check_layout` in ctest python). `dusk_frequencies` also fills the fields an older
+  `struct_size` does not cover with the defaults (before, the qrrho fields of a pre-2026-12-19 struct were uninitialised).
+  `dusk_cli`: `post=df-mp2 density=unrelaxed|relaxed|both` (RI-MP2 densities, `dusk::mp2` with `aux_basis`) and
+  `post=df-ccsd density=unrelaxed` (`df_correlation{.density}`); `df-ccsd(t)`, relaxed `df-ccsd` and ROHF stay refused (exit
+  2); keys `freq_cphf_max_iterations`, `freq_cphf_batch`. Tests "capi: dusk_frequencies with method analytic equals
+  hessian_analytic; an older struct gets finite differences", "cli: df-mp2 and df-ccsd densities equal the library's",
+  "cli: freq_method=analytic gives ..." (new keys). [aa2-capi-cli-features]
 - CCSD density speed (Z7, no numerical change): the tape adds a contraction's product into a gradient, into the rows of
   a streamed contraction's output, or into a streamed batch sum in permuted order directly instead of through a permuted
   copy, and a streamed batch sum is permuted once instead of once per batch. Alanine def2-SVP CCSD density at
@@ -39,6 +85,29 @@ covers it. Commits and branches in brackets.
   "slow-gradient: laplacian meta-GGA optimisation and finite-difference Hessian (water r2SCAN-L, grid 3)"; the refusal
   cases left test_gradient "unsupported combinations throw" and the O6 case (renamed "opt: COSX, ROHF, double hybrid and a
   host J/K builder are refused by optimize and hessian_fd (R1, R6, R11, R16)"). [z8-laplacian-mgga-grad]
+- Relaxed CCSD density of an RHF reference on the closed-shell route (Z1 + Z2; NoSpherA2 `ccsd_density = "relaxed"`):
+  `cc()` with `relaxed_density`, a restricted reference, `spin_adapted` (default) and no `triples_density` now runs the
+  spin-adapted equations: one reverse pass over a residual at the converged amplitudes with the integrals differentiable
+  ((ac|bd) never differentiated as a v^4 array: two o^2 v^2 factors), W from (q t|r s) rows in memory or on disk, then the
+  frozen core-active rotations and the Z-vector in spatial orbitals from AO J/K builds (`ccrelax::closed_shell_relaxed_density`),
+  no MO integral array. Its estimate (`closed_shell_relaxed_bytes`: 8 (5 o v^3 + 60 o^2 v^2 + 4 o^3 v + 2 o^4) bytes (56 before the review entry above)
+  plus a chunk of at most 256 MB, only what cannot go to disk) takes the Y1 rule (refused above twice `memory_mb`, a
+  note above once). UHF, relaxed CCSD(T) and `spin_adapted = false` keep the spin-orbital route. Same density as the
+  spin-orbital route: <= 2.0e-13 (water def2-SVP, frozen core 0/1, tight convergence), CH3CHO in slow-cc; at the bench's
+  default convergence 5.7e-12 (water), 1.2e-10 (CH3CHO), 1.8e-11 (benzene), 6.1e-11 (alanine). Against pyscf 2.15.1's relaxed CCSD density
+  (`pyscf.grad.ccsd`, its CPHF refined): water dipole <= 8.1e-11 a.u., Tr(D h) <= 7.7e-10, natural occupations
+  <= 1.2e-12, |D_MO| <= 4.6e-12 (frozen core 0/1); CH3CHO dipole <= 5.2e-10, Tr(D h) <= 4.3e-9, occupations <= 4.5e-12,
+  |D_MO| <= 9.4e-12; dipole against the field derivative (water def2-SVP, frozen core 0/1) 1.3e-9 a.u. Peak RSS and
+  wall, def2-SVP, chemical core frozen, 16 threads, default memory_mb 8000, before (spin-orbital) -> after: water 0.34
+  GB, 0.7 s -> 0.05 GB, 0.1 s; CH3CHO 4.96 GB, 24 s -> 0.55 GB, 2.7 s; benzene 43.5 GB, 548 s (memory_mb 45000, refused
+  at the default) -> 4.6 GB, 16 s; alanine 54.3 GB, 1196 s (memory_mb 57000) -> 5.8 GB, 34 s (n = 1-3 per point). Against the estimate (CH3CHO 384, benzene 1537,
+  alanine 2092 MB): at about half of it as memory_mb the peak is the estimate + 0.15-0.27 GB (CH3CHO 539, benzene 1789,
+  alanine 2360 MB; benzene 74 s), at memory_mb = estimate + 0.15-1.7 GB (538, 2734, 3751 MB): the CCSD part keeps
+  (ac|bd) in memory there, its budget does not count the relaxed pass (fixed by the review entry above). Tests
+  "cc: closed-shell relaxed CCSD density equals the spin-orbital route (frozen core too)", "cc: closed-shell relaxed CCSD
+  density equals pyscf's (water, frozen core 0 and 1)", "cc: closed-shell relaxed density that exceeds memory_mb is
+  refused before the CC iterations", slow-cc CH3CHO versions; the RHF field-derivative checks (test_cc_relaxed.cpp,
+  test_ecp_post.cpp) now run this route. [claude/z1-cc-rhf-relaxed-gamma, claude/z2-cc-rhf-relaxed-route]
 
 ## 2026-12-19
 
