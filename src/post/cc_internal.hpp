@@ -35,8 +35,9 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt);
 namespace ccdetail {
 
 /// The relaxed-density pieces (gamma, W; cc_relaxed.hpp) of closed-shell CCSD from the spin-adapted equations, without
-/// the orbital response (no Z-vector yet; cc() still takes the spin-orbital route for relaxed_density). opt.triples
-/// adds the (T) energy to `res` only, not to the pieces. res (optional): the CCSD result with the unrelaxed density.
+/// the orbital response (the Z-vector: ccrelax::closed_shell_relaxed_density). With opt.triples_density those of
+/// CCSD(T) (AA4), else opt.triples adds the (T) energy to `res` only. res (optional): the result with the unrelaxed
+/// density.
 ccrelax::Pieces closed_shell_relaxed_pieces(SCF& scf, const Result& hf, const CCOptions& opt, CCResult* res = nullptr);
 
 struct ClosedShellAmplitudes {
@@ -148,6 +149,34 @@ struct SOIntegrals {
 /// With `keep_mo`: the all-MO integrals the blocks were built from are moved there (the relaxed density needs them).
 SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* who, MOIntegrals* keep_mo = nullptr);
 
+/// Derivatives of the closed-shell (T) energy (cc_rhf.cpp, formulae above triple_tY), spin-summed: with respect to t1
+/// [i][a] and t2 [i][j][a][b] (every element independent, as the tape takes them), to f_ia (the disconnected triples;
+/// f_ia itself is zero) and to the Fock blocks foo (o x o) and fvv (v x v): every element of the orbital-invariant (T)
+/// with fock_blocks, else only the diagonals (the denominators of the canonical formula; the rest zero).
+struct ClosedShellTriplesGrad {
+  bool fock_blocks = true;
+  // as TriplesGrad::keep_bytes: t~ and Y of every i <= j <= k (16 v^3 bytes each) kept for the oo block when they fit
+  // with the function's own buffers, else recomputed (`kept` says which ran); it also caps the threads of the first
+  // loop (each further one holds a copy of the derivatives). Infinite: no limit
+  double keep_bytes = HUGE_VAL;
+  bool verbose = false, kept = false;
+  int threads_used = 0;  ///< set: threads of the first loop (and of a fused oo pass); below the threads asked when keep_bytes is short
+  tn::Tensor t1, t2, fov, foo, fvv;
+  /// relaxed density (AA4): with `ints` set by the caller also the derivatives with respect to the three integral
+  /// tensors, in their layouts (ovvv [i][a][b][c] = dE/d(ia|bc), ovoo [i][a][j][k], ovov [i][a][j][b]). They are the
+  /// derivatives of the function the code evaluates, which equals E when (ia|jb) = (jb|ia): only their part with the
+  /// symmetry of the integrals is meaningful (all that the orbital response uses). Each further thread of the first
+  /// loop holds its own copy (counted against keep_bytes).
+  bool ints = false;
+  tn::Tensor ovvv, ovoo, ovov;
+};
+/// (T) energy of canonical closed-shell orbitals (the value of cc_rhf.cpp's triples(), rounding aside) and its
+/// derivatives into `grad`; ovvv [i][a][b][c] = (ia|bc), ovoo [i][a][j][k] = (ia|jk), ovov [i][a][j][b] = (ia|jb),
+/// eo and ev the diagonal Fock elements. threads <= 0: OpenMP's default.
+double triples_closed_shell_grad(const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tensor& ovvv, const tn::Tensor& ovoo,
+                                 const tn::Tensor& ovov, const std::vector<double>& eo, const std::vector<double>& ev, int threads,
+                                 ClosedShellTriplesGrad& grad);
+
 /// Derivatives of the (T) energy: with respect to the amplitudes (every element taken as independent, as the tape
 /// does), to f_ia and to the diagonal Fock elements of the denominator.
 struct TriplesGrad {
@@ -172,6 +201,24 @@ struct TriplesGrad {
 double triples_energy(const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tensor& gvovv, const tn::Tensor& govoo,
                       const tn::Tensor& goovv, const tn::Tensor& fov, const std::vector<double>& eo,
                       const std::vector<double>& ev, TriplesGrad* grad = nullptr, std::vector<std::vector<double>>* t3 = nullptr);
+/// The slices of the (T) inputs that triples_energy reads, cut once (o occupied, v virtual spin orbitals):
+/// Vi[i] (v x v^2) = <ei||bc> [e][bc], Ti[i] (o x v^2) = t2 [i][m][bc], Y[j o + k] (o x v) = <ma||jk> [m][a].
+struct TriplesSlices {
+  std::vector<Matrix> Vi, Ti, Y;
+  // spin order: the first oa occupied and the first va virtual spin orbitals are alpha, the rest beta. With `sectors`
+  // the products of triples_energy skip the spin blocks that are zero (S_z conservation): the same results, about a
+  // fifth of the matrix-product work
+  bool sectors = false;
+  std::size_t oa = 0, va = 0;
+};
+/// Bytes the CCSD(T) density of the spin-blocked UHF route (cc_uhf.cpp) holds for the (T) derivatives at least (no, nv:
+/// active occupied and virtual spin orbitals; fock_blocks: CCOptions::triples_semicanonical); checked before any integral.
+double uhf_triples_density_bytes(std::size_t no, std::size_t nv, bool fock_blocks);
+/// triples_energy on slices the caller has cut (the spin-blocked UHF route assembles them from its spin blocks, so no
+/// dense <ei||bc> is held beside them); t2 must be the tensor the Ti were cut from.
+double triples_energy(const TriplesSlices& sl, const tn::Tensor& t1, const tn::Tensor& t2, const tn::Tensor& goovv,
+                      const tn::Tensor& fov, const std::vector<double>& eo, const std::vector<double>& ev, TriplesGrad* grad = nullptr,
+                      std::vector<std::vector<double>>* t3 = nullptr);
 
 // Pulay DIIS on flat vectors; the error vector is the Jacobi step. The overlaps <e_i|e_j> are kept, so a step reads each
 // stored vector once: the error vectors for the new overlaps, the amplitudes for the combination. With the history in

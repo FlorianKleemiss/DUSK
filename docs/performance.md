@@ -1,6 +1,87 @@
 # DUSK performance report
 
-The first section is the newest measurement (CCSD density tape permutations, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+The first section is the newest measurement (CCSD density: operand permutations into strided dgemm loops, AA3, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
+
+## CCSD density: operand permutations into strided dgemm loops (2026-12-20, backlog AA3, branch `claude/aa3-tape-operand-permutes`)
+
+Z7 (next section) left the operand copies into dgemm order, two thirds of `t_tn_permute`, because avoiding them changes
+the last bits. `tn::einsum_product` (src/post/tape.hpp) now plans, for a contraction whose one-dgemm path copies an
+operand, a loop over one or two labels on strided views (`detail::plan_loop`, cached per spec and shape): a free loop
+label picks a block of the product, the blocks run in parallel with one-thread BLAS (mode 1); a summed loop label adds
+into the product, one dgemm after the other (mode 0) or, for a small product, in 16 fixed chunks in parallel into private
+buffers added in chunk order (mode 2; independent of the thread count). The smaller operand may still be copied. A time
+model (one core ~30 G multiply-adds/s with a size penalty, 0.5 ns per permuted element, 4 us per threaded dgemm call)
+picks the loop only when it beats copy + one dgemm by 5 % and needs no more temporary elements. Contractions without an
+operand copy run as before. Taken at alanine size (o 24, v 95), e.g. `kdac,id->akci` (loop k,a; was a copy of the o v^3
+integral), `iacb,jc->ijab` (loop i,a), `kdac,akci->id` and `iacb,ijab->jc` (summed loop over two labels, mode 2),
+`kdac,ikcd->ia` (copy of the o^2 v^2 operand instead of the o v^3 one). The o^3 v^3 / o^2 v^3 contractions keep their
+copies (the copy is a few % of their dgemm). `tn::strided_gemm` (0 off, 1 model, 2/3 forced) is for the tests.
+
+Bit change: the loops sum in another order. Densities (`BENCH_DENSITY_OUT`, old = claude/integration) differ by at most
+3.1e-16 (benzene def2-SVP at memory_mb 1600), 1.4e-16 (benzene default), 1.1e-16 / 9.7e-17 (alanine default / 1600),
+8e-17 / 1.7e-16 (water at 1 MB, CH3 UHF), relaxed alanine 6.4e-15; E_CCSD equal in all 14 printed digits.
+
+| config A, 8 threads | default old / new | memory_mb 1600 old / new |
+|---|---|---|
+| benzene `t_tn_permute` | 4.0 / 2.4 s | 6.6 / 4.4 s |
+| alanine `t_tn_permute` | 8.8 / 5.8 s | 15.1 / 11.2 s |
+| alanine `t_tn_gemm` | 25.5 / 26.1 s | 25.4 / 26.4 s |
+| peak RSS benzene / alanine | 3099 / 3099, 4330 / 4282 MB | 2419 / 2473, 1681 / 1610 MB |
+
+ab.sh n = 5 (`$D/bench/20261220-053431-aa3-def-final`, shared node; `...-050005-aa3-def`, exclusive, first version):
+default benzene 0.916 [0.888, 0.943] (0.940 [0.930, 0.950]), alanine 0.929 [0.915, 0.944] (0.945 [0.933, 0.957]);
+memory_mb 1600 (first version, exclusive, `...-050935-aa3-1600`) benzene 0.975 [0.966, 0.983], alanine 0.992 [0.984,
+0.999]; final version, shared, `...-062751-aa3-1600-final2`: benzene 0.973 [0.964, 0.982], alanine 0.988 [0.971, 1.005]; local -occ density (LNO-CCSD, `u1-ala-dens`, first version, shared, `...-051756-aa3-local`) 0.928 [0.907, 0.950],
+at memory_mb 1000 0.896 [0.817, 0.983] (largest energy difference 4.4e-16); post: largest energy difference 0. MKL keeps per-thread packing buffers for the one-thread dgemms: kept, they cost
+benzene at 1600 0.1-0.2 GB of peak, so each thread frees them at the end of a parallel loop (no measurable cost); about
+55 MB more peak remains there (2413 -> 2470 MB, old median of 8 runs 2413, range 2348-2449): glibc's per-thread malloc
+arenas of the worker threads (with `MALLOC_ARENA_MAX=1` new 2398 against old 2413 MB); water at 1 MB 15 -> 32 MB (the
+per-thread BLAS state). Alanine is lower at both sizes. Open: a lower peak there needs the one-thread dgemms off the
+worker threads' arenas (`cblas_dgemm_batch_strided` under MKL, not tried).
+
+Review (2026-12-20): the parallel loops (modes 1, 2) set BLAS to one thread only inside their region, a no-op for
+OpenBLAS (one global count): in config B each of their dgemms above OpenBLAS's threading threshold was threaded from
+inside the region, serialised and on std::threads of its own (210 such calls in the config B test). Now set before the
+region as well. Config B, same binary (`BENCH_STRIDED_GEMM=0` against the default, dusk_post), benzene def2-SVP CCSD
+density, 8 threads, unpinned, n = 5, shared node (`$D/bench/aa3rev`): 0.890 [0.873, 0.907] (24.96 -> 22.21 s). Peak RSS at
+memory_mb = the estimate (1597 MB, benzene def2-SVP, frozen core 6, config A, 8 threads, same binary, 2 runs each, old ->
+new): relaxed CCSD 1856 -> 1805-1811 MB, CCSD density 1803-1807 -> 1814-1817, CCSD(T) density 1956-1961 -> 1833-1841,
+all within estimate + 0.38 GB (1977); E_CCSD equal. ASan + UBSan (`san.sh -R ^cc$`) pass, including a new test with
+labels of extent 1 and odd extents.
+
+## NoSpherA2 `-occ` HAR SCF: profile and low-rank XC densities (2026-12-20, backlog AC2, branch `claude/ac2-occ-har-scf`)
+
+Question: NoSpherA2 `-occ` (HAR wavefunction; alanine PBE0 def2-TZVP, RI def2-universal-jkfit, grid 3, DUSK default
+Options) spends ~96 % of its run in the DUSK SCF (scout SC8). Bench cases `ac2-alanine-tzvp-pbe0-ri` (228 bf, 13 it.)
+and `ac2-gly3-tzvp-pbe0-ri` (469 bf, 12 it.), `dusk_bench`, 8 threads, AKL006 (shared), config A; prof.sh (gperftools)
++ stage timers. Base claude/integration 576ccb8; raw: `$D/bench/20261220-07{2602,2706,4700}-prof-*`, `$D/logs/ac2/`.
+
+| share of wall_run (8 thr.) | alanine base | alanine new | gly3 base |
+|---|---|---|---|
+| wall_run | 1.88 s | 1.63 s | 8.49 s |
+| XC block loop (15 passes: guess, 13 it., 1 response) | 69 % | 65 % | 49 % |
+| - of its cpu: density phi D / Vxc assembly / libxc / AO values | 44 / 40 / 9 / 7 % | 33 / 50 / 11 / 6 % | 48 / 42 / 5 / 5 % |
+| J/K build (RI-K 13 %, of it dgemm 9 %; RI-J 3 %) | 16 % | 18 % | 36 % |
+| guess (SAD + its Fock build) | 13 % | 14 % | 12 % |
+| B tensor, Fock diagonalisation, grid, DIIS | 4, 4, 3, 1 % | 4, 4, 3, 1 % | 6, 4, 2, 0 % |
+
+Top 5 by self time, alanine base: MKL dgemm kernels 35.5 % (nocopy_nn 17.5, kernel_0_b0 7.1, kernel_0 6.1, nt_b1 4.8),
+libc 9.6 %, `densities` 9.1 %, `over_blocks` 5.1 %, the XC block lambda 4.1 % (RI-K lambda 3.1 %). Everything is DUSK
+code or MKL called by DUSK; BITE's share is the B tensor and the grid (< 8 %): no BITE request.
+
+Change (`XC::evaluate`): D[s] = L L^T by pivoted Cholesky (rank nocc for an SCF density), and a block's density from
+phi0 L (np nb r) plus (phi0 L) L^T for the gradient dots (GGA, 2 np nb r against np nb^2; LDA and meta-GGA np nb r and
+4 np nb r against nb^2) where 1.25 times that is below the dense product. Dense route unchanged for non-PSD D, the
+laplacian and blocks without the saving. Alanine density cpu 4.03 -> 2.40 s. `ab.sh` n = 5 (shared AKL006, 8 threads):
+alanine 0.884 [0.814, 0.959], gly3 0.942 [0.928, 0.956], RESULT 2 faster / 0 slower; largest energy difference
+1.3e-11 Eh. Config B (head node, 4 threads, n = 5 interleaved): alanine 0.895 [0.772, 1.037], density cpu -38 %,
+energy 5e-12 Eh apart. Water def2-TZVP E_xc / Vxc of both routes within 2e-15 / 9e-16 (new test). The gain shrinks
+with size: nocc grows while the functions per block saturate (sucrose-size molecules stay on the dense route).
+
+Not changed, for NoSpherA2: `-occ` starts every HAR cycle from SAD (no `set_guess`, 13 iterations); a patch proposal
+that seeds the SCF from the previous cycle's `<stem>.owf.fchk` (existing `dusk_guess_from_fchk`, silent SAD fallback,
+`scf.guess = "sad"` to switch off) is `$D/logs/ac2/nosphera2_occ_warm_start.patch` (not compiled). The Vxc assembly
+(phi^T Z, now the largest XC part) has no factored form.
 
 ## CCSD density: tape permutations (2026-12-20, backlog Z7, branch `claude/z7-cc-tape-permutes`)
 

@@ -26,6 +26,22 @@ def main():
     ap.add_argument("--threads", type=int, default=0)
     args = ap.parse_args()
     print("python: struct layout of %d fields equals dusk.h" % dusk.check_layout())
+    # negative check: a mirror with a wrong field type (changed size) must be rejected
+    saved = dusk.FreqResult._fields_
+    try:
+        class Bad(dusk.C.Structure):
+            _fields_ = [(n, dusk.C.c_float if n == "energy" else t) for n, t in saved[:3]] + list(saved[3:])
+        orig = dusk.FreqResult
+        dusk.FreqResult = Bad
+        try:
+            dusk.check_layout()
+        except dusk.DuskError:
+            print("python: check_layout rejects a wrong struct size")
+        else:
+            print("python: FAIL check_layout accepted a wrong struct size")
+            return 1
+    finally:
+        dusk.FreqResult = orig
     if args.lib == "":  # ctest in a static build: no shared library configured
         print("python: SKIP, no shared library (build with -DDUSK_SHARED=ON or set DUSK_PYTHON_LIB)")
         return 77

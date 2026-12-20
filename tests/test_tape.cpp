@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <future>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -555,3 +556,174 @@ TEST_CASE("cc: permute_add, the streamed sums and the fused gradient adds equal 
     CHECK(T.g[x].d == ref.d);
   }
 }
+
+TEST_CASE("cc: einsum through strided dgemm loops equals the permuted-copy path to 1e-14 (all 4-index orders)") {
+  // every order of the 4-index operand of the contraction shapes the CC tape copies into dgemm order (an o v^3
+  // integral against singles and doubles, a doubles amplitude against an o^2 v^2 integral), forced through the loop
+  // plans (strided_gemm 2: blocks or summed chunks in parallel; 3: one dgemm after the other) and against the one-dgemm
+  // path with permuted copies (strided_gemm 0)
+  struct Restore {
+    ~Restore() { tn::strided_gemm = 1; }
+  } restore;
+  {
+    std::lock_guard<std::mutex> lk(tn::detail::plan_mutex());
+    tn::detail::plan_cache().clear();
+  }
+  const char* shapes[][3] = {{"kdac", "id", "akci"},   {"kdac", "ijcd", "kaij"}, {"kdac", "ikcd", "ia"},
+                             {"kdac", "akci", "id"},   {"kdac", "kaij", "ijcd"}, {"kdac", "ia", "ikcd"},
+                             {"ilad", "ldkc", "akic"}, {"kjac", "bkci", "ijab"}, {"ijab", "kjcb", "akic"}};
+  unsigned seed = 4242u;
+  double worst = 0;
+  std::size_t total = 0;
+  for (const auto& sh : shapes) {
+    std::string perm = sh[0];
+    std::sort(perm.begin(), perm.end());
+    do {
+      const std::string s = perm + "," + sh[1] + "->" + sh[2];
+      tn::Tensor A = random_tensor(perm, seed), B = random_tensor(sh[1], seed);
+      for (double& x : A.d) x *= 1.2345678901234567;  // full mantissas: the products and sums round
+      for (double& x : B.d) x *= 0.7071067811865476;
+      tn::strided_gemm = 0;
+      const tn::Tensor ref = tn::einsum(s, A, &B, -0.5), refT = tn::einsum(std::string(sh[1]) + "," + perm + "->" + sh[2], B, &A, 1.5);
+      for (int how : {2, 3}) {
+        tn::strided_gemm = how;
+        const tn::Tensor got = tn::einsum(s, A, &B, -0.5), gotT = tn::einsum(std::string(sh[1]) + "," + perm + "->" + sh[2], B, &A, 1.5);
+        auto scale = [](const tn::Tensor& t) {
+          double x = 1;
+          for (double y : t.d) x = std::max(x, std::abs(y));
+          return x;
+        };
+        const double d = std::max(max_diff(got, ref) / scale(ref), max_diff(gotT, refT) / scale(refT));
+        INFO(s << " strided_gemm " << how << ": " << d);
+        CHECK(d < 1e-14);  // relative to the largest element (at least 1)
+        worst = std::max(worst, d);
+      }
+      total += 2;
+    } while (std::next_permutation(perm.begin(), perm.end()));
+  }
+  // the loop plans were taken: count them by mode
+  std::size_t used[3] = {0, 0, 0};
+  {
+    std::lock_guard<std::mutex> lk(tn::detail::plan_mutex());
+    for (const auto& [key, p] : tn::detail::plan_cache())
+      if (p.use) ++used[p.mode];
+  }
+  CHECK(used[0] > 20);
+  CHECK(used[1] > 20);
+  CHECK(used[2] > 5);
+  std::printf("cc PRINT strided dgemm loops: %zu contractions, loop plans by mode %zu/%zu/%zu, largest difference %.2e\n", total,
+              used[0], used[1], used[2], worst);
+}
+
+namespace {
+// a tensor with the given extent of each label and random entries with full mantissas
+tn::Tensor random_extents(const std::string& labels, std::size_t (*ext)(char), unsigned& seed) {
+  std::vector<std::size_t> dim;
+  for (char ch : labels) dim.push_back(ext(ch));
+  tn::Tensor t = tn::make(dim);
+  for (double& x : t.d) {
+    seed = seed * 1664525u + 1013904223u;
+    x = ((seed >> 8) / 16777216.0 - 0.5) * 1.2345678901234567;
+  }
+  return t;
+}
+std::size_t plans_used(int mode) {
+  std::lock_guard<std::mutex> lk(tn::detail::plan_mutex());
+  std::size_t n = 0;
+  for (const auto& [key, p] : tn::detail::plan_cache())
+    if (p.use && (mode < 0 || p.mode == mode)) ++n;
+  return n;
+}
+}  // namespace
+
+TEST_CASE("cc: strided dgemm loops over labels of extent 1 and odd extents equal the permuted-copy path to 1e-14") {
+  // leading dimensions of strided views where a row or column run is empty or of extent 1 (lda >= max(1, columns)),
+  // loop labels of extent 1, odd extents; forced loop plans (strided_gemm 2, 3) against the one-dgemm path (0)
+  struct Restore {
+    ~Restore() { tn::strided_gemm = 1; }
+  } restore;
+  {
+    std::lock_guard<std::mutex> lk(tn::detail::plan_mutex());
+    tn::detail::plan_cache().clear();
+  }
+  std::size_t (*sets[])(char) = {
+      [](char) -> std::size_t { return 1; },                                         // every extent 1
+      [](char ch) -> std::size_t { return ch >= 'i' ? 1 : 7; },                      // one occupied orbital
+      [](char ch) -> std::size_t { return ch >= 'i' ? 5 : 1; },                      // one virtual orbital
+      [](char ch) -> std::size_t {  // mixed: a b c d = 1 3 9 1, i j k l = 7 1 5 3
+        static const std::size_t e[8] = {1, 3, 9, 1, 7, 1, 5, 3};
+        return e[ch >= 'i' ? 4 + (ch - 'i') : ch - 'a'];
+      },
+      [](char ch) -> std::size_t {  // mixed: a b c d = 13 1 3 11, i j k l = 1 2 1 7
+        static const std::size_t e[8] = {13, 1, 3, 11, 1, 2, 1, 7};
+        return e[ch >= 'i' ? 4 + (ch - 'i') : ch - 'a'];
+      }};
+  const char* shapes[][3] = {{"kdac", "id", "akci"}, {"kdac", "ijcd", "kaij"}, {"kdac", "ikcd", "ia"},
+                             {"kdac", "akci", "id"}, {"ilad", "ldkc", "akic"}, {"ijab", "kjcb", "akic"}};
+  unsigned seed = 777u;
+  double worst = 0;
+  for (auto ext : sets)
+    for (const auto& sh : shapes) {
+      std::string perm = sh[0];
+      std::sort(perm.begin(), perm.end());
+      do {
+        const std::string s = perm + "," + sh[1] + "->" + sh[2];
+        const tn::Tensor A = random_extents(perm, ext, seed), B = random_extents(sh[1], ext, seed);
+        tn::strided_gemm = 0;
+        const tn::Tensor ref = tn::einsum(s, A, &B, -0.5);
+        for (int how : {2, 3}) {
+          tn::strided_gemm = how;
+          const tn::Tensor got = tn::einsum(s, A, &B, -0.5);
+          double scale = 1;
+          for (double y : ref.d) scale = std::max(scale, std::abs(y));
+          const double d = max_diff(got, ref) / scale;
+          INFO(s << " extents " << A.dim[0] << "," << A.dim[1] << "," << A.dim[2] << "," << A.dim[3] << " strided_gemm " << how << ": " << d);
+          CHECK(d < 1e-14);
+          worst = std::max(worst, d);
+        }
+      } while (std::next_permutation(perm.begin(), perm.end()));
+    }
+  CHECK(plans_used(-1) > 20);
+  std::printf("cc PRINT strided dgemm loops, extents 1 and odd: %zu loop plans, largest difference %.2e\n", plans_used(-1), worst);
+}
+
+#if defined(DUSK_OPENBLAS_CALLBACK)
+TEST_CASE("cc: strided dgemm loops make no threaded OpenBLAS call from inside their OpenMP regions (config B)") {
+  // the blocks (mode 1) and chunks (mode 2) of a loop run their dgemms on one thread each; OpenBLAS's count is global and
+  // must be 1 before the region, else each dgemm above its threading threshold (m n k > 262144) is threaded on its own
+  // std::threads, one call at a time (blas::detail::openblas_jobs_on_openmp). o 10, v 40: dgemms of 40 x 100 x 1600.
+  struct Restore {
+    ~Restore() { tn::strided_gemm = 1; }
+  } restore;
+  {
+    std::lock_guard<std::mutex> lk(tn::detail::plan_mutex());
+    tn::detail::plan_cache().clear();
+  }
+  auto ext = [](char ch) -> std::size_t { return ch >= 'i' ? 10 : 40; };
+  blas::ThreadScope four(4);
+  unsigned seed = 99u;
+  const long before = blas::detail::nested_calls.load();
+  double worst = 0;
+  for (const char* sh : {"kdac,ijcd->kaij", "kdac,id->akci", "kdac,akci->id"}) {
+    const std::string s = sh, sa = s.substr(0, 4), sb = s.substr(5, s.find("->") - 5);
+    std::string perm = sa;
+    std::sort(perm.begin(), perm.end());
+    do {
+      const std::string sp = perm + "," + sb + s.substr(s.find("->"));
+      const tn::Tensor A = random_extents(perm, ext, seed), B = random_extents(sb, ext, seed);
+      tn::strided_gemm = 0;
+      const tn::Tensor ref = tn::einsum(sp, A, &B, 1.0);
+      tn::strided_gemm = 2;
+      const tn::Tensor got = tn::einsum(sp, A, &B, 1.0);
+      double scale = 1;
+      for (double y : ref.d) scale = std::max(scale, std::abs(y));
+      worst = std::max(worst, max_diff(got, ref) / scale);
+    } while (std::next_permutation(perm.begin(), perm.end()));
+  }
+  MESSAGE("threaded OpenBLAS calls from inside a parallel region: ", blas::detail::nested_calls.load() - before, ", loop plans in parallel ",
+          plans_used(1) + plans_used(2));
+  CHECK(plans_used(1) > 5);
+  CHECK(blas::detail::nested_calls.load() == before);
+  CHECK(worst < 1e-13);
+}
+#endif

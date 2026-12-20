@@ -27,7 +27,10 @@ struct CCOptions {
   /// true (the default): closed-shell spin-adapted equations for a restricted reference, the spin-orbital equations
   /// per spin block (t2 as aa, bb and ab blocks) for an unrestricted one. false: the spin-orbital equations on full
   /// spin-orbital tensors for either reference, many times slower and larger; kept as the cross-check of the tests.
-  /// Jobs with triples_density, frozen_orbital_perturbation or relaxed_density always take the full spin-orbital equations.
+  /// A restricted reference keeps the closed-shell equations for triples_density (the unrelaxed CCSD(T) density) and for
+  /// relaxed_density (CCSD and, since AA4, CCSD(T)); an unrestricted one keeps the spin blocks for triples_density (the
+  /// (T) derivatives on spin-orbital tensors assembled from them). Jobs with frozen_orbital_perturbation, or
+  /// relaxed_density with an unrestricted reference, take the full spin-orbital equations.
   bool spin_adapted = true;
   bool triples = true;           ///< perturbative (T) energy
   bool density = true;           ///< solve the Lambda equations and build the unrelaxed CCSD density
