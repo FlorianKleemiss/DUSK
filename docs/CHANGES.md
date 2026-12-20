@@ -3,6 +3,16 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-20
+
+- CCSD density speed (Z7, no numerical change): the tape adds a contraction's product into a gradient, into the rows of
+  a streamed contraction's output, or into a streamed batch sum in permuted order directly instead of through a permuted
+  copy, and a streamed batch sum is permuted once instead of once per batch. Alanine def2-SVP CCSD density at
+  memory_mb 1600: tn_permute 27.2 -> 22.2 s, wall 161 -> 159 s; at the default memory no measurable change (operand
+  permutations for dgemm, two thirds of the permutation time, are unchanged). Densities and energies byte-identical
+  (docs/performance.md). Test: "cc: permute_add, the streamed sums and the fused gradient adds equal permuted copies
+  added, bit for bit (all orders of a 4-index tensor)". [z7-cc-tape-permutes]
+
 ## 2026-12-19
 
 - Local CCSD density (NoSpherA2's `-occ` LNO-CCSD) closer to `memory_mb` (V3; heap profiles in
