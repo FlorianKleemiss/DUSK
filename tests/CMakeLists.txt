@@ -98,7 +98,25 @@ if(DUSK_INSTALL)
   # the compilers of this build are forwarded; where they are not there (Slurm nodes lack /usr/bin/gcc) the test skips
 set_tests_properties(install PROPERTIES LABELS slow TIMEOUT 3000 SKIP_REGULAR_EXPRESSION "install_check: SKIP")
 endif()
-# long cases are named "slow-<suite>: ..." and only run with ctest -L slow
-add_test(NAME slow COMMAND dusk_tests -tc=slow*)
-dusk_test_wd(slow)
-set_tests_properties(slow PROPERTIES LABELS slow)
+# long cases are named "slow-<area>: ..." and only run with ctest -L slow. One ctest entry per area (labels slow and slow-<area>,
+# so `ctest -L slow-cc` or verify.sh -L slow-cc runs one area), so that `ctest -L slow -j16` packs them (PROCESSORS) and each entry has its own
+# timeout; a single entry for all of them exceeded 3600 s. Wall time of the entries: see CHANGES.md (AB1). A new area is added to this list;
+# the entry slow-guard (label fast) fails when a slow-* case belongs to none of them.
+set(DUSK_SLOW_AREAS cc ci convergence cosx dft dh ecp gradient hard hessian jk lindep local mp2 opt perturbation reference response solver tddft x2c)
+set(DUSK_SLOW_THREADS_8 "")
+foreach(area ${DUSK_SLOW_AREAS})
+  add_test(NAME slow-${area} COMMAND dusk_tests "-tc=slow-${area}:*")
+  dusk_test_wd(slow-${area})
+  set(n 4)
+  if(area IN_LIST DUSK_SLOW_THREADS_8)
+    set(n 8)
+  endif()
+  if(DUSK_TEST_THREADS)
+    set(n ${DUSK_TEST_THREADS})
+  endif()
+  set_tests_properties(slow-${area} PROPERTIES LABELS "slow;slow-${area}" TIMEOUT 3600 PROCESSORS ${n} ENVIRONMENT OMP_NUM_THREADS=${n})
+endforeach()
+# every slow-* case is in one of the entries above: the case count of -tc=slow* equals the sum over the areas and every name is slow-<area>:
+add_test(NAME slow-guard COMMAND ${CMAKE_COMMAND} -DDUSK_TESTS=$<TARGET_FILE:dusk_tests> "-DAREAS=${DUSK_SLOW_AREAS}"
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/slow_guard.cmake)
+set_tests_properties(slow-guard PROPERTIES LABELS fast PROCESSORS 1 ENVIRONMENT OMP_NUM_THREADS=1)
