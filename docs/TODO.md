@@ -47,7 +47,9 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   conditions in spatial orbitals from AO J/K builds; equal to the spin-orbital route to 2e-13 (water) and to pyscf's
   relaxed CCSD density, tests "cc: closed-shell relaxed CCSD density equals the spin-orbital route (frozen core too)" and
   "cc: closed-shell relaxed CCSD density equals pyscf's (water, frozen core 0 and 1)"; open: step 4, relaxed CCSD(T)
-  stays on the spin-orbital route, and UHF):
+  stays on the spin-orbital route, and UHF; with `spill = Never` the closed-shell estimate, which counts only what cannot
+  go to disk, is below the need (the CCSD part then keeps (ac|bd) and (ia|bc) in memory) and the refusal does not
+  catch it; review of Z2, 2026-12-20: peak within max(estimate, memory_mb) + 0.38 GB, CHANGES):
   1. cc_rhf.cpp: one more reverse pass over the closed-shell tape with the integral leaves differentiable, as cc.cpp
      does; the streamed leaves ((ia|bc), (ac|bd): `Tape::ein_streamed` / `stream_leaf`) hand their derivative slices to
      a callback instead of storing them (no v^4 derivative in memory).

@@ -5,6 +5,28 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Closed-shell relaxed CCSD density within `memory_mb` (review of Z2): at memory_mb = the estimate the peak was 1.2-1.7
+  GB above it, since the CCSD part planned (ac|bd) / (ia|bc) in memory and its pool within all of memory_mb and kept
+  them through the relaxed pass, and glibc kept the freed o^2 v^2 buffers of the iterations and the reverse pass under
+  the integral rows of W. Now the CCSD part plans within memory_mb less what the relaxed pass adds, the heap is trimmed
+  (glibc malloc_trim) before the reverse pass, W and the Z-vector, and the estimate counts 60 instead of 56 o^2 v^2
+  (alanine was 0.40 GB above it at half). Peak RSS, def2-SVP, chemical core frozen, 16 threads, before -> after (MB) at
+  memory_mb = estimate: CH3CHO 538 -> 424 (estimate 385 -> 391), benzene 2734 -> 1909 (1537 -> 1597), alanine 3751 ->
+  2562 (2092 -> 2182); at half of it 539 -> 424, 1789 -> 1833, 2360 -> 2498; at the default 8000 551 -> 458, 4.6 -> 3.8
+  GB, 5.8 -> 4.6 GB. So the peak stays within max(estimate, memory_mb) + 0.38 GB, of which the process with its SCF
+  object is 0.20-0.23 GB. Cost: at memory_mb = estimate the blocks now go to disk (benzene 21 -> 70 s, alanine 40 -> 98
+  s); default unchanged (15 s, 32 s). Densities equal to 8e-14 across these memory_mb, 1 against 16 threads 2e-15
+  (CH3CHO) and 7e-14 (benzene), against the spin-orbital route 1.8e-11 (benzene), 6.1e-11 (alanine); against pyscf
+  2.15.1's relaxed CCSD density (bench geometries, CC converged to 1e-12): alanine dipole <= 1.3e-10 a.u., E_CCSD
+  1.0e-11 (benzene 1.0e-11; its dipole is zero by symmetry); UHF, relaxed CCSD(T) and `spin_adapted = false` relaxed
+  densities byte-identical to claude/integration (CH3 UHF, water RHF). Test "cc: closed-shell relaxed CCSD density on
+  one thread and with the blocks on disk equals the default run" (1e-12 / 1e-10). [claude/z2-cc-rhf-relaxed-route]
+- Correlated methods refuse a density-fitted reference also when it comes from `jk = Auto` with `SCF::set_aux_basis`
+  (before only `jk = RI` and COSX were refused; with Auto the CC / MP2 part ran with exact integrals on RI-JK orbitals,
+  and the relaxed densities' Z-vectors with exact J/K on them). New `SCF::density_fitted()`. Test test_combo "mp2:
+  refusals on RI, DFT and ROHF-for-CC references, one per correlation method (R5, R9)" (Auto block, relaxed CC
+  included). [claude/z2-cc-rhf-relaxed-route]
+
 - CCSD density speed (Z7, no numerical change): the tape adds a contraction's product into a gradient, into the rows of
   a streamed contraction's output, or into a streamed batch sum in permuted order directly instead of through a permuted
   copy, and a streamed batch sum is permuted once instead of once per batch. Alanine def2-SVP CCSD density at
@@ -37,7 +59,7 @@ covers it. Commits and branches in brackets.
   spin-adapted equations: one reverse pass over a residual at the converged amplitudes with the integrals differentiable
   ((ac|bd) never differentiated as a v^4 array: two o^2 v^2 factors), W from (q t|r s) rows in memory or on disk, then the
   frozen core-active rotations and the Z-vector in spatial orbitals from AO J/K builds (`ccrelax::closed_shell_relaxed_density`),
-  no MO integral array. Its estimate (`closed_shell_relaxed_bytes`: 8 (5 o v^3 + 56 o^2 v^2 + 4 o^3 v + 2 o^4) bytes
+  no MO integral array. Its estimate (`closed_shell_relaxed_bytes`: 8 (5 o v^3 + 60 o^2 v^2 + 4 o^3 v + 2 o^4) bytes (56 before the review entry above)
   plus a chunk of at most 256 MB, only what cannot go to disk) takes the Y1 rule (refused above twice `memory_mb`, a
   note above once). UHF, relaxed CCSD(T) and `spin_adapted = false` keep the spin-orbital route. Same density as the
   spin-orbital route: <= 2.0e-13 (water def2-SVP, frozen core 0/1, tight convergence), CH3CHO in slow-cc; at the bench's
@@ -50,7 +72,7 @@ covers it. Commits and branches in brackets.
   at the default) -> 4.6 GB, 16 s; alanine 54.3 GB, 1196 s (memory_mb 57000) -> 5.8 GB, 34 s (n = 1-3 per point). Against the estimate (CH3CHO 384, benzene 1537,
   alanine 2092 MB): at about half of it as memory_mb the peak is the estimate + 0.15-0.27 GB (CH3CHO 539, benzene 1789,
   alanine 2360 MB; benzene 74 s), at memory_mb = estimate + 0.15-1.7 GB (538, 2734, 3751 MB): the CCSD part keeps
-  (ac|bd) in memory there, its budget does not count the relaxed pass. Tests
+  (ac|bd) in memory there, its budget does not count the relaxed pass (fixed by the review entry above). Tests
   "cc: closed-shell relaxed CCSD density equals the spin-orbital route (frozen core too)", "cc: closed-shell relaxed CCSD
   density equals pyscf's (water, frozen core 0 and 1)", "cc: closed-shell relaxed density that exceeds memory_mb is
   refused before the CC iterations", slow-cc CH3CHO versions; the RHF field-derivative checks (test_cc_relaxed.cpp,

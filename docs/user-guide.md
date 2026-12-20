@@ -173,8 +173,9 @@ MKL's allocator cache are outside the plan.
 (c) The relaxed coupled-cluster density (`relaxed_density`) is the exception, refused only when its estimated
 need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices); between one and two times it runs and may overrun
 `memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`). Since 2026-12-20 relaxed CCSD on an RHF
-reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (benzene def2-SVP 1537
-MB instead of 43.5 GB); UHF and relaxed CCSD(T) keep the spin-orbital estimate.
+reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (benzene def2-SVP 1597
+MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section 8); UHF and relaxed CCSD(T) keep the
+spin-orbital estimate.
 (d) With MKL (config A) set `MKL_DISABLE_FAST_MM=1` where `memory_mb` is tight; DUSK does not set it itself.
 (e) Analytic Hessians batch their coupled-perturbed products to fit `memory_mb` beside the SCF object (section 12).
 
@@ -429,7 +430,7 @@ Refusals (`std::invalid_argument` unless noted; "test" names the case that check
 
 - R1 `src/scf/scf.cpp:1181` "ROHF / ROKS gradients are not implemented ..." (test_gradient "unsupported combinations throw"). R2 `scf.cpp:1233` `response_products`: "Reference::RestrictedOpen is not covered" (D10).
   R3 `src/post/cc.cpp:555`, `:662` "restricted open-shell references are not supported" (P10). R4 `src/post/local_corr.cpp:695` "open_shell needs an unrestricted (UHF) reference" (P10).
-- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws). R6 `scf.cpp` (check_derivative) "COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient ...; set cosx_overlap_fit = false" (test_cosx.cpp:223, test_cosx_gradient); `hessian.cpp` (hessian_fd_scf) refuses COSX with the fit ("hessian_fd: COSX with the overlap fit ... set cosx_overlap_fit = false"), `scf.cpp` (check_derivative) the analytic Hessian with or without it ("no analytic Hessian (use hessian_fd ...)").
+- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws); since 2026-12-20 also a density-fitted reference from `jk = Auto` with `set_aux_basis` (`SCF::density_fitted()`, P9). R6 `scf.cpp` (check_derivative) "COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient ...; set cosx_overlap_fit = false" (test_cosx.cpp:223, test_cosx_gradient); `hessian.cpp` (hessian_fd_scf) refuses COSX with the fit ("hessian_fd: COSX with the overlap fit ... set cosx_overlap_fit = false"), `scf.cpp` (check_derivative) the analytic Hessian with or without it ("no analytic Hessian (use hessian_fd ...)").
 - R7 `scf.cpp` (check_derivative) "Relativity::X2C has no analytic Hessian" (test_x2c "refusals (ECP atoms, analytic Hessian, light_speed)", Q8; test_hessian "analytic Hessian, what is refused and the options"). The gradient exists since 2026-12-19 (G5). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
 - R9 `mp2.cpp:49`, `cc.cpp:553`, `:660`, `df_corr.cpp:93`, `local_corr.cpp:687` "the reference must be Hartree-Fock" (test_dh.cpp:159 checks `mp2` on a B3LYP reference; the CC, DF and local throws have no test).
 - R10 retired 2026-12-20 (Z8): laplacian meta-GGAs have gradients (G15, O11).
@@ -881,15 +882,17 @@ Closed-shell route (RHF reference, relaxed CCSD; since 2026-12-20): one more rev
 spin-adapted equations with the integrals differentiable ((ac|bd) enters only as two o^2 v^2 factors), W from the
 integrals with one general index (in memory or on disk, `MOBlock`, a few indices at a time), and the Z-vector from AO
 J/K builds (no MO integral array). Estimate, with o, v the active occupied and virtual spatial orbitals: 8 (5 o v^3 +
-56 o^2 v^2 + 4 o^3 v + 2 o^4) bytes plus a chunk of at most 256 MB, only what cannot go to disk (benzene def2-SVP 1537
-MB), with the same rule (refused above twice `memory_mb`, test "cc: closed-shell relaxed density that exceeds
-memory_mb is refused before the CC iterations"). `memory_mb` is not a hard limit here: at half the estimate the peak
-stays within about 0.3 GB of the estimate (everything that can goes to disk), at memory_mb = estimate it is 1.2-1.7 GB
-above it (the CCSD part keeps (ac|bd) in memory, its budget does not count the relaxed pass). Peak RSS and wall,
-def2-SVP, chemical core frozen, 16 threads, default memory_mb 8000, spin-orbital route before -> closed-shell route
-(`dusk_post ... cc <nfc> so|new r`): water 0.34 GB, 0.7 s -> 0.05 GB, 0.1 s; CH3CHO 4.96 GB, 24 s -> 0.55 GB, 2.7 s;
-benzene 43.5 GB, 548 s (memory_mb 45000; refused at the default) -> 4.6 GB, 16 s (memory_mb 800: 1.8 GB, 74 s;
-1537 = estimate: 2.7 GB, 21 s); alanine 54.3 GB, 1196 s (memory_mb 57000) -> 5.8 GB, 34 s.
+60 o^2 v^2 + 4 o^3 v + 2 o^4) bytes plus a chunk of at most 256 MB, only what cannot go to disk (CH3CHO def2-SVP 391,
+benzene 1597, alanine 2182 MB), with the same rule (refused above twice `memory_mb`, test "cc: closed-shell relaxed
+density that exceeds memory_mb is refused before the CC iterations"). The CCSD part plans its blocks and pool within
+`memory_mb` less what the relaxed pass adds, and the heap is trimmed between the stages, so the peak stays within
+max(estimate, `memory_mb`) + 0.38 GB, 0.20-0.23 GB of which is the process with its SCF object (peak RSS, def2-SVP,
+chemical core frozen, 16 threads, memory_mb = estimate / half of it / default 8000: CH3CHO 424 / 424 / 458 MB;
+benzene 1909 / 1833 / 3844 MB, 70 / 75 / 15 s; alanine 2562 / 2498 / 4646 MB, 98 / 119 / 32 s; the same density to
+8e-14 at every memory_mb; test "cc: closed-shell relaxed CCSD density on one thread and with the blocks on disk equals
+the default run"). Spin-orbital route before -> closed-shell route at the default memory_mb (`dusk_post ... cc <nfc>
+so|new r`): water 0.34 GB, 0.7 s -> 0.05 GB, 0.1 s; CH3CHO 4.96 GB, 24 s -> 0.46 GB, 3 s; benzene 43.5 GB, 548 s
+(memory_mb 45000; refused at the default) -> 3.8 GB, 15 s; alanine 54.3 GB, 1196 s (memory_mb 57000) -> 4.6 GB, 32 s.
 Spin-orbital route (UHF, relaxed CCSD(T), `spin_adapted = false`): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
 (derivatives as large as the spin-orbital integral blocks), plus a Z-vector solve; the symmetrised two-particle
 derivative and the integrals with one general index are built for a few indices at a time (at most 256 MB, never as
