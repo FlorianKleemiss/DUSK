@@ -33,6 +33,7 @@
 #include "core/linalg.hpp"
 #include "core/timer.hpp"
 #include "integrals/jk.hpp"
+#include "post/cc_internal.hpp"
 
 namespace dusk::ccrelax {
 namespace {
@@ -217,6 +218,34 @@ Matrix closed_shell_w(const ClosedShellGamma& in, MOBlock& ints) {
   return W;
 }
 
+double uhf_relaxed_bytes(std::size_t nmo, const std::size_t* o, const std::size_t* v, bool triples_density,
+                         bool fock_blocks) {
+  const double N = double(nmo);
+  // the stored spin blocks of the eleven integral types (cc_uhf.cpp): every spin pattern that conserves S_z, of an
+  // antisymmetric pair (both indices of one type) only the (alpha, beta) order; the largest one (permuted copy in add_w)
+  static const char* const kTypes[] = {"oovv", "ooov", "ovvv", "vovv", "vvvv", "ovvo", "oovo", "ovov", "vvvo", "ovoo", "oooo"};
+  double stored = 0, largest = 0;
+  for (const char* types : kTypes)
+    for (int m = 0; m < 16; ++m) {
+      const int sp[4] = {(m >> 3) & 1, (m >> 2) & 1, (m >> 1) & 1, m & 1};
+      if (sp[0] + sp[1] != sp[2] + sp[3]) continue;
+      if ((types[0] == types[1] && sp[0] > sp[1]) || (types[2] == types[3] && sp[2] > sp[3])) continue;
+      double e = 1;
+      for (int k = 0; k < 4; ++k) e *= double(types[k] == 'o' ? o[sp[k]] : v[sp[k]]);
+      stored += e, largest = std::max(largest, e);
+    }
+  const double t2 = double(o[0] * o[0] * v[0] * v[0] + o[1] * o[1] * v[1] * v[1] + o[0] * o[1] * v[0] * v[1]);
+  // the reverse pass (blocks, their derivatives, permuted copies, the tape), then W (derivatives, MO integrals, add_w)
+  const double d = std::max(3 * stored + kUhfTapeOOVV * t2, stored + 3 * N * N * N * N + largest);
+  double b = 8.0 * d + relaxed_chunk_cap();  // add_w's chunk of integrals
+  if (triples_density) {
+    const std::size_t so = o[0] + o[1], sv = v[0] + v[1];
+    const double O = double(so), V = double(sv);
+    b += ccdetail::uhf_triples_density_bytes(so, sv, fock_blocks) + 8.0 * (O * V * V * V + O * O * V * V + O * O * O * V + largest);
+  }
+  return b;
+}
+
 std::array<Matrix, 2> relaxed_density(const Input& in) {
   const Wavefunction& w = *in.w;
   const MOIntegrals& mo = *in.mo;
@@ -247,7 +276,7 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
   }
   const std::size_t chunk = relaxed_chunk(nso, ng);
   Matrix W(ng, nso);
-  for (std::size_t q0 = 0; q0 < nso; q0 += chunk) {
+  for (std::size_t q0 = 0; q0 < (blocks.empty() ? 0 : nso); q0 += chunk) {
     const std::size_t nq = std::min(chunk, nso - q0), ld = nq * n2;  // row length of this chunk: (q, r, s)
     Matrix Gq(nso, ld), G1(ng, ld);
     // an element x of a block at (i, j, k, l) goes to Gs at (i, j, k, l), (j, i, l, k), (k, l, i, j) and (l, k, j, i):
@@ -310,6 +339,9 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
   for (std::size_t t = 0; t < ng; ++t)
     for (std::size_t p = 0; p < nso; ++p)
       if (gspin[t] == in.spin[p]) Wm[gspin[t]](gorb[t], in.orb[p]) = W(t, p);
+  if (in.w_add)
+    for (int s = 0; s < 2; ++s)
+      for (std::size_t m = 0; m < Wm[s].a.size(); ++m) Wm[s].a[m] += (*in.w_add)[s].a[m];
   if (in.w_out) *in.w_out = Wm;
   for (std::size_t p = 0; p < nso; ++p)
     for (std::size_t q = 0; q < nso; ++q)

@@ -464,6 +464,61 @@ double triples_density_so(const std::array<Tensor, 2>& t1, TriplesBlocks& tb, co
   return ccdetail::triples_energy(sl, T1, T2, G, fov, e_o, e_v, &tg);
 }
 
+// The orbital-response term of one stored spin block X of the integrals (spins sp, [p0][p1][p2][p3]) for
+// the relaxed density (AE1): with G = dL/dX, W^s_tp += sum over the other three indices of G[.. p ..] <.. t ..||..>, t at
+// the position k of p, for every k (s = sp[k], t every orbital of that spin; cc_relaxed.cpp l.7 and l.10). L is a
+// function of the stored elements only (the other order of an antisymmetric pair is recorded as minus the permuted
+// stored block, the like-spin elements are independent as in the spin-orbital route), so each element counts once.
+// The integrals with one general index are cut from the spin-pair blocks a few t at a time (relaxed_chunk_cap), one
+// dgemm per chunk; never a spin-orbital tensor. dim/off: per position, the block's size and its first MO index.
+void add_w(const Tensor& G, const int* sp, const std::size_t* dim, const std::size_t* off, const MOIntegrals& mo,
+           std::array<Matrix, 2>& W) {
+  const std::size_t n = mo.n;
+  const bool direct = sp[0] == sp[2] && sp[1] == sp[3], exchange = sp[0] == sp[3] && sp[1] == sp[2];
+  for (int k = 0; k < 4; ++k) {
+    int rest[3];
+    for (int x = 0, m = 0; x < 4; ++x)
+      if (x != k) rest[m++] = x;
+    const std::string from = "pqrs";
+    std::string to(1, from[k]);
+    for (int x : rest) to += from[x];
+    const Tensor Gk = k == 0 ? Tensor() : tn::permute(G, from, to);  // [p_k][rest]
+    const double* g = k == 0 ? G.d.data() : Gk.d.data();
+    const std::size_t dk = dim[k], d0 = dim[rest[0]], d1 = dim[rest[1]], d2 = dim[rest[2]], nx = d0 * d1 * d2;
+    if (dk == 0 || nx == 0) continue;
+    const double fit = std::floor(ccrelax::relaxed_chunk_cap() / (8.0 * double(nx)));
+    const std::size_t chunk = std::max<std::size_t>(1, fit >= double(n) ? n : static_cast<std::size_t>(fit));
+    Matrix& Ws = W[sp[k]];
+    for (std::size_t t0 = 0; t0 < n; t0 += chunk) {
+      const std::size_t nt = std::min(chunk, n - t0);
+      Vec J(nt * nx);  // [t][rest]: <.. t ..||..>
+      OmpExceptions ex;
+#pragma omp parallel for schedule(static)
+      for (std::ptrdiff_t m = 0; m < (std::ptrdiff_t)(nt * d0); ++m) ex.run([&] {
+        omp_fault_point(16);
+        std::size_t idx[4];
+        idx[k] = t0 + static_cast<std::size_t>(m) / d0;
+        idx[rest[0]] = off[rest[0]] + static_cast<std::size_t>(m) % d0;
+        double* out = J.data() + static_cast<std::size_t>(m) * d1 * d2;
+        for (std::size_t b = 0; b < d1; ++b) {
+          idx[rest[1]] = off[rest[1]] + b;
+          for (std::size_t c = 0; c < d2; ++c) {
+            idx[rest[2]] = off[rest[2]] + c;
+            double v = 0;
+            if (direct) v += mo(sp[0], sp[1], idx[0], idx[2], idx[1], idx[3]);
+            if (exchange) v -= mo(sp[0], sp[1], idx[0], idx[3], idx[1], idx[2]);
+            *out++ = v;
+          }
+        }
+      });
+      ex.rethrow();
+      // Ws[t][off_k + p] += sum_x J[t][x] g[p][x]
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)nt, (int)dk, (int)nx, 1.0, J.data(), (int)nx, g, (int)nx, 1.0,
+                  Ws.a.data() + t0 * n + off[k], (int)n);
+    }
+  }
+}
+
 }  // namespace
 
 namespace ccdetail {
@@ -487,6 +542,7 @@ double uhf_triples_density_bytes(std::size_t no, std::size_t nv, bool fock_block
 
 CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdetail::SpinBlockedAmplitudes* out) {
   if (out && !opt.density) throw std::invalid_argument("cc: the spin blocks of the Lambda equations need density");
+  const bool relaxed = out != nullptr;  // the pieces of the orbital-relaxed density of cc() (AE1)
   const Wavefunction& w = hf.wfn;
   const std::size_t n = w.nmo, nfc = static_cast<std::size_t>(opt.frozen_core);
   const std::size_t nocc[2] = {static_cast<std::size_t>(w.nalpha), static_cast<std::size_t>(w.nbeta)};
@@ -526,6 +582,9 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
   static const char* const kSpin2[3] = {"aaaa", "bbbb", "abab"};
   static const int kPair[3][2] = {{0, 0}, {1, 1}, {0, 1}};  // spins of (i, a) and (j, b) in the three t2 blocks
 
+  static const std::pair<Const, const char*> kTypes[] = {{OOVV, "oovv"}, {OOOV, "ooov"}, {OVVV, "ovvv"}, {VOVV, "vovv"},
+                                                         {VVVV, "vvvv"}, {OVVO, "ovvo"}, {OOVO, "oovo"}, {OVOV, "ovov"},
+                                                         {VVVO, "vvvo"}, {OVOO, "ovoo"}, {OOOO, "oooo"}};
   Tape T;
   std::array<LeafDef, NCONST> defs;
   TriplesBlocks tb;
@@ -543,7 +602,8 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
     const bool full_route = 8 * (3 * nb * nb * nb * nb + 3 * nn * nn * nn * nn) + 2.0 * nso * nso * nso * nso / 4 * sizeof(double) <=
                             scf.options().memory_mb * 1048576.0;
     std::optional<MOIntegrals> mo;
-    if (full_route) mo = mo_integrals(scf.basis(), w, scf.options());
+    // the relaxed density: always (every block in memory, no streamed leaf; made again for W and the Z-vector at the end)
+    if (full_route || relaxed) mo = mo_integrals(scf.basis(), w, scf.options());
     const MOSource source(scf.basis(), scf.options(), mo ? 0.0 : 2.0 * nso * nso * nso * nso / 4 * sizeof(double), !mo);
     std::array<std::array<Matrix, 2>, 2> Cs;  // [spin][0 occupied, 1 virtual]
     for (int s = 0; s < 2; ++s) {
@@ -608,9 +668,6 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
         defs[k].block[kSpin1[s]] = T.leaf(std::move(f));
       }
     }
-    static const std::pair<Const, const char*> kTypes[] = {{OOVV, "oovv"}, {OOOV, "ooov"}, {OVVV, "ovvv"}, {VOVV, "vovv"},
-                                                           {VVVV, "vvvv"}, {OVVO, "ovvo"}, {OOVO, "oovo"}, {OVOV, "ovov"},
-                                                           {VVVO, "vvvo"}, {OVOO, "ovoo"}, {OOOO, "oooo"}};
     // On disk when they do not fit (per-block route only): <ab||cd> first, then also the three blocks with one occupied
     // index (ovvv, vovv, vvvo). Every spin block of such a constant that is not zero by spin is a streamed leaf
     // (Tape::stream_leaf), each slice of its first index made from the rows of (pr|qs) and (ps|qr) (MOBlock).
@@ -750,6 +807,13 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
       }
   }
   const std::size_t base = T.v.size();
+  // the relaxed density: the integral leaves' derivatives (dL/d<pq||rs> per stored spin block) are wanted in the last
+  // reverse pass; on while the residual is planned and the tape released (so that the values that pass reads are
+  // kept), off in the Lambda iterations
+  auto integral_grads = [&](bool on) {
+    for (const auto& [k, types] : kTypes)
+      for (const auto& [name, var] : defs[k].block) T.nograd[var] = !on;
+  };
 
   // denominators and amplitudes: t1 [i][a] per spin; t2 [i][j][a][b] for aaaa, bbbb and abab
   std::array<Vec, 2> D1;
@@ -834,6 +898,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
     // its structure once, nothing computed; then every iteration a pass that gives each intermediate back after its
     // last read, recorded (keeping what a backward step reads) when Lambda follows
     T.reset(base);
+    if (relaxed) integral_grads(true);
     T.begin_plan();
     residual_blocks();
     T.end_plan({vE, vO1[0], vO1[1], vO2[0], vO2[1], vO2[2]});
@@ -946,6 +1011,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
   for (int k = 0; k < 3; ++k) lagrangian.push_back({T.ein("ijab,ijab->", vl2[k], vO2[k]), k < 2 ? 0.25 : 1.0});
   const int L = T.sum(lagrangian);
   T.release_unread_values();  // the tape is only differentiated from here on
+  if (relaxed) integral_grads(false);
   // dL/d(leaf); a leaf nothing depends on (an empty block) has no entry on the tape
   auto grad = [&](int leaf) {
     Vec g = T.g[leaf].d;
@@ -999,6 +1065,10 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
       unflat(diis.next(x, err), l1, l2);
     }
     if (!ok) throw std::runtime_error("cc: the CCSD Lambda equations did not converge");
+    if (relaxed) {  // one more reverse pass at the converged lam, the integral leaves on
+      integral_grads(true);
+      T.backward(L);
+    }
   }
 
   // ---- density: gamma_pq = dL/df_pq at the converged t and lam (T.g holds it from the last backward pass) ----
@@ -1028,10 +1098,73 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdet
       for (std::size_t a = 0; a < v; ++a) M(nfc + i, nocc[s] + a) = M(nocc[s] + a, nfc + i) = 0.5 * (gov[i * v + a] + gvo[i * v + a]);
     const Matrix& C = w.C[w.unrestricted ? s : 0];
     res.D[s] = la::gemm(la::gemm(C, false, M, false), false, C, true);
+    if (relaxed) {  // the correlation part
+      out->gamma[s] = std::move(M);
+      for (std::size_t p = 0; p < nocc[s]; ++p) out->gamma[s](p, p) -= 1.0;
+    }
   }
-  if (out) {
-    out->t1 = std::move(t1), out->t2 = std::move(t2), out->l1 = std::move(l1), out->l2 = std::move(l2);
-    out->tg = std::move(tg);
+  if (relaxed) {  // W from the integral leaves' derivatives, block by block (add_w)
+    Timer tm("cc_relaxed_w");
+    // the derivatives kept (a leaf nothing depends on has none), the rest of the tape given back; then the MO integrals
+    // of W and the Z-vector, which are not held through CCSD, (T) and Lambda
+    struct Grad {
+      const char* types;
+      std::string name;
+      Tensor G;
+    };
+    std::vector<Grad> grads;
+    for (const auto& [k, types] : kTypes)
+      for (const auto& [name, var] : defs[k].block)
+        if (!T.g[var].d.empty()) grads.push_back({types, name, std::move(T.g[var])});
+    T = Tape();
+    tn::pool_trim();
+    ccrelax::trim_heap();
+    out->mo = mo_integrals(scf.basis(), w, scf.options());
+    for (int s = 0; s < 2; ++s) out->W[s] = Matrix(n, n);
+    for (Grad& g : grads) {
+      int sp[4];
+      std::size_t dim[4], off[4];
+      for (int x = 0; x < 4; ++x) {
+        sp[x] = g.name[x] == 'b' ? 1 : 0;
+        dim[x] = g.types[x] == 'o' ? no[sp[x]] : nv[sp[x]];
+        off[x] = g.types[x] == 'o' ? nfc : nocc[sp[x]];
+      }
+      add_w(g.G, sp, dim, off, out->mo, out->W);
+      g.G = Tensor();
+    }
+    // the (T) step's derivatives with respect to <ei||bc>, <ma||jk>, <ij||ab> (over the spin orbitals `so`): cut into
+    // their spin blocks, every one that conserves S_z (the others are integrals zero by spin), each element once
+    const std::pair<const char*, Tensor*> trip[] = {{"vovv", &tg.gvovv}, {"ovoo", &tg.govoo}, {"oovv", &tg.goovv}};
+    for (const auto& tx : trip) {  // (no structured binding: OpenMP cannot capture one)
+      const char* types = tx.first;
+      const Tensor* X = tx.second;
+      if (X->d.empty()) continue;
+      std::size_t D[4];
+      for (int x = 0; x < 4; ++x) D[x] = types[x] == 'o' ? so.O : so.V;
+      for (int m = 0; m < 16; ++m) {
+        const int sp[4] = {(m >> 3) & 1, (m >> 2) & 1, (m >> 1) & 1, m & 1};
+        if (sp[0] + sp[1] != sp[2] + sp[3]) continue;
+        std::size_t dim[4], off[4];
+        for (int x = 0; x < 4; ++x) {
+          dim[x] = types[x] == 'o' ? no[sp[x]] : nv[sp[x]];
+          off[x] = types[x] == 'o' ? nfc : nocc[sp[x]];
+        }
+        Tensor b = tn::make({dim[0], dim[1], dim[2], dim[3]});
+        const std::size_t s3 = so.at(types[3], sp[3], 0);
+#pragma omp parallel for schedule(static)
+        for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)dim[0]; ++pp) {
+          const std::size_t P = so.at(types[0], sp[0], (std::size_t)pp);
+          double* dst = b.d.data() + (std::size_t)pp * dim[1] * dim[2] * dim[3];
+          for (std::size_t q = 0; q < dim[1]; ++q)
+            for (std::size_t r = 0; r < dim[2]; ++r, dst += dim[3]) {
+              const std::size_t Q = so.at(types[1], sp[1], q), R = so.at(types[2], sp[2], r);
+              std::copy_n(X->d.data() + ((P * D[1] + Q) * D[2] + R) * D[3] + s3, dim[3], dst);
+            }
+        }
+        add_w(b, sp, dim, off, out->mo, out->W);
+      }
+      *tx.second = Tensor();
+    }
   }
   return res;
 }

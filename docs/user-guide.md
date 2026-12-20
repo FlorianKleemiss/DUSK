@@ -228,7 +228,8 @@ need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices)
 `memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`). Since 2026-12-20 relaxed CCSD on an RHF
 reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (with `spill = Never`: everything, AB4) (benzene def2-SVP 1597
 MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section 8), relaxed CCSD(T) too since AA4
-(benzene 2729 MB instead of 72 GB); UHF keeps the spin-orbital estimate.
+(benzene 2729 MB instead of 72 GB); UHF runs on the spin blocks with its own estimate since AE1 (allyl def2-SVP CCSD
+2172 MB instead of 7587, CCSD(T) 3525 instead of 8767).
 (d) With MKL (config A) set `MKL_DISABLE_FAST_MM=1` where `memory_mb` is tight; DUSK does not set it itself.
 (e) Analytic Hessians batch their coupled-perturbed products to fit `memory_mb` beside the SCF object (section 12).
 
@@ -962,7 +963,7 @@ orbital-invariant (T) needs nothing for the rotations among occupied and among v
 the same either way (test "cc: relaxed-density triples is the same for the invariant and the canonical (T) density"). RHF and UHF, with or without frozen core. Relaxed CCSD on an RHF reference
 runs the closed-shell (spin-adapted) equations since 2026-12-20, its Z-vector from AO J/K builds, and so does relaxed
 CCSD(T) (`triples_density`) since AA4; a UHF reference takes CCSD, (T) and Lambda from the spin-blocked equations and
-the orbital response from the spin-orbital route (since AC1, 2026-12-20, below), and `spin_adapted = false` runs the
+the pieces of the orbital response from one spin-blocked reverse pass too (AC1, AE1, 2026-12-20, below), and `spin_adapted = false` runs the
 spin-orbital equations throughout (all routes give the same density: 2e-13 for water def2-SVP, CCSD(T) 6.4e-13; tests "cc: closed-shell relaxed CCSD density
 equals the spin-orbital route (frozen core too)" and "cc: closed-shell relaxed CCSD(T) density equals the spin-orbital
 route (frozen core too)"; against pyscf's relaxed CCSD density (`pyscf.grad.ccsd`) test "cc: closed-shell relaxed CCSD
@@ -1001,19 +1002,40 @@ so|new Tr`, median of 3): CH3CHO 6.2 GB, 195 s (spin-orbital route, n = 1) -> 1.
 estimate / half of it: CH3CHO 488 / 396 MB, benzene 3154 / 3020 MB, alanine 3785 / 3722 MB; benzene at its estimate
 is 0.43 GB above it, from the (T) step, which plans its threads and rows within all of `memory_mb` (as the unrelaxed
 CCSD(T) density does).
-UHF route (since AC1, 2026-12-20): the spin-blocked CCSD and Lambda equations of the unrelaxed density (cc_uhf.cpp;
-with `triples_density` also the (T) step of the unrelaxed UHF CCSD(T) density, which then also differentiates with
-respect to the integrals), the converged t and lambda written into spin-orbital tensors, one spin-orbital residual
-recorded at them and one reverse pass of the Lagrangian with the integral leaves on; the rest as the spin-orbital route
-below. Memory and its estimate are those of the spin-orbital route (its integral blocks and their derivatives dominate;
-the spin-blocked stage runs before them, within `memory_mb`). Same density as `spin_adapted = false` to <= 1.2e-12
-(CH3, CH2 triplet, OH, NO2, allyl def2-SVP, CCSD and CCSD(T), frozen core 0 and 1, amplitudes converged to 1e-12;
-tests "cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)", its
-CCSD(T) twin, NO2 in slow-cc); the field-derivative tests of OH and CH3 UHF run this route. Wall / peak RSS, def2-SVP,
-all electrons, 16 threads, default `memory_mb` (`dusk_post ... uhf 2 cc 0 so|new dr|Tr`, new: median of 3):
-NO2 CCSD 11.9 s / 1.98 GB -> 5.6 s / 1.77 GB, CCSD(T) 26.0 s / 8.27 GB -> 14.0 s / 7.79 GB; allyl CCSD 72.4 s /
-7.26 GB -> 18.1 s / 7.26 GB (frozen core 54.3 -> 14.9 s), CCSD(T) 208 s / 7.76 GB -> 89 s / 7.48 GB (n = 1); 1-methylallyl CCSD (estimate 24.6 GB, refused
-at the default) at memory_mb 27000: 264 s / 24.0 GB -> 61 s / 24.0 GB, at 13500 (over, with a note) 57 s / 23.2 GB. The stage `cc_lambda` includes the spin-orbital reverse pass.
+UHF route (AC1, AE1, 2026-12-20): CCSD, (T) and Lambda from the spin-blocked equations of the unrelaxed density
+(cc_uhf.cpp; with `triples_density` the (T) step of the unrelaxed UHF CCSD(T) density, which then also differentiates
+with respect to <ei||bc>, <ma||jk>, <ij||ab>), every integral spin block in memory and differentiable in one more
+reverse pass at the converged lambda (stage `cc_lambda`); then, with the tape given back, the MO integrals of the three
+spin pairs are made and W is built from the derivatives of the stored spin blocks and of the (T) step (cut into spin
+blocks), each contracted with the integrals of one general index cut from them a few orbitals at a time (at most 256
+MB; stage `cc_relaxed_w`); the Z-vector is that of the spin-orbital route (below). No spin-orbital t, lambda, integral
+block or derivative of the CCSD part is built; the (T) step keeps its spin-orbital slices and derivatives (o v^3) and
+plans its kept triples and threads within all of `memory_mb`, so at the default `memory_mb` a relaxed CCSD(T) peak
+stays near `memory_mb`. Estimate (o_s, v_s the active occupied and virtual orbitals of spin s, N = nmo, S the
+elements of the stored integral spin blocks, T2 = o_a^2 v_a^2 + o_b^2 v_b^2 + o_a o_b v_a v_b): 8 max(3 S + 60 T2,
+S + 3 N^4 + the largest block) bytes + 256 MB, for CCSD(T) plus what the (T) step holds and 8 (o v^3 + o^2 v^2 + o^3 v
++ the largest block) bytes (o, v spin orbitals); refused above twice `memory_mb` as before (test "cc: UHF relaxed
+density on the spin blocks that exceeds memory_mb is refused before the CC iterations"). Same density as
+`spin_adapted = false` to <= 3.3e-13 (CH3, CH2 triplet, OH def2-SVP, CCSD and CCSD(T), frozen core 0 and 1,
+amplitudes converged to 1e-12; NO2 within the test's 1e-10; tests "cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the spin-orbital
+route (frozen core too)", its CCSD(T) twin, NO2 in slow-cc) and as the AC1 route (spin-orbital reverse pass) to <=
+9.3e-16 (allyl, 1-methylallyl); 1 against 16 threads 3.3e-16 (allyl CCSD; test "cc: UHF relaxed CCSD(T) density on
+the spin blocks on one thread equals the default run"). The field-derivative tests of OH and CH3 UHF run this route
+(OH STO-3G, frozen core: 5.1e-11 a.u., CCSD and CCSD(T)). Memory and time, def2-SVP, all electrons, 16 threads
+(`dusk_post ... uhf 2 cc 0 new dr|Tr`; before = AC1, after = AE1; default `memory_mb` 8000 columns: both arms in one
+job, mean of 2; peak RSS / wall):
+
+| case | estimate before -> after | before | after | after, memory_mb = estimate / half of it |
+|---|---|---|---|---|
+| NO2 CCSD | 1744 -> 631 MB | 1.77 GB / 5.1 s | 0.45 GB / 4.4 s | |
+| NO2 CCSD(T) | 1975 -> 898 MB | 7.79 GB / 12.4 s | 7.80 GB / 11.5 s | 0.88 GB / 21 s |
+| allyl CCSD | 7587 -> 2172 MB | 7.26 GB / 16.7 s | 1.83 GB / 11.9 s | 1.83 / 1.70 GB, 14 s |
+| allyl CCSD(T) | 8767 -> 3525 MB | 7.46 GB / 76.8 s | 7.45 GB / 72.0 s | 2.80 GB / 116 s |
+| 1-methylallyl CCSD | 25157 -> 6752 MB | refused; 23.95 GB / 67.9 s at 27000 | 5.89 GB / 58 s; 5.93 GB / 49.3 s at 27000 | 5.90 / 5.23 GB, 59 / 53 s |
+| 1-methylallyl CCSD(T) | 29152 -> 11335 MB | refused; 25.4 GB / 344 s at 27000 | 6.78 GB / 1452 s (the (T) step recomputes its triples on fewer threads); 25.5 GB / 410 s at 27000 (other node) | 9.13 GB / 840 s (the (T) step recomputes its triples: 782 s of it) |
+
+Before AE1 (AC1) the converged t and lambda were written into spin-orbital tensors and one spin-orbital residual was
+recorded for the reverse pass, so memory and estimate were those of the spin-orbital route.
 Spin-orbital route (UHF with `spin_adapted = false`; the orbital response of the UHF route): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
 (derivatives as large as the spin-orbital integral blocks), plus a Z-vector solve; the symmetrised two-particle
 derivative and the integrals with one general index are built for a few indices at a time (at most 256 MB, never as

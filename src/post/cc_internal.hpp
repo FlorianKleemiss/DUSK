@@ -203,14 +203,18 @@ struct TriplesGrad {
   bool ints = false;
   tn::Tensor gvovv, govoo, goovv;
 };
-/// The converged spin blocks cc_spin_blocked gives back (`out`): t1, l1 [i][a] per spin (alpha, beta); t2, l2
-/// [i][j][a][b] for aaaa, bbbb and abab (the mixed spin-orbital blocks are the antisymmetric copies of abab, for lambda
-/// as for t: L = E + lam1 . Om1 + 1/4 lam2 . Om2 over the spin orbitals). tg (CCSD(T) density): the (T) derivatives
-/// over the spin orbitals (occupied alpha, then beta; virtual alpha, then beta), the t1/t2 parts already used.
+/// What cc_spin_blocked gives back (`out`) for the orbital-relaxed density of cc() (AE1): the pieces of the orbital
+/// response (cc_relaxed.cpp) from one spin-blocked reverse pass of the Lagrangian with the integral leaves on and, for
+/// the CCSD(T) density, from the (T) step's integral derivatives cut into spin blocks; no spin-orbital tensor of the
+/// CCSD part (the (T) step keeps its spin-orbital slices and derivatives, ccdetail::uhf_triples_density_bytes).
 struct SpinBlockedAmplitudes {
-  std::array<tn::Tensor, 2> t1, l1;
-  std::array<tn::Tensor, 3> t2, l2;
-  TriplesGrad tg;
+  /// per spin (nmo x nmo, MO indices): the correlation part of the unrelaxed one-particle density, (gamma + gamma^T) / 2
+  /// of cc_relaxed.cpp (HF occupations not included; frozen core rows and columns zero)
+  std::array<Matrix, 2> gamma;
+  /// per spin: W_tp = sum dL/dg <tq||rs> over the integral blocks of the Lagrangian, (T) included (cc_relaxed.cpp l.10;
+  /// t every orbital, p active, other columns zero)
+  std::array<Matrix, 2> W;
+  MOIntegrals mo;  ///< the three spin pairs (made after the tape is given back; W and the Z-vector of relaxed_density)
 };
 /// (T) energy of canonical (or semicanonical: f_ia may be non-zero) spin orbitals (formulae in cc.cpp). With `t3`: the connected triples t_ijk^abc of every
 /// i<j<k (in that loop order), each over all abc.

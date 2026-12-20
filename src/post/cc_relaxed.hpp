@@ -34,6 +34,9 @@ struct Input {
   /// Set (tests, the closed-shell comparison): receives W^s_tp = sum_qrs <tq||rs> Gs_pqrs per spin (nmo x nmo, MO
   /// indices; t every orbital, p active, other columns zero).
   std::array<Matrix, 2>* w_out = nullptr;
+  /// Set (the spin-blocked UHF route, AE1): W^s_tp already built from derivatives that are not in gamma2 (nmo x nmo per
+  /// spin, MO indices as w_out), added to the W of gamma2 (which may then hold only the (T) blocks, or nothing).
+  const std::array<Matrix, 2>* w_add = nullptr;
 };
 
 /// Refusal rule of cc() for the relaxed density: it throws std::runtime_error before any integral when relaxed_bytes
@@ -62,6 +65,22 @@ double relaxed_slice_bytes(std::size_t nso, std::size_t ng);
 /// buffers (4 o v^3 + 2 o^3 v + 4 o^2 v^2 + o^3), and relaxed_slice_bytes. Not counted: what the SCF object holds (stored AO integrals) and the AO tensor of the MO
 /// transformation (mo_integrals takes that route only when it fits memory_mb).
 double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::size_t v, std::size_t nfc, bool triples_density);
+
+/// o^2 v^2 tensors (in units of the three stored t2 blocks aaaa + bbbb + abab) the spin-blocked residual's tape holds at
+/// the reverse pass with the integral leaves on: amplitudes, multipliers, denominators, DIIS, intermediates and their
+/// derivatives (AE1; set from the measured peaks of allyl, NO2 and 1-methylallyl def2-SVP, docs/CHANGES.md).
+inline constexpr double kUhfTapeOOVV = 60;
+
+/// Bytes cc() holds at the peak of the orbital-relaxed density of an unrestricted reference on the spin-blocked route
+/// (AE1; o[s] active occupied, v[s] virtual orbitals of spin s, nmo per spin), the larger of its two stages plus add_w's
+/// chunk (relaxed_chunk_cap): the reverse pass with the integral leaves on (the stored spin blocks of <pq||rs>, their
+/// derivatives and the permuted copies of the mixed blocks the residual reads: 3 x the stored elements, and
+/// kUhfTapeOOVV), and W (the derivatives, the MO integrals of the three spin pairs made again after the tape is given
+/// back, 3 nmo^4, and the permuted largest block). With triples_density also the (T) step
+/// (ccdetail::uhf_triples_density_bytes over the spin orbitals), its integral derivatives (o v^3 + o^2 v^2 + o^3 v
+/// spin-orbital, o and v summed over the spins) and the spin block cut from them for add_w.
+double uhf_relaxed_bytes(std::size_t nmo, const std::size_t* o, const std::size_t* v, bool triples_density,
+                         bool fock_blocks);
 
 /// The Lagrangian derivatives the orbital response needs, spin-summed over the nmo spatial orbitals (frozen core
 /// included): gamma_pq = sym(dL/df_pq) (active block; frozen core rows and columns zero), W_tp = dL/dU_tp through the

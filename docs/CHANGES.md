@@ -5,6 +5,33 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Orbital-relaxed CCSD densities of a UHF reference need about a quarter of the memory, CCSD(T) estimates below half (AE1;
+  NoSpherA2 `ccsd_density = "relaxed"` on a doublet or triplet): `cc()` with `relaxed_density`, an unrestricted
+  reference, `spin_adapted` (default) and no `frozen_orbital_perturbation` now also does the reverse pass of the
+  Lagrangian with the integral leaves on in the spin blocks of cc_uhf.cpp (every integral spin block in memory and
+  differentiable, one more reverse pass at the converged lambda) and builds W from the derivatives of the stored spin
+  blocks and of the (T) step (cut into spin blocks) with the integrals of one general index cut from the three
+  spin-pair MO blocks, a few orbitals at a time (at most 256 MB); those MO blocks are made after the tape is given back
+  (not held through CCSD, (T) and Lambda). The Z-vector is unchanged (stored MO integrals, not AO J/K builds). No
+  spin-orbital t, lambda, integral block or derivative of the CCSD part is built any more (the (T) step keeps its
+  spin-orbital slices and derivatives, as for the unrelaxed density). New estimate `ccrelax::uhf_relaxed_bytes`, the
+  larger of the reverse pass and the W stage (Y1 refusal rule unchanged), def2-SVP all electrons before -> after: NO2
+  CCSD 1744 -> 631 MB, CCSD(T) 1975 -> 898 MB; allyl 7587 -> 2172 MB, 8767 -> 3525 MB; 1-methylallyl 25157 -> 6752 MB,
+  29152 -> 11335 MB. Same density as `spin_adapted = false` to <= 3.3e-13 (CH3, CH2 triplet, OH, frozen core 0/1,
+  CCSD and CCSD(T); NO2 within the 1e-10 of its slow-cc test), as the AC1 route to <= 9.3e-16 (allyl CCSD and CCSD(T), 1-methylallyl CCSD), 1 vs 16
+  threads 3.3e-16 (allyl CCSD), dipole of OH UHF STO-3G (frozen core) vs finite field 5.1e-11 a.u. (CCSD and CCSD(T)).
+  Peak RSS / wall, def2-SVP, all electrons, 16 threads, default memory_mb, AC1 -> AE1 in one job (mean of 2,
+  `dusk_post ... uhf 2 cc 0 new dr|Tr`): NO2 CCSD 1.77 GB / 5.1 s -> 0.45 GB / 4.4 s; allyl CCSD 7.26 GB / 16.7 s ->
+  1.83 GB / 11.9 s; 1-methylallyl CCSD at memory_mb 27000 (refused before at the default) 23.95 GB / 67.9 s -> 5.93
+  GB / 49.3 s (default memory_mb: 5.89 GB). CCSD(T): the (T) step plans its kept triples and threads within all of
+  memory_mb, so the peak stays near memory_mb (NO2 7.79 -> 7.80 GB, 12.4 -> 11.5 s; allyl 7.46 -> 7.45 GB, 76.8 ->
+  72.0 s; 1-methylallyl at 27000 25.4 GB / 344 s -> 25.5 GB / 410 s, other nodes; at the default 6.78 GB, 1452 s: the (T) step recomputes its triples on fewer threads); at memory_mb = the new
+  estimate (refused before) NO2 0.88 GB, allyl 2.80 GB (116 s); 1-methylallyl 9.13 GB at 11335 MB, 840 s (the (T) step then recomputes its triples instead of keeping them); peaks within max(estimate, memory_mb) + 0.38
+  GB at memory_mb = estimate and half of it. Tests: test_cc_relaxed.cpp "cc: UHF relaxed CCSD density from
+  spin-blocked amplitudes equals the spin-orbital route (frozen core too)", its CCSD(T) twin, the NO2 slow-cc case,
+  "cc: UHF relaxed density on the spin blocks that exceeds memory_mb is refused before the CC iterations", "cc: UHF
+  relaxed CCSD(T) density on the spin blocks on one thread equals the default run", "cc: relaxed density built one q
+  at a time equals the one-chunk build" (OH: add_w one orbital per chunk) and the OH/CH3 UHF field-derivative tests.
 - (T) density, occupied-occupied block (AD2, RHF and UHF): the o x o dgemm over v^3 per occupied pair is split into 16 fixed
   chunks of the summed index (sequential dgemm each, added in chunk order) instead of one threaded dgemm; with the pthreads
   OpenBLAS of config B that call took 19.3 s of allyl UHF CCSD(T) density (3.3 s on MKL). Density equal to rounding
