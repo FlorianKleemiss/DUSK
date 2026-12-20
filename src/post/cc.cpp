@@ -941,7 +941,17 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
       // limits); the canonical formula needs those rotations fixed by f_pq = 0
       in.canonical = !opt.triples_semicanonical;
     }
+    std::array<Matrix, 2> Wso;
+    ccrelax::Pieces* sink = ccrelax::pieces_sink();
+    if (sink) in.w_out = &Wso;
     res.D_relaxed = ccrelax::relaxed_density(in);
+    if (sink) {  // spin-summed, as the closed-shell route gives them
+      sink->gamma = Matrix(n, n), sink->W = Matrix(n, n);
+      for (std::size_t p = 0; p < nso; ++p)
+        for (std::size_t q = 0; q < nso; ++q)
+          if (so[p].spin == so[q].spin) sink->gamma(so[p].mo, so[q].mo) += 0.5 * (gam(p, q) + gam(q, p));
+      for (std::size_t m = 0; m < sink->W.a.size(); ++m) sink->W.a[m] = Wso[0].a[m] + Wso[1].a[m];
+    }
   }
   return res;
 }

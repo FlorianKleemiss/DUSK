@@ -35,7 +35,13 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   (2 nmo)^4 in size, plus their derivatives from the reverse pass with the integrals on, plus all nmo^4 MO integrals);
   since Y1 it never forms the dense (2 nmo)^4 two-particle derivative or <tq||rs> (chunks of q), and a job that cannot
   fit twice `memory_mb` is refused up front with the memory it needs (an exception to the rule above until the closed-shell
-  route exists). Plan for the closed-shell relaxed route (size L, not started):
+  route exists). Plan for the closed-shell relaxed route (size L; steps 1-2 done by Z1, 2026-12-20, internal only:
+  `ccdetail::closed_shell_relaxed_pieces` gives gamma and W (`ccrelax::Pieces`), equal to the spin-orbital ones to
+  1e-12 for water and CH3CHO def2-SVP, test "cc: closed-shell Lagrangian derivatives (gamma, W) equal the spin-orbital
+  ones"; what differs from the plan: the pass re-records one residual at the converged t (the Lambda passes keep no
+  values for the integral derivatives), (ia|bc) on disk is read whole for it, and (ac|bd) gives its derivative as the
+  two factors Y, tau (dL/d(ac|bd) = sum_ij Y_ijab tau_ijcd) from the vvvv map's adjoint, contracted per chunk of q
+  with (q t|r s) rows from `MOBlock` (`ccrelax::closed_shell_w`); steps 3-5 are Z2):
   1. cc_rhf.cpp: one more reverse pass over the closed-shell tape with the integral leaves differentiable, as cc.cpp
      does; the streamed leaves ((ia|bc), (ac|bd): `Tape::ein_streamed` / `stream_leaf`) hand their derivative slices to
      a callback instead of storing them (no v^4 derivative in memory).

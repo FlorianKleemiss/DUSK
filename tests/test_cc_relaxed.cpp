@@ -18,6 +18,7 @@
 #include "core/linalg.hpp"
 #include "dusk/cc.hpp"
 #include "dusk/perturbation.hpp"
+#include "post/cc_internal.hpp"
 #include "post/cc_relaxed.hpp"
 
 using namespace dusk;
@@ -296,4 +297,75 @@ TEST_CASE("slow-cc: relaxed-density OH UHF frozen core is the field derivative o
 // dipole is zero by symmetry (to the 1e-8 of the rounded geometry), so this is a weak check of the density itself.
 TEST_CASE("slow-cc: relaxed-density CH3 UHF frozen core is the field derivative of the CCSD(T) energy") {
   field_check("ch3", methyl(), "def2-svp", true, 1, false, true, false);
+}
+
+// Z1: the closed-shell (spin-adapted) pass of the relaxed density gives the Lagrangian derivatives gamma = sym(dL/df) and
+// W_tp = dL/dU_tp through the integrals (cc_relaxed.cpp l.10) that the spin-orbital route gives summed over the spins.
+// Both solve their own amplitude and Lambda equations (conv_residual 1e-12), so they agree to that, not to rounding.
+// Tolerance fixed before the run: 1e-10.
+namespace {
+Molecule acetaldehyde() {
+  return make_mol({{6, {0.0, 0.0, 0.0}}, {8, {0.0, 1.21, 0.0}}, {1, {0.942, -0.585, 0.0}}, {6, {-1.286, -0.792, 0.0}},
+                   {1, {-2.144, -0.115, 0.0}}, {1, {-1.317, -1.440, 0.880}}, {1, {-1.317, -1.440, -0.880}}});
+}
+
+void pieces_check(const char* name, const Molecule& mol, int nfc, bool tight_memory) {
+  constexpr double kPiecesTol = 1e-10;
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const CCOptions o{.frozen_core = nfc, .conv_energy = 1e-13, .conv_residual = 1e-12, .relaxed_density = true};
+  ccrelax::Pieces so;
+  ccrelax::pieces_sink() = &so;
+  CCResult so_res;
+  try {
+    so_res = cc(scf, r, o);
+  } catch (...) {
+    ccrelax::pieces_sink() = nullptr;
+    throw;
+  }
+  ccrelax::pieces_sink() = nullptr;
+  CCResult cs_res;
+  const ccrelax::Pieces cs = ccdetail::closed_shell_relaxed_pieces(scf, r, o, &cs_res);
+  double wmax = 0;
+  for (double x : so.W.a) wmax = std::max(wmax, std::abs(x));
+  const double dg = max_diff(so.gamma, cs.gamma), dw = max_diff(so.W, cs.W);
+  std::printf("cc PRINT relaxed pieces %s nfc %d: |gamma cs - so| %.2e, |W cs - so| %.2e (max |W| %.2e), E %.2e\n", name, nfc, dg,
+              dw, wmax, std::abs(so_res.e_ccsd - cs_res.e_ccsd));
+  CHECK(wmax > 1e-3);
+  CHECK(dg < kPiecesTol);
+  CHECK(dw < kPiecesTol);
+  if (!tight_memory) return;
+  // (ia|bc), (ac|bd) and (q t|r s) on disk, W one q per chunk: the same pieces to the solver's convergence
+  scf.options().memory_mb = 0.05;
+  scf.options().scratch_dir = temp_dir().string();  // not the working directory: tests run in parallel there
+  const std::size_t no = static_cast<std::size_t>(r.wfn.nalpha - nfc), nv = r.wfn.nmo - static_cast<std::size_t>(r.wfn.nalpha);
+  REQUIRE(ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()));
+  const double cap = ccrelax::relaxed_chunk_cap();
+  ccrelax::relaxed_chunk_cap() = 1;
+  ccrelax::Pieces disk;
+  try {
+    disk = ccdetail::closed_shell_relaxed_pieces(scf, r, o);
+  } catch (...) {
+    ccrelax::relaxed_chunk_cap() = cap;
+    throw;
+  }
+  ccrelax::relaxed_chunk_cap() = cap;
+  const double dg2 = max_diff(disk.gamma, cs.gamma), dw2 = max_diff(disk.W, cs.W);
+  std::printf("cc PRINT relaxed pieces %s nfc %d on disk, one q per chunk: |gamma - in memory| %.2e, |W - in memory| %.2e\n", name,
+              nfc, dg2, dw2);
+  CHECK(dg2 < kPiecesTol);
+  CHECK(dw2 < kPiecesTol);
+}
+}  // namespace
+
+TEST_CASE("cc: closed-shell Lagrangian derivatives (gamma, W) equal the spin-orbital ones") {
+  pieces_check("water", water_mol(), 0, true);
+  pieces_check("water", water_mol(), 1, false);
+}
+
+TEST_CASE("slow-cc: closed-shell Lagrangian derivatives (gamma, W) equal the spin-orbital ones, CH3CHO") {
+  pieces_check("ch3cho", acetaldehyde(), 0, false);
+  pieces_check("ch3cho", acetaldehyde(), 1, false);
 }

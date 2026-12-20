@@ -31,6 +31,9 @@ struct Input {
   /// L is only defined in canonical orbitals (the (T) energy): also the rotations among the active occupied and
   /// among the virtual orbitals respond. false: L is invariant to them (CCSD) and they are left out.
   bool canonical = false;
+  /// Set (tests, the closed-shell comparison): receives W^s_tp = sum_qrs <tq||rs> Gs_pqrs per spin (nmo x nmo, MO
+  /// indices; t every orbital, p active, other columns zero).
+  std::array<Matrix, 2>* w_out = nullptr;
 };
 
 /// Refusal rule of cc() for the relaxed density: it throws std::runtime_error before any integral when relaxed_bytes
@@ -59,6 +62,40 @@ double relaxed_slice_bytes(std::size_t nso, std::size_t ng);
 /// buffers (4 o v^3 + 2 o^3 v + 4 o^2 v^2 + o^3), and relaxed_slice_bytes. Not counted: what the SCF object holds (stored AO integrals) and the AO tensor of the MO
 /// transformation (mo_integrals takes that route only when it fits memory_mb).
 double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::size_t v, std::size_t nfc, bool triples_density);
+
+/// The Lagrangian derivatives the orbital response needs, spin-summed over the nmo spatial orbitals (frozen core
+/// included): gamma_pq = sym(dL/df_pq) (active block; frozen core rows and columns zero), W_tp = dL/dU_tp through the
+/// integrals (cc_relaxed.cpp l.10; t every orbital, p active, other columns zero). The closed-shell route
+/// (ccdetail::closed_shell_relaxed_pieces) and the spin-orbital one (summed over the spins) give the same.
+struct Pieces {
+  Matrix gamma, W;
+};
+
+/// Test hook (not thread-safe: set it only while no cc() runs): when set, the spin-orbital relaxed route of cc() writes
+/// its Pieces there (spin-summed).
+inline Pieces*& pieces_sink() {
+  static Pieces* p = nullptr;
+  return p;
+}
+
+/// dL/d(pq|rs) of a closed-shell CCSD Lagrangian over the active spatial orbitals (no occupied, then nv virtual),
+/// chemists' notation, every element independent.
+struct ClosedShellGamma {
+  std::size_t no = 0, nv = 0;
+  /// blocks by o/v pattern ("ovvv": tensor [i][a][b][c] = dL/d(ia|bc)); a block may occur more than once
+  std::vector<std::pair<const char*, const tn::Tensor*>> blocks;
+  /// (ac|bd) is never held: dL/d(ac|bd) = sum_ij Y_ijab tau_ijcd ([i][j][a][b] both; empty Y: no such term)
+  const tn::Tensor *Y = nullptr, *tau = nullptr;
+};
+
+/// Bytes closed_shell_w holds at once besides `ints`: its chunks of Gs and the integral rows they meet.
+double closed_shell_w_chunk_bytes(std::size_t nmo, std::size_t nact);
+
+/// W_tp = sum_qrs (tq|rs) Gs_pqrs (spatial, cc_relaxed.cpp l.10 with chemists' integrals: Gs_pqrs = G_pqrs + G_qprs +
+/// G_rspq + G_rsqp) over the active orbitals p, q, r, s; t over the nmo rows of `ints` (rows q active, each row
+/// [t][r][s]: (q t|r s)). Built a few q at a time (relaxed_chunk_cap), never the v^4 derivative. Result [t][p], nmo x
+/// (no + nv).
+Matrix closed_shell_w(const ClosedShellGamma& in, MOBlock& ints);
 
 /// AO spin densities D with Tr(D V) = dL/dx for H + x V in the SCF (HF part included, symmetric).
 /// Throws std::runtime_error (degenerate orbitals with `canonical` that are not harmless, Z-vector not converged).

@@ -19,15 +19,25 @@
 
 namespace dusk {
 
+namespace ccrelax {
+struct Pieces;  // cc_relaxed.hpp
+}
+
 /// CCSD, (T) and the unrelaxed CCSD density of a restricted (closed-shell) reference with spin-adapted equations.
-/// Called by cc() after it has checked its arguments.
-CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt);
+/// Called by cc() after it has checked its arguments. With `pieces` (needs opt.density): also the Lagrangian
+/// derivatives of the orbital-relaxed density (ccdetail::closed_shell_relaxed_pieces).
+CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrelax::Pieces* pieces = nullptr);
 
 /// The same for an unrestricted reference with the spin-orbital equations evaluated per spin block (cc_uhf.cpp).
 /// Called by cc() after it has checked its arguments.
 CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt);
 
 namespace ccdetail {
+
+/// The relaxed-density pieces (gamma, W; cc_relaxed.hpp) of closed-shell CCSD from the spin-adapted equations, without
+/// the orbital response (no Z-vector yet; cc() still takes the spin-orbital route for relaxed_density). opt.triples
+/// adds the (T) energy to `res` only, not to the pieces. res (optional): the CCSD result with the unrelaxed density.
+ccrelax::Pieces closed_shell_relaxed_pieces(SCF& scf, const Result& hf, const CCOptions& opt, CCResult* res = nullptr);
 
 struct ClosedShellAmplitudes {
   std::vector<double> t1;  ///< [i][a]
