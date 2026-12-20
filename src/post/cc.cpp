@@ -805,6 +805,8 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   if (closed_relaxed) {
     ccrelax::Pieces pc;
     CCResult res = cc_closed_shell(scf, hf, opt, &pc);
+    tn::pool_trim();  // the Z-vector's J/K builder does not use the tape: it gets memory_mb, not the pool's free buffers
+    ccrelax::trim_heap();
     res.D_relaxed = ccrelax::closed_shell_relaxed_density(scf, w, static_cast<std::size_t>(nfc), pc);
     return res;
   }

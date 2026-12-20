@@ -1082,6 +1082,7 @@ ccrelax::Pieces relaxed_pieces(Tape& T, const Consts& c, std::size_t base, const
   Timer tm("cc_relaxed_pieces");
   const std::size_t n = w.nmo, no = t1.dim[0], nv = t1.dim[1], na = no + nv;
   T.reset(base);
+  ccrelax::trim_heap();  // what the Lambda iterations freed: the pass below is planned within memory_mb without it
   Consts cr = c;
   if (c.s_ovvv) {
     const Tensor ovvv = tn::read(*c.s_ovvv, 0, no);
@@ -1146,6 +1147,7 @@ ccrelax::Pieces relaxed_pieces(Tape& T, const Consts& c, std::size_t base, const
   add4(Goooo, g(cr.oooo), 1, [&](auto k, auto l, auto i, auto j) { return oooo(k, i, l, j); });   // [k][l][i][j] = (ki|lj)
   T.reset(base);  // the residual's intermediates and gradients are not needed any more
   tn::pool_trim();  // W does not use the tape: the integral rows get what memory_mb leaves, not the pool's buffers
+  ccrelax::trim_heap();  // nor the heap pages the reverse pass freed (measured: benzene def2-SVP at memory_mb = estimate)
   ccrelax::ClosedShellGamma in;
   in.no = no, in.nv = nv;
   in.blocks = {{"ovov", &Gov}, {"oovv", &Goovv}, {"ovvo", &Govvo}, {"ovvv", &Govvv}, {"ovoo", &Govoo}, {"oooo", &Goooo}};
@@ -1180,6 +1182,17 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   const std::size_t no = nocc - nfc, nv = n - nocc;
   if (no == 0 || nv == 0) throw std::invalid_argument("cc: no correlated electrons or no virtual orbitals");
   const Vec& eps = w.eps[0];
+  // with the relaxed density (pieces) its pass runs after the iterations, beside the blocks they keep: the CCSD part
+  // plans its integral route, (ac|bd) and (ia|bc) in memory or on disk and the tape's pool within memory_mb less what that
+  // pass adds to the solver's own blocks (closed_shell_relaxed_bytes less the 37 o^2 v^2 + o^4 + 2 o^3 v of
+  // ccsd_base_budget), as the spin-orbital route's pool takes only what memory_mb leaves above its estimate (Y1). Without
+  // this, memory_mb = the estimate gave peaks 1.2-1.7 GB above it ((ac|bd) and the pool kept for the pass).
+  Options copt = scf.options();
+  if (pieces) {
+    const double o = static_cast<double>(no), v = static_cast<double>(nv);
+    const double own = 8 * (37 * o * o * v * v + o * o * o * o + 2 * o * o * o * v);
+    copt.memory_mb = std::max(0.0, copt.memory_mb - (ccrelax::closed_shell_relaxed_bytes(n, no, nv) - own) / 1048576.0);
+  }
 
   Tape T;
   Consts c;
@@ -1194,7 +1207,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
     const double od = static_cast<double>(no), vd = static_cast<double>(nv);
     const double full_route = 8 * (2 * nb * nb * nb * nb + 2 * nn * nn * nn * nn + vd * vd * vd * vd + 2 * od * vd * vd * vd +
                                    37 * od * od * vd * vd);
-    if (full_route <= scf.options().memory_mb * 1048576.0) {
+    if (full_route <= copt.memory_mb * 1048576.0) {
       const Vec g = transform_eri(ao_eri(scf.basis()), scf.basis().nbf(), w.C[0], w.C[0], w.C[0], w.C[0]);
       Tensor foo = tn::make({no, no}), fvv = tn::make({nv, nv});
       for (std::size_t i = 0; i < no; ++i) foo.d[i * no + i] = eps[nfc + i];
@@ -1210,7 +1223,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
       Tensor foo = tn::make({no, no}), fvv = tn::make({nv, nv});
       for (std::size_t i = 0; i < no; ++i) foo.d[i * no + i] = eps[nfc + i];
       for (std::size_t a = 0; a < nv; ++a) fvv.d[a * nv + a] = eps[nocc + a];
-      c = block_constants(T, scf.basis(), scf.options(), nullptr, cols(nfc, no), cols(nocc, nv), std::move(foo), std::move(fvv),
+      c = block_constants(T, scf.basis(), copt, nullptr, cols(nfc, no), cols(nocc, nv), std::move(foo), std::move(fvv),
                           read_buffers);
     }
   }
@@ -1228,9 +1241,9 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrel
   // ---- amplitudes ----
   // memory this tight (the blocks with one occupied index on disk): the DIIS history on disk too
   const std::optional<std::string> diis_dir =
-      ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()) ? std::optional<std::string>(scf.options().scratch_dir) : std::nullopt;
+      ccdetail::ccsd_ovvv_on_disk(no, nv, copt) ? std::optional<std::string>(copt.scratch_dir) : std::nullopt;
   Amplitudes amp = solve_amplitudes(T, c, base, D1, D2, no, nv, opt, opt.density, diis_dir,
-                                    [&](double live) { tn::pool_budget(scf.options().memory_mb * 1048576.0, held + live); });
+                                    [&](double live) { tn::pool_budget(copt.memory_mb * 1048576.0, held + live); });
   Tensor &t1 = amp.t1, &t2 = amp.t2;
   res.iterations = amp.iterations;
   res.e_ccsd_corr = amp.e;
