@@ -550,8 +550,8 @@ void densities_factored(const Block& B, const std::vector<Matrix>& Co, const std
 // D ~= L L^T (L: nbf x r, row-major) by Cholesky with complete pivoting, right-looking (the whole remaining matrix is
 // updated, so what is left out is known): stops once the largest remaining diagonal is at most kLrStop max_i D_ii.
 // Returns r, or 0 with L empty when more than rcap columns would be needed or a remaining element exceeds kLrKeep
-// max_i D_ii (D not positive semidefinite to that tolerance). An SCF density C_occ C_occ^T gives r = nocc; a zero
-// matrix r = 0 with L empty and true in `zero`.
+// max_i D_ii (D not positive semidefinite to that tolerance) or D is not symmetric to it. An SCF density C_occ C_occ^T
+// gives r = nocc; a zero matrix r = 0 with L empty and true in `zero`.
 constexpr double kLrStop = 1e-14, kLrKeep = 1e-13;
 std::size_t low_rank_factor(const Matrix& D, std::size_t rcap, Matrix& L, bool& zero) {
   const std::size_t n = D.rows;
@@ -563,9 +563,13 @@ std::size_t low_rank_factor(const Matrix& D, std::size_t rcap, Matrix& L, bool& 
     zero = la::maxabs(D) == 0;
     return 0;
   }
+  const double stop = kLrStop * dmax, keep = kLrKeep * dmax;
+  // the elimination reads the pivot columns only: a D that is not symmetric (to keep) is left to the dense route
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < i; ++j)
+      if (std::abs(D(i, j) - D(j, i)) > keep) return 0;
   std::vector<double> A(D.a), cols;  // cols: column k of L at [k * n + i]
   std::vector<char> used(n, 0);
-  const double stop = kLrStop * dmax, keep = kLrKeep * dmax;
   std::size_t r = 0;
   for (;;) {
     std::size_t q = n;

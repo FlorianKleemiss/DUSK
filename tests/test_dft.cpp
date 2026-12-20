@@ -504,6 +504,134 @@ TEST_CASE("dft: densities from the low-rank factor of D equal the dense route") 
   CHECK(Vl[0].a == Vd[0].a);
 }
 
+// AC2 review: densities that are not C_occ C_occ^T. Natural-orbital (CC-like) densities with a negative occupation,
+// transition densities, a D that is not symmetric and the finite-step meta-GGA response either go the dense route
+// (bit-identical) or, where the factor is kept, give the dense numbers to 1e-12; a diffuse, nearly linearly dependent
+// basis keeps rank nocc and the dense numbers; 1 and 16 threads agree.
+TEST_CASE("dft: low-rank XC densities of indefinite, non-symmetric and diffuse D") {
+  const Molecule mol = water();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, tight());
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix& C = r.wfn.C[0];
+  const std::size_t n = C.rows;
+  auto natural = [&](const std::vector<double>& occ) {  // sum_i occ_i c_i c_i^T
+    Matrix D(n, n);
+    for (std::size_t k = 0; k < occ.size(); ++k)
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) D(i, j) += occ[k] * C(i, k) * C(j, k);
+    return D;
+  };
+  struct Out {
+    double E;
+    std::vector<Matrix> V;
+    std::size_t rank;
+  };
+  auto run = [&](const char* method, const std::vector<Matrix>& D, bool low, int threads = 4) {
+    dft::XC xc(mol, basis, method, 3, threads, 1000);
+    xc.set_low_rank(low);
+    Out o;
+    o.E = xc.evaluate(D, o.V);
+    o.rank = xc.low_rank();
+    return o;
+  };
+  auto dvmax = [](const Out& a, const Out& b) {
+    double m = 0;
+    for (std::size_t s = 0; s < a.V.size(); ++s)
+      for (std::size_t i = 0; i < a.V[s].a.size(); ++i) m = std::max(m, std::abs(a.V[s].a[i] - b.V[s].a[i]));
+    return m;
+  };
+  const Matrix T = [&] {  // transition density c_0 c_5^T + c_5 c_0^T (indefinite)
+    Matrix t(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) t(i, j) = C(i, 0) * C(j, 5) + C(i, 5) * C(j, 0);
+    return t;
+  }();
+  Matrix DT = r.wfn.D[0];
+  la::axpy(DT, 0.1, T);
+  Matrix Dasym = r.wfn.D[0];
+  Dasym(0, 1) += 1e-6;
+  for (const char* method : {"lda", "pbe", "r2scan"}) {
+    // dense route, bit-identical: negative natural occupation (CC relaxed density), transition density, not symmetric
+    for (const Matrix& D : {natural({0.99, 0.99, 0.98, 0.98, 0.97, 0.02, 0.01, -1e-4}), DT, Dasym}) {
+      const Out a = run(method, {D}, true), b = run(method, {D}, false);
+      CHECK(a.rank == 0);
+      CHECK(a.E == b.E);
+      CHECK(a.V[0].a == b.V[0].a);
+    }
+    // a negative occupation below the factor's tolerance: kept (rank 7), the dense numbers to 1e-12
+    {
+      const std::vector<Matrix> D{natural({0.99, 0.99, 0.98, 0.98, 0.97, 0.02, 0.01, -1e-17})};
+      const Out a = run(method, D, true), b = run(method, D, false);
+      MESSAGE(std::string(method), " occupation -1e-17: rank ", a.rank, ", dE ", a.E - b.E, ", max |dV| ", dvmax(a, b));
+      CHECK(a.rank == 7);
+      CHECK(std::abs(a.E - b.E) < 1e-12);
+      CHECK(dvmax(a, b) < 1e-12);
+    }
+    // two spins: alpha with fractional occupations (smearing), beta a negative-occupation density (dense for both)
+    {
+      const std::vector<Matrix> D{natural({1, 1, 1, 1, 0.6, 0.4}), natural({1, 1, 1, 1, 1, -1e-3})};
+      const Out a = run(method, D, true), b = run(method, D, false);
+      CHECK(a.rank == 0);
+      CHECK(a.E == b.E);
+      CHECK(dvmax(a, b) == 0);
+      const std::vector<Matrix> Dp{natural({1, 1, 1, 1, 0.6, 0.4}), natural({1, 1, 1, 1, 0.5, 0.25, 1e-9})};
+      const Out c = run(method, Dp, true), d = run(method, Dp, false);
+      CHECK(c.rank == 7);
+      CHECK(std::abs(c.E - d.E) < 1e-12);
+      CHECK(dvmax(c, d) < 1e-12);
+    }
+  }
+  // the finite-step meta-GGA response (evaluate at D +- h dD): along a transition density (D +- h dD indefinite: dense)
+  // and along an occupation change (positive semidefinite: factored), the dense response to 1e-11
+  for (const Matrix& dD : {T, natural({0, 0, 0, 0, -0.5, 0.5})}) {
+    std::vector<Matrix> dl, dd;
+    dft::XC lr(mol, basis, "r2scan", 3, 4, 1000), dense(mol, basis, "r2scan", 3, 4, 1000);
+    dense.set_low_rank(false);
+    lr.response({r.wfn.D[0]}, {dD}, dl, 0.05);
+    dense.response({r.wfn.D[0]}, {dD}, dd, 0.05);
+    double m = 0;
+    for (std::size_t i = 0; i < dl[0].a.size(); ++i) m = std::max(m, std::abs(dl[0].a[i] - dd[0].a[i]));
+    MESSAGE("r2scan secant response: max |d dV| ", m);
+    CHECK(m < 1e-11);
+  }
+  // threads: 1 and 16 give the same factored numbers
+  {
+    const std::vector<Matrix> D{r.wfn.D[0]};
+    const Out a = run("pbe", D, true, 1), b = run("pbe", D, true, 16);
+    CHECK(a.rank == 5);
+    CHECK(a.E == b.E);
+    CHECK(dvmax(a, b) < 1e-14);
+  }
+  // diffuse and nearly linearly dependent: water aug-cc-pvtz, overlap eigenvalues below 1e-3 projected out (nmo < nbf)
+  {
+    const Molecule sq = water();
+    const auto big = load_basis(sq, "aug-cc-pvtz");
+    Options o = tight();
+    o.method = "pbe";
+    o.linear_dependence = 1e-3;
+    SCF s2(sq, big, o);
+    const Result r2 = s2.run();
+    REQUIRE(r2.converged);
+    const std::vector<Matrix> D{r2.wfn.D[0]};
+    dft::XC lr(sq, big, "pbe", 3, 4, 1000), dense(sq, big, "pbe", 3, 4, 1000);
+    dense.set_low_rank(false);
+    std::vector<Matrix> Vl, Vd;
+    const double El = lr.evaluate(D, Vl), Ed = dense.evaluate(D, Vd);
+    double m = 0, vmax = 0;
+    for (std::size_t i = 0; i < Vd[0].a.size(); ++i)
+      m = std::max(m, std::abs(Vl[0].a[i] - Vd[0].a[i])), vmax = std::max(vmax, std::abs(Vd[0].a[i]));
+    MESSAGE("aug-cc-pvtz: nbf ", r2.wfn.nbf, " nmo ", r2.wfn.nmo, " smallest kept ", r2.smallest_overlap_eigenvalue, " max D_ii ", la::maxabs(D[0]), " rank ",
+            lr.low_rank(), " dE ", El - Ed, " max |dV| ", m, " (max |V| ", vmax, ") dN ", lr.electrons() - dense.electrons());
+    CHECK(r2.wfn.nmo < r2.wfn.nbf);
+    CHECK(lr.low_rank() == 5);
+    CHECK(std::abs(El - Ed) < 1e-12);
+    CHECK(m < 1e-11);
+    CHECK(std::abs(lr.electrons() - dense.electrons()) < 1e-12);
+  }
+}
+
 TEST_CASE("dft: incremental Vxc falls back to a full pass once its bound passes 1e-9") {
   const Molecule mol = water();
   const auto basis = load_basis(mol, "def2-svp");
