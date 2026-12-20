@@ -39,6 +39,16 @@ arenas of the worker threads (with `MALLOC_ARENA_MAX=1` new 2398 against old 241
 per-thread BLAS state). Alanine is lower at both sizes. Open: a lower peak there needs the one-thread dgemms off the
 worker threads' arenas (`cblas_dgemm_batch_strided` under MKL, not tried).
 
+Review (2026-12-20): the parallel loops (modes 1, 2) set BLAS to one thread only inside their region, a no-op for
+OpenBLAS (one global count): in config B each of their dgemms above OpenBLAS's threading threshold was threaded from
+inside the region, serialised and on std::threads of its own (210 such calls in the config B test). Now set before the
+region as well. Config B, same binary (`BENCH_STRIDED_GEMM=0` against the default, dusk_post), benzene def2-SVP CCSD
+density, 8 threads, unpinned, n = 5, shared node (`$D/bench/aa3rev`): 0.890 [0.873, 0.907] (24.96 -> 22.21 s). Peak RSS at
+memory_mb = the estimate (1597 MB, benzene def2-SVP, frozen core 6, config A, 8 threads, same binary, 2 runs each, old ->
+new): relaxed CCSD 1856 -> 1805-1811 MB, CCSD density 1803-1807 -> 1814-1817, CCSD(T) density 1956-1961 -> 1833-1841,
+all within estimate + 0.38 GB (1977); E_CCSD equal. ASan + UBSan (`san.sh -R ^cc$`) pass, including a new test with
+labels of extent 1 and odd extents.
+
 ## CCSD density: tape permutations (2026-12-20, backlog Z7, branch `claude/z7-cc-tape-permutes`)
 
 Question: how much of NoSpherA2's closed-shell CCSD density (`cc`, Lambda + density, no (T)) is tensor permutation, and
