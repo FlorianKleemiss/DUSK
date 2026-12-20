@@ -27,6 +27,20 @@ covers it. Commits and branches in brackets.
   refusals on RI, DFT and ROHF-for-CC references, one per correlation method (R5, R9)" (Auto block, relaxed CC
   included). [claude/z2-cc-rhf-relaxed-route]
 
+- `Options::grid_pruning` (W2): angular pruning of the DFT grid at levels 1-4, `On` (default: the grid and every
+  energy of before, bit for bit; NoSpherA2 unchanged), `Core` (the two regions nearest each nucleus get the third
+  region's Lebedev rule instead of 50 / 110 points) or `Off` (the level's largest rule on every shell). C API
+  `dusk_options.grid_pruning` (appended with `reserved5`; `DUSK_GRID_PRUNING_ON` / `_OFF` / `_CORE`; an older
+  struct_size keeps On), python ctypes mirror, CLI `grid_pruning=on|off|core`; the SCF rebuilds its grid when it
+  changes. Measured analytic-vs-finite-difference frequency gaps (def2-SVP, levels 2 / 3 / 4): CH2 triplet TPSS
+  10.6 / 14.5 / 10.4 cm^-1 On, 2.4 / 2.7 / 1.6 Core, 1.8 / 3.2 / 2.4 Off; alanine at its minimum unchanged by the
+  pruning (PBE 7.1 / 16.5 / 0.66 with all three, TPSS 44.8 / 12.0 / 2.1 On, 44.0 / 11.2 / 3.2 Core); Core / Off cost 1.05-1.6x / 1.25-1.9x the analytic Hessian. So
+  Hessian and frequency runs keep `On`; the user guide (section 3, "Angular pruning and frequencies") has the table
+  and advises grid 5 (or 4 for GGAs) for analytic frequencies, `grid_pruning=core` for open-shell meta-GGAs below 5.
+  Tests "dft: grid_pruning: the default On is the pruned grid and energy bit for bit; Core and Off have more points;
+  level 5 unpruned", "hessian: grid_pruning Core and Off shrink the analytic / finite-difference frequency gap of the
+  pruned grid (CH2 triplet TPSS, grid 3)", "cli: grid_pruning=on|off|core reaches the grid ...", "capi: grid_pruning
+  reaches Options and dusk_frequencies", python `check_layout`. [w2-hessian-grid-pruning]
 - CCSD density speed (Z7, no numerical change): the tape adds a contraction's product into a gradient, into the rows of
   a streamed contraction's output, or into a streamed batch sum in permuted order directly instead of through a permuted
   copy, and a streamed batch sum is permuted once instead of once per batch. Alanine def2-SVP CCSD density at

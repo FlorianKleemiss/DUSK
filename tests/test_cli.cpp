@@ -310,6 +310,53 @@ TEST_CASE("cli: freq_method=analytic gives dusk::hessian_analytic's frequencies 
   }
 }
 
+TEST_CASE("cli: grid_pruning=on|off|core reaches the grid (on, the default, is the grid of before), also in task=freq") {
+  auto energy = [](const Run& r) { return numbers(r.json, "\"scf\"", "energy", 1)[0]; };
+  auto freqs = [](const Run& r) { return numbers(r.json, "\"imaginary\"", "frequencies", 3); };
+  double e[4];
+  const char* keys[4] = {"", "grid_pruning=on", "grid_pruning=off", "grid_pruning=core"};
+  for (int k = 0; k < 4; ++k) {
+    auto a = base("pbe", "sto-3g");
+    if (*keys[k]) a.push_back(keys[k]);
+    const Run c = cli(a, "prune");
+    REQUIRE(c.exit == 0);
+    e[k] = energy(c);
+  }
+  CHECK(e[0] == e[1]);  // the default is on: the energies of before
+  CHECK(std::abs(e[2] - e[1]) > 1e-9);
+  {
+    const Molecule w = read_xyz(geom_water());
+    Options o = tight();
+    o.method = "pbe", o.threads = 1;
+    for (int k = 2; k < 4; ++k) {
+      o.grid_pruning = k == 2 ? GridPruning::Off : GridPruning::Core;
+      SCF scf(w, load_basis(w, "sto-3g"), o);
+      CHECK(std::abs(scf.run().energy - e[k]) < 1e-10);
+    }
+  }
+  std::vector<double> nu[4];
+  double ef[4];
+  for (int k = 0; k < 4; ++k) {
+    auto a = base("pbe", "sto-3g");
+    a.push_back("task=freq");
+    a.push_back("freq_method=analytic");
+    if (*keys[k]) a.push_back(keys[k]);
+    const Run c = cli(a, "prunefreq");
+    REQUIRE(c.exit == 0);
+    nu[k] = freqs(c), ef[k] = numbers(c.json, "\"frequencies\"", "energy", 1)[0];
+  }
+  CHECK(nu[0] == nu[1]);  // task=freq keeps the default grid
+  CHECK(ef[0] == ef[1]);
+  CHECK(std::abs(ef[3] - e[3]) < 1e-9);
+  double d = 0;
+  for (int k = 0; k < 3; ++k) d = std::max(d, std::abs(nu[1][k] - nu[3][k]));
+  MESSAGE("water PBE/STO-3G grid 3: analytic frequencies on the pruned and the core-refined grid differ by " << d << " cm^-1");
+  CHECK(d > 1e-6);  // measured 1.3e-5: the key reached the grid
+  auto bad = base("pbe", "sto-3g");
+  bad.push_back("grid_pruning=maybe");
+  CHECK(cli(bad, "prunebad").exit == 2);
+}
+
 TEST_CASE("cli: an ECP (HI, def2-SVP: ecp = auto) and VV10 (wB97X-V water) equal the C++ API in energy and gradient (<= 1e-12)") {
   struct Case {
     const char* name;

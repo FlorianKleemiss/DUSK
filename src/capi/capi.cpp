@@ -290,7 +290,7 @@ int dusk_options_init(dusk_options* out, size_t struct_size) {
                                static_cast<int>(d.relativity), static_cast<int>(d.solvent.model), d.light_speed,
                                nullptr, d.solvent.eps, d.solvent.lebedev_points, d.cosx_grid_level,
                                d.solvent.radii_scale, d.solvent.probe_radius, d.cosx_overlap_fit,
-                               d.ri_mixed_precision};
+                               d.ri_mixed_precision, static_cast<int>(d.grid_pruning), 0};
     return init_sized(out, struct_size, full);
   });
 }
@@ -379,6 +379,7 @@ int dusk_set_options(dusk_scf* scf, const dusk_options* opt) {
     if (m.cosx_grid_level < 1) bad("invalid cosx_grid_level (1..5)");
     m.cosx_overlap_fit = c.cosx_overlap_fit != 0;
     m.ri_mixed_precision = c.ri_mixed_precision != 0;
+    m.grid_pruning = static_cast<dusk::GridPruning>(in(c.grid_pruning, 2, "grid_pruning"));
     target = std::move(m);
     return 0;
   });

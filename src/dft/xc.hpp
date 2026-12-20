@@ -46,10 +46,12 @@ class XC {
   /// nl_grid_level: grid of the VV10 double integral (only built for a VV10 functional), 1..5, or 0 for
   /// nl_grid_default(grid_level). incremental: keep the state evaluate(..., true) needs (the potential at every grid
   /// point and the last Vxc; its size comes out of cache_mb); false: evaluate is always a full pass. Also out of
-  /// cache_mb, first: work_bytes(), sized for spin-polarised densities when `polarized` (UKS).
+  /// cache_mb, first: work_bytes(), sized for spin-polarised densities when `polarized` (UKS). grid_pruning: make_grid's
+  /// angular pruning of the XC grid (Options::grid_pruning; the VV10 grid stays pruned as for On).
   XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
      double cache_mb = 0, int radial_points = 0,
-     int nl_grid_level = 0, bool incremental = false, bool polarized = false);
+     int nl_grid_level = 0, bool incremental = false, bool polarized = false,
+     GridPruning grid_pruning = GridPruning::On);
   ~XC();
   const Functional& functional() const;
   const Grid& grid() const;

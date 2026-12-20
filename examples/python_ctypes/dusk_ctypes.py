@@ -33,6 +33,7 @@ RESTRICTED, UNRESTRICTED = 0, 1
 JK_DIRECT, JK_STORED, JK_RI, JK_AUTO, JK_COSX = 0, 1, 2, 3, 4
 RELATIVITY_NONE, RELATIVITY_X2C = 0, 1
 SOLVENT_CPCM, SOLVENT_IEFPCM, SOLVENT_COSMO = 0, 1, 2
+GRID_PRUNING_ON, GRID_PRUNING_OFF, GRID_PRUNING_CORE = 0, 1, 2
 OPT_REDUNDANT, OPT_CARTESIAN = 0, 1
 Q_OVERLAP, Q_CORE_H, Q_C, Q_EPS, Q_D, Q_F, Q_D_TOTAL = range(7)
 OK, NOT_CONVERGED = 0, 1
@@ -67,7 +68,7 @@ class Options(C.Structure):
         ("relativity", C.c_int), ("solvent_model", C.c_int), ("light_speed", C.c_double), ("solvent_name", C.c_char_p),
         ("solvent_eps", C.c_double), ("solvent_lebedev_points", C.c_int), ("cosx_grid_level", C.c_int),
         ("solvent_radii_scale", C.c_double), ("solvent_probe_radius", C.c_double), ("cosx_overlap_fit", C.c_int),
-        ("ri_mixed_precision", C.c_int),
+        ("ri_mixed_precision", C.c_int), ("grid_pruning", C.c_int), ("reserved5", C.c_int),
     ]
 
 
