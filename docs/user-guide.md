@@ -226,7 +226,7 @@ MKL's allocator cache are outside the plan.
 (c) The relaxed coupled-cluster density (`relaxed_density`) is the exception, refused only when its estimated
 need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices); between one and two times it runs and may overrun
 `memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`). Since 2026-12-20 relaxed CCSD on an RHF
-reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (benzene def2-SVP 1597
+reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (with `spill = Never`: everything, AB4) (benzene def2-SVP 1597
 MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section 8), relaxed CCSD(T) too since AA4
 (benzene 2729 MB instead of 72 GB); UHF keeps the spin-orbital estimate.
 (d) With MKL (config A) set `MKL_DISABLE_FAST_MM=1` where `memory_mb` is tight; DUSK does not set it itself.
@@ -975,7 +975,8 @@ Closed-shell route (RHF reference, relaxed CCSD; since 2026-12-20): one more rev
 spin-adapted equations with the integrals differentiable ((ac|bd) enters only as two o^2 v^2 factors), W from the
 integrals with one general index (in memory or on disk, `MOBlock`, a few indices at a time), and the Z-vector from AO
 J/K builds (no MO integral array). Estimate, with o, v the active occupied and virtual spatial orbitals: 8 (5 o v^3 +
-60 o^2 v^2 + 4 o^3 v + 2 o^4) bytes plus a chunk of at most 256 MB, only what cannot go to disk (CH3CHO def2-SVP 391,
+60 o^2 v^2 + 4 o^3 v + 2 o^4) bytes plus a chunk of at most 256 MB, only what cannot go to disk; with `spill = Never` also the packed
+(ac|bd) and 2 o v^3 more (AB4: benzene def2-SVP relaxed CCSD 2657 MB instead of 1597) (CH3CHO def2-SVP 391,
 benzene 1597, alanine 2182 MB), with the same rule (refused above twice `memory_mb`, test "cc: closed-shell relaxed
 density that exceeds memory_mb is refused before the CC iterations"). The CCSD part plans its blocks and pool within
 `memory_mb` less what the relaxed pass adds, and the heap is trimmed between the stages, so the peak stays within

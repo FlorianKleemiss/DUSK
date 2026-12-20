@@ -5,6 +5,12 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Closed-shell relaxed CCSD and CCSD(T) estimate with `spill = Never` (AB4): `closed_shell_relaxed_bytes(..., spill_never)`
+  adds the packed (ac|bd) (v^4/2 and a little more) and 2 o v^3 ((ia|bc) with the solver's copy) that then stay in memory
+  through the reverse pass; they were missing, so the refusal beyond twice `memory_mb` (Y1 rule, message names the needed
+  value) missed real need (benzene def2-SVP relaxed CCSD: peak 3576 MB against estimate 2657). Spill Auto estimate and
+  results unchanged. Test "cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its
+  estimate". Measured peaks in the report of AB4 (`$D/bench/ab4`).
 - Faster DFT SCF for small and medium molecules (NoSpherA2 `-occ` HAR wavefunctions): `XC::evaluate` factors each
   density D = L L^T (pivoted Cholesky; an SCF density has rank nocc) and takes a grid block's density from phi L
   (LDA, meta-GGA: np x nb x r; GGA: phi0 L, then (phi0 L) L^T for the gradient, 2 np nb r) instead of phi D (np nb^2)

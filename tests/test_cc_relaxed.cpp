@@ -285,6 +285,39 @@ TEST_CASE("cc: closed-shell relaxed density that exceeds memory_mb is refused be
   CHECK(ccrelax::closed_shell_relaxed_bytes(24, 5, 19, true) > ccrelax::closed_shell_relaxed_bytes(24, 5, 19, false));
 }
 
+// AB4: with spill = Never nothing goes to disk, so the estimate also counts the packed (ac|bd) and 2 o v^3 more; spill Auto
+// is unchanged, and cc() refuses with the larger need.
+TEST_CASE("cc: closed-shell relaxed density with spill = Never counts the in-memory integral blocks in its estimate") {
+  const Molecule mol = water_mol();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, conv(false));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  for (const bool triples : {false, true}) {
+    CAPTURE(triples);
+    const double v = 19, o = 5, np = 0.5 * v * (v + 1), nm = 0.5 * v * (v - 1);
+    const double autob = ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, 5, 19, triples);
+    const double never = ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, 5, 19, triples, true);
+    CHECK(autob == ccrelax::closed_shell_relaxed_bytes(r.wfn.nmo, 5, 19, triples, false));
+    CHECK(never - autob == doctest::Approx(8 * (2 * o * v * v * v + np * np + nm * nm)));
+    scf.options().scratch_dir = temp_dir().string();
+    scf.options().memory_mb = 0.25;
+    for (const Spill sp : {Spill::Auto, Spill::Never}) {
+      scf.options().spill = sp;
+      std::string msg;
+      try {
+        cc(scf, r, CCOptions{.max_iter = 1, .triples_density = triples, .relaxed_density = true});
+      } catch (const std::runtime_error& e) {
+        msg = e.what();
+      }
+      const std::string within = "within memory_mb >= ";
+      const std::size_t at = msg.find(within);
+      REQUIRE(at != std::string::npos);
+      CHECK(std::stod(msg.substr(at + within.size())) == std::ceil((sp == Spill::Never ? never : autob) / 1048576.0));
+    }
+  }
+}
+
 // relaxed_density builds the symmetrised two-particle derivative and <tq||rs> a few q at a time (relaxed_chunk_cap, 256
 // MB); these molecules fit one chunk. One q per chunk must give the same density up to rounding (the sum over q is split
 // into other gemm calls): UHF with frozen core and the (T) part, and RHF.
