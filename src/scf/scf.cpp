@@ -1137,6 +1137,9 @@ void SCF::set_aux_basis(bite::Basis aux) {
   impl_->fock.reset();  // its RI builder refers to the old auxiliary basis
   impl_->aux = std::move(aux);
 }
+bool SCF::density_fitted() const {
+  return impl_->opt.jk == JKMethod::RI || (impl_->opt.jk == JKMethod::Auto && impl_->aux && !impl_->jk_hook);
+}
 void SCF::set_jk_builder(JKCallback jk) {
   impl_->fock.reset();  // the model holds the builder
   impl_->jk_hook = std::move(jk);

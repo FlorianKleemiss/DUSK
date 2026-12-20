@@ -633,7 +633,7 @@ double triples_energy(const Tensor& t1, const Tensor& t2, const Tensor& gvovv, c
 
 SOIntegrals so_integrals(SCF& scf, const Wavefunction& w, int nfc, const char* who, MOIntegrals* keep_mo) {
   if (scf.options().method != "hf") throw std::invalid_argument(std::string(who) + ": the reference must be Hartree-Fock");
-  if ((scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument(std::string(who) + ": the reference must use exact integrals, not RI or COSX");
+  if ((scf.density_fitted() || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument(std::string(who) + ": the reference must use exact integrals, not RI or COSX");
   if (w.restricted_open) throw std::invalid_argument(std::string(who) + ": restricted open-shell references are not supported");
   if (nfc < 0 || nfc > std::min(w.nalpha, w.nbeta)) throw std::invalid_argument(std::string(who) + ": bad number of frozen core orbitals");
   const int n = static_cast<int>(w.nmo);
@@ -740,7 +740,7 @@ Matrix semicanonical(const Tensor& f, const std::vector<int>& spin, Vec& e) {
 CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   const Wavefunction& w = hf.wfn;
   if (scf.options().method != "hf") throw std::invalid_argument("cc: the reference must be Hartree-Fock");
-  if ((scf.options().jk == JKMethod::RI || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("cc: the reference must use exact integrals, not RI or COSX");
+  if ((scf.density_fitted() || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("cc: the reference must use exact integrals, not RI or COSX");
   if (w.restricted_open) throw std::invalid_argument("cc: restricted open-shell references are not supported");
   if (!hf.converged) throw std::invalid_argument("cc: the SCF did not converge");
   // the tape's tensors reuse their buffers from one iteration to the next; none kept until pool_budget (after the
@@ -753,19 +753,31 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
   if (opt.relaxed_density && !opt.density) throw std::invalid_argument("cc: relaxed_density needs density");
   if (opt.relaxed_density && opt.frozen_orbital_perturbation)
     throw std::invalid_argument("cc: relaxed_density cannot be combined with frozen_orbital_perturbation");
-  // the spin-orbital route of the relaxed density: checked before any integral against kRelaxedOverMemory memory_mb
+  // the relaxed density of a restricted reference without the (T) density takes the closed-shell route (spin-adapted
+  // equations, Z-vector from AO J/K builds); the others the spin-orbital one. Either is checked before any integral
+  // against kRelaxedOverMemory memory_mb.
+  const bool closed_relaxed = opt.relaxed_density && opt.spin_adapted && !w.unrestricted && !opt.triples_density;
   double relaxed_need = 0;
   if (opt.relaxed_density) {
     const std::size_t o = static_cast<std::size_t>(w.nalpha + w.nbeta - 2 * nfc), v = 2 * w.nmo - static_cast<std::size_t>(w.nalpha + w.nbeta);
-    relaxed_need = ccrelax::relaxed_bytes(w.nmo, w.unrestricted, o, v, static_cast<std::size_t>(nfc), opt.triples_density);
+    relaxed_need = closed_relaxed ? ccrelax::closed_shell_relaxed_bytes(w.nmo, o / 2, v / 2)
+                                  : ccrelax::relaxed_bytes(w.nmo, w.unrestricted, o, v, static_cast<std::size_t>(nfc), opt.triples_density);
     const double mb = scf.options().memory_mb, need_mb = std::ceil(relaxed_need / 1048576.0);
     if (relaxed_need > ccrelax::kRelaxedOverMemory * mb * 1048576.0) {
       char msg[512];
-      std::snprintf(msg, sizeof msg,
-                    "cc: the orbital-relaxed density needs about %.0f MB (spin-orbital equations: %zu occupied and %zu virtual "
-                    "spin orbitals, integrals and their derivatives in memory), more than %g times memory_mb = %g; it runs "
-                    "with memory_mb >= %.0f (over memory_mb, with a note) and within memory_mb >= %.0f, or use the unrelaxed density",
-                    need_mb, o, v, ccrelax::kRelaxedOverMemory, mb, std::ceil(need_mb / ccrelax::kRelaxedOverMemory), need_mb);
+      if (closed_relaxed)
+        std::snprintf(msg, sizeof msg,
+                      "cc: the orbital-relaxed density needs about %.0f MB (closed-shell equations: %zu occupied and %zu virtual "
+                      "orbitals, the blocks with three virtual indices and their derivatives in memory), more than %g times "
+                      "memory_mb = %g; it runs with memory_mb >= %.0f (over memory_mb, with a note) and within memory_mb >= %.0f, "
+                      "or use the unrelaxed density",
+                      need_mb, o / 2, v / 2, ccrelax::kRelaxedOverMemory, mb, std::ceil(need_mb / ccrelax::kRelaxedOverMemory), need_mb);
+      else
+        std::snprintf(msg, sizeof msg,
+                      "cc: the orbital-relaxed density needs about %.0f MB (spin-orbital equations: %zu occupied and %zu virtual "
+                      "spin orbitals, integrals and their derivatives in memory), more than %g times memory_mb = %g; it runs "
+                      "with memory_mb >= %.0f (over memory_mb, with a note) and within memory_mb >= %.0f, or use the unrelaxed density",
+                      need_mb, o, v, ccrelax::kRelaxedOverMemory, mb, std::ceil(need_mb / ccrelax::kRelaxedOverMemory), need_mb);
       throw std::runtime_error(msg);
     }
     if (relaxed_need > mb * 1048576.0 && scf.options().verbosity >= 1)
@@ -788,8 +800,16 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
     }
   }
 
-  // the closed-shell and the spin-blocked paths have no (T) density, no frozen-orbital perturbation and no relaxed
-  // density: such jobs take the spin orbitals
+  // the closed-shell and the spin-blocked paths have no (T) density and no frozen-orbital perturbation, the spin-blocked
+  // one no relaxed density: such jobs take the spin orbitals
+  if (closed_relaxed) {
+    ccrelax::Pieces pc;
+    CCResult res = cc_closed_shell(scf, hf, opt, &pc);
+    tn::pool_trim();  // the Z-vector's J/K builder does not use the tape: it gets memory_mb, not the pool's free buffers
+    ccrelax::trim_heap();
+    res.D_relaxed = ccrelax::closed_shell_relaxed_density(scf, w, static_cast<std::size_t>(nfc), pc);
+    return res;
+  }
   if (opt.spin_adapted && !opt.triples_density && !opt.frozen_orbital_perturbation && !opt.relaxed_density)
     return w.unrestricted ? cc_spin_blocked(scf, hf, opt) : cc_closed_shell(scf, hf, opt);
   // spin orbitals: occupied first, then virtual; each is (spin, MO index)
@@ -941,7 +961,17 @@ CCResult cc(SCF& scf, const Result& hf, const CCOptions& opt) {
       // limits); the canonical formula needs those rotations fixed by f_pq = 0
       in.canonical = !opt.triples_semicanonical;
     }
+    std::array<Matrix, 2> Wso;
+    ccrelax::Pieces* sink = ccrelax::pieces_sink();
+    if (sink) in.w_out = &Wso;
     res.D_relaxed = ccrelax::relaxed_density(in);
+    if (sink) {  // spin-summed, as the closed-shell route gives them
+      sink->gamma = Matrix(n, n), sink->W = Matrix(n, n);
+      for (std::size_t p = 0; p < nso; ++p)
+        for (std::size_t q = 0; q < nso; ++q)
+          if (so[p].spin == so[q].spin) sink->gamma(so[p].mo, so[q].mo) += 0.5 * (gam(p, q) + gam(q, p));
+      for (std::size_t m = 0; m < sink->W.a.size(); ++m) sink->W.a[m] = Wso[0].a[m] + Wso[1].a[m];
+    }
   }
   return res;
 }

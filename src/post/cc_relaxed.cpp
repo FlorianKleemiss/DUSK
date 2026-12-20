@@ -22,10 +22,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
+#include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/timer.hpp"
+#include "integrals/jk.hpp"
 
 namespace dusk::ccrelax {
 namespace {
@@ -61,6 +68,153 @@ double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::siz
   // of the oo pass: 3 o v^3 + o^2 v^2 + o^3 v + o^3); further threads and the kept triples only from what memory_mb leaves
   if (triples_density) d += 4 * O * V * V * V + 2 * O * O * O * V + 4 * O * O * V * V + O * O * O;
   return 8.0 * d + relaxed_slice_bytes(o + v, o + v + 2 * nfc);
+}
+
+namespace {
+// q indices per chunk of closed_shell_w: per q the rows of Gs (nact^3), the integral rows (nmo nact^2) and the (ac|bd)
+// product of one position (at most nact^3), as many as fit relaxed_chunk_cap, at least one, at most all
+std::size_t closed_shell_chunk(std::size_t nmo, std::size_t nact) {
+  const double per_q = 8.0 * double(nact * nact * (2 * nact + nmo)), fit = std::floor(relaxed_chunk_cap() / per_q);
+  return std::max<std::size_t>(1, fit >= double(nact) ? nact : static_cast<std::size_t>(fit));
+}
+}  // namespace
+
+void trim_heap() {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#endif
+}
+
+double closed_shell_w_chunk_bytes(std::size_t nmo, std::size_t nact) {
+  return 8.0 * double(closed_shell_chunk(nmo, nact) * nact * nact * (2 * nact + nmo));
+}
+
+Matrix closed_shell_w(const ClosedShellGamma& in, MOBlock& ints) {
+  const std::size_t no = in.no, nv = in.nv, na = no + nv, n2 = na * na;
+  if (ints.rows() != na || ints.row_size() % n2 != 0) throw std::logic_error("ccrelax: integral rows do not match the active orbitals");
+  const std::size_t nmo = ints.row_size() / n2;
+  struct Block {
+    std::size_t off[4], dim[4];
+    const double* x;
+  };
+  std::vector<Block> blocks;
+  for (const auto& [types, t] : in.blocks) {
+    if (t->d.empty()) continue;
+    Block b;
+    for (int k = 0; k < 4; ++k) b.off[k] = types[k] == 'o' ? 0 : no, b.dim[k] = types[k] == 'o' ? no : nv;
+    if (t->d.size() != b.dim[0] * b.dim[1] * b.dim[2] * b.dim[3]) throw std::logic_error("ccrelax: block size mismatch");
+    b.x = t->d.data();
+    blocks.push_back(b);
+  }
+  // (ac|bd): Gamma_acbd = sum_ij Y_ijab tau_ijcd = M[ab][cd], M = Ym^T Tm over the pairs ij; Ymt = Y [i][j][b][a] and
+  // Tmt = tau [i][j][d][c] give the slices of M with b or d fixed as column blocks
+  const bool vvvv = in.Y && !in.Y->d.empty();
+  const std::size_t oo = no * no, vv = nv * nv;
+  Vec Ymt, Tmt;
+  if (vvvv) {
+    if (in.Y->d.size() != oo * vv || !in.tau || in.tau->d.size() != oo * vv) throw std::logic_error("ccrelax: (ac|bd) factor size mismatch");
+    Ymt.resize(oo * vv), Tmt.resize(oo * vv);
+#pragma omp parallel for schedule(static)
+    for (std::ptrdiff_t ij = 0; ij < (std::ptrdiff_t)oo; ++ij)
+      for (std::size_t a = 0; a < nv; ++a)
+        for (std::size_t b = 0; b < nv; ++b) {
+          Ymt[(std::size_t)ij * vv + b * nv + a] = in.Y->d[(std::size_t)ij * vv + a * nv + b];
+          Tmt[(std::size_t)ij * vv + b * nv + a] = in.tau->d[(std::size_t)ij * vv + a * nv + b];
+        }
+  }
+  const double* Ym = vvvv ? in.Y->d.data() : nullptr;
+  const double* Tm = vvvv ? in.tau->d.data() : nullptr;
+
+  const std::size_t chunk = closed_shell_chunk(nmo, na);
+  Matrix W(nmo, na);
+  Vec Gq, R;
+  for (std::size_t q0 = 0; q0 < na; q0 += chunk) {
+    const std::size_t nq = std::min(chunk, na - q0);
+    Gq.assign(nq * na * n2, 0.0);  // [q][p][r][s]
+    auto at = [&](std::size_t q, std::size_t p, std::size_t r, std::size_t s) -> double& {
+      return Gq[((q - q0) * na + p) * n2 + r * na + s];
+    };
+    // an element x of a block at (i, j, k, l) goes to Gs at (i, j, k, l), (j, i, k, l), (k, l, i, j) and (l, k, i, j):
+    // `pos` picks one, the block index that lands on q is qk; each parallel loop runs over the p of Gs it writes
+    for (const Block& b : blocks) {
+      const std::size_t d0 = b.dim[0], d1 = b.dim[1], d2 = b.dim[2], d3 = b.dim[3];
+      const std::size_t* o = b.off;
+      auto x = [&](std::size_t i, std::size_t j, std::size_t k, std::size_t l) { return b.x[((i * d1 + j) * d2 + k) * d3 + l]; };
+      for (int pos = 0; pos < 4; ++pos) {
+        const int qk = pos == 0 ? 1 : pos == 1 ? 0 : pos == 2 ? 3 : 2;
+        const std::size_t lo = std::max(q0, o[qk]), hi = std::min(q0 + nq, o[qk] + b.dim[qk]);
+        for (std::size_t q = lo; q < hi; ++q) {
+          const std::size_t m = q - o[qk];
+          if (pos == 0) {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t i = 0; i < (std::ptrdiff_t)d0; ++i)
+              for (std::size_t k = 0; k < d2; ++k)
+                for (std::size_t l = 0; l < d3; ++l) at(q, o[0] + (std::size_t)i, o[2] + k, o[3] + l) += x((std::size_t)i, m, k, l);
+          } else if (pos == 1) {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t j = 0; j < (std::ptrdiff_t)d1; ++j)
+              for (std::size_t k = 0; k < d2; ++k)
+                for (std::size_t l = 0; l < d3; ++l) at(q, o[1] + (std::size_t)j, o[2] + k, o[3] + l) += x(m, (std::size_t)j, k, l);
+          } else if (pos == 2) {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t k = 0; k < (std::ptrdiff_t)d2; ++k)
+              for (std::size_t i = 0; i < d0; ++i)
+                for (std::size_t j = 0; j < d1; ++j) at(q, o[2] + (std::size_t)k, o[0] + i, o[1] + j) += x(i, j, (std::size_t)k, m);
+          } else {
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t l = 0; l < (std::ptrdiff_t)d3; ++l)
+              for (std::size_t i = 0; i < d0; ++i)
+                for (std::size_t j = 0; j < d1; ++j) at(q, o[3] + (std::size_t)l, o[0] + i, o[1] + j) += x(i, j, m, (std::size_t)l);
+          }
+        }
+      }
+    }
+    // (ac|bd) for the virtual q of this chunk, Gamma(a, c, b, d) = M[ab][cd] at its four positions:
+    // (a, c, b, d) q = c; (c, a, b, d) q = a; (b, d, a, c) q = d; (d, b, a, c) q = b
+    const std::size_t v0 = std::max(q0, no), v1 = std::min(q0 + nq, na);
+    if (vvvv && v0 < v1) {
+      const std::size_t c0 = v0 - no, nc = v1 - v0, w = nc * nv;
+      R.resize(vv * w);
+      auto V = [&](std::size_t k) { return no + k; };
+      // q = c and q = d: R [a][b][q'][x] = sum_ij Y_ijab T_ij,(c0 + q', x) with T = tau (x = d) or Tmt (x = c)
+      for (int pos : {0, 2}) {
+        const double* B = (pos == 0 ? Tm : Tmt.data()) + c0 * nv;
+        cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)vv, (int)w, (int)oo, 1.0, Ym, (int)vv, B, (int)vv, 0.0, R.data(), (int)w);
+#pragma omp parallel for schedule(static)
+        for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)nv; ++pp)  // pos 0: p = a; pos 2: p = b
+          for (std::size_t u = 0; u < nv; ++u) {
+            const std::size_t a = pos == 0 ? (std::size_t)pp : u, b = pos == 0 ? u : (std::size_t)pp;
+            const double* r = R.data() + (a * nv + b) * w;
+            for (std::size_t qq = 0; qq < nc; ++qq)
+              for (std::size_t y = 0; y < nv; ++y) {
+                const std::size_t q = v0 + qq;
+                if (pos == 0) at(q, V(a), V(b), V(y)) += r[qq * nv + y];  // (a, c, b, d), y = d
+                else at(q, V(b), V(a), V(y)) += r[qq * nv + y];           // (b, d, a, c), y = c
+              }
+          }
+      }
+      // q = a and q = b: R [q'][x][c][d] = sum_ij Y_ij,(c0 + q', x) tau_ijcd with Y (x = b) or Ymt (x = a)
+      for (int pos : {1, 3}) {
+        const double* A = (pos == 1 ? Ym : Ymt.data()) + c0 * nv;
+        cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)w, (int)vv, (int)oo, 1.0, A, (int)vv, Tm, (int)vv, 0.0, R.data(), (int)vv);
+#pragma omp parallel for schedule(static)
+        for (std::ptrdiff_t pp = 0; pp < (std::ptrdiff_t)nv; ++pp)  // pos 1: p = c; pos 3: p = d
+          for (std::size_t qq = 0; qq < nc; ++qq)
+            for (std::size_t x = 0; x < nv; ++x)
+              for (std::size_t u = 0; u < nv; ++u) {
+                const std::size_t q = v0 + qq;
+                if (pos == 1) at(q, V(pp), V(x), V(u)) += R[((qq * nv + x) * nv + pp) * nv + u];  // (c, a, b, d): x = b, u = d
+                else at(q, V(pp), V(x), V(u)) += R[((qq * nv + x) * nv + u) * nv + pp];           // (d, b, a, c): x = a, u = c
+              }
+      }
+    }
+    // W_tp += sum_rs (q t|r s) Gs_pqrs for each q of the chunk
+    const double* I = ints.rows_at(q0, nq);
+    for (std::size_t qq = 0; qq < nq; ++qq)
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)nmo, (int)na, (int)n2, 1.0, I + qq * nmo * n2, (int)n2,
+                  Gq.data() + qq * na * n2, (int)n2, 1.0, W.a.data(), (int)na);
+  }
+  return W;
 }
 
 std::array<Matrix, 2> relaxed_density(const Input& in) {
@@ -156,6 +310,7 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
   for (std::size_t t = 0; t < ng; ++t)
     for (std::size_t p = 0; p < nso; ++p)
       if (gspin[t] == in.spin[p]) Wm[gspin[t]](gorb[t], in.orb[p]) = W(t, p);
+  if (in.w_out) *in.w_out = Wm;
   for (std::size_t p = 0; p < nso; ++p)
     for (std::size_t q = 0; q < nso; ++q)
       if (in.spin[p] == in.spin[q] && (p < no) == (q < no)) B[in.spin[p]](in.orb[p], in.orb[q]) = (*in.gam)(p, q) + (*in.gam)(q, p);
@@ -277,6 +432,114 @@ std::array<Matrix, 2> relaxed_density(const Input& in) {
     D[s] = la::gemm(la::gemm(C, false, M, false), false, C, true);
   }
   return D;
+}
+
+double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v) {
+  const double O = double(o), V = double(v);
+  const double d = 5 * O * V * V * V + kClosedShellOOVV * O * O * V * V + 4 * O * O * O * V + 2 * O * O * O * O;
+  return 8.0 * d + closed_shell_w_chunk_bytes(nmo, o + v);
+}
+
+std::array<Matrix, 2> closed_shell_relaxed_density(SCF& scf, const Wavefunction& w, std::size_t nfc, const Pieces& pc) {
+  if (w.unrestricted) throw std::logic_error("ccrelax: closed_shell_relaxed_density needs a restricted reference");
+  Timer tm("cc_relaxed_zvector");
+  const std::size_t n = w.nmo, nocc = static_cast<std::size_t>(w.nalpha), nvir = n - nocc;
+  const Vec& e = w.eps[0];
+  const Matrix& C = w.C[0];
+  const Matrix& W = pc.W;  // [t][p], spin-summed
+  // B (spin-summed): gs = gamma + gamma^T = 2 gamma in the occupied-occupied and virtual-virtual blocks (frozen core
+  // rows of gamma are zero), the frozen core-active occupied rotations fixed by f_ci = 0 (W_ic = 0: c is not active)
+  Matrix B(n, n);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t q = 0; q < n; ++q)
+      if ((p < nocc) == (q < nocc)) B(p, q) = 2 * pc.gamma(p, q);
+  for (std::size_t c = 0; c < nfc; ++c)
+    for (std::size_t i = nfc; i < nocc; ++i) B(c, i) = B(i, c) = -W(c, i) / (e[c] - e[i]);
+
+  // G[X]_ai = sum_rt (4 (ai|rt) - (ar|it) - (at|ir)) X_rt / 2 for symmetric X, i.e. C^T (2 J - K)[C X C^T] C: the spin
+  // sum of R^alpha[X / 2, X / 2] (cc_relaxed.cpp l.9) times 2. As mp2.cpp: one exact builder for the SCF's options, X
+  // scaled to max |X| = 1 for the build (the builders screen against an absolute threshold) and the result scaled back.
+  const std::unique_ptr<JKBuilder> jk = make_jk(scf.basis(), nullptr, scf.options());
+  auto G = [&](const Matrix& X) {
+    double xmax = 0;
+    for (double x : X.a) xmax = std::max(xmax, std::abs(x));
+    if (xmax == 0) return Matrix(n, n);
+    Matrix Xs = X;
+    for (double& x : Xs.a) x /= xmax;
+    std::vector<Matrix> D{la::gemm(la::gemm(C, false, Xs, false), false, C, true)}, J, K;
+    jk->build(D, &J, &K);
+    Matrix F = J[0];
+    for (std::size_t m = 0; m < F.a.size(); ++m) F.a[m] = 2 * J[0].a[m] - K[0].a[m];
+    Matrix out = la::gemm(la::gemm(C, true, F, false), false, C, false);
+    for (double& x : out.a) x *= xmax;
+    return out;
+  };
+
+  // ---- Z-vector: unknowns T_ai (i: every occupied orbital, frozen core included), A T = rhs ----
+  const std::size_t N = nvir * nocc;
+  auto at = [&](std::size_t a, std::size_t i) { return a * nocc + i; };
+  Vec rhs(N), diag(N);
+  {
+    const Matrix GB = G(B);
+    for (std::size_t a = 0; a < nvir; ++a)
+      for (std::size_t i = 0; i < nocc; ++i) {
+        const std::size_t pa = nocc + a;
+        rhs[at(a, i)] = -(GB(pa, i) + W(pa, i) - W(i, pa));
+        diag[at(a, i)] = e[pa] - e[i];
+      }
+  }
+  auto apply_A = [&](const Vec& k) {
+    Matrix X(n, n);
+    for (std::size_t a = 0; a < nvir; ++a)
+      for (std::size_t i = 0; i < nocc; ++i) X(nocc + a, i) = X(i, nocc + a) = k[at(a, i)];
+    const Matrix GX = G(X);
+    Vec y(N);
+    for (std::size_t a = 0; a < nvir; ++a)
+      for (std::size_t i = 0; i < nocc; ++i) y[at(a, i)] = diag[at(a, i)] * k[at(a, i)] + GX(nocc + a, i);
+    return y;
+  };
+  auto dot = [&](const Vec& x, const Vec& y) {
+    double d = 0;
+    for (std::size_t m = 0; m < N; ++m) d += x[m] * y[m];
+    return d;
+  };
+  // preconditioned conjugate gradients (A is symmetric positive definite for a stable RHF solution), the threshold of
+  // relaxed_density
+  Vec z(N, 0.0), r = rhs, pr(N), dir(N);
+  for (std::size_t m = 0; m < N; ++m) pr[m] = r[m] / diag[m];
+  dir = pr;
+  double rz = dot(r, pr);
+  const double gnorm = std::sqrt(dot(rhs, rhs));
+  bool ok = gnorm == 0.0;
+  for (int it = 0; it < 200 && !ok; ++it) {
+    const Vec Ad = apply_A(dir);
+    const double alpha = rz / dot(dir, Ad);
+    for (std::size_t m = 0; m < N; ++m) {
+      z[m] += alpha * dir[m];
+      r[m] -= alpha * Ad[m];
+    }
+    if (std::sqrt(dot(r, r)) < 1e-12 * std::max(gnorm, 1e-3)) {
+      ok = true;
+      break;
+    }
+    for (std::size_t m = 0; m < N; ++m) pr[m] = r[m] / diag[m];
+    const double rz_new = dot(r, pr);
+    for (std::size_t m = 0; m < N; ++m) dir[m] = pr[m] + rz_new / rz * dir[m];
+    rz = rz_new;
+  }
+  if (!ok) throw std::runtime_error("cc: the Z-vector (CPHF) equations of the relaxed density did not converge");
+
+  // alpha = beta = half the spin-summed MO density 2 [occupied] + (B + T) / 2
+  Matrix M(n, n);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t q = 0; q < n; ++q) M(p, q) = 0.25 * B(p, q) + (p == q && p < nocc ? 1.0 : 0.0);
+  for (std::size_t a = 0; a < nvir; ++a)
+    for (std::size_t i = 0; i < nocc; ++i) {
+      M(nocc + a, i) += 0.25 * z[at(a, i)];
+      M(i, nocc + a) += 0.25 * z[at(a, i)];
+    }
+  const Matrix D = la::gemm(la::gemm(C, false, M, false), false, C, true);
+  return {D, D};
 }
 
 }  // namespace dusk::ccrelax

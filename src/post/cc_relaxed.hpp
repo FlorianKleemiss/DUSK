@@ -31,6 +31,9 @@ struct Input {
   /// L is only defined in canonical orbitals (the (T) energy): also the rotations among the active occupied and
   /// among the virtual orbitals respond. false: L is invariant to them (CCSD) and they are left out.
   bool canonical = false;
+  /// Set (tests, the closed-shell comparison): receives W^s_tp = sum_qrs <tq||rs> Gs_pqrs per spin (nmo x nmo, MO
+  /// indices; t every orbital, p active, other columns zero).
+  std::array<Matrix, 2>* w_out = nullptr;
 };
 
 /// Refusal rule of cc() for the relaxed density: it throws std::runtime_error before any integral when relaxed_bytes
@@ -59,6 +62,71 @@ double relaxed_slice_bytes(std::size_t nso, std::size_t ng);
 /// buffers (4 o v^3 + 2 o^3 v + 4 o^2 v^2 + o^3), and relaxed_slice_bytes. Not counted: what the SCF object holds (stored AO integrals) and the AO tensor of the MO
 /// transformation (mo_integrals takes that route only when it fits memory_mb).
 double relaxed_bytes(std::size_t nmo, bool unrestricted, std::size_t o, std::size_t v, std::size_t nfc, bool triples_density);
+
+/// The Lagrangian derivatives the orbital response needs, spin-summed over the nmo spatial orbitals (frozen core
+/// included): gamma_pq = sym(dL/df_pq) (active block; frozen core rows and columns zero), W_tp = dL/dU_tp through the
+/// integrals (cc_relaxed.cpp l.10; t every orbital, p active, other columns zero). The closed-shell route
+/// (ccdetail::closed_shell_relaxed_pieces) and the spin-orbital one (summed over the spins) give the same.
+struct Pieces {
+  Matrix gamma, W;
+};
+
+/// Test hook (not thread-safe: set it only while no cc() runs): when set, the spin-orbital relaxed route of cc() writes
+/// its Pieces there (spin-summed).
+inline Pieces*& pieces_sink() {
+  static Pieces* p = nullptr;
+  return p;
+}
+
+/// dL/d(pq|rs) of a closed-shell CCSD Lagrangian over the active spatial orbitals (no occupied, then nv virtual),
+/// chemists' notation, every element independent.
+struct ClosedShellGamma {
+  std::size_t no = 0, nv = 0;
+  /// blocks by o/v pattern ("ovvv": tensor [i][a][b][c] = dL/d(ia|bc)); a block may occur more than once
+  std::vector<std::pair<const char*, const tn::Tensor*>> blocks;
+  /// (ac|bd) is never held: dL/d(ac|bd) = sum_ij Y_ijab tau_ijcd ([i][j][a][b] both; empty Y: no such term)
+  const tn::Tensor *Y = nullptr, *tau = nullptr;
+};
+
+/// Gives the heap's free pages back to the system between the stages of the closed-shell relaxed route (glibc keeps the
+/// freed o^2 v^2 buffers of the iterations and of the reverse pass, below its mmap threshold; the next stage's buffers,
+/// planned within memory_mb, would come on top). Elsewhere nothing.
+void trim_heap();
+
+/// Bytes closed_shell_w holds at once besides `ints`: its chunks of Gs and the integral rows they meet.
+double closed_shell_w_chunk_bytes(std::size_t nmo, std::size_t nact);
+
+/// W_tp = sum_qrs (tq|rs) Gs_pqrs (spatial, cc_relaxed.cpp l.10 with chemists' integrals: Gs_pqrs = G_pqrs + G_qprs +
+/// G_rspq + G_rsqp) over the active orbitals p, q, r, s; t over the nmo rows of `ints` (rows q active, each row
+/// [t][r][s]: (q t|r s)). Built a few q at a time (relaxed_chunk_cap), never the v^4 derivative. Result [t][p], nmo x
+/// (no + nv).
+Matrix closed_shell_w(const ClosedShellGamma& in, MOBlock& ints);
+
+/// o^2 v^2 tensors the closed-shell relaxed route holds at its peak besides the o v^3 ones (closed_shell_relaxed_bytes):
+/// the 37 the closed-shell solver always keeps (cc_rhf.cpp ccsd_base_budget), the residual's intermediates of the
+/// reverse pass and the derivative blocks; set so that the measured peaks (benzene and alanine def2-SVP at memory_mb =
+/// the estimate and half of it) stay within the estimate plus the ~0.35 GB process overhead (Z2: 56; review of Z2: 60,
+/// alanine was 0.40 GB above the estimate with 56; docs/CHANGES.md).
+inline constexpr double kClosedShellOOVV = 60;
+
+/// Bytes cc() needs at least for the orbital-relaxed density of a restricted reference on the closed-shell route (o
+/// active occupied and v virtual spatial orbitals, nmo in all): what cannot go to disk. The CCSD blocks and working set
+/// the closed-shell solver keeps in memory (cc_rhf.cpp ccsd_base_budget), and, for the one reverse pass with the integral
+/// leaves on, (ia|bc) read whole with its spin-adapted copy, both derivatives and the summed block (5 o v^3), the
+/// intermediates of one residual with their derivatives and the two factors of dL/d(ac|bd) (all in kClosedShellOOVV
+/// o^2 v^2), the o^3 v and o^4 blocks with their derivatives, and closed_shell_w's chunk. (ac|bd), the (q t|r s) rows of W
+/// and the AO integrals of the Z-vector's J/K builds go to disk or are made integral-direct when they do not fit, so
+/// they are not counted. Checked against measured peaks (Z2, docs/CHANGES.md).
+double closed_shell_relaxed_bytes(std::size_t nmo, std::size_t o, std::size_t v);
+
+/// The orbital response of closed-shell CCSD from its spin-summed pieces (closed_shell_relaxed_pieces): the
+/// stationarity conditions above in spatial orbitals with spin-summed B, T and W (each twice the alpha one), the
+/// frozen core-active occupied rotations fixed directly (B_ci = -W_ci / (e_c - e_i)), and the Z-vector
+/// (e_a - e_i) T_ai + G[T]_ai = -(G[B]_ai + W_ai - W_ia) with G[X] = C^T (2 J - K)[C X C^T] C from AO J/K builds (an
+/// exact builder for the SCF's options, as mp2.cpp: no stored MO integrals). nfc: frozen core orbitals. Returns the AO
+/// spin densities (alpha = beta, HF part included), as relaxed_density. Not for (T) (L must be invariant to occupied-
+/// occupied and virtual-virtual rotations). Throws std::runtime_error if the Z-vector does not converge.
+std::array<Matrix, 2> closed_shell_relaxed_density(SCF& scf, const Wavefunction& w, std::size_t nfc, const Pieces& pc);
 
 /// AO spin densities D with Tr(D V) = dL/dx for H + x V in the SCF (HF part included, symmetric).
 /// Throws std::runtime_error (degenerate orbitals with `canonical` that are not harmless, Z-vector not converged).

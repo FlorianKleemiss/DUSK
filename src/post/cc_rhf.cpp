@@ -33,6 +33,7 @@
 #include "core/omp_exceptions.hpp"
 #include "core/timer.hpp"
 #include "post/cc_internal.hpp"
+#include "post/cc_relaxed.hpp"
 #include "post/mo_integrals.hpp"
 #include "post/tape.hpp"
 
@@ -54,6 +55,9 @@ struct Consts {  // tape variables of the constants
   int wovov, wovvv, wovoo;           // 2 (kc|ld) - (kd|lc), [k][d][a][c] = 2 (kd|ac) - (kc|ad), [l][c][k][i] = 2 (lc|ki) - (kc|li)
   // ovvv on disk: the two leaves above are streamed (Tape::stream_leaf), read in slices of their first (occupied) index
   std::shared_ptr<const Streamed> s_ovvv;
+  // relaxed density (relaxed_pieces): called in the reverse pass with dL/d(vvvv applied to tau) and tau, the two
+  // factors of dL/d(ac|bd), which is never formed
+  std::function<void(const Tensor& g, const Tensor& tau)> vvvv_grad;
 };
 struct Res {
   int E, Om1, Om2;
@@ -104,7 +108,12 @@ Res residual(Tape& T, const Consts& c, int t1, int t2) {
                      {ei("ac,ijcb->ijab", Lvv, t2), 1}, {ei("ki,kjab->ijab", Loo, t2), -1},
                      {ei("akic,kjcb->ijab", Wvoov, theta), 1}, {ei("akci,kjcb->ijab", Wvovo, t2), -1},
                      {ei("bkci,kjac->ijab", Wvovo, t2), -1}});
-  r.Om2 = ad({{c.src, 1}, {ei("klij,klab->ijab", Woooo, tau), 1}, {T.lin(tau, c.vvvv, c.vvvv), 1}, {X2, 1},
+  const int Vt = c.vvvv_grad ? T.lin(tau, c.vvvv, [&T, tau, F = c.vvvv, h = c.vvvv_grad](const Tensor& g) {
+    h(g, T.v[tau]);
+    return F(g);
+  })
+                             : T.lin(tau, c.vvvv, c.vvvv);
+  r.Om2 = ad({{c.src, 1}, {ei("klij,klab->ijab", Woooo, tau), 1}, {Vt, 1}, {X2, 1},
               {pm("ijab->jiba", X2), 1}});
 
   r.E = ad({{ei("ia,ia->", c.fov, t1), 2}, {ei("iajb,ijab->", c.wovov, tau), 1}});
@@ -1059,12 +1068,131 @@ ClosedShellAmplitudes ccsd_closed_shell_amplitudes_blocks(const bite::Basis& bas
 
 }  // namespace ccdetail
 
-CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
+namespace {
+
+// The Lagrangian derivatives of the orbital-relaxed density (ccrelax::Pieces) at the converged t and lam: one more
+// reverse pass over a recorded residual with the integral leaves differentiable (the Lambda passes leave their values
+// out), dL/d(pq|rs) per block from those leaves (chemists' blocks, cc_relaxed.hpp ClosedShellGamma), dL/d(ac|bd) as its
+// two factors from the vvvv map's adjoint, then W from the integrals (q t|r s) with one general index t (MOBlock, on
+// disk when it does not fit what memory_mb leaves). (ia|bc) on disk is read whole for this pass (as for (T)).
+// shortcut: the pass holds every intermediate of one residual and the o v^3 derivatives of (ia|bc), upgrade with a
+// stream_leaf gradient callback when (ia|bc) on disk is the regime that matters
+ccrelax::Pieces relaxed_pieces(Tape& T, const Consts& c, std::size_t base, const Tensor& t1, const Tensor& t2, const Tensor& l1,
+                               const Tensor& l2, SCF& scf, const Wavefunction& w, std::size_t nfc, double held) {
+  Timer tm("cc_relaxed_pieces");
+  const std::size_t n = w.nmo, no = t1.dim[0], nv = t1.dim[1], na = no + nv;
+  T.reset(base);
+  ccrelax::trim_heap();  // what the Lambda iterations freed: the pass below is planned within memory_mb without it
+  Consts cr = c;
+  if (c.s_ovvv) {
+    const Tensor ovvv = tn::read(*c.s_ovvv, 0, no);
+    Tensor wo = tn::permute(ovvv, "kcad", "kdac");
+    for (std::size_t m = 0; m < wo.d.size(); ++m) wo.d[m] = 2 * ovvv.d[m] - wo.d[m];
+    cr.wovvv = T.leaf(std::move(wo));
+    cr.ovvv = T.leaf(ovvv);
+    cr.s_ovvv = nullptr;
+  }
+  const int ints[] = {cr.ovov, cr.oovv, cr.ovvo, cr.ovvv, cr.ovoo, cr.oooo, cr.voov, cr.vovo, cr.src, cr.wovov, cr.wovvv, cr.wovoo};
+  for (int var : ints) T.nograd[var] = 0;
+  Tensor Y, tau;
+  cr.vvvv_grad = [&](const Tensor& g, const Tensor& x) { Y = g, tau = x; };
+  // t needs a derivative so that the vvvv map's adjoint runs (it is only called for an operand that has one)
+  const int a1 = T.leaf(t1), a2 = T.leaf(t2);
+  const Res out = residual(T, cr, a1, a2);
+  const int vl1 = T.leaf(l1, false), vl2 = T.leaf(l2, false);
+  const int L = T.add({{out.E, 1}, {T.ein("ia,ia->", vl1, out.Om1), 1}, {T.ein("ijab,ijab->", vl2, out.Om2), 1}});
+  T.backward(L);
+
+  ccrelax::Pieces pc;
+  pc.gamma = Matrix(n, n);
+  {
+    const Matrix gam = density_from_gradients(T, cr, no, nv);  // spin-summed, E's f_ov term included (L holds E)
+    for (std::size_t p = 0; p < na; ++p)
+      for (std::size_t q = 0; q < na; ++q) pc.gamma(nfc + p, nfc + q) = gam(p, q);
+  }
+  // dL/d(pq|rs) per chemists' block from the leaves (load_constants: what each leaf holds)
+  auto g = [&](int var) -> const Tensor& { return T.g[var]; };
+  auto blk = [&](std::size_t d0, std::size_t d1, std::size_t d2, std::size_t d3) { return tn::make({d0, d1, d2, d3}); };
+  Tensor Gov = blk(no, nv, no, nv), Goovv = blk(no, no, nv, nv), Govvo = blk(no, nv, nv, no), Govvv = blk(no, nv, nv, nv),
+         Govoo = blk(no, nv, no, no), Goooo = blk(no, no, no, no);
+  auto add4 = [](Tensor& dst, const Tensor& src, double f, auto idx) {  // dst[idx(i, j, k, l)] += f src[i][j][k][l]
+    if (src.d.empty()) return;
+    const std::size_t d0 = src.dim[0], d1 = src.dim[1], d2 = src.dim[2], d3 = src.dim[3];
+    std::size_t m = 0;
+    for (std::size_t i = 0; i < d0; ++i)
+      for (std::size_t j = 0; j < d1; ++j)
+        for (std::size_t k = 0; k < d2; ++k)
+          for (std::size_t l = 0; l < d3; ++l) dst.d[idx(i, j, k, l)] += f * src.d[m++];
+  };
+  auto I4 = [](const Tensor& t) {
+    return [d1 = t.dim[1], d2 = t.dim[2], d3 = t.dim[3]](std::size_t i, std::size_t j, std::size_t k, std::size_t l) {
+      return ((i * d1 + j) * d2 + k) * d3 + l;
+    };
+  };
+  const auto ov = I4(Gov), oovv = I4(Goovv), ovvo = I4(Govvo), ovvv = I4(Govvv), ovoo = I4(Govoo), oooo = I4(Goooo);
+  add4(Gov, g(cr.ovov), 1, ov);                                                                    // (ia|jb)
+  add4(Gov, g(cr.src), 1, [&](auto i, auto j, auto a, auto b) { return ov(i, a, j, b); });         // [i][j][a][b] = (ia|jb)
+  add4(Gov, g(cr.wovov), 2, ov);                                                                   // 2 (kc|ld)
+  add4(Gov, g(cr.wovov), -1, [&](auto k, auto c, auto l, auto d) { return ov(k, d, l, c); });     // - (kd|lc)
+  add4(Goovv, g(cr.oovv), 1, oovv);                                                                // (ij|ab)
+  add4(Goovv, g(cr.vovo), 1, [&](auto a, auto k, auto c, auto i) { return oovv(k, i, a, c); });   // [a][k][c][i] = (ki|ac)
+  add4(Govvo, g(cr.ovvo), 1, ovvo);                                                                // (ia|bj)
+  add4(Govvo, g(cr.voov), 1, [&](auto a, auto k, auto i, auto c) { return ovvo(k, c, a, i); });   // [a][k][i][c] = (kc|ai)
+  add4(Govvv, g(cr.ovvv), 1, ovvv);                                                                // (ia|bc)
+  add4(Govvv, g(cr.wovvv), 2, ovvv);                                                               // 2 (kd|ac)
+  add4(Govvv, g(cr.wovvv), -1, [&](auto k, auto d, auto a, auto c) { return ovvv(k, c, a, d); }); // - (kc|ad)
+  add4(Govoo, g(cr.ovoo), 1, ovoo);                                                                // (ia|jk)
+  add4(Govoo, g(cr.wovoo), 2, ovoo);                                                               // 2 (lc|ki)
+  add4(Govoo, g(cr.wovoo), -1, [&](auto l, auto c, auto k, auto i) { return ovoo(k, c, l, i); }); // - (kc|li)
+  add4(Goooo, g(cr.oooo), 1, [&](auto k, auto l, auto i, auto j) { return oooo(k, i, l, j); });   // [k][l][i][j] = (ki|lj)
+  T.reset(base);  // the residual's intermediates and gradients are not needed any more
+  tn::pool_trim();  // W does not use the tape: the integral rows get what memory_mb leaves, not the pool's buffers
+  ccrelax::trim_heap();  // nor the heap pages the reverse pass freed (measured: benzene def2-SVP at memory_mb = estimate)
+  ccrelax::ClosedShellGamma in;
+  in.no = no, in.nv = nv;
+  in.blocks = {{"ovov", &Gov}, {"oovv", &Goovv}, {"ovvo", &Govvo}, {"ovvv", &Govvv}, {"ovoo", &Govoo}, {"oooo", &Goooo}};
+  in.Y = &Y, in.tau = &tau;
+  // (q t|r s): q active, t every orbital, r s active; in memory when it fits what memory_mb leaves
+  Matrix Ca(w.C[0].rows, na);
+  for (std::size_t r = 0; r < Ca.rows; ++r)
+    for (std::size_t p = 0; p < na; ++p) Ca(r, p) = w.C[0](r, nfc + p);
+  double left = scf.options().memory_mb * 1048576.0 - held - ccrelax::closed_shell_w_chunk_bytes(n, na);
+  for (const Tensor* x : {&Gov, &Goovv, &Govvo, &Govvv, &Govoo, &Goooo, &Y, &tau}) left -= 8.0 * double(x->d.size()) * (x == &Y || x == &tau ? 2 : 1);
+  // the integral route (AO tensor or bite::mo_eri) is chosen within what is left, not within all of memory_mb
+  Options iopt = scf.options();
+  iopt.memory_mb = std::max(left, 0.0) / 1048576.0;
+  std::optional<MOBlock> rows;
+  {
+    Timer ti("cc_relaxed_ints");
+    rows.emplace(scf.basis(), iopt, std::max(left, 0.0), Ca, w.C[0], Ca, Ca);
+  }
+  Timer tw("cc_relaxed_w");
+  const Matrix Wa = ccrelax::closed_shell_w(in, *rows);
+  pc.W = Matrix(n, n);
+  for (std::size_t t = 0; t < n; ++t)
+    for (std::size_t p = 0; p < na; ++p) pc.W(t, nfc + p) = Wa(t, p);
+  return pc;
+}
+
+}  // namespace
+
+CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrelax::Pieces* pieces) {
   const Wavefunction& w = hf.wfn;
   const std::size_t n = w.nmo, nfc = static_cast<std::size_t>(opt.frozen_core), nocc = static_cast<std::size_t>(w.nalpha);
   const std::size_t no = nocc - nfc, nv = n - nocc;
   if (no == 0 || nv == 0) throw std::invalid_argument("cc: no correlated electrons or no virtual orbitals");
   const Vec& eps = w.eps[0];
+  // with the relaxed density (pieces) its pass runs after the iterations, beside the blocks they keep: the CCSD part
+  // plans its integral route, (ac|bd) and (ia|bc) in memory or on disk and the tape's pool within memory_mb less what that
+  // pass adds to the solver's own blocks (closed_shell_relaxed_bytes less the 37 o^2 v^2 + o^4 + 2 o^3 v of
+  // ccsd_base_budget), as the spin-orbital route's pool takes only what memory_mb leaves above its estimate (Y1). Without
+  // this, memory_mb = the estimate gave peaks 1.2-1.7 GB above it ((ac|bd) and the pool kept for the pass).
+  Options copt = scf.options();
+  if (pieces) {
+    const double o = static_cast<double>(no), v = static_cast<double>(nv);
+    const double own = 8 * (37 * o * o * v * v + o * o * o * o + 2 * o * o * o * v);
+    copt.memory_mb = std::max(0.0, copt.memory_mb - (ccrelax::closed_shell_relaxed_bytes(n, no, nv) - own) / 1048576.0);
+  }
 
   Tape T;
   Consts c;
@@ -1079,7 +1207,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
     const double od = static_cast<double>(no), vd = static_cast<double>(nv);
     const double full_route = 8 * (2 * nb * nb * nb * nb + 2 * nn * nn * nn * nn + vd * vd * vd * vd + 2 * od * vd * vd * vd +
                                    37 * od * od * vd * vd);
-    if (full_route <= scf.options().memory_mb * 1048576.0) {
+    if (full_route <= copt.memory_mb * 1048576.0) {
       const Vec g = transform_eri(ao_eri(scf.basis()), scf.basis().nbf(), w.C[0], w.C[0], w.C[0], w.C[0]);
       Tensor foo = tn::make({no, no}), fvv = tn::make({nv, nv});
       for (std::size_t i = 0; i < no; ++i) foo.d[i * no + i] = eps[nfc + i];
@@ -1095,7 +1223,7 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
       Tensor foo = tn::make({no, no}), fvv = tn::make({nv, nv});
       for (std::size_t i = 0; i < no; ++i) foo.d[i * no + i] = eps[nfc + i];
       for (std::size_t a = 0; a < nv; ++a) fvv.d[a * nv + a] = eps[nocc + a];
-      c = block_constants(T, scf.basis(), scf.options(), nullptr, cols(nfc, no), cols(nocc, nv), std::move(foo), std::move(fvv),
+      c = block_constants(T, scf.basis(), copt, nullptr, cols(nfc, no), cols(nocc, nv), std::move(foo), std::move(fvv),
                           read_buffers);
     }
   }
@@ -1113,9 +1241,9 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
   // ---- amplitudes ----
   // memory this tight (the blocks with one occupied index on disk): the DIIS history on disk too
   const std::optional<std::string> diis_dir =
-      ccdetail::ccsd_ovvv_on_disk(no, nv, scf.options()) ? std::optional<std::string>(scf.options().scratch_dir) : std::nullopt;
+      ccdetail::ccsd_ovvv_on_disk(no, nv, copt) ? std::optional<std::string>(copt.scratch_dir) : std::nullopt;
   Amplitudes amp = solve_amplitudes(T, c, base, D1, D2, no, nv, opt, opt.density, diis_dir,
-                                    [&](double live) { tn::pool_budget(scf.options().memory_mb * 1048576.0, held + live); });
+                                    [&](double live) { tn::pool_budget(copt.memory_mb * 1048576.0, held + live); });
   Tensor &t1 = amp.t1, &t2 = amp.t2;
   res.iterations = amp.iterations;
   res.e_ccsd_corr = amp.e;
@@ -1152,7 +1280,20 @@ CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt) {
   for (std::size_t p = 0; p < nocc; ++p) M(p, p) += 1.0;  // HF occupations, frozen core included
   res.D[0] = la::gemm(la::gemm(w.C[0], false, M, false), false, w.C[0], true);
   res.D[1] = res.D[0];
+  if (pieces) *pieces = relaxed_pieces(T, c, base, t1, t2, lam.l1, lam.l2, scf, w, nfc, held);
   return res;
 }
+
+namespace ccdetail {
+ccrelax::Pieces closed_shell_relaxed_pieces(SCF& scf, const Result& hf, const CCOptions& opt, CCResult* res) {
+  if (hf.wfn.unrestricted) throw std::invalid_argument("cc: closed-shell relaxed pieces need a restricted reference");
+  CCOptions o = opt;
+  o.density = true, o.relaxed_density = false, o.triples_density = false;
+  ccrelax::Pieces p;
+  CCResult r = cc_closed_shell(scf, hf, o, &p);
+  if (res) *res = std::move(r);
+  return p;
+}
+}  // namespace ccdetail
 
 }  // namespace dusk
