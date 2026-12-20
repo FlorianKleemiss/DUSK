@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <memory>
@@ -28,9 +29,15 @@ struct Pieces;  // cc_relaxed.hpp
 /// derivatives of the orbital-relaxed density (ccdetail::closed_shell_relaxed_pieces).
 CCResult cc_closed_shell(SCF& scf, const Result& hf, const CCOptions& opt, ccrelax::Pieces* pieces = nullptr);
 
+namespace ccdetail {
+struct SpinBlockedAmplitudes;  // below
+}
+
 /// The same for an unrestricted reference with the spin-orbital equations evaluated per spin block (cc_uhf.cpp).
-/// Called by cc() after it has checked its arguments.
-CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt);
+/// Called by cc() after it has checked its arguments. With `out` (needs opt.density): also the converged amplitudes and
+/// Lambda multipliers, and with opt.triples_density the (T) derivatives including those with respect to the integrals
+/// (the relaxed UHF density of cc(), which takes them from here).
+CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdetail::SpinBlockedAmplitudes* out = nullptr);
 
 namespace ccdetail {
 
@@ -195,6 +202,15 @@ struct TriplesGrad {
   // relaxed density: with `ints` set by the caller also the derivatives with respect to the three integral blocks
   bool ints = false;
   tn::Tensor gvovv, govoo, goovv;
+};
+/// The converged spin blocks cc_spin_blocked gives back (`out`): t1, l1 [i][a] per spin (alpha, beta); t2, l2
+/// [i][j][a][b] for aaaa, bbbb and abab (the mixed spin-orbital blocks are the antisymmetric copies of abab, for lambda
+/// as for t: L = E + lam1 . Om1 + 1/4 lam2 . Om2 over the spin orbitals). tg (CCSD(T) density): the (T) derivatives
+/// over the spin orbitals (occupied alpha, then beta; virtual alpha, then beta), the t1/t2 parts already used.
+struct SpinBlockedAmplitudes {
+  std::array<tn::Tensor, 2> t1, l1;
+  std::array<tn::Tensor, 3> t2, l2;
+  TriplesGrad tg;
 };
 /// (T) energy of canonical (or semicanonical: f_ia may be non-zero) spin orbitals (formulae in cc.cpp). With `t3`: the connected triples t_ijk^abc of every
 /// i<j<k (in that loop order), each over all abc.

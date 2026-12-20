@@ -576,3 +576,52 @@ TEST_CASE("slow-cc: closed-shell relaxed CCSD density equals pyscf's, CH3CHO (fr
   pyscf_check("ch3cho", acetaldehyde(), 0);
   pyscf_check("ch3cho", acetaldehyde(), 1);
 }
+
+// AC1: the relaxed density of an unrestricted reference takes CCSD, (T) and Lambda from the spin blocks (cc_uhf.cpp)
+// and one spin-orbital reverse pass of the Lagrangian at them; spin_adapted = false keeps the spin-orbital iterations
+// (the route before). Both converged to residuals below 1e-12: the same densities and energies. Tolerance fixed before
+// the run: 1e-10.
+namespace {
+Molecule ch2_triplet() { return make_mol({{6, {0, 0, 0}}, {1, {0, 0.991, 0.421}}, {1, {0, -0.991, 0.421}}}, 0, 3); }
+Molecule no2() { return make_mol({{7, {0, 0, 0}}, {8, {0, 1.100, 0.464}}, {8, {0, -1.100, 0.464}}}, 0, 2); }
+
+void blocked_vs_spin_orbital(const char* name, const Molecule& mol, const char* basis_name, int nfc, bool triples) {
+  constexpr double kRouteTol = 1e-10;
+  const auto basis = load_basis(mol, basis_name);
+  SCF scf(mol, basis, conv(true));
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  CCOptions o{.frozen_core = nfc, .conv_energy = 1e-13, .conv_residual = 1e-12, .triples = triples};
+  o.relaxed_density = true;
+  o.triples_density = triples;
+  const CCResult a = cc(scf, r, o);
+  o.spin_adapted = false;
+  const CCResult b = cc(scf, r, o);
+  check_shape(scf, r.wfn, a.D_relaxed);
+  double dr = 0, du = 0;
+  for (int s = 0; s < 2; ++s) dr = std::max(dr, max_diff(a.D_relaxed[s], b.D_relaxed[s])), du = std::max(du, max_diff(a.D[s], b.D[s]));
+  const double de = std::abs(a.e_total - b.e_total);
+  std::printf("cc PRINT relaxed %s %s %s nfc %d, spin blocks vs spin orbitals: |D_relaxed| %.2e, |D| %.2e, |E| %.2e\n",
+              triples ? "CCSD(T)" : "CCSD", name, basis_name, nfc, dr, du, de);
+  CHECK(dr < kRouteTol);
+  CHECK(du < kRouteTol);
+  CHECK(de < kRouteTol);
+}
+}  // namespace
+
+TEST_CASE("cc: UHF relaxed CCSD density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)") {
+  blocked_vs_spin_orbital("ch3", methyl(), "def2-svp", 0, false);
+  blocked_vs_spin_orbital("ch3", methyl(), "def2-svp", 1, false);
+  blocked_vs_spin_orbital("ch2 triplet", ch2_triplet(), "def2-svp", 1, false);
+}
+
+TEST_CASE("cc: UHF relaxed CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route (frozen core too)") {
+  blocked_vs_spin_orbital("oh", oh(), "def2-svp", 0, true);
+  blocked_vs_spin_orbital("ch2 triplet", ch2_triplet(), "def2-svp", 1, true);
+}
+
+TEST_CASE("slow-cc: UHF relaxed CCSD and CCSD(T) density from spin-blocked amplitudes equals the spin-orbital route, NO2") {
+  blocked_vs_spin_orbital("no2", no2(), "def2-svp", 0, false);
+  blocked_vs_spin_orbital("no2", no2(), "def2-svp", 1, false);
+  blocked_vs_spin_orbital("no2", no2(), "def2-svp", 1, true);
+}

@@ -485,7 +485,8 @@ double uhf_triples_density_bytes(std::size_t no, std::size_t nv, bool fock_block
 }
 }  // namespace ccdetail
 
-CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
+CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt, ccdetail::SpinBlockedAmplitudes* out) {
+  if (out && !opt.density) throw std::invalid_argument("cc: the spin blocks of the Lambda equations need density");
   const Wavefunction& w = hf.wfn;
   const std::size_t n = w.nmo, nfc = static_cast<std::size_t>(opt.frozen_core);
   const std::size_t nocc[2] = {static_cast<std::size_t>(w.nalpha), static_cast<std::size_t>(w.nbeta)};
@@ -894,6 +895,7 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
       for (const Vec& x : D1) held_now += 8.0 * double(x.size());
       for (const Vec& x : D2) held_now += 8.0 * double(x.size());
       tg.fock_blocks = opt.triples_semicanonical;
+      tg.ints = out != nullptr;  // the relaxed density of cc(): also dE_(T)/d<pq||rs> of the three blocks (T) reads
       tg.verbose = scf.options().verbosity >= 1;
       res.e_triples = triples_density_so(t1, tb, eo, ev, so, scf.options().memory_mb * 1048576.0, held_now, tg);
       res.triples_kept = tg.kept;
@@ -1026,6 +1028,10 @@ CCResult cc_spin_blocked(SCF& scf, const Result& hf, const CCOptions& opt) {
       for (std::size_t a = 0; a < v; ++a) M(nfc + i, nocc[s] + a) = M(nocc[s] + a, nfc + i) = 0.5 * (gov[i * v + a] + gvo[i * v + a]);
     const Matrix& C = w.C[w.unrestricted ? s : 0];
     res.D[s] = la::gemm(la::gemm(C, false, M, false), false, C, true);
+  }
+  if (out) {
+    out->t1 = std::move(t1), out->t2 = std::move(t2), out->l1 = std::move(l1), out->l2 = std::move(l2);
+    out->tg = std::move(tg);
   }
   return res;
 }
