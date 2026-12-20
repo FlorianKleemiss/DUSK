@@ -168,6 +168,15 @@ Off shrink the analytic / finite-difference frequency gap of the pruned grid (CH
 minimum: 6.6 / 3.9 / 2.9 cm^-1 On / Core / Off), "cli: grid_pruning=on|off|core ...", "capi: grid_pruning reaches
 Options and dusk_frequencies".
 
+Example (C++: `opt.grid_pruning = dusk::GridPruning::Core;`, C: `o.grid_pruning = DUSK_GRID_PRUNING_CORE`), water PBE/def2-SVP,
+level 3, run with `dusk_cli` (the default and `Core` agree to 1e-10 Eh, `Off` is 1.0e-8 Eh lower):
+
+```bash
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=pbe grid=3                    # scf.energy -76.27203419340
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=pbe grid=3 grid_pruning=core  # scf.energy -76.27203419340
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=pbe grid=3 grid_pruning=off   # scf.energy -76.27203420341
+```
+
 #### Grid levels and heavy elements (2026-12-04)
 
 The radial count of a grid level depends on the row of the atom: H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn, Fr-Og
@@ -570,6 +579,18 @@ the basis functions; `optimize` and `hessian_fd` take them, the analytic Hessian
 Against five-point differences of the SCF energy (def2-SVP, grids 3 and 5; pyscf has no laplacian functionals):
 r2SCAN-L <= 2e-8 Eh/bohr, BR89 3e-10, SCAN-L <= 2.4e-7; at a fixed density SCAN-L and r2SCAN-L keep a rest of 1-3e-8 that
 shrinks neither with the step nor with the grid (BR89 1e-10), put down to their deorbitalised kinetic energy density.
+
+Example (water r2SCAN-L / def2-SVP, grid 3): the SCF and the gradient run, the analytic Hessian refuses (exit code 2):
+
+```bash
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=r2scan-l grid=3 gradient=true
+#   scf.energy -76.36187656, gradient[0] = [~0, ~0, -0.0113609]  (hartree/bohr; atom 0 is the oxygen, on the z axis)
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=r2scan-l grid=3 task=freq freq_method=analytic
+#   dusk_cli: error: hessian_analytic: meta-GGA functionals of the laplacian are not implemented
+#   (LDA, GGA, tau meta-GGA and their hybrids; else hessian_fd)
+```
+
+`freq_method=fd` (the default) works for these functionals.
 
 ### Incremental XC potential
 
@@ -1985,6 +2006,39 @@ origin for a charged molecule; the field is about the same origin.
 Not covered: `Guess::Read` and restarts, scans, transition states, ROHF densities after post-HF (the library refuses), the CE
 polarisation (two monomers), localised orbitals on their own, Hessian-DF and the remaining solver options of
 `options.hpp` (`adiis`, `confirm_convergence`, `soscf_start`, ...): those need the C++ API.
+
+### Worked examples of the features of 2026-12-20
+
+Each line was run with the `dusk_cli` of the branch (water, `tests/ref/geom/water.xyz`, def2-SVP, 4 threads, 0-1 s each);
+the key output (a path in the JSON, section 13 "Output") follows as a comment.
+
+```bash
+# Analytic frequencies with the CPHF options (freq_cphf_tolerance, freq_cphf_max_iterations, freq_cphf_batch; section 12)
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=pbe grid=4 task=freq freq_method=analytic freq_cphf_tolerance=1e-10
+#   frequencies.method "analytic", frequencies.evaluations 1, frequencies.cphf_iterations 10,
+#   frequencies.frequencies 1539.04 3905.90 4020.88 cm^-1
+
+# Relaxed closed-shell CCSD density (RHF reference: spin-adapted equations, Z-vector from AO J/K builds)
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp post=ccsd frozen_core=1 density=relaxed
+#   post.ccsd.e_total -76.17175672740, post.ccsd.densities.relaxed.dipole[2] -0.801035
+
+# CCSD(T): unrelaxed (triples_density) and relaxed density (spin-orbital route; relaxed (T) is not covered here)
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp "post=ccsd(t)" frozen_core=1 density=both
+#   post.ccsd(t).e_total -76.17474258607 (e_triples -0.00298586),
+#   dipole[2] unrelaxed -0.795693, relaxed -0.795585
+
+# RI-MP2 relaxed density and RI-CCSD unrelaxed density (corr_aux is required; the density kind is explicit)
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp post=df-mp2 corr_aux=autoaux density=relaxed
+#   post.df-mp2.e_total -76.16461903764, densities.relaxed.dipole[2] -0.807169
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp post=df-ccsd corr_aux=autoaux density=unrelaxed frozen_core=1
+#   post.df-ccsd.e_total -76.17185235340, densities.unrelaxed.dipole[2] -0.799043
+
+# X2C gradient (section 6; HBr, all-electron DZP-DKH basis)
+dusk_cli xyz=tests/ref/geom/hbr.xyz basis=tests/ref/dzp-dkh.gbs relativity=x2c gradient=true
+#   scf.energy -2604.89107535, gradient[0] = [~0, ~0, -0.01184266], gradient[1] = [~0, ~0, +0.01184267]
+```
+
+The relaxed and unrelaxed densities differ in the dipole as the table of section 8 says. Logs of this run: `$D/logs/ab6/run2` on the cluster.
 
 Verification (`python -I tools/check_dusk_cli.py <dusk_cli> <scratch dir> [parallel runs] [threads] [sections]`,
 tolerances fixed beforehand, most of them the test suite's), 2026-12-04, 357 runs, 783 checks, none failed; the
