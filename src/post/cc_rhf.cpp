@@ -1156,8 +1156,16 @@ ccrelax::Pieces relaxed_pieces(Tape& T, const Consts& c, std::size_t base, const
     for (std::size_t p = 0; p < na; ++p) Ca(r, p) = w.C[0](r, nfc + p);
   double left = scf.options().memory_mb * 1048576.0 - held - ccrelax::closed_shell_w_chunk_bytes(n, na);
   for (const Tensor* x : {&Gov, &Goovv, &Govvo, &Govvv, &Govoo, &Goooo, &Y, &tau}) left -= 8.0 * double(x->d.size()) * (x == &Y || x == &tau ? 2 : 1);
-  MOBlock rows(scf.basis(), scf.options(), std::max(left, 0.0), Ca, w.C[0], Ca, Ca);
-  const Matrix Wa = ccrelax::closed_shell_w(in, rows);
+  // the integral route (AO tensor or bite::mo_eri) is chosen within what is left, not within all of memory_mb
+  Options iopt = scf.options();
+  iopt.memory_mb = std::max(left, 0.0) / 1048576.0;
+  std::optional<MOBlock> rows;
+  {
+    Timer ti("cc_relaxed_ints");
+    rows.emplace(scf.basis(), iopt, std::max(left, 0.0), Ca, w.C[0], Ca, Ca);
+  }
+  Timer tw("cc_relaxed_w");
+  const Matrix Wa = ccrelax::closed_shell_w(in, *rows);
   pc.W = Matrix(n, n);
   for (std::size_t t = 0; t < n; ++t)
     for (std::size_t p = 0; p < na; ++p) pc.W(t, nfc + p) = Wa(t, p);
