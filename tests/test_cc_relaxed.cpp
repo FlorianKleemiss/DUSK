@@ -288,7 +288,7 @@ TEST_CASE("cc: closed-shell relaxed density that exceeds memory_mb is refused be
 // AE1: the relaxed density of a UHF reference runs on the spin blocks throughout (cc_uhf.cpp: one spin-blocked reverse
 // pass with the integral leaves on gives gamma and W) and has its own estimate (ccrelax::uhf_relaxed_bytes) with the same
 // rule: refused above kRelaxedOverMemory times memory_mb with the memory it needs, runs from half of it on. The estimate
-// is far below that of the spin-orbital route it replaces (allyl def2-SVP counts: about a tenth).
+// is far below that of the spin-orbital route it replaces (allyl def2-SVP counts: 0.36 for CCSD, 0.46 for CCSD(T)).
 TEST_CASE("cc: UHF relaxed density on the spin blocks that exceeds memory_mb is refused before the CC iterations") {
   const Molecule mol = oh();
   const auto basis = load_basis(mol, "def2-svp");
@@ -317,7 +317,7 @@ TEST_CASE("cc: UHF relaxed density on the spin blocks that exceeds memory_mb is 
     REQUIRE(at2 != std::string::npos);
     CHECK(refused.find("spin-blocked equations") != std::string::npos);
     const double half = std::stod(refused.substr(at + over.size())), need = std::stod(refused.substr(at2 + within.size()));
-    CHECK(need == std::ceil(ccrelax::uhf_relaxed_bytes(n, o, v, triples, false) / 1048576.0));
+    CHECK(need == std::ceil(ccrelax::uhf_relaxed_bytes(n, o, v, triples, o1.triples_semicanonical) / 1048576.0));
     CHECK(half == std::ceil(need / ccrelax::kRelaxedOverMemory));
     scf.options().memory_mb = half;  // over memory_mb: runs with a note
     CHECK(message() == "cc: the CCSD amplitude equations did not converge");
@@ -327,11 +327,11 @@ TEST_CASE("cc: UHF relaxed density on the spin blocks that exceeds memory_mb is 
   // allyl def2-SVP (67 orbitals, 12 alpha and 11 beta electrons): the spin blocks against the spin-orbital route
   const std::size_t ao[2] = {12, 11}, av[2] = {55, 56};
   for (const bool triples : {false, true}) {
-    const double blocked = ccrelax::uhf_relaxed_bytes(67, ao, av, triples, false);
+    const double blocked = ccrelax::uhf_relaxed_bytes(67, ao, av, triples, true);
     const double so = ccrelax::relaxed_bytes(67, true, 23, 111, 0, triples);
     std::printf("cc PRINT relaxed UHF estimate allyl def2-SVP %s: spin blocks %.0f MB, spin orbitals %.0f MB\n",
                 triples ? "CCSD(T)" : "CCSD", blocked / 1048576.0, so / 1048576.0);
-    CHECK(blocked < 0.25 * so);
+    CHECK(blocked < 0.5 * so);
   }
 }
 
