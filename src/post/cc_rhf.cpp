@@ -610,14 +610,15 @@ double triples_closed_shell_grad(const Tensor& t1, const Tensor& t2, const Tenso
   if (blocks) {
     // oo block: per pair j <= k (the pair (k, j) gives the same), t~ and Y of (i, j, k) for every i, kept or recomputed
     // (fused: and the first loop's work where i <= j). Pairs in batches, so that the tasks (pair, i) outnumber the
-    // threads (o alone may not): twice the threads, as many as keep_bytes leaves (one pair counted in `own`); every
-    // task writes its own rows, the products are added pair by pair in order.
+    // threads (o alone may not): twice the threads (fused, in static round robin over tasks of two sizes: eight times),
+    // as many as keep_bytes leaves (one pair counted in `own`); every task writes its own rows, the products are added
+    // pair by pair in order.
     Timer tm("cc_triples_oo");
     std::vector<std::pair<std::size_t, std::size_t>> pairs;
     for (std::size_t j = 0; j < o; ++j)
       for (std::size_t k = j; k < o; ++k) pairs.emplace_back(j, k);
     const int ntoo = fused ? nt : nt_all;
-    std::size_t nb = std::max<std::size_t>(1, (2 * static_cast<std::size_t>(ntoo) + o - 1) / o);
+    std::size_t nb = std::max<std::size_t>(1, ((fused ? 8 : 2) * static_cast<std::size_t>(ntoo) + o - 1) / o);
     if (std::isfinite(grad.keep_bytes)) {  // fused: the further threads' sums are held during this pass
       const double left = rest - (fused ? double(nt - 1) * (acc + scratch) : 0.0);
       nb = std::min<std::size_t>(nb, 1 + static_cast<std::size_t>(std::max(left, 0.0) / pair_bytes));
