@@ -5,6 +5,36 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Semi-numerical (not analytic) Hessians and frequencies for meta-GGAs of the laplacian (AG1): the exchange-correlation
+  second derivatives are finite differences, the rest of the Hessian is analytic. `hessian_analytic`, `dusk_cli task=freq
+  freq_method=analytic` and `dusk_frequencies` with `DUSK_FREQ_ANALYTIC` no longer refuse `scan-l`, `r2scan-l`,
+  `mgga_x_br89` and the other laplacian functionals, RKS and UKS. BITE evaluates AO derivatives to third order and the
+  fixed-density second derivatives of these functionals need the fourth: `dft::XC::hessian()` /
+  `hessian_unrestricted()` now take them from five-point differences (step 1e-4 bohr) of the analytic XC gradient and
+  Vxc with one atom moved together with its shells and grid points (new `XC::hessian_displaced`, 12 natom XC passes on
+  grids built for the displaced geometries); the CPHF kernel stays the central difference of Vxc. These Hessians
+  include the grid response (the other functionals' hold the grid fixed): the fixed-grid variant put water
+  r2SCAN-L/def2-SVP (grid 3) at translation sums of 1.3 Eh/bohr^2 and its bend 34 cm^-1 above differences of the SCF
+  gradients; with the moving grid 0.009 cm^-1 and 6e-10. Against differences of DUSK's own SCF gradients (pyscf has
+  no laplacian functionals), def2-SVP, Core pruning: grid 3 water BR89 3.6e-7, r2SCAN-L 2.9e-6, CH2 triplet UKS r2SCAN-L
+  4.8e-6 Eh/bohr^2 (3-point at 1e-3), frequencies <= 0.012 cm^-1; grids 4 and 5 (Core pruning) against 5-point differences <= 9.0e-6 (SCAN-L), 7.5e-6 (r2SCAN-L), 8.5e-8 (BR89) Eh/bohr^2 and <= 0.019 cm^-1 (water RKS, CH2 triplet UKS BR89 and r2SCAN-L). Closed-shell UKS = RKS 1.4e-10.
+  The fixed-grid mode of `hessian_displaced` matches the analytic PBE and TPSS terms to 4.8e-9 (step 1e-5). LDA, GGA
+  and tau meta-GGA Hessians are unchanged bit for bit (dusk_cli analytic Hessians of water PBE/TPSS/r2SCAN and CH3 UKS
+  PBE/TPSS identical to the integration build). Water r2SCAN-L grid 3, 16 threads: analytic 1.9 s, `fd` 2.7 s.
+  Against `freq_method=fd` (F6, 6N differences of SCF gradients), review measurements (r2SCAN-L / def2-SVP, grid 4, Core
+  pruning, 16 threads, Hessian stage): water 4.0 s against 5.7 s, NH3 8.5 against 10.3 s, alanine (13 atoms) 331 s
+  against 542 s, peak resident memory 2.4 against 4.4 GB: only 1.2-1.6x faster than F6, and no more accurate (alanine
+  1.9e-6 Eh/bohr^2 and 0.009 cm^-1 from `fd`; NH3 r2SCAN-L / SCAN-L 2.7e-6 / 1.4e-6 from 5-point differences, where
+  `fd` at its default step is 5.9e-7 / 9.1e-6 off); translation sums 5e-8 against 3e-7. Bit-identical at a fixed thread
+  count, 1e-10 between 1 and 16 threads. VV10
+  and double hybrids stay refused; the C API refusal test now uses VV10 and runs SCAN-L. Tests: test_hessian "analytic
+  Hessian of laplacian meta-GGAs against differences of DUSK's gradients (...; grid 3)", "slow-hessian: analytic
+  Hessians of laplacian meta-GGAs against 5-point differences of DUSK's gradients (...; grids 4 and 5, Core pruning)"
+  (new ctest entry slow-hessian-lapl), "analytic Hessian, what is refused and the options"; test_dft "XC second
+  derivatives by displaced shells equal the analytic ones (PBE, TPSS; restricted, unrestricted); laplacian step
+  study"; test_capi "dusk_frequencies method analytic refuses what hessian_analytic refuses ...". Renamed: "hessian:
+  analytic Hessian refusals (dependent fit) and meta-GGA FD" (was "... (dependent fit, laplacian meta-GGA) ...").
+  [ag1-lapl-mgga-hessian]
 - Relaxed density of double hybrids (AH1; for NoSpherA2 `-occ` with `method = "b2plyp"` and the other DHs):
   `dusk::double_hybrid(scf, r, {.relaxed_density = true}).D_relaxed` (AO, per spin, total) is D_KS plus the relaxed
   MP2 correction on the KS reference, same- and opposite-spin parts weighted by c_ss and c_os (B2PLYP family and

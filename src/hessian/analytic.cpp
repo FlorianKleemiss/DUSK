@@ -530,7 +530,6 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   if (mol.atoms.empty()) refuse("no atoms");
   if (dft::XC* xc = model.xc()) {
     const dft::Functional& f = xc->functional();
-    if (f.laplacian) refuse("meta-GGA functionals of the laplacian are not implemented (LDA, GGA, tau meta-GGA and their hybrids; else hessian_fd)");
     if (f.vv10_b != 0) refuse("VV10 non-local correlation is not implemented (hessian_fd)");
   }
   if (unr && (r.wfn.nalpha < 1 || r.wfn.nbeta < 1))

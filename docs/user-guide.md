@@ -391,8 +391,8 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 
 | Row \ Column | Energy | Gradient | Optimise | Freq (FD Hessian) | TDDFT / CPKS | Post-HF (MP2, CC, CI, local) | Second order / stability |
 |---|---|---|---|---|---|---|---|
-| RHF / RKS | Y E1 | Y G1 | Y O1 | Y Q1 (analytic tau meta-GGA: Y Q12) | Y D1 | Y P1 | Y S1 |
-| UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 (analytic: Y Q5; tau meta-GGA: Y Q12) | Y D2 | Y P2 | Y S2 |
+| RHF / RKS | Y E1 | Y G1 | Y O1 | Y Q1 (analytic tau meta-GGA: Y Q12; laplacian, semi-numerical: Y Q13) | Y D1 | Y P1 | Y S1 |
+| UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 (analytic: Y Q5; tau meta-GGA: Y Q12; laplacian, semi-numerical: Y Q13) | Y D2 | Y P2 | Y S2 |
 | ROHF (`RestrictedOpen`, experimental) | Y E3 | R R1 | R R1 (O3) | R R1 (O6) | R R2 (D10) | MP2, CI: Y P3; CC: R R3 (P10); local: R R4 (P10) | Y S3 |
 | RI-JK | Y E4 | Y G3 | Y O5 | Y Q4 (analytic, also range-separated hybrids: Y Q9) | Y D3 | R R5 (P9; DF-MP2/CC need an exact reference) | Y S4 |
 | `ri_mixed_precision` (RI-K only) | Y E5 | Y G13 | Y O7 | Y Q5 | Y D12 | as RI-JK (R5) | n/a: off while a second-order or SOSCF step runs (`scf.cpp:628`), by design |
@@ -401,7 +401,7 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 | ECP | Y E8 | Y G6 | Y O5 | Y Q4 | Y D7, D8 | MP2 (frozen core): Y P5; others U | Y S9 |
 | PCM (`Options::solvent`) | Y E9 | Y G7 | Y O5 | Y Q4 | Y D5 | MP2, CCSD: Y P12 (no reaction-field relaxation, docs/pcm.md); CI: R R8 | Y S6 |
 | VV10 | Y E10 | Y G8 | Y O8 | Y Q6 | Y D8 (against the finite field: pyscf has no VV10 kernel) | R R9 (P9) | Y S9 |
-| laplacian meta-GGA | Y E11 | Y G15 | Y O11 | Y O11 (FD; analytic: R, Q12) | Y D11 | R R9 (P9) | Y S9 |
+| laplacian meta-GGA | Y E11 | Y G15 | Y O11 | Y O11 (FD; `freq_method=analytic` semi-numerical: Y Q13) | Y D11 | R R9 (P9) | Y S9 |
 | double hybrid | Y E12 | R R11 (G10) | R R11 (O6) | R R11 (O6) | R R12 (P6) | MP2 energy: Y P6; CC: R R13 (P6) | Y S9 |
 | field / point charges | Y E13 | Y G11 | Y O4 | Y Q7 (library; analytic: point charges Y Q11, field R R22); `dusk_cli`: R R14 | Y D13 | MP2, CC: Y P7; CI: R R15 (P8) | Y S7 |
 | external J/K builder (`set_jk_builder`) | Y E14 | R R16 (G12) | R R16 (O6) | R R16 (O6) | Y D6 | MP2, CCSD: Y P13 (post-HF recomputes exact integrals itself; not refused) | Y S8 |
@@ -465,7 +465,8 @@ Tests (file: case name, shortened):
   Q11 test_hessian "analytic Hessian with point charges against finite differences (RHF water, UHF CH2 triplet); fields refused" (<= 5.2e-7 against 3-point differences, the field R R22), "analytic Hessian with a point charge 0.5 Angstrom from an atom (water RHF; exact and RI-JK) against 5-point differences" (2.6e-7), "slow-hessian: analytic Hessians in 2-20 point charges against 5-point differences of DUSK's gradients ..." (water, NH3 RHF and PBE, CH2 triplet UKS PBE, grid 5: <= 7.2e-8 at h = 2e-3; pyscf has no QM/MM Hessian).
   Q9 test_hessian "analytic RI-JK Hessian of range-separated hybrids against pyscf (wB97X, CAM-B3LYP; restricted, unrestricted)" (<= 2.9e-9, fixed grid; pyscf made to fit the short-range exchange as DUSK), "analytic Hessian of a range-separated hybrid with RI-K against finite differences (restricted, unrestricted)" (H_RI - H_exact, <= 1.6e-7), "slow-hessian: RI-K range-separated Hessians against 5-point differences of DUSK's gradients (water, CH2 triplet; step study; grid 3 and 5)" (independent of pyscf; H_RI - H_exact 1.5e-7 at grid 3, 2.7e-9 at grid 5), the RSH refusals with an auxiliary basis (wB97X-V, COSX; M11 is covered since V9, Q12) of "analytic Hessian, what is refused and the options", the wB97X RI case of "unrestricted analytic Hessian of a closed shell equals the restricted one" (1.5e-12).
   Q10 test_cosx_gradient "cosx: finite-difference frequencies (fit off) agree with exact exchange within the COSX error" (water HF level 2: 0.6 cm^-1 from the exact-K analytic Hessian; asymmetry 1.4e-7, translational sum 8e-8), "slow-cosx: finite-difference frequencies, water B3LYP and CH3 UHF at levels 2 and 3, step study" (docs/cosx.md "Frequencies").
-  Q12 test_hessian "analytic meta-GGA Hessian against pyscf (TPSS, r2SCAN)", "analytic UKS meta-GGA Hessian against pyscf (CH2 triplet: TPSS, r2SCAN)" (grid 3, <= 3.2e-10), "slow-hessian: analytic meta-GGA Hessians against pyscf at grid level 5 (TPSS, r2SCAN, M06-L; water, NH3, CH2 triplet) and finite differences" (<= 1.9e-9; against 5-point differences of DUSK's gradients with grid response within the fixed-grid error, frequencies <= 0.28 cm^-1), "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11; restricted, unrestricted)" (<= 3.7e-9), the TPSS case of "unrestricted analytic Hessian of a closed shell equals the restricted one" (2.9e-13); laplacian meta-GGAs (SCAN-L, r2SCAN-L) refused in "analytic Hessian, what is refused and the options".
+  Q12 test_hessian "analytic meta-GGA Hessian against pyscf (TPSS, r2SCAN)", "analytic UKS meta-GGA Hessian against pyscf (CH2 triplet: TPSS, r2SCAN)" (grid 3, <= 3.2e-10), "slow-hessian: analytic meta-GGA Hessians against pyscf at grid level 5 (TPSS, r2SCAN, M06-L; water, NH3, CH2 triplet) and finite differences" (<= 1.9e-9; against 5-point differences of DUSK's gradients with grid response within the fixed-grid error, frequencies <= 0.28 cm^-1), "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11; restricted, unrestricted)" (<= 3.7e-9), the TPSS case of "unrestricted analytic Hessian of a closed shell equals the restricted one" (2.9e-13).
+  Q13 (AG1) test_hessian "analytic Hessian of laplacian meta-GGAs against differences of DUSK's gradients (water BR89 and r2SCAN-L, CH2 triplet UKS r2SCAN-L; grid 3)" (<= 4.8e-6 Eh/bohr^2 against 3-point differences at 1e-3 bohr, frequencies <= 0.012 cm^-1, translation sums <= 6.1e-7; UKS = RKS for closed-shell water 1.4e-10), "slow-hessian: analytic Hessians of laplacian meta-GGAs against 5-point differences of DUSK's gradients (water BR89, r2SCAN-L, SCAN-L; CH2 triplet UKS BR89, r2SCAN-L; grids 4 and 5, Core pruning)" (grids 4 and 5 (Core pruning) against 5-point differences <= 9.0e-6 (SCAN-L), 7.5e-6 (r2SCAN-L), 8.5e-8 (BR89) Eh/bohr^2 and <= 0.019 cm^-1 (water RKS, CH2 triplet UKS BR89 and r2SCAN-L)); test_dft "XC second derivatives by displaced shells equal the analytic ones (PBE, TPSS; restricted, unrestricted); laplacian step study" (fixed grid <= 4.8e-9 against the analytic terms; laplacian steps 1e-4 / 5e-5 <= 3.4e-9); test_capi "dusk_frequencies method analytic refuses what hessian_analytic refuses ..." (SCAN-L through the C API; VV10 refused); the r2SCAN-L cases of "analytic Hessian, what is refused and the options".
 - D1 test_tddft: "CIS and TDHF against pyscf, water singlets and triplets", "TDA and TDDFT against pyscf, water PBE" (B3LYP, TPSS, meta-GGA in the slow cases). D2 "methyl radical UHF" (same case), "slow-tddft: ... methyl radical UKS PBE".
   D3 test_response: "RI with many trials equals one trial at a time", "slow-response: ... RI, meta-GGA, open-shell DFT". D4 test_cosx: "response products are self-adjoint; TDDFT Davidson and Z-vector converge". D5 test_pcm: "excitation energies with equilibrium solvation against pyscf" and "response products are the derivative of the Fock matrix". D6 test_response: "host J/K builder, refusals".
   D7 test_combo "tddft: ECP (HI) TDA and RPA, HF and PBE, against pyscf" (HF 2e-11 Eh; PBE on the converged grid pair (400, 1454) 1.9e-8 Eh). D8 test_tddft "z_vector polarisability with an ECP (HI HF and PBE) and with VV10 (wB97X-V, B97M-V), against the finite field" (<= 1.7e-7 au). D9 test_combo "x2c: MP2, CCSD and TDA/RPA on the sfX2C-1e reference (HBr, DZP-DKH) against pyscf" (1e-10 Eh). D10 test_combo "response: ROHF reference is refused".
@@ -576,22 +577,41 @@ HF density of water was compared with libxc called on pyscf's (150, 974) grid: B
 SCAN-L 1e-5 Eh (the last two limited by the grids of both programs). The second-order solver and the response
 products take their kernel from a finite difference of the potential (the meta-GGAs without the laplacian use libxc's
 second derivatives, section 14). Nuclear gradients (RKS and UKS, with the grid response) use the third derivatives of
-the basis functions; `optimize` and `hessian_fd` take them, the analytic Hessian refuses them (tau meta-GGAs have one).
+the basis functions; `optimize`, `hessian_fd` and (since AG1) the analytic Hessian take them.
 Against five-point differences of the SCF energy (def2-SVP, grids 3 and 5; pyscf has no laplacian functionals):
 r2SCAN-L <= 2e-8 Eh/bohr, BR89 3e-10, SCAN-L <= 2.4e-7; at a fixed density SCAN-L and r2SCAN-L keep a rest of 1-3e-8 that
 shrinks neither with the step nor with the grid (BR89 1e-10), put down to their deorbitalised kinetic energy density.
 
-Example (water r2SCAN-L / def2-SVP, grid 3): the SCF and the gradient run, the analytic Hessian refuses (exit code 2):
+Semi-numerical Hessian (`hessian_analytic`, `task=freq freq_method=analytic`, `DUSK_FREQ_ANALYTIC`; RKS and UKS; AG1,
+2026-12-20). It is not analytic: only the Coulomb, exchange, one-electron and CPHF parts are. bite evaluates basis-function derivatives to third order; the second derivatives of these functionals at
+a fixed density need the fourth. DUSK takes them from five-point differences (step 1e-4 bohr) of its analytic XC
+gradient and Kohn-Sham potential with one atom moved together with its shells and its grid points
+(`dft::XC::hessian_displaced`: 12 natom XC gradient and potential passes, each on a grid built for the displaced
+geometry); the CPHF kernel is the central difference of the potential that the second-order solver uses. Unlike the
+other functionals, whose analytic Hessian holds the grid fixed (section "Angular pruning and frequencies"), this one
+includes the grid response, so it is the second derivative that differences of SCF gradients approximate: held fixed,
+the grid put water r2SCAN-L / def2-SVP (grid 3) 34 cm^-1 off in the bend, with translation sums of 1.3 Eh/bohr^2.
+Against differences of DUSK's own SCF gradients (pyscf has no laplacian functionals), def2-SVP: grid 3 <= 4.8e-6
+Eh/bohr^2 and 0.012 cm^-1 (water BR89 and r2SCAN-L, CH2 triplet UKS r2SCAN-L), grids 4 and 5 (Core pruning) against 5-point differences <= 9.0e-6 (SCAN-L), 7.5e-6 (r2SCAN-L), 8.5e-8 (BR89) Eh/bohr^2 and <= 0.019 cm^-1 (water RKS, CH2 triplet UKS BR89 and r2SCAN-L). The step of the differences
+matters little (1e-4 against 5e-5: <= 3.4e-9 Eh/bohr^2). VV10 and double hybrids stay refused.
+
+Cost and value against `freq_method=fd` (6N differences of SCF gradients): the XC part costs 12 natom XC gradient and
+potential passes, each with its own grid, so the gain over `fd` is small. r2SCAN-L / def2-SVP, grid 4, Core pruning,
+16 threads, Hessian stage: water 4.0 s against 5.7 s, NH3 8.5 against 10.3 s, alanine (13 atoms) 331 s against 542 s
+(peak resident memory 2.4 against 4.4 GB). The accuracy is that of `fd`, not better: alanine 1.9e-6 Eh/bohr^2 and
+0.009 cm^-1 apart; NH3 r2SCAN-L and SCAN-L 2.7e-6 and 1.4e-6 from 5-point differences of the gradients (`fd` at its
+default step 5.9e-7 and 9.1e-6). Either method is fine; `analytic` is the cheaper one.
+
+Example (water r2SCAN-L / def2-SVP, grid 3, 16 threads):
 
 ```bash
 dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=r2scan-l grid=3 gradient=true
 #   scf.energy -76.36187656, gradient[0] = [~0, ~0, -0.0113609]  (hartree/bohr; atom 0 is the oxygen, on the z axis)
 dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=r2scan-l grid=3 task=freq freq_method=analytic
-#   dusk_cli: error: hessian_analytic: meta-GGA functionals of the laplacian are not implemented
-#   (LDA, GGA, tau meta-GGA and their hybrids; else hessian_fd)
+#   frequencies 1600.623 3901.733 4013.108 cm^-1, 9 CPHF iterations, 1.9 s
+dusk_cli xyz=tests/ref/geom/water.xyz basis=def2-svp method=r2scan-l grid=3 task=freq freq_method=fd
+#   frequencies 1600.618 3901.742 4013.116 cm^-1 (19 SCF + gradient runs), 2.7 s
 ```
-
-`freq_method=fd` (the default) works for these functionals.
 
 ### Incremental XC potential
 
@@ -1902,7 +1922,7 @@ positions; `SCF::source_gradient` has their first derivative) and is not transla
 2-20 charges, CH2 triplet UKS, def2-SVP: within 7e-8 hartree/bohr^2 of five-point differences of DUSK's gradients (HF;
 PBE grid 5: the charges' part). `electric_field` and the other perturbations stay refused (`hessian_fd`). Range-separated hybrids with RI-JK
 (2026-12-19, V8): against pyscf `df.hessian` fitting the same way <= 2.9e-9 (wB97X, CAM-B3LYP; water, NH3, CH2 triplet
-UKS); alanine/def2-SVP wB97X on 16 threads 41 s against 110 s for `hessian_fd` (UKS cation 156 s against 274 s). Meta-GGAs of tau (2026-12-19, V9; TPSS, r2SCAN, M06-L, M11 with RI-JK): against pyscf `hessian.rks` / `uks` on the same grid <= 1.9e-9 (water, NH3, CH2 triplet UKS, grid 5); laplacian meta-GGAs stay refused. Meta-GGAs feel the fixed grid more than GGAs (r2SCAN water 2.7e-3 hartree/bohr^2 from the differences with grid response at grid 5, 0.05 cm^-1; CH2 triplet TPSS/STO-3G 16 cm^-1 at grids 3 and 4): use `grid_level` 5 (section 3, "Angular pruning and frequencies": the gaps and costs per level and `grid_pruning`; an open-shell meta-GGA below level 5 gains 4-6x from `grid_pruning = Core`, alanine nothing). Alanine/def2-SVP TPSS RI-J at grid 5 on 16 threads: 496 s against 1452 s for `hessian_fd` (UKS cation 1147 s against 2916 s). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
+UKS); alanine/def2-SVP wB97X on 16 threads 41 s against 110 s for `hessian_fd` (UKS cation 156 s against 274 s). Meta-GGAs of tau (2026-12-19, V9; TPSS, r2SCAN, M06-L, M11 with RI-JK): against pyscf `hessian.rks` / `uks` on the same grid <= 1.9e-9 (water, NH3, CH2 triplet UKS, grid 5). Laplacian meta-GGAs (2026-12-20, AG1; SCAN-L, r2SCAN-L, BR89, RKS and UKS): semi-numerical, the XC part by differences of analytic first derivatives with the grid moving with the atoms (section "Functionals of the laplacian"), so for them the grid response is included. Meta-GGAs feel the fixed grid more than GGAs (r2SCAN water 2.7e-3 hartree/bohr^2 from the differences with grid response at grid 5, 0.05 cm^-1; CH2 triplet TPSS/STO-3G 16 cm^-1 at grids 3 and 4): use `grid_level` 5 (section 3, "Angular pruning and frequencies": the gaps and costs per level and `grid_pruning`; an open-shell meta-GGA below level 5 gains 4-6x from `grid_pruning = Core`, alanine nothing). Alanine/def2-SVP TPSS RI-J at grid 5 on 16 threads: 496 s against 1452 s for `hessian_fd` (UKS cation 1147 s against 2916 s). Memory (U11): `memory_mb` now bounds the Hessian's work beside what the SCF object
 keeps (the coupled-perturbed products go in batches, docs/hessian-analytic.md "Memory"): alanine/def2-TZVP HF peak
 resident memory at `memory_mb` 300 / 1000 / 4000 0.70 / 1.42 / 3.45 GB (before 1.40 / 2.11 / 3.62 GB); PBE 0.98 / 1.62 / 4.26 GB (the
 RKS SCF itself keeps its grid cache, 0.67 / 0.93 GB at 300 / 1000). The Hessian equals the unbatched one to rounding.
@@ -2001,7 +2021,7 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 
 | key | values (default) | |
 |---|---|---|
-| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / tau meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (use `grid=5` for frequencies: alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5 (docs/hessian-analytic.md stage 8), alanine PBE at its minimum 16.5 / 0.66 / 0.01; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1; `grid_pruning=core` cuts the open-shell meta-GGA gap 4-6x at levels 2-4 and leaves alanine's unchanged, section 3 "Angular pruning and frequencies"). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, laplacian meta-GGAs, `solvent_name`, ...) ends with exit code 2 |
+| `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (laplacian meta-GGAs: semi-numerical, their XC second derivatives by finite differences with the grid moving with the atoms, section "Functionals of the laplacian") (use `grid=5` for frequencies: alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5 (docs/hessian-analytic.md stage 8), alanine PBE at its minimum 16.5 / 0.66 / 0.01; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1; `grid_pruning=core` cuts the open-shell meta-GGA gap 4-6x at levels 2-4 and leaves alanine's unchanged, section 3 "Angular pruning and frequencies"). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, VV10, `solvent_name`, ...) ends with exit code 2 |
 | `freq_cphf_tolerance` | hartree (1e-9) | `HessianAnalyticOptions::cphf_tolerance`; needs `freq_method=analytic` |
 | `freq_cphf_max_iterations`, `freq_cphf_batch` | int >= 1 (60), int >= 0 (0) | `HessianAnalyticOptions::cphf_max_iterations`, `cphf_batch`; need `freq_method=analytic` |
 | `freq_step` | bohr (0.001) | `HessianOptions::step`; with `freq_method=analytic` only together with D3 |

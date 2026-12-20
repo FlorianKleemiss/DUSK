@@ -145,7 +145,19 @@ the kernel, and with S_x = (d_xx phi, d_xy phi, d_xz phi)
                          + 1/2 (f_rt rho^x + f_st sigma^x + f_tt tau^x) grad phi . grad phi + 1/2 f_t (grad phi . grad phi)^x ]
 
 The AO derivatives are those GGA already needs (third order); per block 3 + 9 more products with 3 np rows (the
-gradient part of V^x and the pair part of tau^xy). Laplacian meta-GGAs (SCAN-L, r2SCAN-L) and VV10 stay refused.
+gradient part of V^x and the pair part of tau^xy). VV10 stays refused.
+
+Laplacian meta-GGAs (AG1, SCAN-L, r2SCAN-L, BR89, RKS and UKS), semi-numerical (not analytic): E_xc^xy and V_xc^x at fixed density need d^2/dR dR'
+of lap phi, i.e. fourth AO derivatives, which BITE does not evaluate (it stops at the third, which the analytic
+gradient uses). `dft::XC::hessian()` / `hessian_unrestricted()` hand them to `XC::hessian_displaced(..., grid_response
+= true)`: for each atom B and direction y an XC object is built for the molecule with B moved by +-h, +-2h (h = 1e-4
+bohr; its shells and its grid points move, Becke weights recomputed) and E_xc^{Ax,By} = d/dh XC::gradient(.., true)_Ax,
+V_xc^{By} = d/dh Vxc by five-point differences (H symmetrised). The rest of the Hessian is unchanged: the CPHF kernel
+is XC::response's central difference of Vxc on the reference grid, as for the solver. This Hessian therefore contains
+the grid response (weights and points), the others do not; the fixed-grid variant (grid_response false, the same
+differences with only the shells moving) agrees with the analytic formulas above to 4.8e-9 (PBE, TPSS, water
+def2-SVP, step 1e-5) but for r2SCAN-L gave translation sums of 1.3 Eh/bohr^2 and a bend 34 cm^-1 above differences of
+the SCF gradients (water def2-SVP grid 3), which the grid response removes (0.009 cm^-1, translation sums 6e-10).
 Unrestricted (U9): `dft::XC::hessian_unrestricted`,
 the same terms per spin with libxc's polarised second derivatives (u, v over rho_a, rho_b, s_aa, s_ab, s_bb:
 sum_uv f_uv u^x v^y, the gradient terms 2 f_saa gr_a^x . gr_a^y + f_sab (gr_a^x . gr_b^y + gr_b^x . gr_a^y) +
@@ -171,7 +183,7 @@ so no 3N nbf^2 array is held through the two-electron stage; `point_charges` for
 
 Everything `SCF::gradient` refuses (ROHF, COSX with the overlap fit, host J/K, nmo < nbf, unconverged, wrong Result, double hybrids)
 and COSX without it (use `hessian_fd`, docs/cosx.md "Frequencies"), and in addition: X2C (its gradient term is a finite difference, docs/x2c.md); perturbations other than `point_charges` (`electric_field`, one-electron, callback, constraint: `Perturbation::nuclear_hessian` false) with a non-zero strength and `Options::solvent`, fractional
-occupation, meta-GGAs of the laplacian and VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
+occupation, VV10 functionals, a short-range (erfc) fitting metric with dropped directions, and what a
 stage listed as missing in the status line below would need.
 
 ## Requests to BITE (not edited here)
@@ -229,6 +241,10 @@ stage listed as missing in the status line below would need.
   5e-3 (r2SCAN) and 0.5 cm^-1 (V9).
 * "slow-hessian: analytic RI-JK Hessian of a range-separated meta-GGA hybrid against pyscf (M11; restricted,
   unrestricted)", 1e-7 (V9).
+* "hessian: analytic Hessian of laplacian meta-GGAs against differences of DUSK's gradients (water BR89 and r2SCAN-L,
+  CH2 triplet UKS r2SCAN-L; grid 3)", 2e-5 and 0.05 cm^-1 (measured <= 4.8e-6, 0.012 cm^-1), translation sums 5e-6;
+  "slow-hessian: analytic Hessians of laplacian meta-GGAs against 5-point differences of DUSK's gradients (...; grids
+  4 and 5, Core pruning)" (AG1). test_dft "XC second derivatives by displaced shells equal the analytic ones ...".
 
 ## Status
 
@@ -449,7 +465,8 @@ stage listed as missing in the status line below would need.
   with all three; TPSS 44.8 / 12.0 / 2.1 On, 44.0 / 11.2 / 3.2 Core), which falls with the level instead; Core costs 1.05-1.6x the analytic Hessian.
   The default stays On (energies unchanged); user-guide section 3 "Angular pruning and frequencies" has the table.
 
-Not done (what remains): ROHF / ROKS; laplacian meta-GGA and VV10 functionals; grid response of the
+Not done (what remains): ROHF / ROKS; VV10 functionals; closed formulas for the laplacian meta-GGAs (AG1 takes differences of
+analytic first derivatives, which need no fourth AO derivatives from BITE); grid response of the
 Kohn-Sham Hessian (weight derivatives); COSX; solvent and uniform-field terms (BITE request 4); derivatives with respect
 to the point-charge positions;
 an RI path that scales to large molecules (now dense in the three-index derivatives); analytic D3 second derivatives.
