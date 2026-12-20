@@ -878,7 +878,7 @@ TEST_CASE("hessian: analytic Hessian of laplacian meta-GGAs against differences 
   CHECK(max_diff(r.hessian, u.hessian) < 1e-6);
 }
 
-TEST_CASE("slow-hessian: analytic Hessians of laplacian meta-GGAs against 5-point differences of DUSK's gradients (water BR89, r2SCAN-L, SCAN-L; CH2 triplet UKS; grids 4 and 5, Core pruning)") {
+TEST_CASE("slow-hessian: analytic Hessians of laplacian meta-GGAs against 5-point differences of DUSK's gradients (water BR89, r2SCAN-L, SCAN-L; CH2 triplet UKS BR89, r2SCAN-L; grids 4 and 5, Core pruning)") {
   const dusk::Molecule w = testing_dusk::water(), ch2 = molecule(ref("ch2_g3_svp_utpss"));
   for (int level : {4, 5})
     for (int c = 0; c < 5; ++c) {
@@ -886,8 +886,9 @@ TEST_CASE("slow-hessian: analytic Hessians of laplacian meta-GGAs against 5-poin
       CAPTURE(level);
       CAPTURE(method);
       const auto [d, dn] = laplacian_vs_fd(method, c < 3 ? w : ch2, c >= 3, level, dusk::GridPruning::Core, true);
-      CHECK(d < 5e-3);
-      CHECK(dn < 2.0);
+      // measured: <= 9.0e-6 (SCAN-L grid 4), 7.5e-6 (r2SCAN-L), 8.5e-8 (BR89) Eh/bohr^2; frequencies <= 0.019 cm^-1
+      CHECK(d < 3e-5);
+      CHECK(dn < 0.1);
     }
 }
 
