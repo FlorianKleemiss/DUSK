@@ -10,7 +10,10 @@ covers it. Commits and branches in brackets.
   CCSD density (NoSpherA2 `ccsd`) `t_tn_permute` -35 to -40 %, wall time benzene / alanine def2-SVP 0.92-0.94x at the
   default memory_mb, 0.97-0.99x at 1600; local -occ density (alanine LNO-CCSD) 0.90-0.93x. The sums run in another order: densities change by <= 3e-16 (unrelaxed), 6e-15
   (relaxed alanine), energies not in the printed digits. Peak RSS: alanine lower, benzene at memory_mb 1600 +50 MB.
-  Test "cc: einsum through strided dgemm loops equals the permuted-copy path to 1e-14 (all 4-index orders)".
+  Test "cc: einsum through strided dgemm loops equals the permuted-copy path to 1e-14 (all 4-index orders)"; extents 1
+  and odd extents: "cc: strided dgemm loops over labels of extent 1 and odd extents equal the permuted-copy path to
+  1e-14"; config B (OpenBLAS's count set to 1 before the parallel loops, else 210 threaded dgemms from inside them in
+  that test): "cc: strided dgemm loops make no threaded OpenBLAS call from inside their OpenMP regions (config B)".
   [claude/aa3-tape-operand-permutes]
 - The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
   than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,

@@ -671,6 +671,9 @@ inline Tensor run_loop(const GemmPlan& p, const Tensor& A, const Tensor& B, cons
     if (p.mode == 0) {
       for (std::size_t b = 0; b < blocks; ++b) block(b, 0, inner, C.d.data(), false);
     } else if (p.mode == 1) {
+      // BLAS on one thread per block: OpenBLAS's one global count must be set before the region (inside it ThreadScope
+      // is a no-op and a pthreads OpenBLAS would thread each dgemm, serialised, on threads of its own); MKL per thread
+      blas::ThreadScope serial_blas(1);
       OmpExceptions ex;
 #pragma omp parallel
       {
@@ -684,6 +687,7 @@ inline Tensor run_loop(const GemmPlan& p, const Tensor& A, const Tensor& B, cons
       // fixed chunks of the summed loop (independent of the thread count), each into its own m x n buffer
       const std::size_t nch = std::min<std::size_t>(inner, 16);
       std::vector<double> buf = take(nch * m * n, false);
+      blas::ThreadScope serial_blas(1);  // as in mode 1
       OmpExceptions ex;
 #pragma omp parallel
       {
