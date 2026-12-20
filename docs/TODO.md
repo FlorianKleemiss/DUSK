@@ -57,6 +57,11 @@ four-centre integrals (`SpilledJK` on bite's streaming StoredJK; DUSK moved to B
   3. Z-vector and R[X] from AO J/K builds on the densities (as mp2.cpp), not from the nmo^4 MO integrals of ccrelax.
   4. (T): the closed-shell (T) with derivatives with respect to t, f and (ia|bc), (ia|jk), (ia|jb) (the spin-orbital
      `triples_energy` gradient as the reference); before that, relaxed CCSD(T) stays on the spin-orbital route.
+     Done for t and f (AA1, 2026-12-20: `ccdetail::triples_closed_shell_grad`, the unrelaxed CCSD(T) density of an RHF
+     reference runs closed-shell); open: the integral derivatives (the adjoint of `triples_w` in (ia|bc) and (ia|jk),
+     V in (ia|jb)) into Z1/Z2's W and gamma (AA4). Possible speed-ups of the (T) density when the triples do not fit
+     memory_mb: keep as many as fit and recompute the rest; or fuse the first loop into the occupied-block pass
+     (saves the first loop's W build, about a sixth of the (T) part).
   5. Tests: equal to the spin-orbital relaxed density (water, CH3CHO def2-SVP, <= 1e-10) and the field-derivative checks
      of test_cc_relaxed.cpp; the UHF spin-blocked route (cc_uhf.cpp) the same way afterwards.
 - RI gradient (2026-12-03): no throw; B streamed for (ij|P) (the exact-K gradient branch went with the exact-K substitution, 2026-12-19).
