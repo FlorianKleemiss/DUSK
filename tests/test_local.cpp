@@ -814,6 +814,8 @@ TEST_CASE("local: the tape pool of local and DF CCSD stays within memory_mb") {
     CHECK(capped.peak <= capped.cap_min);
     CHECK(std::abs(e_capped - e_free) < 1e-10);
     // memory_mb below what the caller holds: no error, the pool keeps nothing (cap 0, as in cc()), the energy is unchanged
+    // (local only: DF-CCSD(T) at memory_mb = 1 is refused, test_df_cc_density.cpp)
+    if (!local) continue;
     scf.options().memory_mb = 1;
     const double e_tiny = energy();
     const tn::PoolStats tiny = tn::pool_stats();
