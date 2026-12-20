@@ -31,7 +31,7 @@ Bit change: the loops sum in another order. Densities (`BENCH_DENSITY_OUT`, old 
 ab.sh n = 5 (`$D/bench/20261220-053431-aa3-def-final`, shared node; `...-050005-aa3-def`, exclusive, first version):
 default benzene 0.916 [0.888, 0.943] (0.940 [0.930, 0.950]), alanine 0.929 [0.915, 0.944] (0.945 [0.933, 0.957]);
 memory_mb 1600 (first version, exclusive, `...-050935-aa3-1600`) benzene 0.975 [0.966, 0.983], alanine 0.992 [0.984,
-0.999]; local -occ density (LNO-CCSD, `u1-ala-dens`, first version, shared, `...-051756-aa3-local`) 0.928 [0.907, 0.950],
+0.999]; final version, shared, `...-062751-aa3-1600-final2`: benzene 0.973 [0.964, 0.982], alanine 0.988 [0.971, 1.005]; local -occ density (LNO-CCSD, `u1-ala-dens`, first version, shared, `...-051756-aa3-local`) 0.928 [0.907, 0.950],
 at memory_mb 1000 0.896 [0.817, 0.983] (largest energy difference 4.4e-16); post: largest energy difference 0. MKL keeps per-thread packing buffers for the one-thread dgemms: kept, they cost
 benzene at 1600 0.1-0.2 GB of peak, so each thread frees them at the end of a parallel loop (no measurable cost); about
 55 MB more peak remains there (2413 -> 2470 MB, old median of 8 runs 2413, range 2348-2449): glibc's per-thread malloc
