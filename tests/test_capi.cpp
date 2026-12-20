@@ -1426,7 +1426,7 @@ TEST_CASE("capi: dusk_frequencies method analytic refuses what hessian_analytic 
   Handle h{create(mol, "sto-3g")};
   REQUIRE(h.p);
   dusk_options o = tight_c(false);
-  o.method = "scan-l";  // a laplacian meta-GGA: no analytic Hessian
+  o.method = "vv10";  // VV10 non-local correlation: no analytic Hessian (laplacian meta-GGAs have one since AG1)
   REQUIRE(dusk_set_options(h.p, &o) == 0);
   dusk_result res;
   res.struct_size = sizeof res;
@@ -1436,8 +1436,18 @@ TEST_CASE("capi: dusk_frequencies method analytic refuses what hessian_analytic 
   q.method = DUSK_FREQ_ANALYTIC;
   std::vector<double> freq(9), H(81);
   CHECK(dusk_frequencies(h.p, &q, nullptr, freq.data(), 9, H.data(), 81) == DUSK_ERR_FAILED);
-  CHECK(std::string(dusk_last_error()).find("laplacian") != std::string::npos);
+  CHECK(std::string(dusk_last_error()).find("VV10") != std::string::npos);
   CHECK(std::string(dusk_last_error()).find("hessian_analytic") != std::string::npos);
+  // a laplacian meta-GGA (SCAN-L) now gets its analytic Hessian through the C API: symmetric, the frequencies of hessian_analytic
+  o.method = "scan-l";
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  REQUIRE(dusk_run(h.p, &res) == 0);
+  REQUIRE(dusk_frequencies(h.p, &q, nullptr, freq.data(), 9, H.data(), 81) == 0);
+  double asym = 0;
+  for (int i = 0; i < 9; ++i)
+    for (int j = 0; j < 9; ++j) asym = std::max(asym, std::abs(H[9 * i + j] - H[9 * j + i]));
+  CHECK(asym < 1e-12);
+  CHECK(freq[2] > 1000.0);  // the first nvib = 3 entries, ascending
 }
 
 TEST_CASE("capi: dusk_optimize and dusk_frequencies check their arguments and refuse what has no gradient") {

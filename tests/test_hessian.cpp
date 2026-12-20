@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common.hpp"
@@ -807,6 +808,86 @@ TEST_CASE("hessian: grid_pruning Core and Off shrink the analytic / finite-diffe
   CHECK(g_off < 3.5);   // measured 2.92
 }
 
+// AG1: laplacian meta-GGAs. The fixed-density second derivatives of E_xc are central differences of the analytic first
+// derivatives in the shell centres (XC::hessian_displaced; the grid held fixed as for every analytic Hessian), the
+// response the central difference of Vxc along the trial density (as in the solver and TDDFT). Reference: differences
+// of DUSK's own SCF gradients (with grid response; pyscf has no laplacian functionals), 5-point (4 H(h) - H(2h)) / 3
+// when `five`; they differ from the fixed-grid Hessian by the grid error. Returns max |H_a - H_fd| and the largest
+// frequency difference (cm^-1).
+static std::pair<double, double> laplacian_vs_fd(const char* method, const dusk::Molecule& m, bool unr, int level,
+                                                 dusk::GridPruning prune, bool five) {
+  dusk::Options o = very_tight();
+  o.method = method, o.grid_level = level, o.grid_pruning = prune;
+  if (unr) o.reference = dusk::Reference::Unrestricted;
+  const auto make = [&](const dusk::Molecule& g) { return dusk::SCF(g, dusk::load_basis(g, "def2-svp"), o); };
+  dusk::SCF scf = make(m);
+  const dusk::Result res = scf.run();
+  REQUIRE(res.converged);
+  const dusk::HessianResult a = dusk::hessian_analytic(scf, res);
+  dusk::HessianOptions ho;
+  ho.step = 1e-3;
+  dusk::Matrix f = dusk::hessian_fd_scf(m, make, ho).hessian;
+  double d35 = 0;
+  if (five) {
+    ho.step = 2e-3;
+    const dusk::Matrix f2 = dusk::hessian_fd_scf(m, make, ho).hessian;
+    dusk::Matrix f5 = f;
+    for (std::size_t i = 0; i < f5.a.size(); ++i) f5.a[i] = (4 * f.a[i] - f2.a[i]) / 3;
+    d35 = max_diff(f, f5), f = f5;
+  }
+  double tsum = 0;  // translation sums of the analytic Hessian: the fixed-grid error
+  const std::size_t na = m.atoms.size();
+  for (std::size_t i = 0; i < 3 * na; ++i)
+    for (std::size_t x = 0; x < 3; ++x) {
+      double s = 0;
+      for (std::size_t b = 0; b < na; ++b) s += a.hessian(i, 3 * b + x);
+      tsum = std::max(tsum, std::abs(s));
+    }
+  const dusk::Frequencies fa = dusk::frequencies(a.molecule, a.hessian), ff = dusk::frequencies(a.molecule, f);
+  double dn = 0;
+  for (std::size_t k = 0; k < fa.frequencies.size(); ++k) dn = std::max(dn, std::abs(fa.frequencies[k] - ff.frequencies[k]));
+  const double d = max_diff(a.hessian, f);
+  MESSAGE(std::string(method) << (unr ? " UKS" : " RKS") << " grid " << level << (prune == dusk::GridPruning::Core ? " Core" : "")
+                 << ": max |H_analytic - H_fd" << (five ? "5" : "3") << "| = " << d << " (3- vs 5-point " << d35 << "), asymmetry "
+                 << a.asymmetry << ", translation sums " << tsum << ", frequencies differ by " << dn << " cm^-1 (highest "
+                 << fa.frequencies.back() << "), " << a.cphf_iterations << " CPHF iterations");
+  CHECK(a.asymmetry < 1e-5);
+  return {d, dn};
+}
+
+TEST_CASE("hessian: analytic Hessian of laplacian meta-GGAs against differences of DUSK's gradients (water BR89 and r2SCAN-L, CH2 triplet UKS r2SCAN-L; grid 3)") {
+  const dusk::Molecule w = testing_dusk::water(), ch2 = molecule(ref("ch2_g3_svp_utpss"));
+  for (const char* method : {"mgga_x_br89,gga_c_pbe", "r2scan-l"}) {
+    const auto [d, dn] = laplacian_vs_fd(method, w, false, 3, dusk::GridPruning::Core, false);
+    CHECK(d < 5e-3);
+    CHECK(dn < 2.0);
+  }
+  const auto [d, dn] = laplacian_vs_fd("r2scan-l", ch2, true, 3, dusk::GridPruning::Core, false);
+  CHECK(d < 5e-3);
+  CHECK(dn < 2.0);
+  // a closed shell: the unrestricted Hessian equals the restricted one
+  dusk::Options o = very_tight();
+  o.method = "r2scan-l", o.grid_level = 2;
+  const dusk::HessianResult r = dusk::hessian_analytic(w, "def2-svp", o);
+  o.reference = dusk::Reference::Unrestricted;
+  const dusk::HessianResult u = dusk::hessian_analytic(w, "def2-svp", o);
+  MESSAGE("water r2SCAN-L grid 2: max |H_UKS - H_RKS| = " << max_diff(r.hessian, u.hessian));
+  CHECK(max_diff(r.hessian, u.hessian) < 1e-6);
+}
+
+TEST_CASE("slow-hessian: analytic Hessians of laplacian meta-GGAs against 5-point differences of DUSK's gradients (water BR89, r2SCAN-L, SCAN-L; CH2 triplet UKS; grids 4 and 5, Core pruning)") {
+  const dusk::Molecule w = testing_dusk::water(), ch2 = molecule(ref("ch2_g3_svp_utpss"));
+  for (int level : {4, 5})
+    for (int c = 0; c < 5; ++c) {
+      const char* method = c == 0 || c == 3 ? "mgga_x_br89,gga_c_pbe" : c == 1 || c == 4 ? "r2scan-l" : "scan-l";
+      CAPTURE(level);
+      CAPTURE(method);
+      const auto [d, dn] = laplacian_vs_fd(method, c < 3 ? w : ch2, c >= 3, level, dusk::GridPruning::Core, true);
+      CHECK(d < 5e-3);
+      CHECK(dn < 2.0);
+    }
+}
+
 TEST_CASE("hessian: analytic CPHF converges with integral-direct J/K at a loose threshold; same bits every run") {
   // the J/K builders screen with an absolute threshold on |D| x bound: the response products of the small late CG
   // directions are computed on unit-scaled trials (src/hessian/analytic.cpp, mo_response). Before that, water
@@ -911,15 +992,15 @@ TEST_CASE("hessian: analytic Hessian, what is refused and the options") {
     CHECK_THROWS_AS(dusk::hessian_analytic(other, r), std::invalid_argument);
     CHECK_NOTHROW(dusk::hessian_analytic(other, r2));
   }
-  dusk::Options u = o;  // an unrestricted laplacian meta-GGA (UHF and UKS with LDA / GGA / tau meta-GGA / hybrids are covered)
+  dusk::Options u = o;  // an unrestricted laplacian meta-GGA: refused before AG1, covered now
   u.reference = dusk::Reference::Unrestricted;
   u.method = "r2scan-l";
   u.grid_level = 1;
-  CHECK_THROWS_AS(dusk::hessian_analytic(m, "sto-3g", u), std::invalid_argument);
+  CHECK_NOTHROW(dusk::hessian_analytic(m, "sto-3g", u));
   dusk::Options x2c = o;
   x2c.relativity = dusk::Relativity::X2C;
   CHECK_THROWS_AS(dusk::hessian_analytic(m, "def2-svp", x2c), std::invalid_argument);
-  for (const char* method : {"scan-l", "r2scan-l", "wb97x-v", "b2plyp"}) {  // laplacian meta-GGA, VV10, double hybrid
+  for (const char* method : {"wb97x-v", "b2plyp"}) {  // VV10, double hybrid (laplacian meta-GGAs covered since AG1)
     dusk::Options k = o;
     k.method = method;
     k.grid_level = 1;
@@ -978,7 +1059,7 @@ static bite::Basis dependent_aux(const dusk::Molecule& m) {
   return bite::Basis(shells, aux.angular(), aux.normalization());
 }
 
-TEST_CASE("hessian: analytic Hessian refusals (dependent fit, laplacian meta-GGA) and meta-GGA FD") {
+TEST_CASE("hessian: analytic Hessian refusals (dependent fit) and meta-GGA FD") {
   const dusk::Molecule m = testing_dusk::water();
   {  // a linearly dependent fitting metric: Coulomb (RHF, UHF with RI-JK) and wB97X (its erfc metric is better conditioned than the Coulomb one in every basis tried, so the Coulomb
     // check fires first and the erfc-worded branch of add_ri_parts is defensive)
@@ -998,18 +1079,6 @@ TEST_CASE("hessian: analytic Hessian refusals (dependent fit, laplacian meta-GGA
       CHECK(what.find("linearly dependent") != std::string::npos);
       CHECK_THROWS_AS(dusk::hessian_analytic(scf, r), std::invalid_argument);
     }
-  }
-  {  // laplacian meta-GGAs (SCAN-L): a message naming the Hessian, from the analytic and the RI-free path alike
-    dusk::Options o = testing_dusk::tight();
-    o.grid_level = 1;
-    o.method = "scan-l";
-    dusk::SCF scf(m, dusk::load_basis(m, "sto-3g"), o);
-    const dusk::Result r = scf.run();
-    REQUIRE(r.converged);
-    const std::string what = refusal([&] { dusk::hessian_analytic(scf, r); });
-    MESSAGE(what);
-    CHECK(what.find("hessian_analytic:") != std::string::npos);
-    CHECK(what.find("meta-GGA") != std::string::npos);
   }
   {  // hessian_fd with a tau meta-GGA (TPSS, r2SCAN): symmetric, translation invariant (rows sum to zero over the atoms),
      // three zero rotational modes plus three translations in the frequencies

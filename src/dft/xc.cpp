@@ -232,7 +232,7 @@ static Grid timed_grid(const Molecule& mol, int level, int threads, int radial_p
 }
 
 struct XC::Impl {
-  const bite::Basis& basis;
+  bite::Basis basis;  // a copy: XC::hessian_displaced moves the shells of one atom and restores it
   Functional f;
   Grid grid;
   int threads, deriv, ncomp;
@@ -1276,8 +1276,11 @@ std::vector<double> XC::gradient(const Molecule& mol, const std::vector<Matrix>&
 void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std::vector<double>& H, std::vector<Matrix>& Vx) {
   Impl& I = *impl_;
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("XC::hessian: " + what); };
-  if (I.f.laplacian) refuse("meta-GGA functionals of the laplacian have no analytic second derivatives here");
   if (I.f.vv10_b != 0) refuse("VV10 has no analytic second derivatives here");
+  if (I.f.laplacian) {  // no fourth AO derivatives in bite: differences of the analytic first derivatives (AG1)
+    hessian_displaced(mol, {D}, H, Vx);
+    return;
+  }
   // AO values to the third derivative: GGA (grad rho^xy on one function) and meta-GGA (tau^xy) need the same
   const int fam = I.f.family, order = std::min(fam + 2, 3), nc = bite::ao_ncomp(order);
   const bool mg = fam == 2;
@@ -1597,6 +1600,78 @@ void XC::hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std:
   }
 }
 
+// The second derivatives of hessian() / hessian_unrestricted() by central differences in the basis-function centres:
+// the grid (points and weights) and the density matrices stay fixed, so moving the shells of atom B by +-h along y and
+// taking gradient(mol, D, false) (dE_xc/dR_A at fixed D and grid, analytic) and evaluate(D) (Vxc) gives
+//   E^{Ax,By} = d g_Ax / d h (symmetrised),  V^{By} = d Vxc / d h  (five-point differences, see below).
+// Laplacian meta-GGAs need d^2/dR^2 of lap phi, fourth AO derivatives that bite does not evaluate (it stops at the third,
+// which the analytic first derivatives use). The response (CPHF) part of these functionals is XC::response's central
+// difference of evaluate along the trial density, as before.
+void XC::hessian_displaced(const Molecule& mol, const std::vector<Matrix>& D, std::vector<double>& H, std::vector<Matrix>& Vxa,
+                           std::vector<Matrix>* Vxb, double step) {
+  Impl& I = *impl_;
+  const auto refuse = [](const std::string& what) { throw std::invalid_argument("XC::hessian_displaced: " + what); };
+  const std::size_t ns = D.size(), na = mol.atoms.size(), n3 = 3 * na, n = I.basis.nbf();
+  if (ns != 1 && ns != 2) refuse("one or two spin densities");
+  if ((ns == 2) != (Vxb != nullptr)) refuse("Vxb is given exactly for two spin densities");
+  if (I.f.vv10_b != 0) refuse("VV10 is not covered");
+  if (!(step > 0)) refuse("step must be > 0");
+  if (H.size() != n3 * n3 || Vxa.size() != n3 || (Vxb && Vxb->size() != n3)) refuse("H is not 3N x 3N or Vx not 3N matrices");
+  for (std::size_t s = 0; s < ns; ++s)
+    if (D[s].rows != n || D[s].cols != n) refuse("a density matrix does not match the basis");
+  for (std::size_t i = 0; i < I.basis.nshell(); ++i)
+    if (I.basis.shell(i).atom < 0 || I.basis.shell(i).atom >= static_cast<int>(na))
+      refuse("basis shell " + std::to_string(i) + " carries no valid atom index");
+  const bite::Basis base = I.basis;
+  const std::vector<bite::Shell> in(base.input_shells().begin(), base.input_shells().end());
+  const bool cache_off = I.cache_off;
+  const double nelec = I.nelec, e_nl = I.e_nl;
+  std::vector<double> Hd(n3 * n3, 0.0);
+  const auto restore = [&] {
+    I.basis = base, I.cache_off = cache_off;
+    I.nelec = nelec, I.e_nl = e_nl;
+  };
+  try {
+    I.cache_off = true;  // the cached AO values belong to the undisplaced shells
+    for (std::size_t a = 0; a < na; ++a) {
+      bool has = false;
+      for (const bite::Shell& sh : in) has = has || sh.atom == static_cast<int>(a);
+      if (!has) continue;  // no functions on the atom (a point charge, a ghost without a basis): no explicit term
+      for (int y = 0; y < 3; ++y) {
+        // five-point stencil: f' = [8 (f(h) - f(-h)) - (f(2h) - f(-2h))] / 12h + O(h^4); the tight core functions make the
+        // O(h^2) error of the three-point one large (water def2-SVP SCAN-L: 8e-4 at h = 1e-4, TPSS 9e-4 on the oxygen)
+        static constexpr double kOff[4] = {1, -1, 2, -2};
+        std::vector<double> g[4];
+        std::vector<Matrix> V[4];
+        for (int k = 0; k < 4; ++k) {
+          std::vector<bite::Shell> sh = in;
+          for (bite::Shell& s : sh)
+            if (s.atom == static_cast<int>(a)) s.center[y] += kOff[k] * step;
+          I.basis = bite::Basis(std::move(sh), base.angular(), base.normalization());
+          g[k] = gradient(mol, D, false);
+          evaluate(D, V[k]);
+        }
+        const std::size_t ky = 3 * a + y;
+        const auto d5 = [&](double p1, double m1, double p2, double m2) { return (8 * (p1 - m1) - (p2 - m2)) / (12 * step); };
+        for (std::size_t kx = 0; kx < n3; ++kx) Hd[kx * n3 + ky] = d5(g[0][kx], g[1][kx], g[2][kx], g[3][kx]);
+        for (std::size_t s = 0; s < ns; ++s) {
+          Matrix& out = s ? (*Vxb)[ky] : Vxa[ky];
+          for (std::size_t i = 0; i < out.a.size(); ++i) out.a[i] += d5(V[0][s].a[i], V[1][s].a[i], V[2][s].a[i], V[3][s].a[i]);
+        }
+      }
+    }
+  } catch (...) {
+    restore();
+    throw;
+  }
+  restore();
+  std::vector<Matrix> V0;
+  evaluate(D, V0);  // a full pass at the undisplaced shells: the incremental state (Vref) is that of D again
+  I.nelec = nelec, I.e_nl = e_nl;
+  for (std::size_t i = 0; i < n3; ++i)
+    for (std::size_t j = 0; j < n3; ++j) H[i * n3 + j] += 0.5 * (Hd[i * n3 + j] + Hd[j * n3 + i]);
+}
+
 void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matrix& Db, double budget_bytes, std::vector<double>& H,
                               std::vector<Matrix>& Vxa, std::vector<Matrix>& Vxb) {
   // The spin-polarised form of hessian() (docs/hessian-analytic.md, "XC"): u in {rho_a, rho_b, s_aa, s_ab, s_bb},
@@ -1608,8 +1683,11 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
   // (f_t -> the spin's vtau, the change of w f_t_s -> At_s = sum_v f_{t_s v} v^x).
   Impl& I = *impl_;
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("XC::hessian_unrestricted: " + what); };
-  if (I.f.laplacian) refuse("meta-GGA functionals of the laplacian have no analytic second derivatives here");
   if (I.f.vv10_b != 0) refuse("VV10 has no analytic second derivatives here");
+  if (I.f.laplacian) {  // as in hessian()
+    hessian_displaced(mol, {Da, Db}, H, Vxa, &Vxb);
+    return;
+  }
   const int fam = I.f.family, order = std::min(fam + 2, 3), nc = bite::ao_ncomp(order);
   const bool mg = fam == 2;
   const Grid& G = I.grid;

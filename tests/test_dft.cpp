@@ -1267,6 +1267,76 @@ static void compare_laplacian(int level) {
 TEST_CASE("dft: laplacian meta-GGA E_xc of the HF density against libxc on pyscf's grid") { compare_laplacian(4); }
 TEST_CASE("slow-dft: laplacian meta-GGA E_xc of the HF density against libxc on pyscf's grid, level 5") { compare_laplacian(5); }
 
+// AG1: XC::hessian_displaced (central differences of the analytic gradient(false) and Vxc in the shell centres, the
+// path of the laplacian meta-GGAs) against the analytic second derivatives where both exist, restricted and
+// unrestricted; for the laplacian functionals the step dependence (O(h^2) and the PC07-OPT jumps of SCAN-L / r2SCAN-L)
+TEST_CASE("dft: XC second derivatives by displaced shells equal the analytic ones (PBE, TPSS; restricted, unrestricted); laplacian step study") {
+  const Molecule mol = water();
+  const auto basis = load_basis(mol, "def2-svp");
+  SCF scf(mol, basis, tight());
+  const Result hf = scf.run();
+  REQUIRE(hf.converged);
+  const std::size_t n = basis.nbf();
+  const Matrix Da = hf.wfn.D[0];
+  Matrix Db = Da;
+  for (double& v : Db.a) v *= 0.8;  // a spin-polarised density
+  const auto mdiff = [](const std::vector<double>& a, const std::vector<double>& b) {
+    double d = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) d = std::max(d, std::abs(a[i] - b[i]));
+    return d;
+  };
+  const auto vdiff = [&](const std::vector<Matrix>& a, const std::vector<Matrix>& b) {
+    double d = 0;
+    for (std::size_t k = 0; k < a.size(); ++k) d = std::max(d, mdiff(a[k].a, b[k].a));
+    return d;
+  };
+  for (const char* method : {"pbe", "tpss"}) {
+    CAPTURE(method);
+    dft::XC xc(mol, basis, method, 2, 0, 200);
+    std::vector<double> Ha(81, 0.0), Hd(81, 0.0), Hu(81, 0.0), Hud(81, 0.0);
+    std::vector<Matrix> Va(9, Matrix(n, n)), Vd = Va, Wa = Va, Wb = Va, Ua = Va, Ub = Va;
+    std::vector<Matrix> V0, V1;
+    const double e0 = xc.evaluate({Da}, V0);
+    xc.hessian(mol, Da, 1e9, Ha, Va);
+    xc.hessian_displaced(mol, {Da}, Hd, Vd, nullptr, 1e-5);  // small step: TPSS's O(h^4) term on the oxygen is 3e-5 at 1e-4
+    xc.hessian_unrestricted(mol, Da, Db, 1e9, Hu, Wa, Wb);
+    xc.hessian_displaced(mol, {Da, Db}, Hud, Ua, &Ub, 1e-5);
+    const double e1 = xc.evaluate({Da}, V1, true);  // the state after hessian_displaced is that of the undisplaced shells
+    MESSAGE(std::string(method) << ": restricted max |dH| " << mdiff(Ha, Hd) << " (max |H| " << mdiff(Ha, std::vector<double>(81, 0.0)) << "), max |dVx| "
+                   << vdiff(Va, Vd) << "; unrestricted " << mdiff(Hu, Hud) << ", " << vdiff(Wa, Ua) << ", " << vdiff(Wb, Ub)
+                   << "; E_xc and Vxc after: " << std::abs(e1 - e0) << ", " << vdiff(V0, V1));
+    CHECK(mdiff(Ha, Hd) < 1e-7);
+    CHECK(vdiff(Va, Vd) < 1e-7);
+    CHECK(mdiff(Hu, Hud) < 1e-7);
+    CHECK(std::max(vdiff(Wa, Ua), vdiff(Wb, Ub)) < 1e-7);
+    CHECK(std::abs(e1 - e0) < 1e-12);
+    CHECK(vdiff(V0, V1) < 1e-10);
+  }
+  for (const char* method : {"mgga_x_br89,gga_c_pbe", "r2scan-l", "scan-l"}) {
+    CAPTURE(method);
+    dft::XC xc(mol, basis, method, 3, 0);
+    std::vector<double> H[3];
+    std::vector<Matrix> V[3];
+    const double steps[3] = {1e-4, 5e-5, 2e-4};
+    for (int k = 0; k < 3; ++k) {
+      H[k].assign(81, 0.0), V[k].assign(9, Matrix(n, n));
+      xc.hessian_displaced(mol, {Da}, H[k], V[k], nullptr, steps[k]);
+    }
+    std::vector<double> Hr(81, 0.0);
+    std::vector<Matrix> Vr(9, Matrix(n, n));
+    xc.hessian(mol, Da, 1e9, Hr, Vr);  // the laplacian path of hessian(): hessian_displaced at its default step
+    MESSAGE(std::string(method) << ": max |H(1e-4) - H(5e-5)| " << mdiff(H[0], H[1]) << ", - H(2e-4) " << mdiff(H[0], H[2]) << "; Vx "
+                   << vdiff(V[0], V[1]) << ", " << vdiff(V[0], V[2]));
+    CHECK(mdiff(H[0], Hr) == 0.0);
+    CHECK(vdiff(V[0], Vr) == 0.0);
+    // BR89 is smooth (5e-7, rounding of its Becke-Roussel root); SCAN-L and r2SCAN-L carry the jumps of libxc 6.2.2's
+    // PC07-OPT kinetic energy density (Z8), 1.2e-4 in H and 9e-5 in Vx between the steps
+    const bool br = std::string(method).find("br89") != std::string::npos;
+    CHECK(mdiff(H[0], H[1]) < (br ? 5e-6 : 5e-4));
+    CHECK(vdiff(V[0], V[1]) < (br ? 5e-6 : 5e-4));
+  }
+}
+
 TEST_CASE("slow-dft: VV10 water energies against pyscf over the grid levels, five functionals") {
   // Measured 2026-12-01, DUSK - pyscf on (grid 3, VV10 1) | (4, 2) | (5, 3):
   //   vv10 +3.0e-7 | -1.3e-7 | -2.3e-8     wb97x-v +3.7e-7 | -1.2e-7 | +4e-10     wb97m-v +7.7e-8 | -9.1e-8 | -3.6e-9

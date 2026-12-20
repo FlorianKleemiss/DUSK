@@ -105,14 +105,14 @@ class XC {
   /// and the sum over atoms go to zero with the grid.
   std::vector<double> gradient(const Molecule& mol, const std::vector<Matrix>& D, bool grid_response);
   /// Second derivatives of E_xc for the analytic Hessian (docs/hessian-analytic.md), closed shell, LDA, GGA and
-  /// meta-GGA without the laplacian (tau terms: the same third AO derivatives as GGA), with
+  /// meta-GGA (tau terms: the same third AO derivatives as GGA; laplacian meta-GGAs: hessian_displaced instead), with
   /// the grid held fixed (weights and points do not move: SCF::gradient(r, false) is the matching first derivative,
   /// pyscf's Hessian the same). D: the alpha density as for evaluate. Added to H (3 natom x 3 natom, row-major,
   /// index 3 * atom + xyz): d2 E_xc / dR dR' at fixed density matrix; added to Vx[3 * atom + xyz] (nbf x nbf): the
   /// derivative of Vxc (as evaluate returns it) at fixed density matrix. AO values up to second (LDA) and third (GGA,
   /// meta-GGA) derivatives, libxc's fxc. Per thread 3 natom + 3 matrices of nbf^2 doubles; the thread count is reduced to fit
   /// budget_bytes, so the sums are not bit-identical between thread counts (rounding only). Throws
-  /// std::invalid_argument for laplacian meta-GGAs, VV10, a functional without fxc in libxc, shells without atom indices, sizes
+  /// std::invalid_argument for VV10, a functional without fxc in libxc, shells without atom indices, sizes
   /// that do not match, and when one thread's matrices exceed budget_bytes.
   void hessian(const Molecule& mol, const Matrix& D, double budget_bytes, std::vector<double>& H, std::vector<Matrix>& Vx);
   /// hessian() for an unrestricted (spin-polarised) density: Da, Db the spin densities, Vxa / Vxb the derivatives of the
@@ -120,6 +120,16 @@ class XC {
   /// 2 x 3 natom + 6 matrices of nbf^2 doubles. Throws as hessian().
   void hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matrix& Db, double budget_bytes, std::vector<double>& H,
                             std::vector<Matrix>& Vxa, std::vector<Matrix>& Vxb);
+  /// hessian() (one alpha density in D) or hessian_unrestricted() (D = alpha, beta; Vxb then given) with the same
+  /// convention and the grid held fixed, as five-point central differences of the analytic first derivatives:
+  /// gradient(mol, D, false) and evaluate(D) with the shells of one atom moved by +-step and +-2 step bohr along one axis
+  /// (12 natom gradient and evaluate passes; the AO cache is not used meanwhile; one full evaluate at D afterwards, so an
+  /// incremental evaluate goes on from D). H symmetrised. Error O(step^4) plus rounding / step. hessian() and hessian_unrestricted() take this path
+  /// for the laplacian meta-GGAs (their fixed-density second derivatives need fourth AO derivatives, which bite does not
+  /// evaluate); any functional without VV10 is accepted (tests compare it with the analytic one). Throws
+  /// std::invalid_argument for VV10, shells without atom indices and sizes that do not match.
+  void hessian_displaced(const Molecule& mol, const std::vector<Matrix>& D, std::vector<double>& H, std::vector<Matrix>& Vxa,
+                         std::vector<Matrix>* Vxb = nullptr, double step = 1e-4);
   /// Integrated electron number of the last evaluate().
   double electrons() const;
   /// Size of the AO cache (the blocks that fit cache_mb, filled during the first call), 0 when it is off.
