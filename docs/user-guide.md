@@ -218,8 +218,8 @@ MKL's allocator cache are outside the plan.
 need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices); between one and two times it runs and may overrun
 `memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`). Since 2026-12-20 relaxed CCSD on an RHF
 reference runs the closed-shell equations, whose estimate counts only what cannot go to disk (benzene def2-SVP 1597
-MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section 8); UHF and relaxed CCSD(T) keep the
-spin-orbital estimate.
+MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section 8), relaxed CCSD(T) too since AA4
+(benzene 2729 MB instead of 72 GB); UHF keeps the spin-orbital estimate.
 (d) With MKL (config A) set `MKL_DISABLE_FAST_MM=1` where `memory_mb` is tight; DUSK does not set it itself.
 (e) Analytic Hessians batch their coupled-perturbed products to fit `memory_mb` beside the SCF object (section 12).
 
@@ -921,10 +921,11 @@ relaxed MP2 density), with a frozen core also the rotations between core and cor
 orbital-invariant (T) needs nothing for the rotations among occupied and among virtual orbitals; with
 `.triples_semicanonical = false` those are fixed by the canonical conditions instead, and the relaxed density comes out
 the same either way (test "cc: relaxed-density triples is the same for the invariant and the canonical (T) density"). RHF and UHF, with or without frozen core. Relaxed CCSD on an RHF reference
-runs the closed-shell (spin-adapted) equations since 2026-12-20, its Z-vector from AO J/K builds; relaxed CCSD(T)
-(`triples_density`), a UHF reference and `spin_adapted = false` run the spin-orbital equations (both routes give the
-same density: 2e-13 for water def2-SVP; test "cc: closed-shell relaxed CCSD density equals the spin-orbital route
-(frozen core too)"; against pyscf's relaxed CCSD density (`pyscf.grad.ccsd`) test "cc: closed-shell relaxed CCSD
+runs the closed-shell (spin-adapted) equations since 2026-12-20, its Z-vector from AO J/K builds, and so does relaxed
+CCSD(T) (`triples_density`) since AA4; a UHF reference and `spin_adapted = false` run the spin-orbital equations (both
+routes give the same density: 2e-13 for water def2-SVP, CCSD(T) 6.4e-13; tests "cc: closed-shell relaxed CCSD density
+equals the spin-orbital route (frozen core too)" and "cc: closed-shell relaxed CCSD(T) density equals the spin-orbital
+route (frozen core too)"; against pyscf's relaxed CCSD density (`pyscf.grad.ccsd`) test "cc: closed-shell relaxed CCSD
 density equals pyscf's (water, frozen core 0 and 1)", CH3CHO in slow-cc). Checked against central differences of the energy in a field
 (steps 4e-3 and 2e-3 a.u., Richardson): water RHF and OH UHF in def2-SVP agree to 2e-9 a.u. for CCSD and CCSD(T).
 `relaxed_density` without `density`, or together with `frozen_orbital_perturbation`, throws `std::invalid_argument`.
@@ -946,7 +947,20 @@ benzene 1909 / 1833 / 3844 MB, 70 / 75 / 15 s; alanine 2562 / 2498 / 4646 MB, 98
 the default run"). Spin-orbital route before -> closed-shell route at the default memory_mb (`dusk_post ... cc <nfc>
 so|new r`): water 0.34 GB, 0.7 s -> 0.05 GB, 0.1 s; CH3CHO 4.96 GB, 24 s -> 0.46 GB, 3 s; benzene 43.5 GB, 548 s
 (memory_mb 45000; refused at the default) -> 3.8 GB, 15 s; alanine 54.3 GB, 1196 s (memory_mb 57000) -> 4.6 GB, 32 s.
-Spin-orbital route (UHF, relaxed CCSD(T), `spin_adapted = false`): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
+Relaxed CCSD(T) on the closed-shell route (RHF, since AA4, 2026-12-20): the CCSD(T) density of AA1 (Lambda with the (T)
+source) plus the derivatives of the closed-shell (T) energy with respect to (ia|bc), (ia|jk) and (ia|jb), which start
+the derivative blocks of the relaxed pass, and its Fock derivatives in gamma; with `triples_semicanonical = false` the
+occupied-occupied and virtual-virtual rotations are fixed in the closed-shell Z-vector step as on the spin-orbital route
+(the same density either way). The (T) step costs 1.2-1.6 times that of the unrelaxed CCSD(T) density (the adjoint in
+the integrals); while it runs, each further thread holds its own copy of the (ia|bc) derivative (o v^3), within what
+`memory_mb` leaves. Estimate: the CCSD one plus 8 (2 o^2 v^2 + 2 o^3 v) bytes (CH3CHO, benzene, alanine def2-SVP, all
+electrons: 483, 2729, 3541 MB). Peak RSS and wall, all electrons, 8 threads, default `memory_mb` (`dusk_post ... cc 0
+so|new Tr`, median of 3): CH3CHO 6.2 GB, 195 s (spin-orbital route, n = 1) -> 1.2 GB, 3.9 s; benzene 4.9 GB, 128 s
+(spin-orbital: estimate 72 GB, refused); alanine 5.0 GB, 177 s (spin-orbital: 90 GB, refused). At memory_mb = the
+estimate / half of it: CH3CHO 510 / 398 MB, benzene 3330 / 2891 MB, alanine 3809 / 3730 MB; benzene at its estimate
+is 0.6 GB above it, from the (T) step, which plans the kept triples and its threads within all of `memory_mb` (the
+unrelaxed CCSD(T) density peaks as far above the same `memory_mb`).
+Spin-orbital route (UHF, `spin_adapted = false`): cost on top of the unrelaxed density: one more reverse pass that also differentiates with respect to the integrals
 (derivatives as large as the spin-orbital integral blocks), plus a Z-vector solve; the symmetrised two-particle
 derivative and the integrals with one general index are built for a few indices at a time (at most 256 MB, never as
 (2 nmo)^4 arrays, since 2026-12-19). Memory: with o, v the active occupied and virtual spin orbitals, about
