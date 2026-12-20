@@ -241,7 +241,9 @@ double uhf_relaxed_bytes(std::size_t nmo, const std::size_t* o, const std::size_
   if (triples_density) {
     const std::size_t so = o[0] + o[1], sv = v[0] + v[1];
     const double O = double(so), V = double(sv);
-    b += ccdetail::uhf_triples_density_bytes(so, sv, fock_blocks) + 8.0 * (O * V * V * V + O * O * V * V + O * O * O * V + largest);
+    // + its integral derivatives (dE/d<ei||bc> by spin blocks as the slices) and their largest spin block when cut
+    b += ccdetail::uhf_triples_density_bytes(o, v, fock_blocks) +
+         8.0 * (double(ccdetail::vovv_slices_size(o[0], so, v[0], sv)) + O * O * V * V + O * O * O * V + largest);
   }
   return b;
 }

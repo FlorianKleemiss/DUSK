@@ -35,6 +35,27 @@ covers it. Commits and branches in brackets.
   study"; test_capi "dusk_frequencies method analytic refuses what hessian_analytic refuses ...". Renamed: "hessian:
   analytic Hessian refusals (dependent fit) and meta-GGA FD" (was "... (dependent fit, laplacian meta-GGA) ...").
   [ag1-lapl-mgga-hessian]
+- UHF CCSD(T) densities (unrelaxed and orbital-relaxed) need less memory in the (T) step (AG2; NoSpherA2 `ccsd(t)`
+  and `ccsd_density = "relaxed"` with triples on a doublet or triplet): the (T) step of cc_uhf.cpp still runs the
+  spin-orbital triples_energy, but no longer holds the blocks that are zero by spin. The <ei||bc> slices and
+  dE/d<ei||bc> (also each thread's copy) are stored by their S_z-conserving spin blocks (about 3/8 of o v^3), the t and
+  z kept for the occupied-occupied Fock block and the rows of that pass by the spin boxes of abc where a triple can be
+  non-zero (about 3/8 of v^3 or less), so the triples are kept at a third of the memory and more threads fit
+  memory_mb. `ccdetail::uhf_triples_density_bytes` (now per-spin counts) and `ccrelax::uhf_relaxed_bytes` count the
+  spin-blocked sizes (Y1 refusal rule unchanged). The closed-shell and spin-orbital routes are unchanged. Same density
+  as before to <= 2.5e-14 (CH3, NO2 def2-SVP frozen core 0/1, unrelaxed and relaxed; allyl frozen core 1 unrelaxed,
+  0 relaxed), 1 vs 16 threads <= 4.2e-16 (NO2, allyl). Estimates def2-SVP all electrons before -> after: NO2 (T)
+  derivatives 201 -> 127 MB, NO2 relaxed CCSD(T) 898 -> 799 MB, allyl relaxed CCSD(T) 3525 -> 2927 MB; allyl
+  def2-TZVP (T) derivatives 6863 -> 3220 MB, relaxed CCSD(T) 28348 -> 23490 MB. Peak RSS / wall, 16 threads,
+  `dusk_post ... uhf 2 cc <nfc> new T|Tr`, before -> after: default memory_mb (8000): NO2 T 6.90 GB / 7.9 s -> 2.65 GB
+  / 6.0 s, NO2 Tr 7.80 GB / 10.0 s -> 3.27 GB / 7.5 s, allyl Tr 7.45 GB / 55.5 s -> 5.32 GB / 47.6 s, allyl nfc 1 T
+  2.81 GB / 34.3 s -> 2.67 GB / 30.0 s; at the estimate: NO2 T 311 MB / 89.8 s -> 234 MB / 92.3 s, NO2 Tr 876 MB /
+  12.2 s -> 851 MB / 9.7 s, allyl Tr 2.80 GB / 102.4 s -> 2.87 GB / 58.6 s. allyl def2-TZVP: T at the default 8.08 GB /
+  2705 s -> 7.32 GB / 878 s (more threads fit), Tr at the estimate 23.96 GB / 843 s -> 21.86 GB / 492 s (same density
+  to 4.9e-16; still refused at the default). Tests: test_cc_t_density
+  "UHF CCSD(T) density with memory_mb at its (T) estimate" (now also checks kept triples in the default run and
+  recomputed ones at the estimate), the UHF spin-blocked vs spin-orbital (T) density and relaxed-density tests of
+  test_cc_t_density, test_cc_relaxed and test_cc_spin_blocked. Benchmarks: bench/20261220-ag2 of the run directory.
 - Relaxed density of double hybrids (AH1; for NoSpherA2 `-occ` with `method = "b2plyp"` and the other DHs):
   `dusk::double_hybrid(scf, r, {.relaxed_density = true}).D_relaxed` (AO, per spin, total) is D_KS plus the relaxed
   MP2 correction on the KS reference, same- and opposite-spin parts weighted by c_ss and c_os (B2PLYP family and
