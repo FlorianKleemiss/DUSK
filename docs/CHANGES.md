@@ -5,6 +5,26 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
+- Unrelaxed CCSD(T) density of a UHF reference on the spin-blocked route (AB2; NoSpherA2 `ccsd(t)` on a doublet or
+  triplet, which sets `triples_density`): `cc()` with `triples_density`, an unrestricted reference, `spin_adapted`
+  (default), no `relaxed_density` and no `frozen_orbital_perturbation` now runs the spin-blocked CCSD and Lambda
+  equations (cc_uhf.cpp) instead of the full spin-orbital ones. The (T) energy and its derivatives come from the
+  spin-orbital formula (`ccdetail::triples_energy`, new overload on `TriplesSlices`) on t1, t2, <ij||ab> and the (T)
+  slices assembled from the spin blocks, with the matrix products restricted to the spin blocks that are not zero
+  (`TriplesSlices::sectors`); dE/dt is mapped back to the stored t2 blocks (abab: the four mixed blocks summed) as the
+  constant Lambda source, dE/df into the density. The (T) part's memory (`uhf_triples_density_bytes`, 8 (3 o v^3 +
+  5 o^2 v^2 + o^3 v) bytes over spin orbitals) is checked before any integral: refused above twice `memory_mb`, a
+  note above it. Also on every route: the recomputed rows of the occupied (T) block no longer take two integer
+  divisions per element, and their o x o product runs on the BLAS threads (it ran on one). UHF def2-SVP, all
+  electrons, 16 threads, default `memory_mb`, wall / peak RSS before -> after (same node, alternating, n = 3): allyl
+  205 s / 6.8 GB -> 78 s / 3.1 GB, NO2 32 s / 8.1 GB -> 15 s / 7.0 GB (triples kept within `memory_mb`);
+  1-methylallyl not done in 51 min / >= 16.9 GB -> 628 s / 6.8 GB (n = 1); allyl on one thread 285 s. Same density as the
+  spin-orbital route (OH, CH2 triplet, both (T) choices, frozen core: <= 6.4e-13; CH3, NO2 frozen core in slow-cc) and
+  as pyscf (OH, CH3; NO2 dipole 1.1e-9 a.u. at nfc 0 and 1, outside the tests); 1 vs 16 threads 1.9e-16. Tests "cc:
+  UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one (frozen core too)",
+  "slow-cc: UHF CCSD(T) unrelaxed density through the spin-blocked route equals the spin-orbital one, CH3 and NO2",
+  "cc: ccsdt-density OH UHF against pyscf", "cc: ccsdt-density options that do not fit are refused" (no test
+  compares time or memory). [claude/ab2-uhf-ccsd-t-density]
 - The (T) part of the closed-shell CCSD(T) density says at verbosity >= 1 when `memory_mb` leaves room for fewer threads
   than asked ("(T) density: memory_mb leaves room for N of M threads ..."; below what the CCSD part holds: one thread,
   benzene def2-SVP at memory_mb 1500 135 s instead of 46 s for the (T) part); review of AA1. Test "cc: closed-shell (T)
