@@ -5,13 +5,6 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-20
 
-- Energy-only DF-CCSD / DF-(T) memory (AA5): `df_correlation` with `ccsd` and no `density` (RHF and UHF) now estimates its
-  memory (fitted (pq|rs), integral blocks and amplitudes, as the density's estimate without the Lambda terms and with
-  three v^4) before any integral: refused with a message naming the needed `memory_mb` and `cc()` above twice
-  `memory_mb`, a note at verbosity >= 1 between once and twice; before, `memory_mb` was ignored. Estimate vs peak:
-  alanine def2-SVP nfc 6, 3967 MB vs 3903 MB (CCSD and (T)); acetaldehyde nfc 2, 316 MB vs 342 MB above the SCF.
-  Energies bit-identical. Test: "df: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)".
-  [aa5-df-ccsd-energy-memory]
 - Unrelaxed CCSD(T) density of an RHF reference on the closed-shell route (AA1; NoSpherA2 `ccsd(t)`, which sets
   `triples_density`): `cc()` with `triples_density`, a restricted reference, `spin_adapted` (default), no
   `relaxed_density` and no `frozen_orbital_perturbation` now runs the spin-adapted CCSD and Lambda equations instead of
@@ -40,6 +33,13 @@ covers it. Commits and branches in brackets.
   density equals the spin-orbital route (frozen core too)", "cc: closed-shell CCSD(T) density with the blocks on disk
   equals the in-memory run", slow-cc CH3CHO; "cc: triples density with the triples kept
   equals the recomputed one" asks for the spin-orbital route explicitly now. [claude/aa1-cc-rhf-triples-density]
+- Energy-only DF-CCSD / DF-(T) memory (AA5): `df_correlation` with `ccsd` and no `density` (RHF and UHF) now estimates its
+  memory (fitted (pq|rs), integral blocks and amplitudes, as the density's estimate without the Lambda terms and with
+  three v^4) before any integral: refused with a message naming the needed `memory_mb` and `cc()` above twice
+  `memory_mb`, a note at verbosity >= 1 between once and twice; before, `memory_mb` was ignored. Estimate vs peak:
+  alanine def2-SVP nfc 6, 3967 MB vs 3903 MB (CCSD and (T)); acetaldehyde nfc 2, 316 MB vs 342 MB above the SCF.
+  Energies bit-identical. Test: "df: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)".
+  [aa5-df-ccsd-energy-memory]
 - Closed-shell relaxed CCSD density within `memory_mb` (review of Z2): at memory_mb = the estimate the peak was 1.2-1.7
   GB above it, since the CCSD part planned (ac|bd) / (ia|bc) in memory and its pool within all of memory_mb and kept
   them through the relaxed pass, and glibc kept the freed o^2 v^2 buffers of the iterations and the reverse pass under
