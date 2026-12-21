@@ -4,6 +4,30 @@ For whoever continues the work. Everything here was true at commit `ca1dbdc` plu
 `docs/STATUS.md` is the chronological working log of the first two days (newest block on top, old names
 "molscf"/"gtoint"/"libgtoint" in it); read it only for history. This file is the summary.
 
+## NEXT (2026-12-21): improvement run of 18-20 Dec merged (main ed313d34)
+
+- Source: Lukas's handover archive `DUSK_handover_2026-12-21.zip` (made on another computer; copy of the archive in
+  `/home/lukas/agent-work/dusk/2026-12-21_handover/`, NoSpherA2 patches + `APPLY.md` + `SUMMARY.md` also in
+  `D:\Claude_SCF_wt\handover_2026-12-21\`). Its bundle's `claude/integration` 201e1ab (643 commits on 6567afa) was taken
+  with the history, authors rewritten to Lukas (tree identical; so every hash in its `SUMMARY.md` is the pre-rewrite one,
+  tip 201e1ab = aa8d19ac here). What is new: `SUMMARY.md` section 2 (X2C, PCM, geometry optimiser, COSX, FD and analytic
+  Hessians + thermochemistry, relaxed DH / RI-MP2 / DF-CCSD densities, C API shared library and install, big memory cuts
+  in the CC densities). Caller-visible: `frozen_core = -1` is pyscf's chemical core (Li/Be 0, Na/Mg 1);
+  `*_options_init` respects `struct_size`; `dusk_get_matrix` takes `int`.
+- Fixes on top (518b620b, ed313d34): the handover was built on Linux only; three tests did not compile on Windows and
+  two failed there (open files removed, `dusk.dll` not on PATH); `dusk_set_ecp` returning 0 overwrote the ECP name that
+  `dusk_optimize`/`dusk_frequencies` reload; the python-test PIC build only with the BITE submodule; a "df:" test that
+  never ran is now "cc:".
+- Tested: Windows clang-cl 72/72 (python skipped); Linux clang 22 + MKL head node all 72 (fast 36/36, slow in three runs
+  because one log was damaged). Not run: GCC/OpenBLAS (the handover ran it), macOS (CI).
+- Review findings left open (low): `StoredJK` background save failure removes the target `eri_file` too; direct RI-K no
+  longer falls back to exact K when B cannot be held (deliberate, prints at verbosity 1); COSX gradient scratch allocated
+  outside `OmpExceptions`; `dusk_frequencies(ANALYTIC)` after `dusk_set_options` uses the old Result; X2C+ECP refusal in
+  `SCF::init` after `h_threshold` is set. The handover's own open list: its `SUMMARY.md` section 8,
+  `bite_requests.md` (12 BITE functions), `libxc_issue.md` (not filed).
+- NoSpherA2: the 8 patches are applied on dusk-bite by the "Work on the dusk-bite branch" session, which moves its dusk
+  submodule to ed313d34.
+
 ## NEXT (2026-12-14): BITE PR #40 (1cc7fa2) in the submodule
 
 - Submodule moved f3438fc -> 1cc7fa2 (218 BITE commits: J-engine NaN fix #34, ECP quadrature fixes, ECP 0.3-0.6,
