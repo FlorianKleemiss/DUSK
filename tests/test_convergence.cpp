@@ -657,16 +657,20 @@ TEST_CASE("convergence: the Hessian eigenvalue check reports an unconverged stop
   std::ifstream in(log);
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   CHECK(text.find("lowest-Hessian-eigenvalue check stopped at its 2-product cap") != std::string::npos);
-  std::filesystem::remove(log);
+  in.close();
+  std::error_code ec;
+  std::filesystem::remove(log, ec);  // Windows: stdout's freopen handle can still hold it; temp_dir() is per process
   const auto js = temp_dir() / "dusk_w1_eigen_check.json";
   write_json(js, cut, false);
   std::ifstream jin(js);
   const std::string j((std::istreambuf_iterator<char>(jin)), std::istreambuf_iterator<char>());
   CHECK(j.find("\"hessian_eigenvalue_converged\":false") != std::string::npos);
+  jin.close();  // Windows cannot remove an open file
   std::filesystem::remove(js);
   write_json(js, full, false);
   std::ifstream jin2(js);
   const std::string j2((std::istreambuf_iterator<char>(jin2)), std::istreambuf_iterator<char>());
   CHECK(j2.find("\"hessian_eigenvalue_converged\":true") != std::string::npos);
+  jin2.close();
   std::filesystem::remove(js);
 }
