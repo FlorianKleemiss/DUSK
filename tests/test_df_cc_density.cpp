@@ -7,7 +7,11 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#if defined(_WIN32)
+#include <io.h>  // dup, dup2, close (POSIX names, _CRT_NONSTDC_NO_DEPRECATE in tests/CMakeLists.txt)
+#else
 #include <unistd.h>
+#endif
 #include <string>
 #include <vector>
 
@@ -195,7 +199,7 @@ TEST_CASE("cc: fitted CCSD density refused above twice memory_mb, runs between o
 
 // memory_mb for the energy-only DF-CCSD (and (T)): same rule as the density, estimate without the Lambda terms; refused
 // before any integral above twice memory_mb, a note (verbosity >= 1) between once and twice, energies unchanged.
-TEST_CASE("df: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)") {
+TEST_CASE("cc: energy-only DF-CCSD beyond memory_mb is refused before the integrals (RHF, UHF)") {
   for (const bool uhf : {false, true}) {
     Molecule mol = water();
     if (uhf) mol.charge = 1, mol.multiplicity = 2;

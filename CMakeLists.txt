@@ -24,7 +24,9 @@ option(DUSK_BUILD_TESTS "Build tests" ${_dusk_top_default})
 # that ctest `python` (ctypes mirror of the C API) runs in every verify instead of skipping (tests/python_test.cmake)
 option(DUSK_PYTHON_TEST_SHARED "Build libdusk_py.so from the static library for ctest python (static test builds, Linux)" ON)
 set(_dusk_py_shared OFF)
-if(NOT DUSK_SHARED AND DUSK_BUILD_TESTS AND DUSK_PYTHON_TEST_SHARED AND UNIX AND NOT APPLE)
+# only with the BITE submodule (built PIC below): an installed static BITE need not be position independent
+if(NOT DUSK_SHARED AND DUSK_BUILD_TESTS AND DUSK_PYTHON_TEST_SHARED AND UNIX AND NOT APPLE AND NOT DUSK_BITE_PREFIX
+   AND NOT bite_DIR)
   set(_dusk_py_shared ON)
 endif()
 option(DUSK_BUILD_PROGRAMS "Build the example and benchmark programs" ${_dusk_top_default})

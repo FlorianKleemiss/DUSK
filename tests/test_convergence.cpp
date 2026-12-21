@@ -4,7 +4,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#if defined(_WIN32)
+#include <io.h>  // dup, dup2, close (POSIX names, _CRT_NONSTDC_NO_DEPRECATE in tests/CMakeLists.txt)
+#include <stdlib.h>
+static int setenv(const char* n, const char* v, int) { return _putenv_s(n, v); }
+static int unsetenv(const char* n) { return _putenv_s(n, ""); }
+#else
 #include <unistd.h>
+#endif
 #include <limits>
 #include <random>
 #include <sstream>
@@ -634,9 +641,9 @@ TEST_CASE("convergence: the Hessian eigenvalue check reports an unconverged stop
   setenv("DUSK_HESSIAN_CHECK_PRODUCTS", "2", 1);
   o.verbosity = 1;
   std::fflush(stdout);
-  const auto log = std::filesystem::temp_directory_path() / "dusk_w1_eigen_check.txt";
+  const auto log = temp_dir() / "dusk_w1_eigen_check.txt";
   const int saved = dup(1);
-  std::freopen(log.c_str(), "w", stdout);
+  std::freopen(log.string().c_str(), "w", stdout);
   const Result cut = SCF(water(), basis, o).run();
   std::fflush(stdout);
   dup2(saved, 1);
@@ -651,7 +658,7 @@ TEST_CASE("convergence: the Hessian eigenvalue check reports an unconverged stop
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   CHECK(text.find("lowest-Hessian-eigenvalue check stopped at its 2-product cap") != std::string::npos);
   std::filesystem::remove(log);
-  const auto js = std::filesystem::temp_directory_path() / "dusk_w1_eigen_check.json";
+  const auto js = temp_dir() / "dusk_w1_eigen_check.json";
   write_json(js, cut, false);
   std::ifstream jin(js);
   const std::string j((std::istreambuf_iterator<char>(jin)), std::istreambuf_iterator<char>());

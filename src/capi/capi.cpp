@@ -250,7 +250,7 @@ int dusk_set_ecp(dusk_scf* scf, const char* name_or_file) {
     auto c = dusk::load_ecp(s.molecule(), name_or_file);
     const int n = static_cast<int>(c.size());
     s.set_ecp(std::move(c));
-    need(scf).ecp = name_or_file;
+    if (n > 0) need(scf).ecp = name_or_file;  // 0 changes nothing (set_ecp ignores an empty list)
     return n;
   });
 }

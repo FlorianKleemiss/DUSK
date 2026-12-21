@@ -11,7 +11,11 @@
 #include <numbers>
 #include <string>
 
+#if defined(_WIN32)
+#include <io.h>  // dup, dup2, close (POSIX names, _CRT_NONSTDC_NO_DEPRECATE in tests/CMakeLists.txt)
+#else
 #include <unistd.h>
+#endif
 
 #include "doctest.h"
 
