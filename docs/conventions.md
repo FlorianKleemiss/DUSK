@@ -259,6 +259,9 @@ densities and the two times decide (the first, of a guess density, is not repres
 used and removed). Post-HF is next (bite's `mo_eri_half`, docs/TODO.md).
 Two `SCF` objects may live at once and run in two threads: timers and error messages are thread-local, nothing else is global except
 the basis directory (`set_basis_directory` is not synchronised).
+On Linux the default directory is refused when it is held in RAM (tmpfs or ramfs, e.g. `/tmp` on a diskless node): the file
+would count against the job's memory. The data is then recomputed, or, where only the disk route fits, the run stops with an
+error. A `scratch_dir` you set yourself is used as it is.
 
 ## DFT
 Functionals: `parse_functional` takes the aliases lda/svwn (VWN3 as in occ/Gaussian), svwn5, pbe, blyp, b3lyp (libxc's VWN-RPA form),

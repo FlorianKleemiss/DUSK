@@ -13,6 +13,9 @@
 #define DUSK_SEEK _fseeki64
 #else
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/vfs.h>
+#endif
 #define DUSK_GETPID getpid
 #define DUSK_SEEK fseeko
 #endif
@@ -40,6 +43,19 @@ std::string show(const fs::path& p) {
   return std::string(u.begin(), u.end());
 }
 
+// tmpfs or ramfs (also the root of a diskless cluster node): a file there is memory, charged to the job's limit
+bool held_in_ram(const fs::path& d) {
+#ifdef __linux__
+  struct statfs s;
+  if (statfs(d.c_str(), &s) != 0) return false;
+  const auto type = static_cast<unsigned long>(s.f_type) & 0xffffffffUL;
+  return type == 0x01021994UL || type == 0x858458f6UL;  // TMPFS_MAGIC, RAMFS_MAGIC
+#else
+  (void)d;
+  return false;
+#endif
+}
+
 }  // namespace
 
 void require_free_space(const fs::path& dir, std::size_t bytes) {
@@ -55,6 +71,11 @@ void require_free_space(const fs::path& dir, std::size_t bytes) {
 
 ScratchName::ScratchName(const std::string& dir, std::size_t bytes) {
   const fs::path d = dir_or_cwd(fs::path(std::u8string(dir.begin(), dir.end())));  // Options strings are UTF-8
+  // only the default: a scratch_dir the caller named is taken as meant, RAM or not
+  if (dir.empty() && held_in_ram(d))
+    throw std::runtime_error("the working directory '" + show(d) + "' is held in RAM, a scratch file of " +
+                             std::to_string(bytes >> 20) +
+                             " MB there would be memory over memory_mb; set scratch_dir to a directory on a disk");
   require_free_space(d, bytes);
   static std::atomic<unsigned> counter{0};
   for (int attempt = 0; attempt < 100; ++attempt) {
