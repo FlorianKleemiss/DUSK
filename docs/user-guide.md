@@ -94,7 +94,8 @@ Frequently used fields:
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
-| `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products |
+| `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products; dropped when the fitting tensor does not fit `memory_mb` |
+| `hessian_threshold` | 0 | screening threshold of those products where they are integral-direct (0 = `integral_threshold`); 100 x `integral_threshold` leaves the converged energy alone |
 | `damping`, `level_shift` | 0 | for difficult cases |
 | `stability_check` | false | lowest orbital-Hessian eigenvalue after convergence; follows saddle points downhill; a UHF singlet that converged to the restricted solution without it prints a note at verbosity 1 |
 | `broken_symmetry` | 0 | degrees of HOMO-LUMO mixing in the UHF guess, to reach broken-symmetry solutions |
@@ -243,7 +244,9 @@ MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section
    builder gets half of it and runs integral-direct RI (same fit, however many passes over B that takes; one line at
    verbosity 1 when B is computed more than twice per build). Before, each planned with 3/4 of its own (both in core up to 1.5 x `memory_mb`). Other builders:
    the second gets what the first leaves. An in-core RI builder keeps its temporary K block (up to 256 MB) within
-   its share as long as that leaves the block 32 MB. `Options::hessian_df` builders get the rest of the 3/4.
+   its share as long as that leaves the block 32 MB. `Options::hessian_df` builders get the 3/4 less
+   what the others hold between builds (the chunk buffers of integral-direct builds are free by then); if the fitting
+   tensor does not fit that, the products are exact (one line at verbosity 1).
    Integral-direct J/K (`jk` Direct, stored integrals over `memory_mb` with `spill` Never, spilled integrals once
    dropped): bite::build_jk's chunk buffers, at most 4 a thread of a two-density J and K build (128 nbf^2 threads
    bytes, within the 3/4; alanine def2-TZVP, 16 threads: 102 MB). Before 2026-12-19 the plan counted them as 0 while
