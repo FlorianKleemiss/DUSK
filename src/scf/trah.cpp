@@ -18,7 +18,7 @@ namespace {
 // occ::qm::SecondOrderSettings
 constexpr double kTrustMax = 1.0, kTrustFirst = 0.5, kTrustMin = 1e-4, kModelErrorShare = 0.1, kNoise = 1e-8;
 constexpr double kUnjudgedRise = 1e-6;  // NoSpherA2: a step predicted to gain less than the noise is taken unless E rises this much
-constexpr int kMicroMax = 30;
+constexpr int kMicroMax = 100;  // 30 never resolved the soft orbital rotation (curvature ~1e-6) of open-shell CoF, TiBr, CrS
 
 using Vec = std::vector<double>;
 double dot(const Vec& a, const Vec& b) {
@@ -74,7 +74,7 @@ void Trah::reset() {
   pred_ = 0;
   boundary_ = false;
   floored_ = 0;
-  kappa_.clear(), B_.clear(), HB_.clear();
+  kappa_.clear(), B_.clear(), HB_.clear(), H0B_.clear();
 }
 
 Vec Trah::gradient(const std::vector<Matrix>& C, const std::vector<Matrix>& F, Vec* hdiag) const {
@@ -200,15 +200,16 @@ void Trah::remember(Vec b, Vec w) {
   orthonormalise();
 }
 
-void Trah::learn(const Vec& b, const Vec& Hb) {
-  Vec w = hessian_vector(b, false);
-  for (std::size_t i = 0; i < w.size(); ++i) w[i] = Hb[i] - w[i];
+Vec Trah::learn(const Vec& b, Vec H0b) {
+  Vec w = hessian_vector(b, true, false);
+  for (std::size_t i = 0; i < w.size(); ++i) H0b[i] += w[i];
   remember(b, std::move(w));
+  return H0b;
 }
 
 // H0 v + Q W^T v + W Q^T v - Q (Q^T W) Q^T v: exact on span Q where the memory is exact (QW = Q^T W, symmetrised)
-Vec Trah::model_product(const Vec& v, const Matrix& QW) {
-  Vec Hv = hessian_vector(v, false);
+Vec Trah::model_product(const Vec& v, const Matrix& QW, Vec& H0v) {
+  Vec Hv = H0v = hessian_vector(v, false);
   const std::size_t m = Q_.size();
   Vec c(m), d(m);
   for (std::size_t k = 0; k < m; ++k) c[k] = dot(Q_[k], v), d[k] = dot(W_[k], v);
@@ -220,8 +221,8 @@ Vec Trah::model_product(const Vec& v, const Matrix& QW) {
   return Hv;
 }
 
-Vec Trah::hessian_vector(const Vec& v, bool two_electron) {
-  if (rohf_) return rohf_hessian_vector(v, two_electron);
+Vec Trah::hessian_vector(const Vec& v, bool two_electron, bool model) {
+  if (rohf_) return rohf_hessian_vector(v, two_electron, model);
   const std::size_t ns = nocc_.size();
   std::vector<Matrix> V(ns), Co(ns), Cv(ns), Y(ns), dD(ns), dF;
   std::size_t at = 0;
@@ -237,7 +238,7 @@ Vec Trah::hessian_vector(const Vec& v, bool two_electron) {
     for (std::size_t i = 0; i < X.rows; ++i)
       for (std::size_t j = 0; j < X.cols; ++j) dD[s](i, j) += X(j, i);
   }
-  if (two_electron) model_.response(Dref_, dD, dF, false, 0, &Co, &Y);
+  if (two_electron) model_.response(Dref_, dD, dF, false, 0, &Co, &Y, model);
   else {
     dF.assign(ns, Matrix(Dref_[0].rows, Dref_[0].cols));
     model_terms_ = model_.term_response(Dref_, dD, dF);
@@ -246,8 +247,10 @@ Vec Trah::hessian_vector(const Vec& v, bool two_electron) {
   Hv.reserve(v.size());
   for (std::size_t s = 0; s < ns; ++s) {
     Matrix M = la::gemm(la::gemm(Cv[s], true, dF[s], false), false, Co[s], false);
-    la::axpy(M, 1.0, la::gemm(Fvv_[s], false, V[s], false));
-    la::axpy(M, -1.0, la::gemm(V[s], false, Foo_[s], false));
+    if (model) {
+      la::axpy(M, 1.0, la::gemm(Fvv_[s], false, V[s], false));
+      la::axpy(M, -1.0, la::gemm(V[s], false, Foo_[s], false));
+    }
     for (std::size_t i = 0; i < M.cols; ++i)
       for (std::size_t a = 0; a < M.rows; ++a) Hv.push_back(fac_ * M(a, i));
   }
@@ -265,7 +268,7 @@ Vec Trah::diagonal() const {
 // ROHF (experimental, see rohf.hpp; NoSpherA2's hessian_vector under rohf): dC = C K with the whole shared K. Its (o,c)
 // and (v,o) parts leave the density of one spin alone but enter the F terms, since F(v,c) of one spin alone does not
 // vanish at an ROHF solution. H v = P^T of the unrestricted products fac (dC_v^T F C_o + C_v^T dF C_o + C_v^T F dC_o)
-Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron) {
+Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron, bool model) {
   const std::size_t n = Cref_[0].cols;
   const Matrix dC = la::gemm(Cref_[0], false, rohf::rotation(v, nocc_[0], nocc_[1], n), false);
   std::vector<Matrix> dD(2), dF, Co(2), Y(2);
@@ -276,7 +279,7 @@ Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron) {
     for (std::size_t i = 0; i < X.rows; ++i)
       for (std::size_t j = 0; j < X.cols; ++j) dD[s](i, j) += X(j, i);
   }
-  if (two_electron) model_.response(Dref_, dD, dF, false, 0, &Co, &Y);
+  if (two_electron) model_.response(Dref_, dD, dF, false, 0, &Co, &Y, model);
   else {
     dF.assign(2, Matrix(Dref_[0].rows, Dref_[0].cols));
     model_terms_ = model_.term_response(Dref_, dD, dF);
@@ -286,9 +289,10 @@ Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron) {
     const std::size_t no = nocc_[s];
     const Matrix Co = columns(Cref_[s], 0, no), Cv = columns(Cref_[s], no, n), dCo = columns(dC, 0, no), dCv = columns(dC, no, n);
     const Matrix FCo = la::gemm(Fref_[s], false, Co, false);
-    Matrix M = la::gemm(dCv, true, FCo, false);
+    Matrix M(n - no, no);
+    if (model) M = la::gemm(dCv, true, FCo, false);
     Matrix T = la::gemm(dF[s], false, Co, false);
-    la::axpy(T, 1.0, la::gemm(Fref_[s], false, dCo, false));
+    if (model) la::axpy(T, 1.0, la::gemm(Fref_[s], false, dCo, false));
     la::axpy(M, 1.0, la::gemm(Cv, true, T, false));
     for (std::size_t i = 0; i < no; ++i)
       for (std::size_t a = 0; a < n - no; ++a) Hv.push_back(fac_ * M(a, i));
@@ -306,7 +310,7 @@ Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron) {
 // B3LYP 27/24, def2-TZVP r2SCAN 40/26, gly3 r2SCAN 19/12; small molecules lose a few (water 7/9-10, benzene 9/10)
 // where the memory spans much of the rotation space (docs/performance.md, U10). HF keeps it (J/K do not depend on the
 // density; alanine 11 against 13).
-Vec Trah::precondition(const Vec& r, double shift, bool refine) {
+Vec Trah::precondition(const Vec& r, double shift, bool refine, Vec* H0x) {
   constexpr double kPcgTol = 1e-2;
   Vec d(r.size()), x(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), x[i] = r[i] / d[i];
@@ -318,21 +322,23 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine) {
   Matrix QW(m, m);
   for (std::size_t k = 0; k < m; ++k)
     for (std::size_t l = 0; l <= k; ++l) QW(k, l) = QW(l, k) = 0.5 * (dot(Q_[k], W_[l]) + dot(Q_[l], W_[k]));
-  Vec Ax = model_product(x, QW);
+  Vec h, Ax = model_product(x, QW, h);
   // no response and no memory (or, with XC, a stale one): the diagonal, as above
   if (!model_terms_ && (Q_.empty() || model_.xc())) return x;
+  if (H0x) *H0x = h;
   Vec res(r.size()), z(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) res[i] = r[i] - (Ax[i] - shift * x[i]), z[i] = res[i] / d[i];
   Vec p = z;
   double rz = dot(res, z);
   const double stop = kPcgTol * norm(r);
   for (int k = 0; k < refine_steps_ && norm(res) > stop; ++k) {
-    Vec Ap = model_product(p, QW);
+    Vec Ap = model_product(p, QW, h);
     for (std::size_t i = 0; i < p.size(); ++i) Ap[i] -= shift * p[i];
     const double pAp = dot(p, Ap);
     if (!(pAp > 0)) break;
     const double a = rz / pAp;
     for (std::size_t i = 0; i < p.size(); ++i) x[i] += a * p[i], res[i] -= a * Ap[i], z[i] = res[i] / d[i];
+    for (std::size_t i = 0; H0x && i < p.size(); ++i) (*H0x)[i] += a * h[i];
     const double rzn = dot(res, z);
     for (std::size_t i = 0; i < p.size(); ++i) p[i] = z[i] + (rzn / rz) * p[i];
     rz = rzn;
@@ -351,6 +357,8 @@ Trah::Outcome Trah::step(double E, std::vector<Matrix>& C, const std::vector<Mat
   for (double k : kappa_) kmax = std::max(kmax, std::abs(k));
   if (stepped && E > Eref_ + (judged ? noise : kUnjudgedRise) && kmax > 1e-6) {
     ++rejected;
+    // trust_update only sees judged steps: without this the re-solve below repeats the rejected step forever
+    if (!judged) trust_ = std::max(kTrustMin, 0.25 * std::min(trust_, norm(kappa_)));
     model_.restore_terms();
     // a radius this small says the model is worthless at these orbitals: twice in a row and DIIS gets them back
     floored_ = trust_ <= kTrustMin * 1.000001 ? floored_ + 1 : 0;
@@ -368,7 +376,7 @@ Trah::Outcome Trah::step(double E, std::vector<Matrix>& C, const std::vector<Mat
   floored_ = 0;
   Eref_ = E;
   set_reference(C, D, F);
-  B_.clear(), HB_.clear();
+  B_.clear(), HB_.clear(), H0B_.clear();
   solve(true);
   C = rotate(Cref_, kappa_);
   model_.save_terms();
@@ -383,17 +391,23 @@ void Trah::solve(bool extend) {
   const Vec& g = g_;
   const double gnorm = norm(g);
   const double tol = std::max(gnorm * std::min(0.1, std::max(1e-3, std::sqrt(gnorm))), gtol_);
-  auto add = [&](Vec b) {
+  // h = H0 b where the preconditioner knows it: linear in b, so it follows b through the orthogonalisation without
+  // another perturbation response
+  auto add = [&](Vec b, Vec h) {
+    const double n0 = norm(b);
     for (int pass = 0; pass < 2; ++pass)
-      for (const Vec& Bk : B_) {
-        const double c = dot(Bk, b);
-        for (std::size_t i = 0; i < b.size(); ++i) b[i] -= c * Bk[i];
+      for (std::size_t k = 0; k < B_.size(); ++k) {
+        const double c = dot(B_[k], b);
+        for (std::size_t i = 0; i < b.size(); ++i) b[i] -= c * B_[k][i];
+        for (std::size_t i = 0; i < h.size(); ++i) h[i] -= c * H0B_[k][i];
       }
     const double nb = norm(b);
     if (nb < 1e-10) return false;
-    scale(b, 1.0 / nb);
-    HB_.push_back(hessian_vector(b));
-    learn(b, HB_.back());
+    if (nb < 0.5 * n0) h.clear();  // mostly cancelled: its error would grow by n0 / nb
+    scale(b, 1.0 / nb), scale(h, 1.0 / nb);
+    if (h.empty()) h = hessian_vector(b, false);
+    HB_.push_back(learn(b, h));
+    H0B_.push_back(std::move(h));
     B_.push_back(std::move(b));
     return true;
   };
@@ -410,9 +424,9 @@ void Trah::solve(bool extend) {
     return;
   }
   if (extend && B_.empty()) {
-    Vec x = precondition(g, 0, true);
-    scale(x, -1.0);
-    add(std::move(x));
+    Vec h, x = precondition(g, 0, true, &h);
+    scale(x, -1.0), scale(h, -1.0);
+    add(std::move(x), std::move(h));
   }
   Matrix Hs;
   Vec gs, xs;
@@ -473,7 +487,8 @@ void Trah::solve(bool extend) {
     for (std::size_t i = 0; i < g.size(); ++i) r[i] = g[i] + Hk[i] - shift * kappa[i];
     if (!extend || norm(r) < tol || micro >= kMicroMax) break;
     scale(r, -1.0);
-    if (!add(precondition(r, shift, true))) break;
+    Vec h, x = precondition(r, shift, true, &h);
+    if (!add(std::move(x), std::move(h))) break;
     ++micro;
   }
   kappa_ = std::move(kappa);
@@ -526,8 +541,7 @@ double Trah::lowest_eigenvalue(bool* converged, int max_products) {
       break;
     }
     scale(b, 1.0 / nb);
-    HB.push_back(hessian_vector(b));
-    learn(b, HB.back());
+    HB.push_back(learn(b, hessian_vector(b, false)));
     B.push_back(b);
     const std::size_t m = B.size();
     Matrix Hs(m, m);
@@ -565,8 +579,7 @@ Trah::Mode Trah::lowest_mode(int starts, double tol, int max_products, bool sadd
     const double nb = norm(b);
     if (nb < 1e-10) return false;
     scale(b, 1.0 / nb);
-    HB.push_back(hessian_vector(b));
-    learn(b, HB.back());
+    HB.push_back(learn(b, hessian_vector(b, false)));
     B.push_back(std::move(b));
     ++out.products;
     return true;

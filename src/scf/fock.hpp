@@ -42,8 +42,9 @@ class FockModel {
   /// from direct ones at that threshold, unless exact: Fock builds and energies never use either.
   /// xc_secant > 0: a meta-GGA XC kernel as the secant over D +- xc_secant dD (XC::response); others ignore it.
   /// Co, Y (both or neither): dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T, passed on to JKBuilder::build_response.
+  /// Without `terms` the perturbations are left out (term_response adds them).
   void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact = false,
-                double xc_secant = 0, const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr);
+                double xc_secant = 0, const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr, bool terms = true);
   /// Only the perturbation part of response(), added to dF (sized): no J/K build, not counted. False when no term
   /// has a response. with_solvent = false leaves out the term of Options::solvent (response_products adds it to J).
   bool term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,

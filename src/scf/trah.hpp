@@ -48,7 +48,8 @@ class Trah {
   void set_reference(const std::vector<Matrix>& C, const std::vector<Matrix>& D, const std::vector<Matrix>& F);
   /// Without `two_electron`: the cheap model Hessian (orbital-energy part and perturbation responses, no J/K
   /// build) that the preconditioner solves with.
-  std::vector<double> hessian_vector(const std::vector<double>& v, bool two_electron = true);
+  /// Without `model`: only the two-electron part, H v = H0 v + that.
+  std::vector<double> hessian_vector(const std::vector<double>& v, bool two_electron = true, bool model = true);
 
   enum class Outcome { Stepped, Rejected, GiveUp };
   /// One macro iteration at the orbitals C (densities D, Fock F, energy E built from them): judge the previous
@@ -89,14 +90,15 @@ class Trah {
   void solve(bool extend);
   void remember(std::vector<double> b, std::vector<double> w);
   void orthonormalise();
-  void learn(const std::vector<double>& b, const std::vector<double>& Hb);  ///< remember b with Hb - H0 b
-  std::vector<double> model_product(const std::vector<double>& v, const Matrix& QW);
+  std::vector<double> learn(const std::vector<double>& b, std::vector<double> H0b);  ///< H b from H0 b; remembers b with (H - H0) b
+  std::vector<double> model_product(const std::vector<double>& v, const Matrix& QW, std::vector<double>& H0v);
   /// the diagonal of the orbital part of the Hessian, fac (F_aa - F_ii), unfloored
   std::vector<double> diagonal() const;
-  std::vector<double> rohf_hessian_vector(const std::vector<double>& v, bool two_electron);
+  std::vector<double> rohf_hessian_vector(const std::vector<double>& v, bool two_electron, bool model);
   /// (H - shift)^-1 r by the diagonal; with `refine` and a perturbation response, improved by a few conjugate-
   /// gradient steps on the model Hessian (only where the terms were evaluated at the reference density)
-  std::vector<double> precondition(const std::vector<double>& r, double shift, bool refine = false);
+  std::vector<double> precondition(const std::vector<double>& r, double shift, bool refine = false,
+                                   std::vector<double>* H0x = nullptr);
 
   FockModel& model_;
   std::vector<int> nocc_;
@@ -107,7 +109,7 @@ class Trah {
   int floored_ = 0;
   std::vector<Matrix> Cref_, Dref_, Fref_, Foo_, Fvv_;
   std::vector<double> g_, hdiag_, kappa_;
-  std::vector<std::vector<double>> B_, HB_;
+  std::vector<std::vector<double>> B_, HB_, H0B_;
   const Matrix* S_;
   std::vector<std::vector<double>> Q_, W_;
   std::vector<Matrix> Cq_;

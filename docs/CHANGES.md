@@ -3,6 +3,22 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-28
+
+- Second order with a perturbation that has a response (XCW, PCM) computes 3 instead of 5 perturbation responses per
+  Hessian product: `Trah::learn` no longer repeats those of `solve`. Results change by rounding only. Tests: the
+  existing ones of test_solver and test_convergence. [trah-single-response]
+
+- Second order no longer repeats a rejected step. A step whose predicted gain is below the noise of a Fock build was
+  rejected when the energy rose, but the trust radius stayed, so the same step came back until `max_iterations`. Seen in
+  DFT runs of linear open-shell molecules (S2+, S2-, O2+, NO, CrS, CoF, TiBr), 31 of about 4600 runs of the accuracy
+  comparison with ORCA and occ. The radius now shrinks to a quarter of the rejected step. Test: test_convergence "a
+  rejected second-order step below the noise is shortened, S2- TPSS". [scf-stuck-step]
+- A second-order step may use up to 100 Hessian products (30 before). Five of those 31 runs (CoF, TiBr, CrS) also have
+  an orbital rotation that costs almost no energy (curvature ~1e-6); 30 products did not resolve it and the gradient
+  stayed just above the threshold. Steps that reach their tolerance earlier are unchanged. Test: test_convergence "a
+  nearly free orbital rotation is resolved within a second-order step, CoF TPSS". [scf-soft-mode]
+
 ## 2026-12-27
 
 - `Options::hessian_threshold` (new, default 0 = off): the second-order solver's exact, integral-direct Hessian products
