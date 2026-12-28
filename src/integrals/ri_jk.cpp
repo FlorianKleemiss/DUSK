@@ -98,6 +98,12 @@ inline void gemm_tn(int m, int n, int k, const double* a, int lda, const double*
 inline void gemm_tn(int m, int n, int k, const float* a, int lda, const float* b, int ldb, float* c, int ldc) {
   cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, m, n, k, 1.0f, a, lda, b, ldb, 1.0f, c, ldc);
 }
+inline void gemm_nt(int m, int n, int k, const double* a, int lda, const double* b, int ldb, double* c, int ldc) {
+  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, m, n, k, 1.0, a, lda, b, ldb, 1.0, c, ldc);
+}
+inline void gemm_nt(int m, int n, int k, const float* a, int lda, const float* b, int ldb, float* c, int ldc) {
+  cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, m, n, k, 1.0f, a, lda, b, ldb, 1.0f, c, ldc);
+}
 template <class T, class R>
 void half_transform(const T* B, std::size_t naux, const RIBuilder::Rows& rows, std::size_t q0, std::size_t nq,
                     const R* W, std::size_t ldw, std::size_t rw, R* Z, int nt,
@@ -628,6 +634,56 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
       for (std::size_t j = 0; j < i; ++j) k(i, j) = k(j, i);
 }
 
+template <class R>
+bool RIBuilder::exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
+                             std::vector<R>& z, std::vector<std::vector<R>>& work) {
+  const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped, rtot = W.cols;
+  if (rtot == 0) return false;
+  fit_tensor();
+  const std::size_t nq = std::clamp<std::size_t>(temp_bytes_ / (8 * n * rtot), 1, na - q0);
+  z.resize(n * rtot * nq);
+  const std::vector<R> w(W.a.begin(), W.a.end());
+  std::vector<Matrix> V;
+  std::vector<std::vector<R>> v, x;
+  for (const Seg& g : seg) V.emplace_back(n, g.c1 - g.c0), v.emplace_back(n * (g.c1 - g.c0)), x.emplace_back((g.c1 - g.c0) * (g.c1 - g.c0) * nq);
+  for (std::size_t qb = q0; qb < na; qb += nq) {
+    const std::size_t q = std::min(nq, na - qb), ld = rtot * q;
+    {
+      Timer tm("ri_k_dgemm");
+      if (!B_.empty()) half_transform(B_.data(), na, batches_[0].rows, qb, q, w.data(), rtot, rtot, z.data(), team(threads_), work, true);
+      else half_transform(B32_.data(), na, batches_[0].rows, qb, q, w.data(), rtot, rtot, z.data(), team(threads_), work, true);
+    }
+    Timer tm("ri_k_occ");
+    for (std::size_t k = 0; k < seg.size(); ++k) {  // X[i][j q] = sum_mu W[mu][i] Z[mu][j q], V[mu][i] += Z X^T
+      const std::size_t r = seg[k].c1 - seg[k].c0, rq = r * q;
+      const R* zs = z.data() + seg[k].c0 * q;
+      std::fill(x[k].begin(), x[k].end(), R(0)), std::fill(v[k].begin(), v[k].end(), R(0));
+      gemm_tn((int)r, (int)rq, (int)n, w.data() + seg[k].c0, (int)rtot, zs, (int)ld, x[k].data(), (int)rq);
+      gemm_nt((int)n, (int)r, (int)rq, zs, (int)ld, x[k].data(), (int)rq, v[k].data(), (int)r);
+      for (std::size_t i = 0; i < v[k].size(); ++i) V[k].a[i] += v[k][i];
+    }
+  }
+  std::vector<Matrix> Kn(nd, Matrix(n, n));
+  for (std::size_t k = 0; k < seg.size(); ++k) {
+    const std::size_t r = seg[k].c1 - seg[k].c0;
+    Matrix M(r, r);
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)r, (int)r, (int)n, 1.0, W.data() + seg[k].c0, (int)rtot, V[k].data(), (int)r,
+                0.0, M.data(), (int)r);
+    for (std::size_t i = 0; i < r; ++i)
+      for (std::size_t j = 0; j < i; ++j) M(i, j) = M(j, i) = 0.5 * (M(i, j) + M(j, i));
+    lapack_int rr = (lapack_int)r, info = 0;
+    DUSK_LAPACK(dpotrf)("U", &rr, M.data(), &rr, &info);  // column-major U^T U = row-major L L^T
+    if (info != 0) return false;
+    cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, (int)n, (int)r, 1.0, M.data(), (int)r, V[k].data(), (int)r);
+    cblas_dsyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, (int)r, seg[k].sign, V[k].data(), (int)r, 1.0, Kn[seg[k].spin].data(), (int)n);
+  }
+  for (auto& k : Kn)
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < i; ++j) k(i, j) = k(j, i);
+  K = std::move(Kn);
+  return true;
+}
+
 void RIBuilder::load_batch(std::size_t i, double& read_seconds, std::size_t& read_batches) {
   using clock = std::chrono::steady_clock;
   const Batch& b = batches_[i];
@@ -818,6 +874,7 @@ void RIBuilder::build_occ(const std::vector<Matrix>& C, const std::vector<Matrix
   for (const Seg& g : seg)
     for (std::size_t m = 0; m < n; ++m)
       std::copy_n(C[g.spin].data() + m * C[g.spin].cols, g.c1 - g.c0, &W(m, g.c0));
+  if (occ_only_ && (low_ ? exchange_occ(W, seg, C.size(), *K, zf_, workf_) : exchange_occ(W, seg, C.size(), *K, z_, work_))) return;
   exchange(W, seg, C.size(), *K);
 }
 

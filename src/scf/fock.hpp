@@ -85,6 +85,8 @@ class FockModel {
   /// Asks the K(1/r) builder for single-precision K in the next build() (JKBuilder::set_low_precision; the SCF's early
   /// DIIS iterations, Options::ri_mixed_precision). The next build without it is a full one. last_low: the last build used it.
   bool low_precision_k = false, last_low = false;
+  /// Asks the K(1/r) builder for Options::ri_occ_k in the next build() from occupied orbitals; last_occ: it was used
+  bool occ_only_k = false, last_occ = false;
   /// Vxc and its response from the grid of Options::xc_coarse_level while set; the first build without it drops that grid
   bool coarse_xc = false;
   /// The XC kernel of Hessian products (response() without exact) from that grid as well, whatever grid the Fock builds use:

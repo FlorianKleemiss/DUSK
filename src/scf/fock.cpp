@@ -142,7 +142,12 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     JKBuilder* jk;
     ~LowOff() { if (jk) jk->set_low_precision(false); }
   } low_off{low ? jk_.get() : nullptr};
-  full = full || occ || (kacc_low_ && !low);  // a double K after single-precision ones: not on top of them
+  const bool part = !same && occ_only_k && occ && ax_ != 0 && jk_->set_occupied_only(true);
+  struct OccOff {
+    JKBuilder* jk;
+    ~OccOff() { if (jk) jk->set_occupied_only(false); }
+  } occ_off{part ? jk_.get() : nullptr};
+  full = full || occ || last_occ || (kacc_low_ && !low);  // a double K after single-precision ones: not on top of them
   std::vector<Matrix> dd = same ? std::vector<Matrix>() : D, J, K, KS;
   if (!full && !same)
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
@@ -157,6 +162,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     }
   }
   last_low = low;
+  if (!same) last_occ = part;
   kacc_low_ = low || (kacc_low_ && !full);
   auto accumulate = [&](std::vector<Matrix>& acc, std::vector<Matrix>& part) {
     if (full) acc = std::move(part);
@@ -167,7 +173,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     accumulate(Kacc_, K);
     accumulate(KSacc_, KS);
     Dbuilt_ = D;
-    jk_full_ = full && !low;
+    jk_full_ = full && !low && !part;
   }
   double exc = exc_;
   if (xc_ && !(same && xc_full_)) {

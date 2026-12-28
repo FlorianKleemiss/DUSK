@@ -240,6 +240,10 @@ struct Options {
   /// JKMethod::RI: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to
   /// its eigenvalues above guess_rank_cut times the largest one. Only the start orbitals see it. 0: exact.
   double guess_rank_cut = 1e-4;
+  /// JKMethod::RI with B in core: in DIIS iterations (and the guess) K is built from its action on the occupied orbitals
+  /// alone, K = V (C^T V)^-1 V^T with V = K C. Exact between occupied and any orbitals, so energy, commutator and density
+  /// are those of the full K; the virtual orbitals and their energies are not. Never under second order or SOSCF.
+  bool ri_occ_k = false;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;

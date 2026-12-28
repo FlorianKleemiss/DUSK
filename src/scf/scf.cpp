@@ -477,6 +477,7 @@ Result SCF::Impl::run() {
         Cg.push_back(std::move(Cs));
       }
       if (cheap) model.low_precision_k = true;
+      model.occ_only_k = cheap && opt.ri_occ_k;
       model.build(D, true, F, nullptr, false, cheap ? &Cg : nullptr);
       model.low_precision_k = false;
     }
@@ -694,8 +695,9 @@ Result SCF::Impl::run() {
       cosx_first_fine = true;
       if (opt.verbosity >= 1) std::printf("     XC: final grid from here on\n");
     }
+    model.occ_only_k = opt.ri_occ_k && !second && !soscf_on;
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
-    model.low_precision_k = false;
+    model.low_precision_k = model.occ_only_k = false;
     const bool built_low = model.last_low;
 
     if (shifted) {  // the stored Fock matrices and their commutators as the final grid would have given them
@@ -1018,7 +1020,7 @@ Result SCF::Impl::run() {
         // from take their first step now; otherwise the next iteration builds it at them. NoSpherA2 asks for a full
         // build; a difference build is exact to ~1e-11 Eh here (alanine HF), far below the 1e-8 the steps are judged by,
         // but model terms evaluated incrementally in this DIIS iteration (exact_evaluation(false)) are not
-        bool fresh = !worse && !xc_coarse && (terms.empty() || model.exact_terms);
+        bool fresh = !worse && !xc_coarse && !model.last_occ && (terms.empty() || model.exact_terms);
         for (int s = 0; s < ns && fresh; ++s) {
           Matrix d = D[s];
           la::axpy(d, -1.0, Dbuilt[s]);

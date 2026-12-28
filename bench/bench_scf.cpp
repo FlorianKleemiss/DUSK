@@ -97,6 +97,7 @@ int main(int argc, char** argv) {
           if (k == "xc_switch") o.xc_grid_switch = std::atof(v.c_str());
           if (k == "xc_final") o.xc_grid_final = std::atof(v.c_str());
           if (k == "guess_cut") o.guess_rank_cut = std::atof(v.c_str());
+          if (k == "occ_k") o.ri_occ_k = v != "0";
           if (k == "rescues") o.rescues = std::atoi(v.c_str());
           if (k == "conv") o.convergence = v == "sloppy" ? Convergence::sloppy() : v == "nos" ? Convergence::nosphera2() : v == "tight" ? Convergence::tight() : Convergence();
         }
