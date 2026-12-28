@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <random>
 #include <stdexcept>
 
 #include <bite/drivers.hpp>
@@ -21,6 +22,7 @@ namespace dusk {
 namespace {
 
 constexpr double kMB = 1048576.0;
+constexpr double kFitError = 1e-8;  // make_fitter: largest fit_error() of a Cholesky fit
 constexpr double kRankCut = 1e-13;  // relative eigenvalue of D below which a direction is dropped
 constexpr std::size_t kQSub = 512;  // columns of B gathered at a time per function (L2-sized buffer)
 
@@ -32,9 +34,39 @@ bite::FitOptions fit_options(const Options& opt, double omega) {
   return f;
 }
 
+// How well the fitter returns a density it can represent: coefficients c0 (fixed random numbers), gamma = M c0, c = solve(gamma);
+// the Coulomb norm of the error density, |c - c0|_M / |c0|_M.
+double fit_error(const bite::DensityFitter& fit) {
+  const int n = (int)fit.naux();
+  std::vector<double> c0(n), g(n), c(n), r(n);
+  std::mt19937 rng(1);
+  for (double& x : c0) x = (double)rng() / 4294967296.0 - 0.5;
+  const double* M = fit.metric().data();
+  cblas_dsymv(CblasRowMajor, CblasLower, n, 1.0, M, n, c0.data(), 1, 0.0, g.data(), 1);
+  const double norm = cblas_ddot(n, c0.data(), 1, g.data(), 1);
+  fit.solve(1, g.data(), c.data());
+  cblas_daxpy(n, -1.0, c0.data(), 1, c.data(), 1);
+  cblas_dsymv(CblasRowMajor, CblasLower, n, 1.0, M, n, c.data(), 1, 0.0, r.data(), 1);
+  return std::sqrt(std::abs(cblas_ddot(n, c.data(), 1, r.data(), 1)) / norm);
+}
+
 bite::DensityFitter make_fitter(const bite::Basis& aux, const Options& opt, double omega) {
   Timer tm("ri_fitter");  // metric and its factorisation
-  return bite::DensityFitter(aux, fit_options(opt, omega));
+  // bite leaves Cholesky for the eigen-decomposition at a condition estimate of 1e12. The 1-norm of the Coulomb metric grows
+  // with the molecule (476 atoms: 1.4e12, 358 s instead of 15, and the less accurate fit: 2.7e-10 against 7.7e-11 by fit_error), which says little about it: above 1e12 the error of a fit
+  // decides instead. The range-separated metrics can be ill-conditioned for real and keep bite's rule.
+  bite::FitOptions f = fit_options(opt, omega);
+  const double limit = f.max_condition;
+  if (omega == 0) f.max_condition = 1e16;
+  bite::DensityFitter fit(aux, f);
+  if (fit.info().method == bite::FitInfo::Method::Cholesky && fit.info().condition <= limit) return fit;
+  if (fit.info().method == bite::FitInfo::Method::Cholesky) {
+    const double e = fit_error(fit);
+    if (opt.verbosity >= 2) std::printf("     fitting metric: condition %.1e, error of a fit %.1e\n", fit.info().condition, e);
+    if (e < kFitError) return fit;
+  }
+  fit = bite::DensityFitter(aux, fit_options(opt, omega));
+  return fit;
 }
 
 // Threaded MKL is called from serial code only; this sets the thread count of the calling thread for its scope.
