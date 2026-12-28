@@ -16,8 +16,8 @@ covers it. Commits and branches in brackets.
 - `SecondOrder::Auto` no longer leaves DIIS for an energy more than 1 Eh above the lowest one in the first 7 iterations
   of a cold start. Ferrocene, Ni(CO)4 and MnO4- (PBE) overshoot once and come back: def2-TZVP, 8 threads, ferrocene PBE
   24.0 -> 7.3 s, Ni(CO)4 PBE 13.4 -> 1.8 s, same energies; 8 other metal complexes unchanged. [xc-grid-schedule]
-- Density fitting of large molecules: above a condition estimate of 1e12 the metric's Cholesky factor is kept when a test
-  fit returns a known density to 1e-8 (Coulomb norm), instead of always going to the eigen-decomposition. The estimate grows with the
+- Density fitting of large molecules: above 1000 auxiliary functions the condition limit of the metric's Cholesky factor
+  (1e12) grows with their number, and past 1e12 the factor is kept when a test fit returns a known density to 1e-8 (Coulomb norm), instead of always going to the eigen-decomposition. The estimate grows with the
   size of the molecule: 476 atoms/def2-SVP (23452 auxiliary functions, 1.4e12) spent 358 s there, now 15 s.
   [occ-ri-k]
 - `Options::ri_occ_k_from` (default 0 = off): from this many basis functions on, RI-K of the DIIS iterations is built from

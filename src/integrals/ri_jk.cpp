@@ -53,11 +53,13 @@ double fit_error(const bite::DensityFitter& fit) {
 bite::DensityFitter make_fitter(const bite::Basis& aux, const Options& opt, double omega) {
   Timer tm("ri_fitter");  // metric and its factorisation
   // bite leaves Cholesky for the eigen-decomposition at a condition estimate of 1e12. The 1-norm of the Coulomb metric grows
-  // with the molecule (476 atoms: 1.4e12, 358 s instead of 15, and the less accurate fit: 2.7e-10 against 7.7e-11 by fit_error), which says little about it: above 1e12 the error of a fit
-  // decides instead. The range-separated metrics can be ill-conditioned for real and keep bite's rule.
+  // with the molecule: 23452 functions of 476 atoms gave 1.4e12, 358 s instead of 15 and the less accurate fit (fit_error
+  // 2.7e-10 against 7.7e-11). So above 1000 functions the limit grows with their number, and past bite's limit fit_error has
+  // to confirm the Cholesky fit. Nearly coincident functions reach 1e10 per function and more and go to the eigen path as
+  // before; the range-separated metrics, ill-conditioned for real, keep bite's rule.
   bite::FitOptions f = fit_options(opt, omega);
   const double limit = f.max_condition;
-  if (omega == 0) f.max_condition = 1e16;
+  if (omega == 0) f.max_condition = std::max(limit, limit / 1000 * (double)aux.nbf());
   bite::DensityFitter fit(aux, f);
   if (fit.info().method == bite::FitInfo::Method::Cholesky && fit.info().condition <= limit) return fit;
   if (fit.info().method == bite::FitInfo::Method::Cholesky) {
