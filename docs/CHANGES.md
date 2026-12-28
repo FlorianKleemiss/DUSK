@@ -10,6 +10,10 @@ covers it. Commits and branches in brackets.
   DFT runs of linear open-shell molecules (S2+, S2-, O2+, NO, CrS, CoF, TiBr), 31 of about 4600 runs of the accuracy
   comparison with ORCA and occ. The radius now shrinks to a quarter of the rejected step. Test: test_convergence "a
   rejected second-order step below the noise is shortened, S2- TPSS". [scf-stuck-step]
+- A second-order step may use up to 100 Hessian products (30 before). Five of those 31 runs (CoF, TiBr, CrS) also have
+  an orbital rotation that costs almost no energy (curvature ~1e-6); 30 products did not resolve it and the gradient
+  stayed just above the threshold. Steps that reach their tolerance earlier are unchanged. Test: test_convergence "a
+  nearly free orbital rotation is resolved within a second-order step, CoF TPSS". [scf-soft-mode]
 
 ## 2026-12-20
 

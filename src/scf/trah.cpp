@@ -18,7 +18,7 @@ namespace {
 // occ::qm::SecondOrderSettings
 constexpr double kTrustMax = 1.0, kTrustFirst = 0.5, kTrustMin = 1e-4, kModelErrorShare = 0.1, kNoise = 1e-8;
 constexpr double kUnjudgedRise = 1e-6;  // NoSpherA2: a step predicted to gain less than the noise is taken unless E rises this much
-constexpr int kMicroMax = 30;
+constexpr int kMicroMax = 100;  // 30 never resolved the soft orbital rotation (curvature ~1e-6) of open-shell CoF, TiBr, CrS
 
 using Vec = std::vector<double>;
 double dot(const Vec& a, const Vec& b) {

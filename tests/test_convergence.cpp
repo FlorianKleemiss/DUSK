@@ -588,6 +588,22 @@ TEST_CASE("convergence: a rejected second-order step below the noise is shortene
   CHECK(std::abs(r.energy + 796.2017358) < 1e-5);
 }
 
+// The open shell of CoF turns about the axis at almost no cost (curvature ~1e-6, the next 1e-2). 30 products per step
+// did not resolve that direction: the gradient stayed near 1e-7 for any number of iterations.
+TEST_CASE("convergence: a nearly free orbital rotation is resolved within a second-order step, CoF TPSS") {
+  const auto mol = make_mol({{27, {0, 0, 0.44}}, {9, {0, 0, -1.32}}}, 0, 3);
+  const auto basis = load_basis(mol, "def2-svp");
+  Options o = tight(true);
+  o.method = "tpss";
+  o.grid_level = 4;
+  o.convergence.energy = 1e-10, o.convergence.commutator = 1e-8, o.convergence.gradient = 1e-8;
+  o.max_iterations = 60;
+  const Result r = SCF(mol, basis, o).run();
+  MESSAGE("CoF UKS TPSS/def2-SVP: converged ", r.converged, " in ", r.iterations, " iterations, E + 1482 ", r.energy + 1482);
+  CHECK(r.converged);
+  CHECK(std::abs(r.energy + 1482.3643568) < 1e-5);
+}
+
 // #38 as reported: bench_post's reference SCF (RHF alanine zwitterion/def2-SVP, energy 1e-13, integral threshold 1e-14)
 // did not converge in 100 iterations on the cluster (23 threads); here (2 threads) it stopped at iteration 83 only on
 // dE = 0.0. pyscf 2.15.1 RHF, conv_tol 1e-12, same geometry: -321.566884417453 Eh (15 cycles).
