@@ -181,6 +181,10 @@ class RIBuilder final : public JKBuilder {
     double sign;
   };
   void coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J);
+  /// B_ holds the raw (mu nu|P) until something other than J needs it: this multiplies it by M^-1/2, once. A pure
+  /// functional never does; its J puts M^-1 on the naux-vector instead
+  void fit_tensor();
+  bool raw_ = false;
   /// Wo (in core only): K = Zo Z^T + Z Zo^T per segment, Zo = B Wo from zo_ (computed when Wo or the Q blocking changed)
   void exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                 const Matrix* Wo = nullptr);

@@ -138,16 +138,42 @@ void half_transform(const T* B, std::size_t naux, const RIBuilder::Rows& rows, s
   ex.rethrow();
 }
 
-// gamma[q] = sum_row d[row] B[row][q]; then j[row] = sum_q B[row][q] gamma[q]
-void coulomb_rows(const double* B, std::size_t nrow, std::size_t naux, const double* d, double* gamma, double* j, int) {
-  cblas_dgemv(CblasRowMajor, CblasTrans, (int)nrow, (int)naux, 1.0, B, (int)naux, d, 1, 0.0, gamma, 1);
-  cblas_dgemv(CblasRowMajor, CblasNoTrans, (int)nrow, (int)naux, 1.0, B, (int)naux, gamma, 1, 0.0, j, 1);
-}
 // float B: the rows in kJBlocks fixed blocks (a rule of nrow alone, not of the thread count), each block's partial gamma
 // summed in row order, the partials added in block order: gamma is the same bit for bit run to run and for every thread
 // count. (Per-thread partials merged under omp critical in arrival order made ri_single_precision energies differ from
 // run to run at > 1 thread, Y6.) The partials take kJBlocks x naux doubles (64 x 8 bytes per auxiliary function).
 constexpr std::size_t kJBlocks = 64;
+// gamma[q] = sum_row d[row] B[row][q], then gamma := X X^T gamma if X (raw integrals: the metric), then
+// j[row] = sum_q B[row][q] gamma[q]. Sequential dgemv per block of rows on the thread that touched them first (static)
+void coulomb_rows(const double* B, std::size_t nrow, std::size_t naux, const double* d, double* gamma, double* j, int nt,
+                  const double* X = nullptr) {
+  const std::size_t nb = std::clamp<std::size_t>(nrow, 1, kJBlocks);
+  auto row = [&](std::size_t b) { return b * nrow / nb; };
+  std::vector<double> part(nb * naux);
+  dusk::blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(nt)
+  {
+    const int old = dusk::blas::set_num_threads_local(1);
+#pragma omp for schedule(static)
+    for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)nb; ++b)
+      cblas_dgemv(CblasRowMajor, CblasTrans, (int)(row(b + 1) - row(b)), (int)naux, 1.0, B + row(b) * naux, (int)naux, d + row(b), 1,
+                  0.0, part.data() + b * naux, 1);
+#pragma omp single
+    {
+      std::fill_n(gamma, naux, 0.0);
+      for (std::size_t b = 0; b < nb; ++b) cblas_daxpy((int)naux, 1.0, part.data() + b * naux, 1, gamma, 1);
+      if (X) {
+        cblas_dgemv(CblasRowMajor, CblasTrans, (int)naux, (int)naux, 1.0, X, (int)naux, gamma, 1, 0.0, part.data(), 1);
+        cblas_dgemv(CblasRowMajor, CblasNoTrans, (int)naux, (int)naux, 1.0, X, (int)naux, part.data(), 1, 0.0, gamma, 1);
+      }
+    }
+#pragma omp for schedule(static)
+    for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)nb; ++b)
+      cblas_dgemv(CblasRowMajor, CblasNoTrans, (int)(row(b + 1) - row(b)), (int)naux, 1.0, B + row(b) * naux, (int)naux, gamma, 1, 0.0,
+                  j + row(b), 1);
+    dusk::blas::set_num_threads_local(old);
+  }
+}
 void coulomb_rows(const float* B, std::size_t nrow, std::size_t naux, const double* d, double* gamma, double* j, int nt) {
   const std::size_t nb = std::clamp<std::size_t>(nrow, 1, kJBlocks), per = (nrow + nb - 1) / nb;
   std::vector<double> part(nb * naux);
@@ -279,7 +305,11 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
     if (!single) {
       B_.resize(rows * na);
       first_touch(B_.data());
+#if defined(DUSK_BITE_NO_BLAS)
       b_tensor_pairs(fitter_, basis, pairs, B_.data(), team(threads_), xroot_);
+#else
+      if (!B_.empty()) bite::coulomb_3c_pairs(basis, aux, pairs, B_.data(), fitter_.options().exec), raw_ = true;
+#endif
     } else {  // through a double buffer of at most temp_bytes_, one batch of pairs at a time
       B32_.resize(rows * na);
       first_touch(B32_.data());
@@ -340,7 +370,14 @@ void RIBuilder::limit_memory(std::size_t bytes) {
   if (in_core()) budget_ = std::min(budget_, std::max(0.0, static_cast<double>(bytes) - static_cast<double>(thread_bytes_)));
 }
 
+void RIBuilder::fit_tensor() {
+  if (!std::exchange(raw_, false)) return;
+  Timer tm("ri_btensor");
+  fitter_.apply_inverse_root(batches_[0].nrow, B_.data());
+}
+
 double RIBuilder::b(std::size_t mu, std::size_t nu, std::size_t q) const {
+  const_cast<RIBuilder*>(this)->fit_tensor();
   const Rows& r = batches_.at(0).rows;
   for (std::size_t j = r.ptr[mu]; j < r.ptr[mu + 1]; ++j)
     if (r.src[j] == nu) return B_.empty() ? B32_[r.row[j] * fitter_.naux() + q] : B_[r.row[j] * fitter_.naux() + q];
@@ -357,6 +394,7 @@ void RIBuilder::fitted_pairs(const Matrix& W, std::vector<double>& b) {
   const MklThreads guard(threads_);
   const std::size_t n = basis_.nbf(), na = fitter_.naux(), r = W.cols;
   const int nt = team(threads_);
+  fit_tensor();
   b.assign(r * r * na, 0.0);
   if (r == 0) return;
   if (!in_core()) {  // B batch by batch (read from disk or recomputed, as for K), all Q at once: Z is n r naux doubles
@@ -412,7 +450,8 @@ void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
     };
     // diagonal shell blocks hold (mu nu) and (nu mu) as separate rows, off-diagonal blocks one row for both
     each([&](std::size_t m, std::size_t v, bool diag, std::size_t o) { d[o] = diag ? D[s](m, v) : D[s](m, v) + D[s](v, m); });
-    if (!B_.empty()) coulomb_rows(B_.data(), b.nrow, na, d.data(), gamma.data(), j.data(), team(threads_));
+    // raw: M^-1 = X X^T, B = (mu nu|P) X
+    if (!B_.empty()) coulomb_rows(B_.data(), b.nrow, na, d.data(), gamma.data(), j.data(), team(threads_), raw_ ? fitter_.inverse_root().data() : nullptr);
     else coulomb_rows(B32_.data(), b.nrow, na, d.data(), gamma.data(), j.data(), team(threads_));
     each([&](std::size_t m, std::size_t v, bool, std::size_t o) { J[s](m, v) = J[s](v, m) = j[o]; });
   }
@@ -426,6 +465,7 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
   K.assign(nd, Matrix(n, n));
   last_passes_ = 0;
   if (rtot == 0) return;
+  fit_tensor();
   // per thread and density a private upper triangle of K, summed at the end (measured against one threaded dsyrk
   // per segment, sucrose def2-SVP: no difference at 8 threads, 1.2x faster at 24; docs\performance-rijk.md)
   kpriv_.resize((std::size_t)nt * nd * n * n);  // cleared by the threads in the first contract, not serially here
@@ -658,6 +698,7 @@ void RIBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std:
     return;
   }
   const MklThreads guard(threads_);
+  if (K) fit_tensor();  // before J: the same J, bit for bit, in every build that has a K
   if (J) coulomb(D, *J);
   if (!K) return;
   Timer tm("ri_k");
@@ -762,6 +803,7 @@ void RIBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Mat
 void RIBuilder::build_occ(const std::vector<Matrix>& C, const std::vector<Matrix>& D, std::vector<Matrix>* J,
                           std::vector<Matrix>* K) {
   const MklThreads guard(threads_);
+  if (K) fit_tensor();  // before J: the same J, bit for bit, in every build that has a K
   if (J) coulomb(D, *J);
   if (!K) return;
   Timer tm("ri_k");
@@ -793,6 +835,7 @@ void RIBuilder::build_response(const std::vector<Matrix>& Co, const std::vector<
     return build(dD, J, K);
   }
   const MklThreads guard(threads_);
+  fit_tensor();
   if (J) coulomb(dD, *J);
   Timer tm("ri_k");
   std::vector<Seg> seg;
