@@ -16,6 +16,10 @@ covers it. Commits and branches in brackets.
 - `SecondOrder::Auto` no longer leaves DIIS for an energy more than 1 Eh above the lowest one in the first 7 iterations
   of a cold start. Ferrocene, Ni(CO)4 and MnO4- (PBE) overshoot once and come back: def2-TZVP, 8 threads, ferrocene PBE
   24.0 -> 7.3 s, Ni(CO)4 PBE 13.4 -> 1.8 s, same energies; 8 other metal complexes unchanged. [xc-grid-schedule]
+- `Options::ri_occ_k_from` (default 0 = off): from this many basis functions on, RI-K of the DIIS iterations is built from
+  its action on the occupied orbitals (occ-RI-K, Manzer, Horn, Mardirossian and Head-Gordon 2015, compressed as in Lin's
+  ACE), and a full K once at the end for the virtual orbitals. The first step's line search then also uses one K of rank
+  nocc instead of two of rank 2 nocc. Test: test_jk "the cheap guess K, ...". [occ-ri-k]
 - `Options::xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` (off by default): Vxc of the early iterations from a lower
   grid level, the converged energy that of `grid_level`. Test: test_jk "the cheap guess K, the coarse XC grid and J from
   raw integrals end at the energy of the plain run". [xc-grid-schedule]

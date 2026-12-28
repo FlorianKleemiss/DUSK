@@ -356,6 +356,7 @@ Result SCF::Impl::run() {
     fock_key = model_key();
   }
   FockModel& model = *fock;
+  const bool occ_k = opt.ri_occ_k_from > 0 && (int)basis.nbf() >= opt.ri_occ_k_from;
   const int builds0 = model.builds, responses0 = model.responses, responses_df0 = model.responses_df;
   for (const Term& t : model_terms) t.p->strength_changed(t.strength);
 
@@ -477,7 +478,7 @@ Result SCF::Impl::run() {
         Cg.push_back(std::move(Cs));
       }
       if (cheap) model.low_precision_k = true;
-      model.occ_only_k = cheap && opt.ri_occ_k;
+      model.occ_only_k = cheap && occ_k;
       model.build(D, true, F, nullptr, false, cheap ? &Cg : nullptr);
       model.low_precision_k = false;
     }
@@ -695,7 +696,7 @@ Result SCF::Impl::run() {
       cosx_first_fine = true;
       if (opt.verbosity >= 1) std::printf("     XC: final grid from here on\n");
     }
-    model.occ_only_k = opt.ri_occ_k && !second && !soscf_on;
+    model.occ_only_k = occ_k && !second && !soscf_on && it > 1;  // the first step needs all of K(D)
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
     model.low_precision_k = model.occ_only_k = false;
     const bool built_low = model.last_low;
@@ -1091,17 +1092,21 @@ Result SCF::Impl::run() {
     // which for r2SCAN (alanine def2-TZVP) gives a curvature of -3.3 along a step whose energy curvature is +15;
     // the full step then raised E by 7 Eh and sent the run to second order (25x the time). LDA/GGA keep fxc.
     if (diis.size() == 1 && damp == 0) {
-      std::vector<Matrix> step = Dn, dF;
+      std::vector<Matrix> step = Dn, dF, Cn;
+      for (int s = 0; s < ns; ++s) Cn.push_back(occupied(C[s], nocc[s]));
+      bool stepped = false;
       for (int s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
       {
         const LowK low{cosx_coarse || (opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.jk()->prefers_orbitals()) ? model.jk() : nullptr};  // Options::cosx_grid_schedule: the coarse grid's K
-        model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
+        stepped = occ_k && !cosx_coarse && model.step_response(D, Dn, Cn, dF, kStepSecant);
+        if (!stepped) model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
       }
       double slope = 0, curv = 0;
       for (int s = 0; s < ns; ++s) slope += (uhf ? 1 : 2) * la::dot(F[s], step[s]), curv += (uhf ? 1 : 2) * la::dot(dF[s], step[s]);
       const double lambda = slope < 0 && curv > 0 ? std::min(1.0, -slope / curv) : 1.0;
       if (opt.verbosity >= 1 && lambda < 1) std::printf("     first step: %.3f of the Roothaan step\n", lambda);
       for (int s = 0; lambda < 1 && s < ns; ++s) Dn[s] = D[s], la::axpy(Dn[s], lambda, step[s]);
+      if (stepped) model.mix_step(lambda, Dn);
       if (lambda < 1) d_from_c = false;  // a mixed density is not C_occ C_occ^T: builders must take D
     }
     for (int s = 0; s < ns; ++s) {
@@ -1150,7 +1155,13 @@ Result SCF::Impl::run() {
   }
   if (opt.verbosity >= 2) print_timers(timers);
   // rotated orbitals are not canonical; ROHF orbitals are returned semicanonical in the mean Fock matrix (c, o, v)
-  if (rohf || ((second || soscf_on) && !canonical)) semicanonical();
+  // Options::ri_occ_k_from: the full K once at the final density, for the virtual orbitals and their energies
+  if (model.last_occ) {
+    std::vector<Matrix> Co;
+    for (int s = 0; s < ns && d_from_c; ++s) Co.push_back(occupied(C[s], nocc[s]));
+    model.build(D, true, F, &r.components, true, d_from_c ? &Co : nullptr);
+    semicanonical();
+  } else if (rohf || ((second || soscf_on) && !canonical)) semicanonical();
   // stability of a second-order solution within its own parametrisation (RHF->RHF, UHF->UHF): a negative lowest
   // eigenvalue marks a saddle point (Options::stability_check has done this already)
   model.coarse_response = false;

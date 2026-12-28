@@ -1988,6 +1988,25 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
     CHECK(std::abs(e[1] - e[0]) < 1e-9);
     CHECK(std::abs(e[2] - e[0]) < 1e-9);
   }
+  // Options::ri_occ_k_from: energy, density and all orbital energies, the virtual ones included, of the full K
+  for (const Case& c : {Case{false, "hf"}, Case{false, "b3lyp"}, Case{true, "hf"}, Case{true, "b3lyp"}, Case{false, "wb97x"}}) {
+    const Molecule mol = c.uhf ? methyl() : water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    Result r[2];
+    for (int k = 0; k < 2; ++k) {
+      Options o = with(JKMethod::RI, c.uhf);
+      o.method = c.method, o.convergence = Convergence::tight(), o.ri_occ_k_from = k;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      r[k] = scf.run();
+      REQUIRE(r[k].converged);
+      CHECK((timer_calls("ri_k_occ") > 0) == (k == 1));
+    }
+    CAPTURE(c.method);
+    CHECK(std::abs(r[1].energy - r[0].energy) < 1e-9);
+    for (std::size_t s = 0; s < r[0].wfn.eps.size(); ++s)
+      for (std::size_t i = 0; i < r[0].wfn.eps[s].size(); ++i) CHECK(std::abs(r[1].wfn.eps[s][i] - r[0].wfn.eps[s][i]) < 1e-6);
+  }
   // a run cut off on the corrected coarse grid leaves nothing behind for the next one
   {
     const Molecule mol = water();

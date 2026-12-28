@@ -53,6 +53,12 @@ class FockModel {
   bool solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1) const;
   /// JKBuilder::release_response of every builder: called when a run's response products are done
   void release_response();
+  /// The first step's line search: J/K of the density Dn = Co Co^T (full, from orbitals), dF = the change of F from the density
+  /// D of the last full build to Dn with the XC kernel at D. mix_step(lambda, Dm) then makes the J/K of Dm = D + lambda
+  /// (Dn - D), which are linear in the density, the ones the next build at Dm uses. False: not possible, nothing done.
+  bool step_response(const std::vector<Matrix>& D, const std::vector<Matrix>& Dn, const std::vector<Matrix>& Co,
+                     std::vector<Matrix>& dF, double xc_secant);
+  void mix_step(double lambda, const std::vector<Matrix>& Dm);
   void save_terms();
   void restore_terms();
 
@@ -85,7 +91,7 @@ class FockModel {
   /// Asks the K(1/r) builder for single-precision K in the next build() (JKBuilder::set_low_precision; the SCF's early
   /// DIIS iterations, Options::ri_mixed_precision). The next build without it is a full one. last_low: the last build used it.
   bool low_precision_k = false, last_low = false;
-  /// Asks the K(1/r) builder for Options::ri_occ_k in the next build() from occupied orbitals; last_occ: it was used
+  /// Asks the K(1/r) builder for Options::ri_occ_k_from in the next build() from occupied orbitals; last_occ: it was used
   bool occ_only_k = false, last_occ = false;
   /// Vxc and its response from the grid of Options::xc_coarse_level while set; the first build without it drops that grid
   bool coarse_xc = false;
@@ -124,7 +130,8 @@ class FockModel {
   dft::XC* coarse_grid();
   std::vector<Matrix> dvxc_;  ///< fine minus coarse Vxc at the last correct_xc build
   double dexc_ = 0;
-  std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_;
+  std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_, dJ_, dK_, dKS_;
+  bool mixed_ = false;  ///< Jacc_, Kacc_ are those of Dbuilt_ by mix_step
 };
 
 /// The Fock model of scf's last run(), for dusk/response.hpp; throws as response_products documents.

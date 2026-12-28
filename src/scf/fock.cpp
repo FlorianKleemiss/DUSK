@@ -135,7 +135,8 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   const bool xc_incremental = !full;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
   // reuse_built: D is the density of the last build, whose J/K were a full double-precision build: keep them (and its
   // Vxc if that was a full evaluation)
-  bool same = std::exchange(reuse_built, false) && jk_full_ && Dbuilt_.size() == D.size();
+  const bool mixed = std::exchange(mixed_, false);
+  bool same = (std::exchange(reuse_built, false) && jk_full_ || mixed) && Dbuilt_.size() == D.size();
   for (int s = 0; same && s < ns; ++s) same = D[s].a == Dbuilt_[s].a;
   const bool low = !same && low_precision_k && ax_ != 0 && jk_->set_low_precision(true);
   struct LowOff {  // the builder back in double after this build, also when it throws
@@ -161,9 +162,9 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
       if (jk_sr_) jk_sr_->build(dd, nullptr, &KS);
     }
   }
-  last_low = low;
+  last_low = same && mixed ? kacc_low_ : low;
   if (!same) last_occ = part;
-  kacc_low_ = low || (kacc_low_ && !full);
+  kacc_low_ = low || (kacc_low_ && (!full || same));
   auto accumulate = [&](std::vector<Matrix>& acc, std::vector<Matrix>& part) {
     if (full) acc = std::move(part);
     else for (std::size_t s = 0; s < part.size(); ++s) la::axpy(acc[s], 1.0, part[s]);
@@ -176,7 +177,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     jk_full_ = full && !low && !part;
   }
   double exc = exc_;
-  if (xc_ && !(same && xc_full_)) {
+  if (xc_ && !(same && xc_full_ && !mixed)) {
     dft::XC* xc = active_xc();
     Timer tm("xc");
     exc_ = xc->evaluate(D, Vxc_, xc_incremental);
@@ -319,7 +320,55 @@ bool FockModel::solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1
   return any;
 }
 
+bool FockModel::step_response(const std::vector<Matrix>& D, const std::vector<Matrix>& Dn, const std::vector<Matrix>& Co,
+                              std::vector<Matrix>& dF, double xc_secant) {
+  if (!jk_->prefers_orbitals() || (jk_sr_ && !jk_sr_->prefers_orbitals()) || last_occ || !terms_.empty() || Dbuilt_.size() != D.size()) return false;
+  const std::size_t ns = D.size();
+  for (std::size_t s = 0; s < ns; ++s)
+    if (D[s].a != Dbuilt_[s].a) return false;
+  {
+    Timer tm("jk_build");
+    const bool low = kacc_low_ && ax_ != 0 && jk_->set_low_precision(true);
+    jk_->build_occ(Co, Dn, &dJ_, ax_ != 0 ? &dK_ : nullptr);
+    if (low) jk_->set_low_precision(false);
+    if (jk_sr_) jk_sr_->build_occ(Co, Dn, nullptr, &dKS_);
+  }
+  std::vector<Matrix> step = Dn, dV;
+  for (std::size_t s = 0; s < ns; ++s) {
+    la::axpy(step[s], -1.0, D[s]), la::axpy(dJ_[s], -1.0, Jacc_[s]);
+    if (ax_ != 0) la::axpy(dK_[s], -1.0, Kacc_[s]);
+    if (jk_sr_) la::axpy(dKS_[s], -1.0, KSacc_[s]);
+  }
+  if (xc_) {
+    dft::XC* xc = active_xc();
+    Timer tm("xc_response");
+    xc->response(D, step, dV, xc_secant);
+  }
+  Matrix Jt = dJ_[0];
+  la::axpy(Jt, 1.0, dJ_[uhf_ ? 1 : 0]);
+  dF.assign(ns, Jt);
+  for (std::size_t s = 0; s < ns; ++s) {
+    if (ax_ != 0) la::axpy(dF[s], -ax_, dK_[s]);
+    if (jk_sr_) la::axpy(dF[s], -bx_, dKS_[s]);
+    if (xc_) la::axpy(dF[s], 1.0, dV[s]);
+  }
+  ++responses;
+  return true;
+}
+
+void FockModel::mix_step(double lambda, const std::vector<Matrix>& Dm) {
+  for (std::size_t s = 0; s < Dm.size(); ++s) {
+    la::axpy(Jacc_[s], lambda, dJ_[s]);
+    if (ax_ != 0) la::axpy(Kacc_[s], lambda, dK_[s]);
+    if (jk_sr_) la::axpy(KSacc_[s], lambda, dKS_[s]);
+  }
+  dJ_.clear(), dK_.clear(), dKS_.clear();
+  Dbuilt_ = Dm;
+  mixed_ = true;
+}
+
 void FockModel::release_response() {
+  mixed_ = false;
   xc_coarse_.reset(), dvxc_.clear(), dexc_ = 0, correct_xc = false;
   for (JKBuilder* b : {jk_.get(), jk_sr_.get(), hjk_.get(), hjk_sr_.get()})
     if (b) b->release_response();

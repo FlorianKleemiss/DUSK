@@ -640,7 +640,12 @@ bool RIBuilder::exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::
   const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped, rtot = W.cols;
   if (rtot == 0) return false;
   fit_tensor();
-  const std::size_t nq = std::clamp<std::size_t>(temp_bytes_ / (8 * n * rtot), 1, na - q0);
+  // up to 1 GB for Z where build_response's B Co fits the budget, whose place it takes: at 256 MB 1700 functions and 164
+  // orbitals leave 120 Q per block, and the half transform took 73 s instead of 60
+  const double zo = 8.0 * (double)n * (double)rtot * (double)(na - q0);
+  const bool room = 8.0 * (double)B_.size() + 4.0 * (double)B32_.size() + (double)temp_bytes_ + zo <= budget_;
+  const std::size_t tb = room ? std::max<std::size_t>(temp_bytes_, (std::size_t)std::min(zo, 1024.0 * kMB)) : temp_bytes_;
+  const std::size_t nq = std::clamp<std::size_t>(tb / (sizeof(R) * n * rtot), 1, na - q0);
   z.resize(n * rtot * nq);
   const std::vector<R> w(W.a.begin(), W.a.end());
   std::vector<Matrix> V;
@@ -892,6 +897,8 @@ void RIBuilder::build_response(const std::vector<Matrix>& Co, const std::vector<
     return build(dD, J, K);
   }
   const MklThreads guard(threads_);
+  if (8 * z_.capacity() > temp_bytes_) z_ = std::vector<double>();  // exchange_occ's larger block
+  zf_ = std::vector<float>();
   fit_tensor();
   if (J) coulomb(dD, *J);
   Timer tm("ri_k");

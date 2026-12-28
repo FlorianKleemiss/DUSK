@@ -342,6 +342,7 @@ int run(Keys& K) {
   o.cosx_overlap_fit = K.b("cosx_overlap_fit", o.cosx_overlap_fit);
   o.cosx_grid_schedule = K.b("cosx_schedule", o.cosx_grid_schedule);
   o.guess_rank_cut = K.d("guess_rank_cut", o.guess_rank_cut);
+  o.ri_occ_k_from = K.i("ri_occ_k_from", o.ri_occ_k_from);
   o.xc_coarse_level = K.i("xc_coarse_level", o.xc_coarse_level);
   o.xc_grid_switch = K.d("xc_grid_switch", o.xc_grid_switch);
   o.xc_grid_final = K.d("xc_grid_final", o.xc_grid_final);

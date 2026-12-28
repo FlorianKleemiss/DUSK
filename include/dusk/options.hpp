@@ -242,8 +242,10 @@ struct Options {
   double guess_rank_cut = 1e-4;
   /// JKMethod::RI with B in core: in DIIS iterations (and the guess) K is built from its action on the occupied orbitals
   /// alone, K = V (C^T V)^-1 V^T with V = K C. Exact between occupied and any orbitals, so energy, commutator and density
-  /// are those of the full K; the virtual orbitals and their energies are not. Never under second order or SOSCF.
-  bool ri_occ_k = false;
+  /// are those of the full K. One full build at the final density gives the virtual orbitals. Never under second order or
+  /// SOSCF.
+  /// From this many basis functions on (small molecules lose it again in extra iterations); 0: never.
+  int ri_occ_k_from = 0;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;
