@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-28
 
+- Second order with a perturbation that has a response (XCW, PCM) computes 3 instead of 5 perturbation responses per
+  Hessian product: `Trah::learn` no longer repeats those of `solve`. Results change by rounding only. Tests: the
+  existing ones of test_solver and test_convergence. [trah-single-response]
+
 - Second order no longer repeats a rejected step. A step whose predicted gain is below the noise of a Fock build was
   rejected when the energy rose, but the trust radius stayed, so the same step came back until `max_iterations`. Seen in
   DFT runs of linear open-shell molecules (S2+, S2-, O2+, NO, CrS, CoF, TiBr), 31 of about 4600 runs of the accuracy
