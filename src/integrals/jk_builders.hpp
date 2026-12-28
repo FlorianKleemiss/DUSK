@@ -126,6 +126,7 @@ class RIBuilder final : public JKBuilder {
   // a new vector, not `= {}` (operator=(initializer_list) keeps the capacity)
   void release_response() override { zo_ = std::vector<double>(), zo_w_ = Matrix(); }
   bool prefers_orbitals() const override { return true; }
+  bool incremental_coulomb() const override { return !in_core(); }
   /// K of the following symmetric builds in single precision when B is in core (see JKBuilder::set_low_precision):
   /// B rows rounded to float in the gather, sgemm half-transform, ssyrk per column slice added to the double K.
   bool set_low_precision(bool on) override { return low_ = on && in_core(); }

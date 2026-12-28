@@ -131,7 +131,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   const int ns = (int)D.size();
   const std::size_t n = H_.rows;
   const double w = uhf_ ? 1.0 : 2.0;  // restricted: the stored spin density stands for both spins
-  const bool occ = Cocc && jk_->prefers_orbitals() && (!jk_sr_ || jk_sr_->prefers_orbitals());
+  const bool occ = Cocc && (ax_ != 0 || jk_sr_ || !jk_->incremental_coulomb()) && jk_->prefers_orbitals() && (!jk_sr_ || jk_sr_->prefers_orbitals());
   const bool xc_incremental = !full;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
   // reuse_built: D is the density of the last build, whose J/K were a full double-precision build: keep them (and its
   // Vxc if that was a full evaluation)

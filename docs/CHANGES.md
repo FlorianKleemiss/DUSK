@@ -20,6 +20,8 @@ covers it. Commits and branches in brackets.
   (1e12) grows with their number, and past 1e12 the factor is kept when a test fit returns a known density to 1e-8 (Coulomb norm), instead of always going to the eigen-decomposition. The estimate grows with the
   size of the molecule: 476 atoms/def2-SVP (23452 auxiliary functions, 1.4e12) spent 358 s there, now 15 s.
   [occ-ri-k]
+- RI-J without exact exchange takes the density difference between the periodic full builds when the three-index integrals
+  are not in memory: 341 -> 289 s of J for 476 atoms PBE/def2-SVP. [occ-ri-k]
 - `Options::ri_occ_k_from` (default 0 = off): from this many basis functions on, RI-K of the DIIS iterations is built from
   its action on the occupied orbitals (occ-RI-K, Manzer, Horn, Mardirossian and Head-Gordon 2015, compressed as in Lin's
   ACE), and a full K once at the end for the virtual orbitals. The first step's line search then also uses one K of rank
