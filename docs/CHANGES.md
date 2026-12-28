@@ -13,6 +13,9 @@ covers it. Commits and branches in brackets.
 - `Options::guess_rank_cut` (default 1e-4): RI-K of the guess Fock matrix from the leading eigenvectors of the SAD density
   (193 instead of several hundred for sucrose/def2-TZVP, 91 occupied) and in single precision, as is the K of the first step
   length. Only the start orbitals change. HF 46.3 -> 38.4 s there. 0 restores the exact K. [xc-grid-schedule]
+- `SecondOrder::Auto` no longer leaves DIIS for an energy more than 1 Eh above the lowest one in the first 7 iterations
+  of a cold start. Ferrocene, Ni(CO)4 and MnO4- (PBE) overshoot once and come back: def2-TZVP, 8 threads, ferrocene PBE
+  24.0 -> 7.3 s, Ni(CO)4 PBE 13.4 -> 1.8 s, same energies; 8 other metal complexes unchanged. [xc-grid-schedule]
 - `Options::xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` (off by default): Vxc of the early iterations from a lower
   grid level, the converged energy that of `grid_level`. Test: test_jk "the cheap guess K, the coarse XC grid and J from
   raw integrals end at the energy of the plain run". [xc-grid-schedule]

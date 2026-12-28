@@ -48,6 +48,9 @@ constexpr double kOrthonormalDensity = 1e-4;
 constexpr double kCoarseHessian = 1e-3;
 constexpr int kCoarsePatience = 4;
 constexpr int kPatience = 10;
+// a cold start is not lost by kLostRise before iteration kLostFrom: ferrocene, Ni(CO)4 and MnO4- PBE overshoot once at
+// iteration 3 and DIIS brings them back (24 s with the hand-over, 7 s without, ferrocene def2-TZVP)
+constexpr int kLostFrom = 8;
 constexpr double kLostRise = 1.0, kQuadraticRise = 1e-4, kQuadraticRegion = 1e-2;
 // dynamic damping starts on an energy rise of more than this, or on a density change that reverses without shrinking
 constexpr double kDampRise = 1e-4;
@@ -986,7 +989,7 @@ Result SCF::Impl::run() {
       // a single-precision K energy (Options::ri_mixed_precision) is off by up to ~3e-5 Eh (FeCl4-): kMixedEnergy more
       // rise for each of E and bestE that is one
       const double rise = kQuadraticRise + kMixedEnergy * (int(built_low) + int(best_low));
-      const bool lost = E > bestE + kLostRise || (min_comm < kQuadraticRegion && E > bestE + rise);
+      const bool lost = (E > bestE + kLostRise && (!cold || it >= kLostFrom)) || (min_comm < kQuadraticRegion && E > bestE + rise);
       const bool can_qn = opt.soscf && soscf_entries < kSoscfEntries && !std::exchange(qn_gave_up, false);
       const double so_start = std::max(opt.second_order_start, opt.check_hessian ? kCheckHessianStart : 0.0);
       // the ladder DIIS < SOSCF < TRAH: stuck or lost goes to second order (SOSCF without it); otherwise SOSCF once the
