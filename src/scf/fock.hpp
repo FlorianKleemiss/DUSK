@@ -85,6 +85,15 @@ class FockModel {
   /// Asks the K(1/r) builder for single-precision K in the next build() (JKBuilder::set_low_precision; the SCF's early
   /// DIIS iterations, Options::ri_mixed_precision). The next build without it is a full one. last_low: the last build used it.
   bool low_precision_k = false, last_low = false;
+  /// Vxc and its response from the grid of Options::xc_coarse_level while set; the first build without it drops that grid
+  bool coarse_xc = false;
+  /// The XC kernel of Hessian products (response() without exact) from that grid as well, whatever grid the Fock builds use:
+  /// the steps are inexact Newton steps, their gradient is not touched
+  bool coarse_response = false;
+  /// The next build (coarse_xc set) evaluates both grids at its density: its Vxc is the fine grid's, later coarse builds
+  /// add the difference found here; xc_shift = this fine Vxc minus what the coarse builds gave until now. Reset by build().
+  bool correct_xc = false;
+  std::vector<Matrix> xc_shift;
   /// The next build() at the density of the last build keeps that build's J/K (and Vxc) when they were full,
   /// double-precision builds (no incremental part): the SCF's confirmation iteration (Options::confirm_convergence).
   /// The terms are evaluated again; the build is counted. Reset by build().
@@ -101,13 +110,18 @@ class FockModel {
   double enuc_, ax_ = 1, bx_ = 0;
   std::unique_ptr<JKBuilder> jk_, jk_sr_;
   // Options::hessian_df: RI builders for response() only, made at the first response (a run without second order never pays)
+  const Molecule* mol_;
   const bite::Basis* basis_;
   const bite::Basis* haux_;
   Options opt_;
   double omega_ = 0;
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
   MemoryPlan plan_;
-  std::unique_ptr<dft::XC> xc_;
+  std::unique_ptr<dft::XC> xc_, xc_coarse_;
+  dft::XC* active_xc();
+  dft::XC* coarse_grid();
+  std::vector<Matrix> dvxc_;  ///< fine minus coarse Vxc at the last correct_xc build
+  double dexc_ = 0;
   std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_;
 };
 

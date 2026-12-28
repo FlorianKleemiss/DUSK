@@ -28,7 +28,7 @@ Options with_jk_share(const Options& opt, double bytes) {
 FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
                      const Matrix& H, const std::vector<Term>& terms, bool unrestricted, JKCallback external_jk,
                      const bite::Basis* hessian_aux)
-    : H_(H), terms_(terms), uhf_(unrestricted), enuc_(mol.nuclear_repulsion()), basis_(&basis), haux_(nullptr), opt_(opt) {
+    : H_(H), terms_(terms), uhf_(unrestricted), enuc_(mol.nuclear_repulsion()), mol_(&mol), basis_(&basis), haux_(nullptr), opt_(opt) {
   const bool hooked = (bool)external_jk;
   hooked_ = hooked;
   // redundant when the Fock builds are RI already: then the response uses them (a host J/K hook is never RI)
@@ -96,7 +96,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   if (ks) {
     plan_.xc = std::max(0.0, plan_.total - plan_.jk - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf);
     Timer tm("xc_setup");  // grid_build is timed inside
-    xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, plan_.xc / kMB,
+    xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, (opt.xc_coarse_level > 0 ? 0.75 : 1.0) * plan_.xc / kMB,
                                        opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted,
                                        opt.grid_pruning);
   }
@@ -108,6 +108,22 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
                 plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.xc / kMB,
                 xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0,
                 xc_ ? (double)xc_->work_bytes() / kMB : 0.0);
+}
+
+dft::XC* FockModel::active_xc() {
+  if (coarse_xc && xc_) return coarse_grid();
+  if (!coarse_response) xc_coarse_.reset();
+  dvxc_.clear(), dexc_ = 0;
+  return xc_.get();
+}
+
+dft::XC* FockModel::coarse_grid() {
+  if (!xc_coarse_) {
+    Timer tm("xc_setup");
+    xc_coarse_ = std::make_unique<dft::XC>(*mol_, *basis_, opt_.method, opt_.xc_coarse_level, opt_.threads, 0.25 * plan_.xc / kMB, 0,
+                                           opt_.nl_grid_level, opt_.incremental_fock, uhf_, opt_.grid_pruning);
+  }
+  return xc_coarse_.get();
 }
 
 double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,
@@ -155,8 +171,26 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   }
   double exc = exc_;
   if (xc_ && !(same && xc_full_)) {
+    dft::XC* xc = active_xc();
     Timer tm("xc");
-    exc = exc_ = xc_->evaluate(D, Vxc_, xc_incremental);
+    exc_ = xc->evaluate(D, Vxc_, xc_incremental);
+    if (xc != xc_.get()) {
+      std::vector<Matrix> Vc = Vxc_;
+      const double ec = exc_;
+      for (std::size_t s = 0; s < dvxc_.size(); ++s) la::axpy(Vxc_[s], 1.0, dvxc_[s]);
+      exc_ += dexc_;
+      if (std::exchange(correct_xc, false)) {
+        xc_shift = std::move(Vxc_);
+        exc_ = xc_->evaluate(D, Vxc_, xc_incremental);
+        dexc_ = exc_ - ec;
+        dvxc_ = Vxc_;
+        for (std::size_t s = 0; s < Vc.size(); ++s) {
+          la::axpy(dvxc_[s], -1.0, Vc[s]);
+          for (std::size_t k = 0; k < Vc[s].a.size(); ++k) xc_shift[s].a[k] = Vxc_[s].a[k] - xc_shift[s].a[k];
+        }
+      }
+    }
+    exc = exc_;
     xc_full_ = !xc_incremental;
   }
   Matrix Jt = Jacc_[0];
@@ -229,8 +263,9 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   }
   if (df) ++responses_df;
   if (xc_) {
+    dft::XC* xc = coarse_response && !exact ? coarse_grid() : active_xc();
     Timer tm("xc_response");
-    xc_->response(D, dD, dV, xc_secant, Co, Y);
+    xc->response(D, dD, dV, xc_secant, Co, Y);
   }
   Matrix Jt = J[0];
   la::axpy(Jt, 1.0, J[uhf_ ? 1 : 0]);
@@ -279,6 +314,7 @@ bool FockModel::solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1
 }
 
 void FockModel::release_response() {
+  xc_coarse_.reset(), dvxc_.clear(), dexc_ = 0, correct_xc = false;
   for (JKBuilder* b : {jk_.get(), jk_sr_.get(), hjk_.get(), hjk_sr_.get()})
     if (b) b->release_response();
 }

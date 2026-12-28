@@ -237,6 +237,9 @@ struct Options {
   /// until they leave it (damped water/stretched N2: 1-2 more iterations), and the energies of those iterations
   /// (iteration callback, the energy-rise checks of the DIIS ladder) are off by up to 3e-5 Eh (FeCl4- def2-SVP).
   bool ri_mixed_precision = false;
+  /// JKMethod::RI: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to
+  /// its eigenvalues above guess_rank_cut times the largest one. Only the start orbitals see it. 0: exact.
+  double guess_rank_cut = 1e-4;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;
@@ -247,6 +250,14 @@ struct Options {
   /// below level 1: level 1 with 20 radial points per atom) until its commutator first falls below 1e-4, then on
   /// cosx_grid_level to convergence. The converged energy is that of cosx_grid_level alone. docs/cosx.md.
   bool cosx_grid_schedule = true;
+  /// Kohn-Sham: grid schedule of Vxc. > 0: from a cold start Vxc comes from the DFT grid of this level (below grid_level)
+  /// until the commutator first falls below xc_grid_switch, then from grid_level to convergence. The converged energy is
+  /// that of grid_level alone. 0: off.
+  int xc_coarse_level = 0;
+  double xc_grid_switch = 1e-3;
+  /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids
+  /// at the density of the switch, and grid_level alone takes over below this one. 0: straight to grid_level.
+  double xc_grid_final = 0;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };

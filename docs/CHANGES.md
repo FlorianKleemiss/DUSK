@@ -5,6 +5,18 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-28
 
+- RI-J without exact exchange (LDA, GGA, meta-GGA) keeps the raw three-index integrals and puts the inverse metric on the
+  fitted vector; the tensor is multiplied by M^-1/2 only when something asks for K. Sucrose PBE/def2-TZVP, 8 threads:
+  B tensor 7.9 -> 1.2 s. J of a builder that later makes a K changes by rounding at that point (4e-14); a build that asks
+  for J and K together is bit-identical to later ones, as before. RI-J runs its two passes in row blocks on the threads
+  that own the pages (4.1 -> 1.6 s for 14 builds there). [xc-grid-schedule]
+- `Options::guess_rank_cut` (default 1e-4): RI-K of the guess Fock matrix from the leading eigenvectors of the SAD density
+  (193 instead of several hundred for sucrose/def2-TZVP, 91 occupied) and in single precision, as is the K of the first step
+  length. Only the start orbitals change. HF 46.3 -> 38.4 s there. 0 restores the exact K. [xc-grid-schedule]
+- `Options::xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` (off by default): Vxc of the early iterations from a lower
+  grid level, the converged energy that of `grid_level`. Test: test_jk "the cheap guess K, the coarse XC grid and J from
+  raw integrals end at the energy of the plain run". [xc-grid-schedule]
+
 - Second order with a perturbation that has a response (XCW, PCM) computes 3 instead of 5 perturbation responses per
   Hessian product: `Trah::learn` no longer repeats those of `solve`. Results change by rounding only. Tests: the
   existing ones of test_solver and test_convergence. [trah-single-response]
