@@ -351,6 +351,8 @@ Trah::Outcome Trah::step(double E, std::vector<Matrix>& C, const std::vector<Mat
   for (double k : kappa_) kmax = std::max(kmax, std::abs(k));
   if (stepped && E > Eref_ + (judged ? noise : kUnjudgedRise) && kmax > 1e-6) {
     ++rejected;
+    // trust_update only sees judged steps: without this the re-solve below repeats the rejected step forever
+    if (!judged) trust_ = std::max(kTrustMin, 0.25 * std::min(trust_, norm(kappa_)));
     model_.restore_terms();
     // a radius this small says the model is worthless at these orbitals: twice in a row and DIIS gets them back
     floored_ = trust_ <= kTrustMin * 1.000001 ? floored_ + 1 : 0;

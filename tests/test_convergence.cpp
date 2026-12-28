@@ -571,6 +571,23 @@ TEST_CASE("convergence: a slow second-order descent without noise is no noise fl
   CHECK(!r.noise_floor_limited);
 }
 
+// S2- (three electrons in a degenerate pi* shell): turning the hole about the axis costs almost no energy, so the step
+// that settles the density is far too long, although its predicted gain is below the noise. It was rejected without a
+// smaller radius and repeated unchanged up to the iteration limit, 1.6e-4 Eh too high.
+TEST_CASE("convergence: a rejected second-order step below the noise is shortened, S2- TPSS") {
+  const auto mol = make_mol({{16, {0, 0, 1.02605118}}, {16, {0, 0, -1.02605118}}}, -1, 2);
+  const auto basis = load_basis(mol, "def2-svp");
+  Options o = tight(true);
+  o.method = "tpss";
+  o.grid_level = 4;
+  o.convergence.energy = 1e-10, o.convergence.commutator = 1e-8, o.convergence.gradient = 1e-8;
+  o.max_iterations = 60;
+  const Result r = SCF(mol, basis, o).run();
+  MESSAGE("S2- UKS TPSS/def2-SVP: converged ", r.converged, " in ", r.iterations, " iterations, E + 796 ", r.energy + 796);
+  CHECK(r.converged);
+  CHECK(std::abs(r.energy + 796.2017358) < 1e-5);
+}
+
 // #38 as reported: bench_post's reference SCF (RHF alanine zwitterion/def2-SVP, energy 1e-13, integral threshold 1e-14)
 // did not converge in 100 iterations on the cluster (23 threads); here (2 threads) it stopped at iteration 83 only on
 // dE = 0.0. pyscf 2.15.1 RHF, conv_tol 1e-12, same geometry: -321.566884417453 Eh (15 cycles).

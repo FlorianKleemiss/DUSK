@@ -3,6 +3,14 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-28
+
+- Second order no longer repeats a rejected step. A step whose predicted gain is below the noise of a Fock build was
+  rejected when the energy rose, but the trust radius stayed, so the same step came back until `max_iterations`. Seen in
+  DFT runs of linear open-shell molecules (S2+, S2-, O2+, NO, CrS, CoF, TiBr), 31 of about 4600 runs of the accuracy
+  comparison with ORCA and occ. The radius now shrinks to a quarter of the rejected step. Test: test_convergence "a
+  rejected second-order step below the noise is shortened, S2- TPSS". [scf-stuck-step]
+
 ## 2026-12-20
 
 - Semi-numerical (not analytic) Hessians and frequencies for meta-GGAs of the laplacian (AG1): the exchange-correlation
