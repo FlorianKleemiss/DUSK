@@ -291,8 +291,14 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
     Timer tm("jk_build");
     // Hessian products need a self-adjoint K (JKBuilder::set_response_mode); an exact step change keeps the Fock build's K
     const ResponseModeScope rm{exact ? nullptr : (own ? hjk_ : jk_).get(), exact ? nullptr : (own ? hjk_sr_ : jk_sr_).get()};
-    if (Co && Y) (own ? hjk_ : jk_)->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
-    else (own ? hjk_ : jk_)->build(dD, &J, ax_ != 0 ? &K : nullptr);
+    JKBuilder* b = (own ? hjk_ : jk_).get();
+    // RI only: for COSX set_low_precision means the coarse grid
+    struct LowOff {
+      JKBuilder* jk;
+      ~LowOff() { if (jk) jk->set_low_precision(false); }
+    } low_off{low_precision_response && !exact && (df || opt_.jk == JKMethod::RI) && b->set_low_precision(true) ? b : nullptr};
+    if (Co && Y) b->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
+    else b->build(dD, &J, ax_ != 0 ? &K : nullptr);
     if (jk_sr_) (own ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);
   }
   if (df) ++responses_df;

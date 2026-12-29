@@ -359,6 +359,7 @@ Result SCF::Impl::run() {
   }
   FockModel& model = *fock;
   const bool occ_k = opt.ri_occ_k_from > 0 && (int)basis.nbf() >= opt.ri_occ_k_from;
+  model.low_precision_response = opt.ri_mixed_precision;
   const int builds0 = model.builds, responses0 = model.responses, responses_df0 = model.responses_df;
   for (const Term& t : model_terms) t.p->strength_changed(t.strength);
 

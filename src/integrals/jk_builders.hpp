@@ -124,11 +124,12 @@ class RIBuilder final : public JKBuilder {
   void build_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD,
                       std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   // a new vector, not `= {}` (operator=(initializer_list) keeps the capacity)
-  void release_response() override { zo_ = std::vector<double>(), zo_w_ = Matrix(); }
+  void release_response() override { zo_ = std::vector<double>(), zof_ = std::vector<float>(), zo_w_ = Matrix(); }
   bool prefers_orbitals() const override { return true; }
   bool incremental_coulomb() const override { return !in_core(); }
-  /// K of the following symmetric builds in single precision when B is in core (see JKBuilder::set_low_precision):
-  /// B rows rounded to float in the gather, sgemm half-transform, ssyrk per column slice added to the double K.
+  /// K of the following build(), build_occ() and build_response() in single precision when B is in core (see
+  /// JKBuilder::set_low_precision): B rows rounded to float in the gather, sgemm half-transform, ssyrk (build_response:
+  /// sgemm, and Zo kept as float) per column slice added to the double K.
   bool set_low_precision(bool on) override { return low_ = on && in_core(); }
   bool set_occupied_only(bool on) override { return occ_only_ = on && in_core(); }
   bool in_core() const { return !B_.empty() || !B32_.empty(); }
@@ -224,6 +225,7 @@ class RIBuilder final : public JKBuilder {
   std::vector<double> xroot_;            ///< DUSK_BITE_NO_BLAS: the inverse root of the metric (ri_jk.cpp)
   std::vector<double> zo_;               ///< build_response: B Co, Q blocks of zo_nq_ as z_, for the factors zo_w_
   Matrix zo_w_;
+  std::vector<float> zof_;               ///< zo_ under set_low_precision; one of the two is empty
   std::size_t zo_nq_ = 0;
   std::vector<std::vector<double>> work_;  ///< per thread gather buffers
   std::vector<float> zf_, kf_;             ///< set_low_precision: Z in float, per thread and density float K (nbf^2)

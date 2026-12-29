@@ -662,6 +662,25 @@ TEST_CASE("jk: RI-K of response densities from factors = density path: methyl UH
     ri.release_response();
     CHECK(ri.estimated_bytes() == before);
     check(direct_ri, factors(), "direct RI (falls back)");
+    // set_low_precision: B Co kept as float, then double again
+    const std::vector<Matrix> Y = factors(), dD = density(Y);
+    Built d, l, reused, back;
+    ri.build_response(Co, Y, dD, &d.J, &d.K);
+    REQUIRE(ri.set_low_precision(true));
+    ri.build_response(Co, Y, dD, &l.J, &l.K);
+    CHECK(ri.estimated_bytes() == before + zo_bytes / 2);
+    ri.build_response(Co, Y, dD, &reused.J, &reused.K);
+    ri.set_low_precision(false);
+    ri.build_response(Co, Y, dD, &back.J, &back.K);
+    double kmax = 0;
+    for (const Matrix& k : d.K) kmax = std::max(kmax, la::maxabs(k));
+    MESSAGE(std::string(uhf ? "UHF" : "RHF"), ": single - double response K ", max_diff(l.K, d.K), " (max|K| ", kmax, ")");
+    CHECK(max_diff(l.K, d.K) > 0.0);
+    CHECK(max_diff(l.K, d.K) < 1e-5 * kmax);
+    CHECK(identical(l.J, d.J));
+    CHECK(identical(reused.K, l.K));
+    CHECK(identical(back.K, d.K));
+    for (const auto& k : l.K) CHECK(exactly_symmetric(k));
   }
 }
 
@@ -1961,6 +1980,34 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
     CHECK(flagged[1] > 0);
     CHECK_FALSE(last_flagged);
   }
+}
+
+TEST_CASE("jk: Options::ri_mixed_precision in the second-order steps ends at the double-precision solution: RI and hessian_df") {
+  for (const bool uhf : {false, true})
+    for (const bool df : {false, true}) {
+      const Molecule mol = uhf ? methyl() : water();
+      const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+      Result r[2];
+      long low[2];
+      for (int mixed = 0; mixed < 2; ++mixed) {
+        Options o = with(df ? JKMethod::Direct : JKMethod::RI, uhf);
+        o.second_order = SecondOrder::On, o.stability_check = true, o.guess_rank_cut = 0;
+        o.convergence = Convergence::tight();
+        o.hessian_df = df, o.ri_mixed_precision = mixed;
+        SCF scf(mol, basis, o);
+        if (df) scf.set_hessian_aux_basis(aux);
+        else scf.set_aux_basis(aux);
+        r[mixed] = scf.run();
+        REQUIRE(r[mixed].converged);
+        low[mixed] = timer_calls("ri_k_single");
+      }
+      MESSAGE(std::string(uhf ? "methyl UHF" : "water RHF"), df ? " hessian_df" : " RI", ": mixed - double ", r[1].energy - r[0].energy,
+              " Eh, response builds ", r[0].response_builds, " / ", r[1].response_builds, ", single-precision K ", low[1]);
+      CHECK(low[0] == 0);
+      CHECK(low[1] > 0);
+      CHECK(std::abs(r[1].energy - r[0].energy) < 1e-10);
+      CHECK(r[1].response_builds <= r[0].response_builds + 2);
+    }
 }
 
 TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals end at the energy of the plain run") {

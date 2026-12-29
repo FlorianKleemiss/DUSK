@@ -243,6 +243,8 @@ struct Options {
   /// Off by default: the single-precision Fock matrices stay in the DIIS subspace and hold the commutator at ~5e-7
   /// until they leave it (damped water/stretched N2: 1-2 more iterations), and the energies of those iterations
   /// (iteration callback, the energy-rise checks of the DIIS ladder) are off by up to 3e-5 Eh (FeCl4- def2-SVP).
+  /// Also K of the second-order steps' Hessian products (JKMethod::RI, or hessian_df with exact J/K): they only shape a
+  /// step, the gradient, the energy that judges it and the convergence test are double precision.
   bool ri_mixed_precision = false;
   /// JKMethod::RI: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to
   /// its eigenvalues above guess_rank_cut times the largest one. Only the start orbitals see it. 0: exact.
