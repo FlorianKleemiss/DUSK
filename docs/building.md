@@ -37,6 +37,19 @@ line recorded in `.debug$T` differs). The subproject caches the MKL and Intel Op
 use a fresh build directory. Configure prints the BITE it uses (`DUSK: BITE from ...`); a build directory that
 cached `DUSK_BITE_PREFIX` or `bite_DIR` keeps that install until both are cleared.
 
+Instruction set (since BITE e19d112, whose own default became `BITE_ARCH=portable`). Configure prints it
+(`DUSK: BITE instruction set: ...`). DUSK's own code is always compiled with the build's flags only.
+
+| Build | BITE is compiled for |
+|---|---|
+| DUSK top level, x86-64 (Linux, Windows) | AVX2 + FMA: DUSK sets `BITE_AVX2=ON` (= `BITE_ARCH=x86-64-v3`, the pre-e19d112 default). The library aborts at load on a CPU without AVX2 + FMA. `-DBITE_AVX2=OFF` gives a portable build: with clang on Linux it still runs the hot kernels as AVX2 copies chosen at run time; with clang-cl, MSVC and GCC it is SSE2 only, about 1.5x slower. |
+| DUSK inside a parent (NoSpherA2) | whatever the parent sets: DUSK never sets `BITE_ARCH` / `BITE_AVX2` there |
+| macOS (arm64; also x86-64, as before) | BITE's default (no `-march`) |
+| installed BITE (`DUSK_BITE_PREFIX`) | what that install was built with; its package does not record it |
+
+A `BITE_ARCH` or `BITE_AVX2` given on the command line, or cached by an older configure (build directories made
+before e19d112 hold `BITE_ARCH=x86-64-v3`), is kept as it is.
+
 ## Requirements
 
 | | Linux x86-64 | macOS (Apple silicon) | Windows x64 |

@@ -73,6 +73,16 @@ elseif(NOT DUSK_BITE_PREFIX AND NOT bite_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_
     message(FATAL_ERROR "BITE submodule on Windows needs MKL and Intel OpenMP: set DUSK_ENV_PREFIX (the presets take it "
                         "from DUSK_TOOLCHAIN_PREFIX) to the env holding them. See docs/building.md.")
   endif()
+  # BITE's own default is portable (BITE #52): the build's flags only, i.e. SSE2 with clang-cl and GCC (no run-time AVX2
+  # copies there), 1.5x slower. Standalone on x86-64 DUSK keeps the AVX2 + FMA build it had before BITE #52 (BITE's
+  # advice for DUSK). As a subproject the parent's flags decide (NoSpherA2 builds for SSE4.2 on purpose), and a
+  # BITE_ARCH / BITE_AVX2 given by the user (or cached by an older configure) is never overridden.
+  string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _dusk_cpu)
+  # not on Apple: BITE's old default was portable there too
+  if(PROJECT_IS_TOP_LEVEL AND NOT DEFINED BITE_ARCH AND NOT DEFINED BITE_AVX2 AND NOT APPLE
+     AND _dusk_cpu MATCHES "^(x86_64|amd64|x64)$")
+    set(BITE_AVX2 ON CACHE BOOL "BITE for AVX2 + FMA (DUSK's standalone default on x86-64; OFF: portable)")
+  endif()
   block()
     if(DUSK_SHARED OR _dusk_py_shared)
       set(CMAKE_POSITION_INDEPENDENT_CODE ON)  # the static BITE goes into the shared DUSK
@@ -92,6 +102,7 @@ elseif(NOT DUSK_BITE_PREFIX AND NOT bite_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_
   get_target_property(bite_OPENMP_RUNTIME bite::bite BITE_OPENMP_RUNTIME_DLL)
   message(STATUS "DUSK: BITE from the submodule extern/bite-src (BLAS ${BITE_BLAS})")
 else()
+  set(_dusk_bite_installed ON)
   # bite's package config finds MKL (static, lp64, intel_thread) and carries the OpenMP flags + libiomp5md
   # through bite::bite; with a prefix given, point it at that env instead of the path it was built with.
   if(DUSK_ENV_PREFIX)
@@ -114,6 +125,25 @@ else()
   if(DUSK_BITE_PREFIX STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/extern/bite")
     message(WARNING "DUSK_BITE_PREFIX is the old default extern/bite, which is older than the pinned submodule; "
                     "clear DUSK_BITE_PREFIX and bite_DIR to build extern/bite-src.")
+  endif()
+endif()
+# which instruction set BITE is compiled for (BITE_ARCH as BITE resolved it, after BITE_AVX2)
+if(_dusk_bite_installed)
+  message(STATUS "DUSK: BITE instruction set: as the installed BITE was built (its package does not record it)")
+else()
+  get_target_property(_dusk_bite_tgt bite::bite ALIASED_TARGET)
+  if(NOT _dusk_bite_tgt)
+    set(_dusk_bite_tgt bite::bite)
+  endif()
+  get_target_property(_dusk_bite_dir ${_dusk_bite_tgt} SOURCE_DIR)
+  get_directory_property(_dusk_bite_arch DIRECTORY "${_dusk_bite_dir}" DEFINITION BITE_ARCH)
+  get_directory_property(_dusk_bite_disp DIRECTORY "${_dusk_bite_dir}" DEFINITION BITE_AVX2_DISPATCH_ACTIVE)
+  if(NOT _dusk_bite_arch STREQUAL "portable")
+    message(STATUS "DUSK: BITE instruction set: ${_dusk_bite_arch} (runs only on CPUs that have it)")
+  elseif(_dusk_bite_disp)
+    message(STATUS "DUSK: BITE instruction set: portable (the build's flags) + AVX2 + FMA kernels chosen at run time")
+  else()
+    message(STATUS "DUSK: BITE instruction set: portable, the build's flags only (no run-time AVX2 kernels)")
   endif()
 endif()
 
