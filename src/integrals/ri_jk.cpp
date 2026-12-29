@@ -696,10 +696,16 @@ bool RIBuilder::exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::
     for (std::size_t k = 0; k < seg.size(); ++k) {  // X[i][j q] = sum_mu W[mu][i] Z[mu][j q], V[mu][i] += Z X^T
       const std::size_t r = seg[k].c1 - seg[k].c0, rq = r * q;
       const R* zs = z.data() + seg[k].c0 * q;
-      std::fill(x[k].begin(), x[k].end(), R(0)), std::fill(v[k].begin(), v[k].end(), R(0));
+      std::fill(x[k].begin(), x[k].end(), R(0));
       gemm_tn((int)r, (int)rq, (int)n, w.data() + seg[k].c0, (int)rtot, zs, (int)ld, x[k].data(), (int)rq);
-      gemm_nt((int)n, (int)r, (int)rq, zs, (int)ld, x[k].data(), (int)rq, v[k].data(), (int)r);
-      for (std::size_t i = 0; i < v[k].size(); ++i) V[k].a[i] += v[k][i];
+      // V in pieces summed in double: one sgemm over all r q terms (157,000 for 1700 functions) left K 1e-4 Eh off, and
+      // HF stalled in its single-precision iterations (18 instead of 14)
+      constexpr std::size_t chunk = 4096;
+      for (std::size_t c = 0; c < rq; c += chunk) {
+        std::fill(v[k].begin(), v[k].end(), R(0));
+        gemm_nt((int)n, (int)r, (int)std::min(chunk, rq - c), zs + c, (int)ld, x[k].data() + c, (int)rq, v[k].data(), (int)r);
+        for (std::size_t i = 0; i < v[k].size(); ++i) V[k].a[i] += v[k][i];
+      }
     }
   }
   std::vector<Matrix> Kn(nd, Matrix(n, n));
