@@ -126,6 +126,19 @@ dft::XC* FockModel::coarse_grid() {
   return xc_coarse_.get();
 }
 
+// J and K of the spin densities (from the orbitals Co if given); two equal ones (UHF at a closed-shell solution) take one
+// build. Built together, single-precision K rounds them differently, and a run that stays at a spin-restricted saddle in
+// double leaves it (Fe(II) complex under an XCW restraint: 5e-2 Eh)
+static void build_spins(JKBuilder& jk, const std::vector<Matrix>* Co, const std::vector<Matrix>& D, std::vector<Matrix>* J,
+                        std::vector<Matrix>* K) {
+  auto build = [&](const std::vector<Matrix>* C, const std::vector<Matrix>& d) { C ? jk.build_occ(*C, d, J, K) : jk.build(d, J, K); };
+  if (D.size() != 2 || D[0].a != D[1].a || (Co && (*Co)[0].a != (*Co)[1].a)) return build(Co, D);
+  const std::vector<Matrix> C1(Co ? 1 : 0, Co ? (*Co)[0] : Matrix());
+  build(Co ? &C1 : nullptr, {D[0]});
+  for (std::vector<Matrix>* m : {J, K})
+    if (m) m->push_back(Matrix((*m)[0]));
+}
+
 double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,
                         std::map<std::string, double>* parts, bool with_terms, const std::vector<Matrix>* Cocc) {
   const int ns = (int)D.size();
@@ -154,13 +167,8 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
   if (!same) {
     Timer tm("jk_build");
-    if (occ) {
-      jk_->build_occ(*Cocc, D, &J, ax_ != 0 ? &K : nullptr);
-      if (jk_sr_) jk_sr_->build_occ(*Cocc, D, nullptr, &KS);
-    } else {
-      jk_->build(dd, &J, ax_ != 0 ? &K : nullptr);
-      if (jk_sr_) jk_sr_->build(dd, nullptr, &KS);
-    }
+    build_spins(*jk_, occ ? Cocc : nullptr, occ ? D : dd, &J, ax_ != 0 ? &K : nullptr);
+    if (jk_sr_) build_spins(*jk_sr_, occ ? Cocc : nullptr, occ ? D : dd, nullptr, &KS);
   }
   last_low = same && mixed ? kacc_low_ : low;
   if (!same) last_occ = part;
@@ -329,9 +337,9 @@ bool FockModel::step_response(const std::vector<Matrix>& D, const std::vector<Ma
   {
     Timer tm("jk_build");
     const bool low = kacc_low_ && ax_ != 0 && jk_->set_low_precision(true);
-    jk_->build_occ(Co, Dn, &dJ_, ax_ != 0 ? &dK_ : nullptr);
+    build_spins(*jk_, &Co, Dn, &dJ_, ax_ != 0 ? &dK_ : nullptr);
     if (low) jk_->set_low_precision(false);
-    if (jk_sr_) jk_sr_->build_occ(Co, Dn, nullptr, &dKS_);
+    if (jk_sr_) build_spins(*jk_sr_, &Co, Dn, nullptr, &dKS_);
   }
   std::vector<Matrix> step = Dn, dV;
   for (std::size_t s = 0; s < ns; ++s) {
