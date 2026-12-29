@@ -2010,6 +2010,35 @@ TEST_CASE("jk: Options::ri_mixed_precision in the second-order steps ends at the
     }
 }
 
+// one build for both: the slices of the two spins lie on different threads, summed in another order (double: 1e-16)
+TEST_CASE("jk: second-order products keep equal spins equal") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  Options o = with(JKMethod::RI, true);
+  SCF scf(mol, basis, o);
+  scf.set_aux_basis(aux);
+  const Result r = scf.run();
+  REQUIRE(r.converged);
+  const Matrix C = occupied_block(r.wfn.C[0], r.wfn.nalpha);
+  Matrix Y(C.rows, C.cols);
+  std::mt19937_64 g(7);
+  std::uniform_real_distribution<double> u(-0.5, 0.5);
+  for (double& v : Y.a) v = u(g);
+  Matrix d = la::gemm(C, false, Y, true);
+  la::axpy(d, 1.0, la::gemm(Y, false, C, true));
+  const std::vector<Matrix> D(2, r.wfn.D[0]), dD(2, d), Co(2, C), Ys(2, Y);
+  const std::vector<Term> none;
+  for (const int threads : {2, 3, 5, 7, -3, -7}) {  // negative: single-precision K
+    o.threads = std::abs(threads);
+    FockModel m(mol, basis, &aux, o, scf.core_hamiltonian(), none, true);
+    m.low_precision_response = threads < 0;
+    std::vector<Matrix> f;
+    m.response(D, dD, f, false, 0.0, &Co, &Ys, false);
+    CAPTURE(threads);
+    CHECK(f[0].a == f[1].a);
+  }
+}
+
 TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals end at the energy of the plain run") {
   struct Case {
     bool uhf;

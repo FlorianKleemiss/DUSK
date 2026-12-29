@@ -140,15 +140,19 @@ dft::XC* FockModel::coarse_grid() {
   return xc_coarse_.get();
 }
 
-// J and K of the spin densities (from the orbitals Co if given); two equal ones (UHF at a closed-shell solution) take one
-// build. Built together, single-precision K rounds them differently, and a run that stays at a spin-restricted saddle in
-// double leaves it (Fe(II) complex under an XCW restraint: 5e-2 Eh)
+// J and K of the spin densities (from the orbitals Co if given, of a response density with Y); two equal ones (UHF at a
+// closed-shell solution) take one build. Built together, single-precision K rounds them differently, and a run that stays
+// at a spin-restricted saddle in double leaves it (Fe(II) complex under an XCW restraint: 5e-2 Eh)
 static void build_spins(JKBuilder& jk, const std::vector<Matrix>* Co, const std::vector<Matrix>& D, std::vector<Matrix>* J,
-                        std::vector<Matrix>* K) {
-  auto build = [&](const std::vector<Matrix>* C, const std::vector<Matrix>& d) { C ? jk.build_occ(*C, d, J, K) : jk.build(d, J, K); };
-  if (D.size() != 2 || D[0].a != D[1].a || (Co && (*Co)[0].a != (*Co)[1].a)) return build(Co, D);
-  const std::vector<Matrix> C1(Co ? 1 : 0, Co ? (*Co)[0] : Matrix());
-  build(Co ? &C1 : nullptr, {D[0]});
+                        std::vector<Matrix>* K, const std::vector<Matrix>* Y = nullptr) {
+  auto build = [&](const std::vector<Matrix>* C, const std::vector<Matrix>* y, const std::vector<Matrix>& d) {
+    if (C && y) jk.build_response(*C, *y, d, J, K);
+    else if (C) jk.build_occ(*C, d, J, K);
+    else jk.build(d, J, K);
+  };
+  if (D.size() != 2 || D[0].a != D[1].a || (Co && (*Co)[0].a != (*Co)[1].a)) return build(Co, Y, D);
+  const std::vector<Matrix> C1(Co ? 1 : 0, Co ? (*Co)[0] : Matrix()), Y1(Y ? 1 : 0, Y ? (*Y)[0] : Matrix());
+  build(Co ? &C1 : nullptr, Y ? &Y1 : nullptr, {D[0]});
   for (std::vector<Matrix>* m : {J, K})
     if (m) m->push_back(Matrix((*m)[0]));
 }
@@ -297,9 +301,8 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
       JKBuilder* jk;
       ~LowOff() { if (jk) jk->set_low_precision(false); }
     } low_off{low_precision_response && !exact && (df || opt_.jk == JKMethod::RI) && b->set_low_precision(true) ? b : nullptr};
-    if (Co && Y) b->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
-    else b->build(dD, &J, ax_ != 0 ? &K : nullptr);
-    if (jk_sr_) (own ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);
+    build_spins(*b, Y ? Co : nullptr, dD, &J, ax_ != 0 ? &K : nullptr, Co ? Y : nullptr);
+    if (jk_sr_) build_spins(*(own ? hjk_sr_ : jk_sr_), nullptr, dD, nullptr, &KS);
   }
   if (df) ++responses_df;
   if (xc_) {
