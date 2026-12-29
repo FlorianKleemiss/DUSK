@@ -3,6 +3,14 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-30
+
+- `Options::ri_mixed_precision` also covers K of the Hessian products of second-order steps (`jk = RI` or `hessian_df`): B Co
+  is kept as float, so it needs half the memory (52 atoms/def2-SVP: peak 13.6 -> 10.3 GB). Gradient, energy and the
+  convergence test stay double. Two equal spin densities take one build there too, which keeps a UHF run at a closed-shell
+  solution. Tests: test_jk "jk: second-order products keep equal spins equal", "jk: Options::ri_mixed_precision in the
+  second-order steps ends at the double-precision solution ...". [single-precision-second-order]
+
 ## 2026-12-28
 
 - RI-J without exact exchange (LDA, GGA, meta-GGA) keeps the raw three-index integrals and puts the inverse metric on the
