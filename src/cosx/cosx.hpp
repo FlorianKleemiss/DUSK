@@ -60,6 +60,17 @@ class CosxBuilder final : public JKBuilder {
   /// Screening threshold of the K contraction (bite's |A| |F| bound per pair and point).
   void set_k_threshold(double t) { exec_.screening.threshold = t; }
   void set_single_below(double b) { exec_.single_below = b; }
+  /// Potentials of the coarse grid kept between builds in up to `bytes` (FockModel: what memory_mb leaves after the rest).
+  /// They depend on the geometry only; the build on the final grid corrects what their 16 bits leave.
+  void set_store(std::size_t bytes) { (coarse_ ? *coarse_ : *this).store_bytes_ = bytes; }
+  std::size_t store_bytes() const {
+    std::size_t b = 0;
+    for (const auto& s : (coarse_ ? *coarse_ : *this).store_)
+      if (s) b += s->memory_bytes();
+    return b;
+  }
+  /// The plan, the J builder and the matrices of one batch of points (X, F, G).
+  std::size_t base_bytes() const { return plan_bytes() + (j_ ? j_->memory_bytes() : 0) + 24 * batch_ * basis_.nbf(); }
   std::shared_ptr<const bite::PointPotentialPlan> plan() const { return plan_; }
   /// The J builder (null for a short-range builder) and the operator of K (bite::ExecOptions::omega).
   JKBuilder* j_builder() const { return j_.get(); }
@@ -110,6 +121,9 @@ class CosxBuilder final : public JKBuilder {
   std::unique_ptr<JKBuilder> j_;
   std::unique_ptr<CosxBuilder> coarse_;
   std::size_t plan_budget_;
+  mutable int builds_ = 0;
+  std::size_t store_bytes_ = 0;  ///< for store_, one per batch of points
+  mutable std::vector<std::unique_ptr<bite::PointPotentialStore>> store_;
   int origin_level_ = 0, origin_radial_ = 0;  // set_grid_origin (level 0: none)
   std::size_t origin_full_ = 0;
   std::vector<std::size_t> kept_;

@@ -155,8 +155,9 @@ void check_case(const char* id, double geometry_tol, int extra_steps, double ene
   CHECK(!res.cartesian);
   REQUIRE(res.scf);
   CHECK(res.scf->energy == res.energy);
-  // the warm start: every later SCF needs fewer iterations than the cold first one
-  for (std::size_t k = 1; k < res.trajectory.size(); ++k) CHECK(res.trajectory[k].scf_iterations < res.trajectory[0].scf_iterations);
+  // the warm start: quasi-Newton steps of one Fock build each, no longer than the cold run (second-order steps before
+  // 2026-12-29: about half as many iterations, each with several response builds)
+  for (std::size_t k = 1; k < res.trajectory.size(); ++k) CHECK(res.trajectory[k].scf_iterations <= res.trajectory[0].scf_iterations + 2);
 }
 
 }  // namespace

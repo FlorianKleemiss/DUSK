@@ -93,7 +93,7 @@ Frequently used fields:
 | `cosx_grid_level`, `cosx_overlap_fit`, `cosx_grid_schedule` | 1, true, true | `jk = COSX`: grid level of K (1..5), the overlap fit, coarse grid first; gradients, opt and FD frequencies need the fit off and should use level 2 or higher (docs/cosx.md "Gradient", "Frequencies"); COSX frequencies are slower than exact-K FD and the analytic Hessian (alanine 4x / 30x): recommended is the analytic Hessian without COSX; `jk` is never set to COSX for `task=freq` unless asked |
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
-| `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
+| `second_order` | `Auto` | without perturbation terms: quasi-Newton steps from a model Hessian (one Fock build each) for the end of the run and when DIIS stalls or is lost, the trust-region second-order solver if they give up; with perturbations that solver when DIIS stalls; `On`, `Off` (DIIS alone) |
 | `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products; dropped when the fitting tensor does not fit `memory_mb` |
 | `hessian_threshold` | 0 | screening threshold of those products where they are integral-direct (0 = `integral_threshold`); 100 x `integral_threshold` leaves the converged energy alone |
 | `damping`, `level_shift` | 0 | for difficult cases |
@@ -106,10 +106,11 @@ Frequently used fields:
 | `linear_dependence` | 1e-7 | overlap eigenvalues below it are projected out (`nmo < nbf`). If the smallest kept one is below 1e-4 the density-change criteria are judged in the orthonormal basis; below 1e-6 (`Result::near_linear_dependence`, `smallest_overlap_eigenvalue`) a warning is printed at `verbosity` >= 1 as well (subsection below) |
 | `memory_mb` | 8000 | one budget for the SCF stage: J/K builders (stored integrals, RI tensor), XC grid cache, SCF matrices ("Memory of the SCF" below); post-HF methods have their own rules (section 8) |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
-| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); also K of the Hessian products of second-order steps and of the stability analysis (`jk = RI` or `hessian_df`), which do not enter the converged result; later iterations, the energy, the orbital gradient, the convergence test, response properties and nuclear gradients are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
+| `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(3e-5, 30 x `convergence.commutator`), and the first iteration without start orbitals); also K of the Hessian products of second-order steps and of the stability analysis (`jk = RI` or `hessian_df`), which do not enter the converged result; later iterations, the energy, the orbital gradient, the convergence test, response properties and nuclear gradients are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
 | `guess_rank_cut` | 1e-4 | `jk = RI`: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to its eigenvalues above this fraction of the largest; only the start orbitals see it; 0: exact |
-| `ri_occ_k_from` | 0 (never) | `jk = RI`, B in core, from this many basis functions on: K of the DIIS iterations from its action on the occupied orbitals alone (occ-RI-K), a full K once at the end for the virtual orbitals; about 500 is a sensible value |
-| `xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` | 0 (off), 1e-3, 0 | Kohn-Sham, cold start: Vxc from the DFT grid of this lower level until the commutator falls below `xc_grid_switch`, then from `grid_level`. `xc_grid_final` > 0: between the two commutators the coarse Vxc plus the difference of the two grids at the density of the switch, `grid_level` alone below it (1e-5 with level 1 is what was measured). The converged energy is that of `grid_level`. Hessian products of the second-order solver use the coarse kernel above a commutator of 1e-3 |
+| `ri_occ_k_from` | 0 (never) | `jk = RI`, B in core, from this many basis functions on: K of the DIIS iterations from its action on the occupied orbitals alone (occ-RI-K), a full K once at the end for the virtual orbitals; about 500 is a sensible value; only the guess where the run ends with quasi-Newton steps (`second_order = Auto` without perturbations), which need the virtual orbitals |
+| `ri_rsh_one_tensor` | false | `jk = RI`, range-separated hybrids with exchange at short and long range (CAM-B3LYP, wB97X, wB97M-V; not HSE06, LC functionals): J and all exchange from one fitted tensor instead of two: half the K work and memory, and the options above act on all exchange. For molecules from 14 atoms on the energy moves by 1e-6 to 4e-5 Eh, within the size of the fitting error. Not for halides, hydrides or H2, also as counter-ions: up to 8e-4 Eh (Br-) and 1.3e-3 Eh (H-); gradient yes, analytic Hessian no |
+| `xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` | 0 (off), 1e-3, 0 | Kohn-Sham, cold start: Vxc from the DFT grid of this lower level until the commutator falls below `xc_grid_switch`, then from `grid_level`. `xc_grid_final` > 0: between the two commutators the coarse Vxc plus the difference of the two grids at the density of the switch, `grid_level` below it (with commutator thresholds of 1e-6 and looser once, then again as a difference; 1e-5 with level 1 is what was measured). The converged energy is that of `grid_level`. Hessian products of the second-order solver use the coarse kernel above a commutator of 1e-3 |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
@@ -223,8 +224,9 @@ gaining: [performance.md](performance.md), "Small-molecule fixed costs and threa
 **The rules in short.**
 (a) `memory_mb` is a budget for the SCF's J/K builders, XC cache and matrices; it is planned, not enforced: the peak resident
 memory is about `memory_mb` + what the XC object's work and buffers exceed their share (the `verbosity` 2 line) + 0.1 GB + 20 MB
-a thread (the documented overhead rule; every run of the tables below meets it). Host builders, COSX, the SAD guess and
-MKL's allocator cache are outside the plan.
+a thread (the documented overhead rule; every run of the tables below meets it). Host builders, the SAD guess and
+MKL's allocator cache are outside the plan. COSX is counted only where it takes memory that is left over: the potentials of its
+coarse grid (docs/cosx.md).
 (b) Post-HF methods (MP2, closed-shell CCSD and (T), UHF CC) plan within `memory_mb` by spilling to `scratch_dir` and by batching
 (section 8; local and DF correlation are not yet bounded) and do not refuse for memory, except as in (c)
 and when integrals that need more than twice `memory_mb` find no room in `scratch_dir` either: the run stops before computing
@@ -258,7 +260,12 @@ MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section
    up to 3/4 of `memory_mb` of them could sit on top of the XC share.
 2. RI-K's B C_occ of the second-order products (section 5) only when it fits the 3/4 next to both builders.
 3. The SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals; an estimate, 8 nbf^2 (nd (2 diis_size + 5) + 10) bytes).
-4. The XC object everything that is left: first its work scratch (`work` in that line: the block scratch of the XC
+4. The model Hessian of the quasi-Newton steps (`second_order` Auto, no perturbations), at most a quarter of `memory_mb`:
+   J and K tensors of 4 and 1 functions per atom (100 atoms def2-TZVP: 2 GB). Closed shells do without its K when that
+   does not fit; otherwise the run stays with DIIS.
+   So a difficult open shell can end in another state under a small `memory_mb`: ferrocene+ B3LYP/def2-SVP stops at a saddle
+   point 20 mEh too high with 1000 MB, not with 1500 MB. `stability_check` finds it.
+5. The XC object everything that is left: first its work scratch (`work` in that line: the block scratch of the XC
    passes, which every thread keeps, and the response kernel at every grid point; alanine def2-TZVP PBE, 16 threads:
    78 MB), then the Vxc accumulation buffers, the incremental state and the AO cache (section 4,
    "Incremental XC potential"). This is the quarter it had before, less the SCF's matrices, whenever the J/K builders
@@ -402,9 +409,9 @@ and the double hybrids) refuses MP2, CC, local and DF correlation (R9), so the p
 | RHF / RKS | Y E1 | Y G1 | Y O1 | Y Q1 (analytic tau meta-GGA: Y Q12; laplacian, semi-numerical: Y Q13) | Y D1 | Y P1 | Y S1 |
 | UHF / UKS | Y E2 | Y G2 | Y O2 | Y Q2 (analytic: Y Q5; tau meta-GGA: Y Q12; laplacian, semi-numerical: Y Q13) | Y D2 | Y P2 | Y S2 |
 | ROHF (`RestrictedOpen`, experimental) | Y E3 | R R1 | R R1 (O3) | R R1 (O6) | R R2 (D10) | MP2, CI: Y P3; CC: R R3 (P10); local: R R4 (P10) | Y S3 |
-| RI-JK | Y E4 | Y G3 | Y O5 | Y Q4 (analytic, also range-separated hybrids: Y Q9) | Y D3 | R R5 (P9; DF-MP2/CC need an exact reference) | Y S4 |
+| RI-JK | Y E4 | Y G3 | Y O5 | Y Q4 (analytic, also range-separated hybrids: Y Q9) | Y D3 | R R5 (P9; RI-MP2: Y; exact MP2, CC and local need an exact reference) | Y S4 |
 | `ri_mixed_precision` (RI-K only) | Y E5 | Y G13 | Y O7 | Y Q5 | Y D12 | as RI-JK (R5) | Hessian products of second-order steps only; the Fock builds of those steps are double precision |
-| COSX | Y E6 | Y G14 (`cosx_overlap_fit = false`); with the fit R R6 (G4) | Y O9 (no fit); with the fit R R6 (O6) | Y Q10 (no fit, FD); with the fit R R6 (Q3); analytic R R6 | Y D4 | MP2: R R5 (P4); CC, DF, local: R R5 (P9) | Y S5 |
+| COSX | Y E6 | Y G14 (`cosx_overlap_fit = false`); with the fit R R6 (G4) | Y O9 (no fit); with the fit R R6 (O6) | Y Q10 (no fit, FD); with the fit R R6 (Q3); analytic R R6 | Y D4 | RI-MP2: Y; exact MP2, CC, local: R R5 (P9) | Y S5 |
 | X2C | Y E7 | Y G5 (X2C term by finite differences, docs/x2c.md) | Y O10 | Y Q8 (analytic: R R7) | Y D9 | Y P11 (MP2, CCSD) | Y S9 |
 | ECP | Y E8 | Y G6 | Y O5 | Y Q4 | Y D7, D8 | MP2 (frozen core): Y P5; others U | Y S9 |
 | PCM (`Options::solvent`) | Y E9 | Y G7 | Y O5 | Y Q4 | Y D5 | MP2, CCSD: Y P12 (no reaction-field relaxation, docs/pcm.md); CI: R R8 | Y S6 |
@@ -493,7 +500,7 @@ Refusals (`std::invalid_argument` unless noted; "test" names the case that check
 
 - R1 `src/scf/scf.cpp:1181` "ROHF / ROKS gradients are not implemented ..." (test_gradient "unsupported combinations throw"). R2 `scf.cpp:1233` `response_products`: "Reference::RestrictedOpen is not covered" (D10).
   R3 `src/post/cc.cpp:555`, `:662` "restricted open-shell references are not supported" (P10). R4 `src/post/local_corr.cpp:695` "open_shell needs an unrestricted (UHF) reference" (P10).
-- R5 `mp2.cpp:54`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws); since 2026-12-20 also a density-fitted reference from `jk = Auto` with `set_aux_basis` (`SCF::density_fitted()`, P9). R6 `scf.cpp` (check_derivative) "COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient ...; set cosx_overlap_fit = false" (test_cosx.cpp:223, test_cosx_gradient); `hessian.cpp` (hessian_fd_scf) refuses COSX with the fit ("hessian_fd: COSX with the overlap fit ... set cosx_overlap_fit = false"), `scf.cpp` (check_derivative) the analytic Hessian with or without it ("no analytic Hessian (use hessian_fd ...)").
+- R5 (MP2 without `aux_basis`, DF-CCSD) `mp2.cpp`, `cc.cpp:554`, `:661`, `df_corr.cpp:95`, `local_corr.cpp:688` "the reference must use exact integrals, not RI or COSX" (test_cosx: `mp2` only; test_combo P9 for RI and the CC, DF and local throws); since 2026-12-20 also a density-fitted reference from `jk = Auto` with `set_aux_basis` (`SCF::density_fitted()`, P9). R6 `scf.cpp` (check_derivative) "COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient ...; set cosx_overlap_fit = false" (test_cosx.cpp:223, test_cosx_gradient); `hessian.cpp` (hessian_fd_scf) refuses COSX with the fit ("hessian_fd: COSX with the overlap fit ... set cosx_overlap_fit = false"), `scf.cpp` (check_derivative) the analytic Hessian with or without it ("no analytic Hessian (use hessian_fd ...)").
 - R7 `scf.cpp` (check_derivative) "Relativity::X2C has no analytic Hessian" (test_x2c "refusals (ECP atoms, analytic Hessian, light_speed)", Q8; test_hessian "analytic Hessian, what is refused and the options"). The gradient exists since 2026-12-19 (G5). R8 `src/post/ci.cpp:510` "the reference has an implicit solvent" (test_pcm "CI refuses a solvated reference").
 - R9 `mp2.cpp:49`, `cc.cpp:553`, `:660`, `df_corr.cpp:93`, `local_corr.cpp:687` "the reference must be Hartree-Fock" (test_dh.cpp:159 checks `mp2` on a B3LYP reference; the CC, DF and local throws have no test).
 - R10 retired 2026-12-20 (Z8): laplacian meta-GGAs have gradients (G15, O11).
@@ -1234,27 +1241,46 @@ dusk::MP2Result m = dusk::mp2(scf, hf, {.frozen_core = 1, .aux_basis = &ri});
 m.e_corr; m.D_relaxed;                                         // RI-MP2 energy and its relaxed density
 ```
 
-- Every (pq|rs) of the amplitudes and of the MP2 Lagrangian is fitted, sum_P B_pq^P B_rs^P with the Coulomb metric
-  (as `df_correlation`, whose MP2 energy it reproduces within 5e-14 Eh). The Z-vector (CPHF) equations and the Fock
-  response G[P] use the exact J/K of the SCF, which must be an exact-integral Hartree-Fock RHF or UHF as for exact MP2
-  (RI-JK and COSX references are refused, so the Z-vector always matches the SCF's stationarity). This is the
+- Every (pq|rs) of the amplitudes and of the MP2 Lagrangian is fitted, sum_P B_pq^P B_rs^P with the Coulomb metric (the
+  MP2 energy of `df_correlation` is the same routine, `src/post/ri_mp2.cpp`). The Z-vector equations and the Fock response
+  G[P] use the SCF's own J/K, so the density is the derivative of the computed energy also on an RI-JK
+  Hartree-Fock reference (water, OH: 1e-9 au in the dipole against the finite field). COSX is accepted too; its response
+  uses the self-adjoint K without the overlap fit, so the dipole is off by 2.5e-5 (water) to 3e-4 au (alanine def2-SVP 2.3e-4, TiO2 3.1e-4). Both since 2026-12-29; exact
+  MP2 still needs an exact reference. With exact J/K this is the
   density of pyscf's `dfmp2_native` / `dfump2_native` `make_rdm1(relaxed=True)`: with the same basis files within
   5e-9 per AO element and 1.5e-8 au in the dipole (water, NH3, alanine RHF, NH2 UHF, def2-SVP / def2-svp-rifit, with
   and without frozen core), and its dipole is the field derivative of the RI-MP2 energy (water RHF, OH UHF: 2.2e-9 au
   from a Richardson-extrapolated finite difference). Tests: test_mp2 "RI-MP2 relaxed density is the field derivative
   of the RI-MP2 energy (RHF, UHF, frozen core)", "RI-MP2 relaxed density and energy equal pyscf's DF-MP2 (water and NH3
   RHF, NH2 UHF, frozen core)", "slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) equals pyscf's DF-MP2".
-- Cost: B_ia per spin and Gamma_ia^P = sum_jb t_ij^ab B_jb^P (o v naux each) during the amplitude sweep, then B over all
-  orbitals (n^2 naux) for the Lagrangian, made from bite's (mu nu|P) (nbf^2 naux) once per spin. No n^2 o v integral
-  block and no disk. Memory estimate: 8 (naux^2 + naux (2 nbf^2 + 2 sum_s o_s v_s)) bytes plus the amplitudes of one
-  row; above `memory_mb` it runs over the limit with a verbosity-1 note, above 2 x `memory_mb` it is refused with
-  `std::runtime_error` naming the size (the rule of the relaxed CC density). There is no batching of B over the
-  first index yet: for molecules whose n^2 naux does not fit, use exact MP2 (its integral block goes to disk).
-- Measured (`dusk_post` with `BENCH_AUX_BASIS`, `BENCH_SCF_JK=direct`, 16 threads, cluster GPU node, process peak RSS):
-  alanine def2-TZVP (228 functions, def2-tzvp-rifit, frozen core 6), relaxed: exact 70.7 / 78.1 / 74.3 s, 3.5 GB;
-  RI 39.7 / 40.3 / 41.9 s, 0.60 GB (n = 3, interleaved). The fitted part takes about 1 s against 31-34 s for the exact
-  MO integrals; the rest of both is the Z-vector with integral-direct J/K (39-43 s). Alanine def2-SVP (n = 1): exact
-  4.8 s, 2.0 GB; RI 4.2 s, 0.17 GB. Logs: the run's `logs/z3/bench/`.
+- Cost: every pair of occupied orbitals once, about 3 o^2 v^2 naux operations with the density and 1 without. Off-diagonal
+  elements of the density come from the Lagrangian divided by the orbital-energy difference. Memory: the half-transformed
+  integrals (o n naux doubles, one spin at a time), B_ia and Gamma (o v naux each, single precision with
+  `ri_mixed_precision`), blocks of three-index integrals of at most 512 MB, and v^2 per thread; no n^2 naux tensor and no
+  disk. Above `memory_mb` it runs over the limit with a verbosity-1 note, above 2 x `memory_mb` it is refused with
+  `std::runtime_error` naming the size.
+- The Z-vector stops at a relative residual of 10 x `convergence.commutator`, within 1e-9 .. 1e-5. On an RI-JK reference
+  it takes K in the occupied columns only, and with `xc_coarse_level` its inner steps see the XC kernel on that grid; the
+  residual that decides is on the full one. Exact-integral Hartree-Fock references are solved to 1e-11 as before.
+- With `ri_mixed_precision` the amplitudes, Gamma and the Z-vector's K are single precision: against double 1e-9 to 8e-9 Eh
+  and, largest AO density element, 3e-7 (C40H56O4 def2-SVP) to 5e-6 (sucrose def2-TZVP; rms 4e-8), 2e-5 for
+  ferrocene def2-TZVP and gly3 aug-cc-pVTZ. Two runs differ by as much; the energies do not. Grid level 3 to 4
+  changes 3e-5, the SCF's default convergence 1e-6.
+- Measured (i7-13700, 8 threads, whole program, frozen core, RI-JK SCF with `ri_mixed_precision`, `xc_coarse_level` 1; ORCA
+  6.1.1 `RIJCOSX def2/J SloppySCF EasyConv`; mean of 3, seconds; before = the row-by-row code of 2026-12-19):
+
+  | relaxed density | before | DUSK | ORCA |
+  |---|---|---|---|
+  | gly3 (24 atoms) B2PLYP def2-TZVP | 38.8 | 10.7 | 36.1 |
+  | gly3+ UKS B2PLYP def2-TZVP | not possible | 38.1 | 97.2 |
+  | gly3 HF-MP2 def2-TZVP | exact J/K only: 77.5 | 7.0 | 36.0 |
+  | sucrose (45 atoms) B2PLYP def2-SVP | 71.8 | 23.4 | 53.5 |
+  | sucrose B2PLYP def2-TZVP | 394.5 | 82.0 | 321.2 |
+  | C40H56O4 (100 atoms) B2PLYP def2-SVP | - | 259.4 | 1172 (1 run) |
+
+  With COSX in the SCF part the Z-vector costs one COSX build per step (gly3 def2-SVP: 9.5 instead of 1.5 s), and the relaxed
+  densities are then as slow as ORCA's (gly3 def2-TZVP 41.6 against 36.0 s, sucrose def2-SVP 56.4 against 54.2 s): use RI-JK
+  as long as its tensor fits. An unstable reference is not always noticed at this tolerance.
 - Refused with `std::invalid_argument`: an ROHF reference (ROHF-MP2 with fitting is `df_correlation`, energy only),
   an auxiliary basis of another angular type (cartesian / spherical) than the orbital basis.
 - NoSpherA2 `-occ` with `method = "ri-mp2"` (or `df-mp2`) and a `df-basis` needs a NoSpherA2 change (it refuses

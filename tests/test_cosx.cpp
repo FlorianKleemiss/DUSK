@@ -204,7 +204,7 @@ TEST_CASE("cosx: builder is linear, K symmetric, non-symmetric K transposes, J e
   o2.second_order = SecondOrder::On;
   const Result r2 = SCF(mol, basis, o2).run();
   CHECK(r2.converged);
-  CHECK(std::abs(r2.energy - rhf.energy) <= 1e-9);
+  CHECK(std::abs(r2.energy - rhf.energy) <= 3e-9);  // the DIIS run takes its last density changes from the coarse grid
 }
 
 TEST_CASE("cosx: range-separated exchange (wB97X) and RI-J with COSX, water def2-SVP; refusals") {
@@ -340,6 +340,29 @@ TEST_CASE("cosx: grid schedule ends on the final grid (energy and TDA roots of l
   CHECK(max_diff(Kn[0], K0[0]) <= 1e-13 * la::maxabs(K0[0]));
   CHECK(max_diff(K1[0], K0[0]) == 0.0);
   CHECK_FALSE(make_jk(basis, nullptr, off, 0.0, &mol)->set_low_precision(true));
+
+  // potentials of the coarse grid kept between builds: the K of builds without them, within the given memory
+  for (std::size_t mb : {1000, 1}) {
+    const auto kept = make_jk(basis, nullptr, o, 0.0, &mol);
+    auto* ck = dynamic_cast<CosxBuilder*>(kept.get());
+    REQUIRE(ck);
+    ck->set_store(mb << 20);
+    kept->set_low_precision(true);
+    for (int call = 0; call < 4; ++call) {  // scale, store, use, use for a density change
+      Matrix Dc = D;
+      if (call == 3)
+        for (double& v : Dc.a) v *= 1e-4;
+      std::vector<Matrix> K, Kref;
+      kept->build({Dc}, nullptr, &K);
+      cx->set_low_precision(true);
+      cx->build({Dc}, nullptr, &Kref);
+      cx->set_low_precision(false);
+      CHECK(max_diff(K[0], Kref[0]) <= 1.6e-5 * la::maxabs(Kref[0]));  // 16 bits
+    }
+    MESSAGE("kept potentials: ", ck->store_bytes(), " bytes of ", mb, " MB");
+    CHECK(ck->store_bytes() > 0);
+    CHECK(ck->store_bytes() <= mb << 20);
+  }
 
   // the SCF: first iterations on the coarse grid, converged on level 1
   SCF son(mol, basis, o), soff(mol, basis, off);

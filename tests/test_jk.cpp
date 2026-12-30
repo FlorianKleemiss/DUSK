@@ -684,6 +684,46 @@ TEST_CASE("jk: RI-K of response densities from factors = density path: methyl UH
   }
 }
 
+TEST_CASE("jk: RIBuilder::exchange_occupied = K Co (factors and full-rank density; in core and by batches; double and single)") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-tzvp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::size_t n = basis.nbf();
+  std::mt19937_64 g(7);
+  std::uniform_real_distribution<double> u(-0.5, 0.5);
+  const auto random = [&](std::size_t c) {
+    Matrix M(n, c);
+    for (double& v : M.a) v = u(g);
+    return M;
+  };
+  Options o = with(JKMethod::RI, true), small = o;
+  small.threads = 1;
+  small.memory_mb = (6000.0 * aux.nbf() + RIBuilder::thread_buffer_bytes(n, aux.nbf(), 2, 1)) / 0.75 / 1048576;
+  RIBuilder core(basis, aux, o, 0.0), batches(basis, aux, small, 0.0);
+  REQUIRE(core.in_core());
+  REQUIRE_FALSE(batches.in_core());
+  const std::vector<Matrix> Co = {random(3), random(2)};  // two spins
+  for (RIBuilder* b : {&core, &batches})
+    for (const bool factors : {true, false})
+      for (const bool low : {false, true}) {
+        const std::vector<Matrix> Y = {random(3), random(2)};
+        std::vector<Matrix> D, V, K;
+        for (int s = 0; s < 2; ++s) {
+          Matrix M = la::gemm(factors ? Co[s] : random(n), false, factors ? Y[s] : random(n), true), T = M;
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) T(i, j) = M(i, j) + M(j, i);
+          D.push_back(T);
+        }
+        b->build(D, nullptr, &K);
+        for (int call = 0; call < 2; ++call) {  // the second one with the B Co the first one kept
+          REQUIRE(b->exchange_occupied(Co, D, factors ? &Y : nullptr, low, V));
+          for (int s = 0; s < 2; ++s) {
+            const Matrix ref = la::gemm(K[s], false, Co[s], false);
+            CHECK(max_diff(V[s], ref) < (low ? 1e-5 : 1e-11) * la::maxabs(ref));
+          }
+        }
+      }
+}
+
 TEST_CASE("jk: RI-JK SCF: second order = DIIS, threads 1 = 8, orbitals = incremental") {
   for (const bool uhf : {false, true}) {
     const Molecule mol = uhf ? methyl() : water();
@@ -805,6 +845,72 @@ TEST_CASE("jk: range-separated RI-K (erfc and erf) against integral-direct K") {
   make_jk(basis, &aux, with(JKMethod::RI), -0.3)->build({D}, nullptr, &k2);
   MESSAGE("omega -0.3: direct RI-K vs in-core ", max_diff(k1, k2));
   CHECK(max_diff(k1, k2) < 1e-10);
+}
+
+// Options::ri_rsh_one_tensor: K(1/r) + sr K(erfc) and J from one tensor. J is the one of the plain tensor; K the same
+// in core, integral-direct and (to its rounding) with a float B; its fitting error in water is twice that of two fits, from 14
+// atoms on the two are equal (docs/CHANGES.md)
+TEST_CASE("jk: J and K of a range-separated hybrid from one fitted tensor") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const Matrix D = SCF(mol, basis, with(JKMethod::Direct)).run().wfn.D[0];
+  const double sr = -0.85, om = -0.3;
+  auto k_of = [&](std::unique_ptr<JKBuilder> b, std::vector<Matrix>* J = nullptr) {
+    std::vector<Matrix> K;
+    b->build({D}, J, &K);
+    return K;
+  };
+  auto sum = [&](std::vector<Matrix> k, const std::vector<Matrix>& s) { return la::axpy(k[0], sr, s[0]), k; };
+  const auto exact = sum(k_of(make_jk(basis, nullptr, with(JKMethod::Direct))), k_of(make_jk(basis, nullptr, with(JKMethod::Direct), om)));
+  std::vector<Matrix> J2, J1, Jd, Jf;
+  const auto two = sum(k_of(make_jk(basis, &aux, with(JKMethod::RI)), &J2), k_of(make_jk(basis, &aux, with(JKMethod::RI), om)));
+  Options small = with(JKMethod::RI);
+  small.memory_mb = 0.01;
+  const auto one = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, false, sr, om), &J1);
+  const auto direct = k_of(std::make_unique<RIBuilder>(basis, aux, small, 0.0, false, sr, om), &Jd);
+  const auto single = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, true, sr, om), &Jf);
+  const double e2 = la::dot(D, two[0]) - la::dot(D, exact[0]), e1 = la::dot(D, one[0]) - la::dot(D, exact[0]);
+  MESSAGE("exchange energy error: two fits ", -e2, ", one tensor ", -e1, "; max|K1 - K2| = ", max_diff(one, two));
+  CHECK(std::abs(e2) < 2e-5);
+  CHECK(std::abs(e1) < 4e-5);
+  CHECK(max_diff(J1, J2) < 1e-10);
+  CHECK(max_diff(Jd, J2) < 1e-10);
+  CHECK(max_diff(direct, one) < 1e-10);
+  CHECK(max_diff(Jf, J2) < 1e-5);
+  CHECK(max_diff(single, one) < 1e-5);
+  // the SCF: one builder, near the energy of two; with and without the shortcuts of the 1/r builder
+  double e[3];
+  for (int k = 0; k < 3; ++k) {
+    Options o = with(JKMethod::RI);
+    o.method = "wb97x", o.convergence = Convergence::tight(), o.ri_rsh_one_tensor = k > 0;
+    if (k == 2) o.ri_mixed_precision = true, o.ri_occ_k_from = 1;
+    SCF scf(mol, basis, o);
+    scf.set_aux_basis(aux);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    e[k] = r.energy;
+  }
+  MESSAGE("water wB97X: E(one tensor) - E(two) = ", e[1] - e[0]);
+  CHECK(e[1] != e[0]);
+  CHECK(std::abs(e[1] - e[0]) < 5e-5);
+  CHECK(std::abs(e[2] - e[1]) < 1e-9);
+  // the known limit: a chloride ion is fitted ten times worse than by two fits (Options::ri_rsh_one_tensor)
+  Molecule cl;
+  cl.atoms.push_back({17, {0, 0, 0}});
+  cl.charge = -1;
+  const bite::Basis b_cl = load_basis(cl, "def2-tzvp"), x_cl = load_basis(cl, "def2-universal-jkfit");
+  for (int k = 0; k < 3; ++k) {
+    Options o = with(k ? JKMethod::RI : JKMethod::Direct);
+    o.method = "wb97x", o.convergence = Convergence::tight(), o.ri_rsh_one_tensor = k > 1;
+    SCF scf(cl, b_cl, o);
+    if (k) scf.set_aux_basis(x_cl);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    e[k] = r.energy;
+  }
+  MESSAGE("Cl- wB97X/def2-TZVP: error of two fits ", e[1] - e[0], ", of one tensor ", e[2] - e[0]);
+  CHECK(std::abs(e[1] - e[0]) < 1e-4);
+  CHECK(std::abs(e[2] - e[0]) < 6e-4);
 }
 
 // RI-K per-thread accumulation: slices of the density factors go to threads by a fixed rule and the private K are folded in thread
@@ -1209,7 +1315,7 @@ HookStats hook_vs_plain(const Molecule& mol, const char* basis_name, Options o, 
   CHECK(std::abs(r1.energy - r0.energy) <= 1e-9);
   CHECK(r1.iterations == r0.iterations);
   CHECK(st.calls > 0);
-  CHECK(st.calls >= r1.fock_builds + r1.response_builds);
+  CHECK(st.calls >= r1.fock_builds + r1.response_builds - 1);  // the build after the first step mixes J/K it has
   if (expect_response) CHECK(r1.response_builds > 0);
   return st;
 }
@@ -1279,7 +1385,7 @@ TEST_CASE("jk: the confirmation iteration keeps the full J/K build of its densit
       REQUIRE(r.converged);
       CHECK(std::abs(r.energy - ref.energy) < 1e-9);
       if (so == SecondOrder::On) CHECK(st.calls == r.fock_builds + r.response_builds - 1);
-      else CHECK(st.calls >= r.fock_builds + r.response_builds - 1);
+      else CHECK(st.calls >= r.fock_builds + r.response_builds - 2);  // and the one after the first step
     }
   }
 }
@@ -1539,10 +1645,11 @@ TEST_CASE("jk: the SCF memory plan counts the XC work scratch and the integral-d
   SCF scf(mol, basis, o);
   FockModel r(mol, basis, nullptr, o, scf.core_hamiltonian(), none, false), u(mol, basis, nullptr, o, scf.core_hamiltonian(), none, true);
   CHECK(double(u.xc()->work_bytes() - r.xc()->work_bytes()) == 8.0 * 17 * double(r.xc()->grid().size()));
-  // neither the window of the direct builder nor the smaller AO cache changes a bit of the energy
+  // neither the window of the direct builder nor the smaller AO cache changes a bit of the energy (DIIS alone: the model
+  // Hessian of the quasi-Newton steps needs memory of its own and is left out at 2 MB)
   auto energy = [&](double mb) {
     Options op = o;
-    op.memory_mb = mb;
+    op.memory_mb = mb, op.second_order = SecondOrder::Off;
     SCF s(mol, basis, op);
     const Result res = s.run();
     REQUIRE(res.converged);
@@ -2072,19 +2179,53 @@ TEST_CASE("jk: second-order products keep equal spins equal") {
   }
 }
 
+// FockModel::build, mix > 0: J and K of a damped density mixed from the last build's and those of the new orbitals (methyl UHF)
+TEST_CASE("jk: a Fock build from a damped density mixes J and K of its parts (RI)") {
+  const Molecule mol = methyl();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  Options o = with(JKMethod::RI, true);
+  SCF scf(mol, basis, o);
+  scf.set_aux_basis(aux);
+  const Result r = scf.run();
+  const Matrix H = scf.core_hamiltonian();
+  const std::vector<Term> none;
+  FockModel mixed(mol, basis, &aux, o, H, none, true), plain(mol, basis, &aux, o, H, none, true);
+  const int nocc[2] = {5, 4};
+  std::vector<Matrix> D0(2), Dn(2), Dm(2), Co(2), F, Fref;
+  const double w = 0.3;
+  for (int s = 0; s < 2; ++s) {  // old: the converged orbitals shifted by one column; new: the converged ones
+    Matrix Cold(basis.nbf(), nocc[s]);
+    Co[s] = Cold;
+    for (std::size_t m = 0; m < basis.nbf(); ++m)
+      for (int i = 0; i < nocc[s]; ++i) Cold(m, i) = r.wfn.C[s](m, i + 1), Co[s](m, i) = r.wfn.C[s](m, i);
+    D0[s] = la::gemm(Cold, false, Cold, true), Dn[s] = la::gemm(Co[s], false, Co[s], true);
+    Dm[s] = D0[s];
+    for (std::size_t k = 0; k < Dm[s].a.size(); ++k) Dm[s].a[k] = w * D0[s].a[k] + (1 - w) * Dn[s].a[k];
+  }
+  const double eref = plain.build(Dm, true, Fref);
+  mixed.build(D0, true, F);
+  const double e = mixed.build(Dm, true, F, nullptr, true, &Co, w);
+  CHECK(std::abs(e - eref) < 1e-10);
+  for (int s = 0; s < 2; ++s) {
+    la::axpy(F[s], -1.0, Fref[s]);
+    CHECK(la::maxabs(F[s]) < 1e-11);
+  }
+}
+
 TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals end at the energy of the plain run") {
   struct Case {
     bool uhf;
     const char* method;
   };
-  for (const Case& c : {Case{false, "pbe"}, Case{false, "b3lyp"}, Case{true, "pbe"}, Case{true, "b3lyp"}, Case{false, "r2scan"}}) {
+  for (const Case& c : {Case{false, "pbe"}, Case{false, "b3lyp"}, Case{true, "pbe"}, Case{true, "b3lyp"}, Case{false, "r2scan"},
+                        Case{false, "wb97m-v"}, Case{true, "wb97m-v"}}) {
     const Molecule mol = c.uhf ? methyl() : water();
     const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
-    double e[3];
-    for (int k = 0; k < 3; ++k) {
+    double e[4];
+    for (int k = 0; k < 4; ++k) {  // 3: default thresholds, the last iterations on the coarse grid and its correction
       Options o = with(JKMethod::RI, c.uhf);
       o.method = c.method;
-      o.convergence = Convergence::tight();
+      if (k < 3) o.convergence = Convergence::tight();
       if (k == 0) o.guess_rank_cut = 0;
       else o.xc_coarse_level = 1, o.xc_grid_final = k == 1 ? 0 : 1e-5;
       SCF scf(mol, basis, o);
@@ -2096,6 +2237,57 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
     CAPTURE(c.method);
     CHECK(std::abs(e[1] - e[0]) < 1e-9);
     CHECK(std::abs(e[2] - e[0]) < 1e-9);
+    CHECK(std::abs(e[3] - e[0]) < 1e-8);
+  }
+  // damped densities: J and K from the orbitals and the last J, K, never from a factor of the density; RKS and UKS, single
+  // precision first
+  for (const Case& c : {Case{false, "b3lyp"}, Case{true, "b3lyp"}, Case{false, "wb97x"}}) {
+    const Molecule mol = c.uhf ? methyl() : water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    double e[2];
+    for (int k = 0; k < 2; ++k) {
+      Options o = with(JKMethod::RI, c.uhf);
+      o.method = c.method, o.convergence = Convergence::tight(), o.second_order = SecondOrder::Off;
+      if (k) o.damping = 0.3, o.damping_eases = false, o.ri_mixed_precision = true;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      // the one factor: the first double-precision build, which cannot go on from single-precision matrices
+      CHECK(timer_calls("ri_k_factor") <= (c.method[0] == 'w' ? 2 : 1));
+      e[k] = r.energy;
+    }
+    CAPTURE(c.method);
+    CHECK(std::abs(e[1] - e[0]) < 1e-9);
+  }
+  // default thresholds end on the corrected coarse grid (its energy and Fock matrix are the final grid's to first order)
+  {
+    const Molecule mol = water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    Result r[2];
+    for (int k = 0; k < 2; ++k) {
+      Options o = with(JKMethod::RI);
+      o.method = "b3lyp", o.convergence = Convergence();
+      if (k) o.xc_coarse_level = 1, o.xc_grid_final = 1e-5;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      r[k] = scf.run();
+      REQUIRE(r[k].converged);
+    }
+    CHECK(std::abs(r[1].energy - r[0].energy) < 1e-8);
+    CHECK(max_diff({r[1].wfn.D[0]}, {r[0].wfn.D[0]}) < 1e-5);
+  }
+  // xc_coarse_level alone: the switch of the grids is not a rise of the energy for the quasi-Newton steps
+  {
+    const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/alanine.xyz");
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    Options o = with(JKMethod::RI);
+    o.method = "b3lyp", o.convergence = Convergence(), o.xc_coarse_level = 1;
+    SCF scf(mol, basis, o);
+    scf.set_aux_basis(aux);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK(r.response_builds <= 1);  // the line search of the first step; second-order steps take several each
   }
   // Options::ri_occ_k_from: energy, density and all orbital energies, the virtual ones included, of the full K
   for (const Case& c : {Case{false, "hf"}, Case{false, "b3lyp"}, Case{true, "hf"}, Case{true, "b3lyp"}, Case{false, "wb97x"}}) {
@@ -2105,6 +2297,7 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
     for (int k = 0; k < 4; ++k) {
       Options o = with(JKMethod::RI, c.uhf);
       o.method = c.method, o.convergence = Convergence::tight(), o.ri_occ_k_from = k % 2, o.stability_check = k > 1;
+      o.second_order = SecondOrder::Off;  // the quasi-Newton steps of Auto take the full K
       SCF scf(mol, basis, o);
       scf.set_aux_basis(aux);
       r[k] = scf.run();

@@ -13,6 +13,9 @@ covers it. Commits and branches in brackets.
 - `SCF::set_fock_projector`: the host projects the spin Fock matrices, the Hessian products and the starting densities, for
   orbitals that keep a symmetry it knows, also one that exchanges the spins. C++ only. Test: test_solver "solver:
   set_fock_projector keeps the symmetry it projects onto". [fock-projector]
+- COSX: the potentials of the coarse grid are kept between builds in the memory that `memory_mb` leaves (docs/cosx.md, "Grid
+  schedule"; test_cosx). A larger `memory_mb` makes COSX runs faster up to about 35 GB for 100 atoms def2-SVP, 120 GB for
+  def2-TZVP.
 - COSX exchange of large molecules two to three times faster. [xc-grid-schedule]
   - Matrix products and the overlap fit only over the functions that reach a window of 128 points (7 % of 4720 functions at
     476 atoms), in single precision on the coarse grid.
@@ -25,6 +28,61 @@ covers it. Commits and branches in brackets.
 - Becke weights over all atoms at once and without atoms that cannot change a weight: 26 -> 7.6 s for 476 atoms at level 3.
 - The `dusk` target takes the compile options of the BITE submodule (instruction set, contraction), and `win-clang-release`
   builds with /Ob2: CMake's default for RelWithDebInfo is /Ob1, which inlines nothing that is not marked inline.
+
+## 2026-12-29
+
+- DEFAULT CHANGE: `SecondOrder::Auto` without perturbation terms (`add_perturbation`) and without ROHF ends its cold runs with
+  quasi-Newton steps from a model Hessian instead of DIIS, and takes them instead of the trust-region solver where DIIS stalls
+  or is lost and from a warm start. The model is the orbital-energy part plus J and K in a minimal auxiliary basis (an s and a
+  p function per valence shell for J, the s function for K; the "ris" model of Zhou, Della Sala and Parker,
+  doi:10.1021/acs.jpclett.2c03698, used for SCF steps in arXiv:2612.42158), solved by a few conjugate-gradient steps; memory at
+  most a quarter of `memory_mb`; J alone for closed shells beyond that; DIIS as before when that
+  does not fit either. A step that raises the energy shrinks the radius, one that finds negative curvature is followed further, so that runs
+  leave saddle points DIIS stops at. A run with a nearly singular overlap stays with DIIS. 157 runs
+  of small molecules, ions and metal complexes (HF, B3LYP, PBE0, PBE, r2SCAN, wB97X, def2-SVP): all converge, 9 end 1.5e-4 to
+  0.27 Eh lower than before, 2 with a freely turning d shell 0.9e-6 and 1.7e-6 Eh higher, second-order steps 118 -> 7.
+  Timings: docs/performance.md. `second_order = On` and `Off` and every run with a perturbation behave as before, except that
+  the second-order solver's preconditioner without perturbations is the same model (10 to 45 % fewer response builds).
+  `soscf = true` changes nothing for runs that have the model. `Result::lowest_hessian_eigenvalue` is still set only when the
+  second-order solver ran, so most runs no longer pay for it. Tests: test_solver "quasi-Newton steps with the model
+  Hessian ...", "a warm start at a moved geometry ...", test_convergence "the model Hessian ...". [area-hf]
+- `xc_grid_final`: the energy of the corrected coarse grid now fits its Fock matrix (first order in the density change; a
+  constant shift was off by 6e-6 Eh at a commutator of 1e-4), the energy criterion no longer counts the difference of the two
+  grids at the switch, and below `xc_grid_final` the final grid is evaluated once instead of in every iteration (commutator
+  thresholds of 1e-6 and looser). One iteration less for most Kohn-Sham runs. Test: test_jk "the cheap guess K, ...". [area-hf]
+- `ri_occ_k_from` acts on the guess only in runs that end with these quasi-Newton steps. [area-hf]
+- J and K of damped densities and of the first step from the parts already built, J of unrestricted RI runs once from the total
+  density. [area-hf]
+- `Options::ri_rsh_one_tensor` (default off): J and the exchange of a range-separated hybrid from one RI tensor, the Coulomb fit
+  with the hybrid's operator between the auxiliary functions. Error against exact integrals, a fit per operator / one tensor, in
+  1e-6 Eh: wB97X/def2-SVP water 14 / 51, alanine 61 / 62, glycine tripeptide 91 / 92, ferrocene 106 / 105; CAM-B3LYP 11 / 31,
+  49 / 51, 65 / 70, 92 / 92. Free small ions and H2 are much worse, also next to a molecule (wB97X/def2-TZVP): Cl- 47 / 492,
+  Br- 151 / 781, H2 23 / 190, alanine + Cl- 152 / 328. Tests: test_jk "J and K of a range-separated hybrid from one fitted tensor", test_gradient
+  "a range-separated hybrid with J and K from one tensor ...". [area-rsh]
+- VV10: with `xc_coarse_level` the pairs are summed only when the final grid is evaluated, each pair once with one division,
+  in single precision between far tiles and before the last switch of grids, and the potential is kept while the density moves by less
+  than 3e-5. A run has 2 to 4 passes over the pairs instead of 16 to 18; the converged energy is the same to 3e-10 Eh. [area-rsh]
+- Vxc assembled in pieces of 64 rows that stay in the cache, in single precision on the coarse grid; the RI tensor
+  multiplied in blocks of up to 512 rows. Results change by rounding. [area-rsh]
+- Closed shells without perturbations: DIIS no longer damps a swinging density below a commutator of 1e-3, and with
+  `xc_grid_final` the last iterations stay on the coarse XC grid with its correction (commutator thresholds from 1e-6 on).
+  Converged energies to 2e-9 Eh; a molecule of light atoms takes about as many iterations, a metal complex up to 6 more (each cheaper). [area-rsh]
+- `Options::ri_mixed_precision`: single-precision K down to a commutator of 3e-5 instead of 1e-4, not in runs with a
+  perturbation. [area-rsh]
+- Meta-GGA: the first step's length takes the curvature from D forward. TPSS could stand still for four iterations
+  (sucrose/def2-TZVP: 16 iterations, now 12). [area-rsh]
+- RI-MP2 and the fitted part of double hybrids rewritten (`src/post/ri_mp2.cpp`): every occupied pair once, one amplitude per
+  pair type, off-diagonal densities from the Lagrangian over orbital-energy differences, the virtual part of the Lagrangian
+  from the AO integrals in blocks. `double_hybrid` with `relaxed_density` makes one MP2 pass instead of two; open shells no
+  longer build n^4 integrals (gly3+ B2PLYP/def2-SVP 54 -> 2.2 GB). Same energies and densities in double precision; single
+  precision with `Options::ri_mixed_precision`. Tests: test_mp2 "RI-MP2 relaxed density and energy equal pyscf's", "RI-MP2
+  density of six degenerate occupied orbitals", "single-precision RI-MP2". [area-mp2]
+- `mp2` and `df_correlation` (MP2 only) with `aux_basis` accept RI-JK and COSX Hartree-Fock references. [area-mp2]
+- The Z-vector of `z_vector`, TDDFT and the relaxed MP2 densities on an RI reference: K in the occupied columns only
+  (`FockModel::occupied_response`), the coarse XC grid of `xc_coarse_level` for the inner steps with the residual on the full
+  grid. `mp2` and `double_hybrid` on a Kohn-Sham, RI or COSX reference solve it to 10 x `convergence.commutator` (at most 1e-5
+  relative, 1e-9 before). Tests: test_jk "RIBuilder::exchange_occupied = K Co", test_dh "the coarse XC grid and single
+  precision of the Z-vector leave the relaxed density". Timings: docs/user-guide.md, "RI-MP2 with the relaxed density". [area-mp2]
 
 ## 2026-12-28
 

@@ -27,14 +27,17 @@ class FockModel {
   FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
             const Matrix& H, const std::vector<Term>& terms, bool unrestricted, JKCallback external_jk = {},
             const bite::Basis* hessian_aux = nullptr);
+  ~FockModel();
 
   /// Fock matrices and total energy (nuclear repulsion included) at D. J/K from D minus the density of the
   /// previous build unless `full`. Without `with_terms` the perturbations are left out (initial guesses).
   /// Cocc: occupied orbital blocks with D[s] = Cocc[s] Cocc[s]^T, or null; builders that prefer orbitals then
   /// rebuild J/K in full from them instead of incrementally (RI-K: rank nocc instead of up to 2 nocc).
+  /// mix > 0 (a damped step): D[s] = (1 - mix) Cocc[s] Cocc[s]^T + mix x the density of the last build; J/K, linear in D, then
+  /// come from the orbitals and the last J/K, where a factor of D has the rank of the damping's whole history.
   double build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,
                std::map<std::string, double>* parts = nullptr, bool with_terms = true,
-               const std::vector<Matrix>* Cocc = nullptr);
+               const std::vector<Matrix>* Cocc = nullptr, double mix = 0);
   /// dF[s] = first-order change of F[s] at D for the spin-density change dD (symmetric): one J/K build of dD,
   /// the XC kernel, and strength * Perturbation::response of the total density change.
   /// With Options::hessian_df and a Hessian auxiliary basis (and exact main builders) the J/K part comes from the RI
@@ -45,6 +48,19 @@ class FockModel {
   /// Without `terms` the perturbations are left out (term_response adds them).
   void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact = false,
                 double xc_secant = 0, const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr, bool terms = true);
+  /// The J/K part of response() with a minimal auxiliary basis (an s and a p function per valence shell for J, the s function
+  /// for K, exponents from atomic radii: the "ris" model, doi:10.1021/acs.jpclett.2c03698), no XC kernel. A model Hessian for
+  /// preconditioning at about a hundredth of the cost of response(). dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T, dFCo[s] = dF[s] Co[s].
+  /// Only if has_model().
+  void model_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD, std::vector<Matrix>& dFCo);
+  /// False with perturbations other than the solvent (their response is not in the model), ROHF, or without memory for its tensors
+  bool has_model() const { return plan_.model > 0 && solvent_only(); }  // terms may have been added since
+  /// G[s] = dF[s] Co[s] (nbf x nocc_s), the occupied-virtual elements of response()'s dF being G^T C_v, at the cost of K in
+  /// the occupied columns only (JKBuilder::exchange_occupied; Y as there, or null). low: K in single precision; coarse: the
+  /// XC kernel on the grid of Options::xc_coarse_level. False when the builders do not support it, the kernel is a finite
+  /// difference or a perturbation other than the solvent has a response: nothing done, use response_products.
+  bool occupied_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, const std::vector<Matrix>& Co,
+                         const std::vector<Matrix>* Y, bool low, bool coarse, std::vector<Matrix>& G);
   /// Only the perturbation part of response(), added to dF (sized): no J/K build, not counted. False when no term
   /// has a response. with_solvent = false leaves out the term of Options::solvent (response_products adds it to J).
   bool term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
@@ -69,9 +85,10 @@ class FockModel {
   /// For the nuclear gradient: the XC object (null for HF) and the exact-exchange weights ax K(1/r) + bx K(erfc(omega r)/r)
   dft::XC* xc() { return xc_.get(); }
   double exchange_full() const { return ax_; }
-  double exchange_short() const { return bx_; }
+  double exchange_short() const { return jk_sr_ ? bx_ : 0; }
   double exchange_omega() const { return xc_ ? xc_->functional().omega : 0.0; }
-  /// The builders of J and K(1/r), and of K(erfc(omega r)/r) (null without short-range exchange)
+  /// The builders of J and K(1/r), and of K(erfc(omega r)/r) (null without short-range exchange, and with
+  /// Options::ri_rsh_one_tensor, where the first one's K has both: RIBuilder::short_range, exchange_short() 0)
   JKBuilder* jk() { return jk_.get(); }
   JKBuilder* jk_short() { return jk_sr_.get(); }
   /// J/K come from the host callback of SCF::set_jk_builder (at most two densities per call, symmetric only)
@@ -85,7 +102,7 @@ class FockModel {
   /// XC object (its work scratch, Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below
   /// about 64 MB, and its work scratch is kept whatever the budget).
   struct MemoryPlan {
-    double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, xc = 0;
+    double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, model = 0, xc = 0, store = 0;
   };
   const MemoryPlan& memory_plan() const { return plan_; }
 
@@ -115,7 +132,9 @@ class FockModel {
   /// The next build (coarse_xc set) evaluates both grids at its density: its Vxc is the fine grid's, later coarse builds
   /// add the difference found here; xc_shift = this fine Vxc minus what the coarse builds gave until now. Reset by build().
   bool correct_xc = false;
+  bool single_xc = false;  ///< the coarse passes and that fine one in single precision (XC::evaluate): all but the last
   std::vector<Matrix> xc_shift;
+  double exc_shift = 0;  ///< the same difference of the energy
   /// The next build() at the density of the last build keeps that build's J/K (and Vxc) when they were full,
   /// double-precision builds (no incremental part): the SCF's confirmation iteration (Options::confirm_convergence).
   /// The terms are evaluated again; the build is counted. Reset by build().
@@ -139,14 +158,23 @@ class FockModel {
   Options opt_;
   double omega_ = 0;
   bool loose_ = false;  ///< Options::hessian_threshold applies (integral-direct builders)
+  bool one_tensor_ = false;  ///< Options::ri_rsh_one_tensor acts: jk_ and hjk_ have the short-range part, no jk_sr_
+  std::unique_ptr<JKBuilder> make_full(const bite::Basis* aux, const Options& opt, const Molecule* mol = nullptr, bool save = false) const;
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
+  void make_model(double bytes);
+  bool model_k_ = false;  // with its K
+  bool solvent_only() const;  // no term but the solvent
+  std::unique_ptr<bite::Basis> maux_j_, maux_k_;  // of model_response
+  std::unique_ptr<JKBuilder> mj_;
+  struct ModelK;
+  std::unique_ptr<ModelK> mk_, mk_sr_;
   MemoryPlan plan_;
   std::unique_ptr<dft::XC> xc_, xc_coarse_;
   dft::XC* active_xc();
   dft::XC* coarse_grid();
   std::vector<Matrix> dvxc_;  ///< fine minus coarse Vxc at the last correct_xc build
   double dexc_ = 0;
-  std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_, dJ_, dK_, dKS_;
+  std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_, Dlast_, dJ_, dK_, dKS_;
   /// final_exchange's density and its K on the final grid, while later differences come from the coarse one (else empty)
   std::vector<Matrix> Dfine_, Kfine_;
   bool mixed_ = false;  ///< Jacc_, Kacc_ are those of Dbuilt_ by mix_step
