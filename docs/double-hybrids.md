@@ -158,6 +158,5 @@ threshold (CH3CHO def2-SVP B2PLYP)"). Peak memory CH3CHO def2-TZVP B2PLYP: 2.28 
 - Gradients and response properties of double hybrids: refused (`SCF::gradient`, `response_products`). The relaxed
   density exists since AH1 (below); a gradient would add the derivative integrals and the XC kernel's nuclear derivative
   on top of the same Z-vector.
-- The MP2 part is DUSK's plain O(N^5) MP2 (energies only: no amplitudes or density kept, `MP2Options::density = false`;
-  the MO integral blocks in memory or on disk) or the RI-MP2 of `df_correlation`: fine for small molecules, no
-  batching for large ones.
+- The MP2 part is DUSK's plain O(N^5) MP2 (MO integral blocks in memory or on disk) or the canonical RI-MP2 of
+  `src/post/ri_mp2.cpp` (o n naux doubles in memory, not batched over the occupied orbitals).

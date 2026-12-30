@@ -43,7 +43,15 @@ class JKBuilder {
     (void)Co, (void)Y;
     build(dD, J, K);
   }
-  /// Frees what build_response() kept for its reference orbitals (no more products with them will come).
+  /// V[s] = K[D[s]] Co[s] (nbf x nocc_s) for symmetric D: all that the occupied-virtual elements of K need. With Y,
+  /// D[s] = Co[s] Y[s]^T + Y[s] Co[s]^T. low: single precision (relative error about 1e-6), B Co then kept as in build_response().
+  /// False: not supported, nothing done.
+  virtual bool exchange_occupied(const std::vector<Matrix>& Co, const std::vector<Matrix>& D, const std::vector<Matrix>* Y,
+                                 bool low, std::vector<Matrix>& V) {
+    (void)Co, (void)D, (void)Y, (void)low, (void)V;
+    return false;
+  }
+  /// Frees what build_response() and exchange_occupied() kept for their reference orbitals (no more products with them will come).
   virtual void release_response() {}
   /// True if a full build from orbitals is cheaper than an incremental build from a density difference (rank 2 nocc).
   virtual bool prefers_orbitals() const { return false; }

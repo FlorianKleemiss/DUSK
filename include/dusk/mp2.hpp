@@ -23,9 +23,12 @@ struct MP2Options {
   /// RI-MP2 (density-fitted MP2): the auxiliary basis of the correlation integrals (e.g. load_basis(mol, "def2-svp-rifit"),
   /// the def2/C sets), kept alive by the caller during the call; nullptr: exact four-index integrals. Energy, unrelaxed
   /// and relaxed density are those of the fitted energy (pyscf's dfmp2_native / dfump2_native): every (pq|rs) of the
-  /// MP2 amplitudes and Lagrangian is sum_P B_pq^P B_rs^P (Coulomb metric). The Z-vector (CPHF) equations are those
-  /// of the exact-integral SCF (AO J/K builds, as without aux_basis), since the reference must use exact integrals.
-  /// RHF and UHF; refused for an ROHF reference.
+  /// MP2 amplitudes and Lagrangian is sum_P B_pq^P B_rs^P (Coulomb metric). The Z-vector (CPHF) equations are those of the
+  /// SCF with its own J/K, so the density is the derivative of the energy computed; with COSX nearly (dipoles 2e-5 to 3e-4 au off,
+  /// its response leaves out the overlap fit).
+  /// RHF and UHF; refused for an ROHF reference. With Options::ri_mixed_precision B, the amplitudes and Gamma are single
+  /// precision (energies and densities summed in double): 1e-9 to 1e-8 Eh, up to 5e-6 (rms 4e-8) in the AO density of light molecules,
+  /// 2e-5 with triple zeta on metals or with diffuse functions (in an orthonormal basis at most 1e-7 for most molecules).
   const bite::Basis* aux_basis = nullptr;
 };
 
@@ -42,8 +45,8 @@ struct MP2Result {
   std::array<Matrix, 2> D_relaxed;   ///< empty unless MP2Options::relaxed; the orbital response is included
 };
 
-/// `hf` must come from `scf.run()` with method "hf", Restricted or Unrestricted reference and exact (not RI)
-/// Coulomb/exchange. Throws std::invalid_argument otherwise, std::runtime_error if the Z-vector solve fails.
+/// `hf` must come from `scf.run()` with method "hf", Restricted or Unrestricted reference, and exact Coulomb/exchange (RI-JK
+/// and COSX also with MP2Options::aux_basis). Throws std::invalid_argument otherwise, std::runtime_error if the Z-vector solve fails.
 /// The relaxed density is the derivative density: its dipole is the derivative of the total MP2 energy with respect
 /// to an electric field. Orbitals are the canonical HF ones, so a frozen core is the lowest orbitals by energy.
 /// Also accepted: the SCF part of a double hybrid (any J/K method), Restricted or Unrestricted; the result is then the

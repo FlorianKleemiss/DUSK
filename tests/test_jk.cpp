@@ -665,6 +665,46 @@ TEST_CASE("jk: RI-K of response densities from factors = density path: methyl UH
   }
 }
 
+TEST_CASE("jk: RIBuilder::exchange_occupied = K Co (factors and full-rank density; in core and by batches; double and single)") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-tzvp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const std::size_t n = basis.nbf();
+  std::mt19937_64 g(7);
+  std::uniform_real_distribution<double> u(-0.5, 0.5);
+  const auto random = [&](std::size_t c) {
+    Matrix M(n, c);
+    for (double& v : M.a) v = u(g);
+    return M;
+  };
+  Options o = with(JKMethod::RI, true), small = o;
+  small.threads = 1;
+  small.memory_mb = (6000.0 * aux.nbf() + RIBuilder::thread_buffer_bytes(n, aux.nbf(), 2, 1)) / 0.75 / 1048576;
+  RIBuilder core(basis, aux, o, 0.0), batches(basis, aux, small, 0.0);
+  REQUIRE(core.in_core());
+  REQUIRE_FALSE(batches.in_core());
+  const std::vector<Matrix> Co = {random(3), random(2)};  // two spins
+  for (RIBuilder* b : {&core, &batches})
+    for (const bool factors : {true, false})
+      for (const bool low : {false, true}) {
+        const std::vector<Matrix> Y = {random(3), random(2)};
+        std::vector<Matrix> D, V, K;
+        for (int s = 0; s < 2; ++s) {
+          Matrix M = la::gemm(factors ? Co[s] : random(n), false, factors ? Y[s] : random(n), true), T = M;
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) T(i, j) = M(i, j) + M(j, i);
+          D.push_back(T);
+        }
+        b->build(D, nullptr, &K);
+        for (int call = 0; call < 2; ++call) {  // the second one with the B Co the first one kept
+          REQUIRE(b->exchange_occupied(Co, D, factors ? &Y : nullptr, low, V));
+          for (int s = 0; s < 2; ++s) {
+            const Matrix ref = la::gemm(K[s], false, Co[s], false);
+            CHECK(max_diff(V[s], ref) < (low ? 1e-5 : 1e-11) * la::maxabs(ref));
+          }
+        }
+      }
+}
+
 TEST_CASE("jk: RI-JK SCF: second order = DIIS, threads 1 = 8, orbitals = incremental") {
   for (const bool uhf : {false, true}) {
     const Molecule mol = uhf ? methyl() : water();

@@ -60,6 +60,18 @@ covers it. Commits and branches in brackets.
   perturbation. [area-rsh]
 - Meta-GGA: the first step's length takes the curvature from D forward. TPSS could stand still for four iterations
   (sucrose/def2-TZVP: 16 iterations, now 12). [area-rsh]
+- RI-MP2 and the fitted part of double hybrids rewritten (`src/post/ri_mp2.cpp`): every occupied pair once, one amplitude per
+  pair type, off-diagonal densities from the Lagrangian over orbital-energy differences, the virtual part of the Lagrangian
+  from the AO integrals in blocks. `double_hybrid` with `relaxed_density` makes one MP2 pass instead of two; open shells no
+  longer build n^4 integrals (gly3+ B2PLYP/def2-SVP 54 -> 2.2 GB). Same energies and densities in double precision; single
+  precision with `Options::ri_mixed_precision`. Tests: test_mp2 "RI-MP2 relaxed density and energy equal pyscf's", "RI-MP2
+  density of six degenerate occupied orbitals", "single-precision RI-MP2". [area-mp2]
+- `mp2` and `df_correlation` (MP2 only) with `aux_basis` accept RI-JK and COSX Hartree-Fock references. [area-mp2]
+- The Z-vector of `z_vector`, TDDFT and the relaxed MP2 densities on an RI reference: K in the occupied columns only
+  (`FockModel::occupied_response`), the coarse XC grid of `xc_coarse_level` for the inner steps with the residual on the full
+  grid. `mp2` and `double_hybrid` on a Kohn-Sham, RI or COSX reference solve it to 10 x `convergence.commutator` (at most 1e-5
+  relative, 1e-9 before). Tests: test_jk "RIBuilder::exchange_occupied = K Co", test_dh "the coarse XC grid and single
+  precision of the Z-vector leave the relaxed density". Timings: docs/user-guide.md, "RI-MP2 with the relaxed density". [area-mp2]
 
 ## 2026-12-28
 

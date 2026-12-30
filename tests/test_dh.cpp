@@ -433,6 +433,33 @@ TEST_CASE("dh: relaxed density of a spin-component-scaled double hybrid and with
   // 1.0e-6 au (D_KS against e_scf, no MP2 involved; measured 2026-12-20, P86), which is not this item's
   dh_dipole_check(water(), "dsd-pbep86", false, 1, nullptr, false);
   dh_dipole_check(water(), "b2plyp", false, 1, "def2-svp-rifit");      // RI-MP2 part (fitted energy and density)
+  dh_dipole_check(water(), "dsd-pbep86", false, 1, "def2-svp-rifit", false);
+}
+
+TEST_CASE("dh: the coarse XC grid and single precision of the Z-vector leave the relaxed density (CH3CHO RKS, NH2 UKS, RI-JK)") {
+  for (const bool uks : {false, true}) {
+    // NH2, not OH: the direction of OH's pi hole is free, so two runs need not end in the same density
+    const Molecule mol = uks ? make_mol({{7, {0, 0, 0}}, {1, {0, 0.803615, 0.634655}}, {1, {0, -0.803615, 0.634655}}}, 0, 2) : acetaldehyde();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), ri = load_basis(mol, "def2-svp-rifit");
+    std::vector<Matrix> D, Dks;
+    // plain; coarse kernel at the tight residual; both at the residual of the default convergence
+    for (const int k : {0, 1, 2}) {
+      Options o = dh_conv("b2plyp", uks);
+      o.grid_level = 3;
+      o.jk = JKMethod::RI;
+      if (k > 0) o.xc_coarse_level = 1;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      Dks.push_back(r.wfn.D[0]);
+      if (k == 2) scf.options().ri_mixed_precision = true, scf.options().convergence = {};
+      D.push_back(double_hybrid(scf, r, {.aux_basis = &ri, .relaxed_density = true}).D_relaxed[0]);
+    }
+    MESSAGE("SCF densities ", max_diff(Dks[1], Dks[0]), ", relaxed ", max_diff(D[1], D[0]), " and ", max_diff(D[2], D[0]));
+    CHECK(max_diff(D[1], D[0]) < 1e-8);
+    CHECK(max_diff(D[2], D[0]) < 2e-6);
+  }
 }
 
 TEST_CASE("slow-dh: relaxed B2PLYP density dipole is dE/dF (CH3CHO RKS, frozen core 0 and 1)") {

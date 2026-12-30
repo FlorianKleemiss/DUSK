@@ -92,12 +92,16 @@ struct Dipoles {
 };
 
 // aux_name: RI-MP2 (MP2Options::aux_basis) for the density and every energy of the finite difference
-Dipoles dipole_check(const Molecule& mol, const char* basis_name, bool uhf, int nfc, const char* aux_name = nullptr) {
+Dipoles dipole_check(const Molecule& mol, const char* basis_name, bool uhf, int nfc, const char* aux_name = nullptr,
+                     JKMethod jk = JKMethod::Auto) {
   const auto basis = load_basis(mol, basis_name);
   std::optional<bite::Basis> aux_set;
   if (aux_name != nullptr) aux_set.emplace(load_basis(mol, aux_name));
   const bite::Basis* aux = aux_set ? &*aux_set : nullptr;
-  SCF scf(mol, basis, conv(uhf));
+  Options o = conv(uhf);
+  o.jk = jk;
+  SCF scf(mol, basis, o);
+  if (jk == JKMethod::RI) scf.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
   const std::size_t p = scf.add_perturbation(electric_field(scf, {0, 0, 1}), 0.0);
   const Result r = scf.run();
   REQUIRE(r.converged);
@@ -135,6 +139,12 @@ TEST_CASE("mp2: RI-MP2 relaxed density is the field derivative of the RI-MP2 ene
   check_dipole(dipole_check(from_file("water.xyz"), "def2-svp", false, 1, "def2-svp-rifit"));
   check_dipole(dipole_check(oh(), "def2-svp", true, 0, "def2-svp-rifit"));
   check_dipole(dipole_check(oh(), "def2-svp", true, 1, "def2-svp-rifit"));  // UHF frozen core: core-active rotations
+  // RI-JK reference: its own J/K in the response
+  check_dipole(dipole_check(from_file("water.xyz"), "def2-svp", false, 1, "def2-svp-rifit", JKMethod::RI));
+  check_dipole(dipole_check(oh(), "def2-svp", true, 1, "def2-svp-rifit", JKMethod::RI));
+  // COSX: the response takes the self-adjoint K without the overlap fit, not quite the derivative of the SCF's
+  const Dipoles x = dipole_check(from_file("water.xyz"), "def2-svp", false, 1, "def2-svp-rifit", JKMethod::COSX);
+  CHECK(std::abs(x.relaxed - x.fd) < 1e-4);
 }
 
 TEST_CASE("mp2: unrelaxed density is symmetric, conserves electrons, occupations in [0,1]") {
@@ -797,18 +807,46 @@ TEST_CASE("slow-mp2: RI-MP2 relaxed density of alanine def2-SVP (frozen core) eq
   CHECK(n == 1);
 }
 
-TEST_CASE("mp2: RI-MP2 refuses an RI or COSX reference (its Z-vector needs the exact-integral SCF)") {
-  const Molecule mol = from_file("water.xyz");
-  const bite::Basis aux = load_basis(mol, "def2-svp-rifit");
-  for (const JKMethod jk : {JKMethod::RI, JKMethod::COSX}) {
-    Options o = tight(false);
-    o.jk = jk;
-    SCF scf(mol, load_basis(mol, "def2-svp"), o);
-    if (jk == JKMethod::RI) scf.set_aux_basis(load_basis(mol, "def2-universal-jkfit"));
-    const Result hf = scf.run();
-    REQUIRE(hf.converged);
-    CHECK_THROWS_AS(mp2(scf, hf, {.aux_basis = &aux}), std::invalid_argument);
-    CHECK_THROWS_AS(mp2(scf, hf, {.relaxed = false, .density = false, .aux_basis = &aux}), std::invalid_argument);
+TEST_CASE("mp2: RI-MP2 density of six degenerate occupied orbitals (six He 50 A apart) is that of the atom, RHF and UHF") {
+  // more near-degenerate orbitals than the sweep takes together (post/ri_mp2.cpp): P_ij by both of its routes
+  std::vector<Matrix> D;
+  for (const int atoms : {1, 6})
+    for (const bool uhf : {false, true}) {
+      std::vector<std::pair<int, std::array<double, 3>>> v;
+      for (int k = 0; k < atoms; ++k) v.push_back({2, {0, 0, 50.0 * k}});
+      const Molecule mol = make_mol(v);
+      const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-svp-rifit");
+      SCF scf(mol, basis, conv(uhf));
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      const MP2Result m = mp2(scf, r, {.aux_basis = &aux});
+      if (atoms == 1) {
+        D.push_back(m.D_relaxed[1]);
+        continue;
+      }
+      const Matrix& one = D[uhf];
+      double d = 0;
+      for (std::size_t i = 0; i < basis.nbf(); ++i)
+        for (std::size_t j = 0; j < basis.nbf(); ++j)
+          d = std::max(d, std::abs(m.D_relaxed[1](i, j) - (i / one.rows == j / one.rows ? one(i % one.rows, j % one.rows) : 0.0)));
+      CHECK(d < 1e-8);
+    }
+}
+
+TEST_CASE("mp2: single-precision RI-MP2 (Options::ri_mixed_precision) equals the double one (NH3 RHF, NH2 UHF)") {
+  for (const char* label : {"nh3", "nh2"}) {
+    const Molecule mol = ri_molecule(label);
+    const bool uhf = label == std::string("nh2");
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-svp-rifit");
+    SCF scf(mol, basis, conv(uhf));
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    const MP2Result d = mp2(scf, r, {.frozen_core = 1, .aux_basis = &aux});
+    scf.options().ri_mixed_precision = true;
+    const MP2Result f = mp2(scf, r, {.frozen_core = 1, .aux_basis = &aux});
+    CHECK(d.e_corr != f.e_corr);  // the option must do something
+    CHECK(std::abs(d.e_corr - f.e_corr) < 1e-7);
+    for (int s = 0; s < 2; ++s) CHECK(max_diff(d.D_relaxed[s], f.D_relaxed[s]) < 1e-6);
   }
 }
 

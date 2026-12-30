@@ -126,8 +126,13 @@ class RIBuilder final : public JKBuilder {
   /// in core or Zo does not fit the budget next to it.
   void build_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD,
                       std::vector<Matrix>* J, std::vector<Matrix>* K) override;
+  /// With Z = B Co [nu][k][Q]: from Y, V = Z (Zy^T Co) + Zy (Z^T Co), Zy = B Y; for any D, V = sum_nu B (D Z). B not in core:
+  /// one pass over its batches with Y, two without (one more for the first Z), two such blocks of all Q in memory; false
+  /// when they do not fit 3/4 of the budget (a batch has the last quarter).
+  bool exchange_occupied(const std::vector<Matrix>& Co, const std::vector<Matrix>& D, const std::vector<Matrix>* Y, bool low,
+                         std::vector<Matrix>& V) override;
   // a new vector, not `= {}` (operator=(initializer_list) keeps the capacity)
-  void release_response() override { zo_ = std::vector<double>(), zo_w_ = Matrix(); }
+  void release_response() override { zo_ = std::vector<double>(), zv_ = std::vector<float>(), zo_w_ = zv_w_ = Matrix(); }
   bool prefers_orbitals() const override { return true; }
   bool incremental_coulomb() const override { return !in_core(); }
   /// K of the following symmetric builds in single precision when B is in core (see JKBuilder::set_low_precision):
@@ -198,6 +203,9 @@ class RIBuilder final : public JKBuilder {
   template <class R>
   bool exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K, std::vector<R>& z,
                     std::vector<std::vector<R>>& work);
+  template <class R>
+  void exchange_columns(const std::vector<Matrix>& Co, const std::vector<Matrix>& D, const std::vector<Matrix>* Y, std::vector<Matrix>& V,
+                        std::vector<R>* keep, std::vector<R>& z);
   bool occ_only_ = false;
   bool raw_ = false;
   /// Wo (in core only): K = Zo Z^T + Z Zo^T per segment, Zo = B Wo from zo_ (computed when Wo or the Q blocking changed)
@@ -235,6 +243,8 @@ class RIBuilder final : public JKBuilder {
   std::vector<double> zo_;               ///< build_response: B Co, Q blocks of zo_nq_ as z_, for the factors zo_w_
   Matrix zo_w_;
   std::size_t zo_nq_ = 0;
+  std::vector<float> zv_;                ///< exchange_occupied in single precision: B Co for the orbitals zv_w_, in Q blocks
+  Matrix zv_w_;
   std::vector<std::vector<double>> work_;  ///< per thread gather buffers
   std::vector<float> zf_, kf_;             ///< set_low_precision: Z in float, per thread and density float K (nbf^2)
   std::vector<std::vector<float>> workf_;  ///< set_low_precision: per thread gather buffers

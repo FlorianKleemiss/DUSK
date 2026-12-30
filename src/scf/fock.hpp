@@ -55,6 +55,12 @@ class FockModel {
   void model_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD, std::vector<Matrix>& dFCo);
   /// False with perturbations other than the solvent (their response is not in the model), ROHF, or without memory for its tensors
   bool has_model() const { return plan_.model > 0 && solvent_only(); }  // terms may have been added since
+  /// G[s] = dF[s] Co[s] (nbf x nocc_s), the occupied-virtual elements of response()'s dF being G^T C_v, at the cost of K in
+  /// the occupied columns only (JKBuilder::exchange_occupied; Y as there, or null). low: K in single precision; coarse: the
+  /// XC kernel on the grid of Options::xc_coarse_level. False when the builders do not support it, the kernel is a finite
+  /// difference or a perturbation other than the solvent has a response: nothing done, use response_products.
+  bool occupied_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, const std::vector<Matrix>& Co,
+                         const std::vector<Matrix>* Y, bool low, bool coarse, std::vector<Matrix>& G);
   /// Only the perturbation part of response(), added to dF (sized): no J/K build, not counted. False when no term
   /// has a response. with_solvent = false leaves out the term of Options::solvent (response_products adds it to J).
   bool term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,

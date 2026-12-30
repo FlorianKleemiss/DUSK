@@ -169,6 +169,7 @@ Matrix sqrtm(const Matrix& M, const char* what) {
 
 // RPA roots with w^2 at or below this (w <= 1e-3 Eh, pyscf's positive_eig_threshold) are imaginary or zero: skipped
 constexpr double kRealW2 = 1e-6;
+constexpr double kCoarseKernelTol = 1e-6;  // z_solve_occupied
 
 // Solves the projected problem on subspace matrices P = (A + B) (or A for TDA) and M = (A - B): the lowest k roots w
 // (fewer when the subspace has fewer real ones) and coefficient vectors u, v (columns) of U and V; skipped counts the RPA
@@ -358,6 +359,76 @@ std::array<Matrix, 3> dipole_matrices(const bite::Basis& basis) {
   return out;
 }
 
+// (A + B) x = b for one right-hand side with FockModel::occupied_response. With Options::xc_coarse_level the conjugate gradients
+// see the XC kernel on that grid only; the residual on the full grid (one product) then starts a second solve for the rest. The
+// coarse kernel's relative error is below that residual's, so what it leaves of the rest is below the square; checked again
+// when that is not small enough.
+// False when FockModel cannot (x is then unchanged).
+bool z_solve_occupied(Ctx& c, const Vec& b, double tol, int max_iterations, Vec& x) {
+  FockModel& fm = response_model(c.scf, c.r);
+  const Space& sp = c.sp;
+  if (sp.spin == ResponseSpin::Triplet || (sp.nblocks == 2) != c.r.wfn.unrestricted) return false;
+  const std::size_t ns = sp.nblocks;
+  const Options& opt = c.scf.options();
+  const bool low = opt.ri_mixed_precision && tol >= 1e-6;
+  // Tight solves restart the conjugate gradients on the full grid and lose more there than the coarse steps save; VV10 costs
+  // the same on both grids
+  bool coarse = opt.xc_coarse_level > 0 && fm.xc() && tol >= kCoarseKernelTol && fm.xc()->functional().vv10_b == 0;
+  std::vector<Matrix> D, Co;
+  for (std::size_t s = 0; s < ns; ++s) D.push_back(c.r.wfn.D[s]), Co.push_back(sp.Co[s]);
+  auto norm = [](const Vec& v) { return std::sqrt(dot(v, v)); };
+  // the products of unit vectors: the J/K and XC thresholds are absolute
+  auto product = [&](const Vec& v, bool cheap, Vec& out) {
+    const double nv = norm(v), f = nv > 0 ? nv : 1.0;
+    std::vector<Matrix> Y, dD, G;
+    for (std::size_t s = 0; s < ns; ++s) {
+      Matrix B = block(sp, v, (int)s);
+      for (double& e : B.a) e /= f;
+      Y.push_back(la::gemm(sp.Cv[s], false, B, true));
+      dD.push_back(la::gemm(Co[s], false, Y[s], true));
+      la::axpy(dD[s], 1.0, transpose(dD[s]));
+    }
+    if (!fm.occupied_response(D, dD, Co, &Y, low, cheap && coarse, G)) return false;
+    c.products += (int)ns;
+    for (std::size_t s = 0; s < ns; ++s) {
+      const Matrix g = la::gemm(G[s], true, sp.Cv[s], false);
+      for (std::size_t m = 0; m < g.a.size(); ++m) out[sp.off[s] + m] = sp.de[sp.off[s] + m] * v[sp.off[s] + m] + f * g.a[m];
+    }
+    return true;
+  };
+  const double bn = norm(b);
+  if (bn == 0) return true;
+  Vec res = b, sol(sp.N, 0.0), Ap(sp.N), z(sp.N);
+  double goal = coarse ? std::max(tol, 0.5 * std::sqrt(tol)) : tol;  // |residual| / |b| at the end of this solve
+  bool last = !coarse;
+  double before = 1;
+  for (int it = 0;;) {
+    for (std::size_t m = 0; m < sp.N; ++m) z[m] = res[m] / sp.de[m];
+    Vec p = z;
+    double rz = dot(res, z);
+    while (norm(res) > goal * bn) {
+      if (it++ == max_iterations) throw std::runtime_error("z_vector: not converged in " + std::to_string(max_iterations) + " iterations");
+      if (!product(p, true, Ap)) return false;
+      const double pAp = dot(p, Ap);
+      if (!(pAp > 0)) throw std::runtime_error("z_vector: A + B is not positive definite (unstable reference)");
+      const double alpha = rz / pAp;
+      for (std::size_t m = 0; m < sp.N; ++m) sol[m] += alpha * p[m], res[m] -= alpha * Ap[m], z[m] = res[m] / sp.de[m];
+      const double rz_new = dot(res, z);
+      for (std::size_t m = 0; m < sp.N; ++m) p[m] = z[m] + rz_new / rz * p[m];
+      rz = rz_new;
+    }
+    if (last) break;
+    if (!product(sol, false, Ap)) return false;
+    for (std::size_t m = 0; m < sp.N; ++m) res[m] = b[m] - Ap[m];
+    const double left = norm(res) / bn;
+    if (left <= tol) break;
+    if (left > 0.3 * before) coarse = false;  // the coarse kernel does not get there
+    before = left, goal = tol, last = !coarse || left * left <= 2 * tol;
+  }
+  x = std::move(sol);
+  return true;
+}
+
 // z_vector on the space and products of c
 std::vector<Matrix> z_solve(Ctx& c, std::span<const Matrix> rhs, double tol, int max_iterations) {
   const Space& sp = c.sp;
@@ -371,6 +442,15 @@ std::vector<Matrix> z_solve(Ctx& c, std::span<const Matrix> rhs, double tol, int
       if (m.rows != sp.no[s] || m.cols != sp.nv[s]) throw std::invalid_argument("z_vector: a right-hand side is not nocc x nvir");
       std::copy(m.a.begin(), m.a.end(), b[k].begin() + sp.off[s]);
     }
+  std::vector<Matrix> out;
+  const auto result = [&] {
+    for (std::size_t k = 0; k < nr; ++k)
+      for (std::size_t s = 0; s < per; ++s) out.push_back(block(sp, x[k], (int)s));
+    return std::move(out);
+  };
+  std::size_t done = 0;
+  while (done < nr && z_solve_occupied(c, b[done], tol, max_iterations, x[done])) ++done;
+  if (done == nr) return result();
   res = b, z = b;
   std::vector<double> rz(nr), bn(nr);
   std::vector<std::size_t> active;
@@ -413,10 +493,7 @@ std::vector<Matrix> z_solve(Ctx& c, std::span<const Matrix> rhs, double tol, int
   }
   if (!active.empty())
     throw std::runtime_error("z_vector: not converged in " + std::to_string(max_iterations) + " iterations");
-  std::vector<Matrix> out;
-  for (std::size_t k = 0; k < nr; ++k)
-    for (std::size_t s = 0; s < per; ++s) out.push_back(block(sp, x[k], (int)s));
-  return out;
+  return result();
 }
 
 // relaxed difference densities of all states (see the comment at the top)

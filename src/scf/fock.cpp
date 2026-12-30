@@ -563,6 +563,43 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   if (terms) term_response(D, dD, dF);
 }
 
+bool FockModel::occupied_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, const std::vector<Matrix>& Co,
+                                  const std::vector<Matrix>* Y, bool low, bool coarse, std::vector<Matrix>& G) {
+  const std::size_t ns = D.size(), n = H_.rows;
+  if (hooked_ || (xc_ && !xc_->analytic_kernel())) return false;
+  std::vector<Matrix> dF(ns, Matrix(n, n)), J, dV;
+  if (term_response(D, dD, dF, false)) return false;
+  auto exchange = [&](JKBuilder* jk, double w) {
+    if (!jk || w == 0) return true;
+    std::vector<Matrix> V;
+    const bool ok = jk->exchange_occupied(Co, dD, Y, low, V);
+    for (std::size_t s = 0; ok && s < ns; ++s) la::axpy(G[s], -w, V[s]);
+    return ok;
+  };
+  G.clear();
+  for (const Matrix& c : Co) G.emplace_back(n, c.cols);
+  {
+    Timer tm("jk_build");
+    if (!jk_->prefers_orbitals() || !exchange(jk_.get(), ax_) || !exchange(jk_sr_.get(), bx_)) return false;
+    jk_->build(dD, &J, nullptr);
+  }
+  term_response(D, dD, dF);
+  if (xc_) {
+    dft::XC* xc = coarse && opt_.xc_coarse_level > 0 ? coarse_grid() : xc_.get();
+    Timer tm("xc_response");
+    xc->response(D, dD, dV, 0, Y ? &Co : nullptr, Y);
+  }
+  Matrix Jt = J[0];
+  la::axpy(Jt, 1.0, J[uhf_ ? 1 : 0]);
+  for (std::size_t s = 0; s < ns; ++s) {
+    la::axpy(dF[s], 1.0, Jt);
+    if (xc_) la::axpy(dF[s], 1.0, dV[s]);
+    la::axpy(G[s], 1.0, la::gemm(dF[s], false, Co[s], false));
+  }
+  ++responses;
+  return true;
+}
+
 bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
                               bool with_solvent) const {
   if (terms_.empty()) return false;

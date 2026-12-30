@@ -26,6 +26,7 @@ class OmpExceptions {
       return false;
     }
   }
+  bool failed() const { return failed_.load(std::memory_order_relaxed); }
   /// After the region: rethrows the kept exception, if any.
   void rethrow() const {
     if (e_) std::rethrow_exception(e_);
