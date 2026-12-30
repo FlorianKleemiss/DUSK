@@ -59,6 +59,9 @@ class FockModel {
   bool step_response(const std::vector<Matrix>& D, const std::vector<Matrix>& Dn, const std::vector<Matrix>& Co,
                      std::vector<Matrix>& dF, double xc_secant);
   void mix_step(double lambda, const std::vector<Matrix>& Dm);
+  /// K(1/r) at D, the density of the last build, in full from the final COSX grid in place of the accumulated one: F
+  /// corrected, shift = its change, the change of the energy returned.
+  double final_exchange(const std::vector<Matrix>& D, std::vector<Matrix>& F, std::vector<Matrix>& shift);
   void save_terms();
   void restore_terms();
 
@@ -91,6 +94,10 @@ class FockModel {
   /// Asks the K(1/r) builder for single-precision K in the next build() (JKBuilder::set_low_precision; the SCF's early
   /// DIIS iterations, Options::ri_mixed_precision). The next build without it is a full one. last_low: the last build used it.
   bool low_precision_k = false, last_low = false;
+  /// After final_exchange: K of the density changes from the coarse COSX grid in the builds that are not full. The two
+  /// grids differ by at most 1e-3 of K, so by 1e-7 for the changes left (100 atoms from commutator 3e-4 on: 6e-7 in the
+  /// converged commutator, 1e-7 Eh).
+  bool coarse_differences = false;
   /// Asks the K(1/r) builder for Options::ri_occ_k_from in the next build() from occupied orbitals; last_occ: it was used
   bool occ_only_k = false, last_occ = false;
   /// Vxc and its response from the grid of Options::xc_coarse_level while set; the first build without it drops that grid
@@ -131,6 +138,8 @@ class FockModel {
   std::vector<Matrix> dvxc_;  ///< fine minus coarse Vxc at the last correct_xc build
   double dexc_ = 0;
   std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_, dJ_, dK_, dKS_;
+  /// final_exchange's density and its K on the final grid, while later differences come from the coarse one (else empty)
+  std::vector<Matrix> Dfine_, Kfine_;
   bool mixed_ = false;  ///< Jacc_, Kacc_ are those of Dbuilt_ by mix_step
 };
 

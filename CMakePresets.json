@@ -44,8 +44,13 @@
     },
     {
       "name": "win-clang-release",
+      "description": "/Ob2: CMake's default for RelWithDebInfo is /Ob1, which inlines nothing that is not marked inline",
       "inherits": "windows-base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "/O2 /Ob2 /DNDEBUG",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO": "/O2 /Ob2 /DNDEBUG"
+      }
     },
     {
       "name": "win-clang-cov",

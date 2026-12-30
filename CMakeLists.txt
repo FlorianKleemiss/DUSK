@@ -171,6 +171,11 @@ target_include_directories(dusk PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_
 target_include_directories(dusk PRIVATE src)
 target_compile_definitions(dusk PRIVATE DUSK_DEFAULT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/basis")
 target_link_libraries(dusk PUBLIC bite::bite)
+if(TARGET bite)  # DUSK is compiled as the BITE it is built on: BITE_ARCH, optimisation, contraction; its own warning level
+  get_target_property(_dusk_as_bite bite COMPILE_OPTIONS)
+  list(FILTER _dusk_as_bite EXCLUDE REGEX "^[-/]W")
+  target_compile_options(dusk PRIVATE ${_dusk_as_bite})
+endif()
 # cblas / LAPACKE come through bite::bite (src/core/blas.hpp): MKL, or our own OpenBLAS where there is no MKL (Apple silicon)
 if(bite_BLAS STREQUAL "MKL")
   target_compile_definitions(dusk PUBLIC DUSK_BLAS_MKL)

@@ -3,6 +3,20 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-30
+
+- COSX exchange of large molecules two to three times faster. [xc-grid-schedule]
+  - Matrix products and the overlap fit only over the functions that reach a window of 128 points (7 % of 4720 functions at
+    476 atoms), in single precision on the coarse grid.
+  - One full K on the final grid; later density changes from the coarse grid (docs/cosx.md, "Grid schedule").
+  - BITE's `ExecOptions::single_below`: weak shell pairs, and all pairs on the coarse grid, in single precision.
+  - A hybrid screens the build on the final grid 1/c times as loosely, c its part of K. Not the coarse grid: there it cost
+    3 more iterations (100 atoms B3LYP/def2-TZVP).
+  - The switch to the final grid no longer waits for a commutator that the coarse grid cannot reach.
+- Becke weights over all atoms at once and without atoms that cannot change a weight: 26 -> 7.6 s for 476 atoms at level 3.
+- The `dusk` target takes the compile options of the BITE submodule (instruction set, contraction), and `win-clang-release`
+  builds with /Ob2: CMake's default for RelWithDebInfo is /Ob1, which inlines nothing that is not marked inline.
+
 ## 2026-12-28
 
 - RI-J without exact exchange (LDA, GGA, meta-GGA) keeps the raw three-index integrals and puts the inverse metric on the

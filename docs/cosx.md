@@ -94,10 +94,18 @@ coarse one, so they belong to the converged energy. An overlap fit that the fina
 ORCA's idea: the early SCF iterations do not need the final grid. With `cosx_grid_schedule` (default on) and a cold
 start (no start orbitals), the SCF takes K from a coarse grid through `JKBuilder::set_low_precision` (the hint the RI
 builder uses for single-precision K): the guess Fock matrix, the step length of the first iteration and the DIIS
-iterations until the commutator first falls below 1e-4 (or the run leaves DIIS for SOSCF / second order). From then on
-the final grid, for good. A coarse iteration is never the converged one (as a single-precision one), so **the
-converged energy is that of the final grid alone** (to the SCF convergence: water def2-SVP tight 3e-11 Eh, TDA roots
-6e-9 Eh; alanine 8e-10, sucrose 2e-10 Eh at the default criteria). At the switch the search for the lowest energy
+iterations until the commutator falls below 3e-5, or below 1e-4 once it no longer halves, or has stopped falling below 1e-2
+(or the run leaves DIIS for SOSCF / second order).
+
+Then K is built once in full on the final grid, K_f[D_f], and the stored DIIS matrices are shifted by the difference of
+the two grids. Later changes come from the coarse grid at the final screening threshold (since 2026-12-29):
+
+    K = K_f[D_f] + K_c[D - D_f],   E_x takes its first-order part in D - D_f from K_f
+
+so what is left of the coarse grid in the energy is of second order in a density change of about 1e-4. HF def2-SVP against
+full rebuilds on the final grid: glycine trimer 3e-8, sucrose 9e-8, 100 atoms 4e-8, 476 atoms 1.6e-6 Eh. With
+`convergence.commutator` below 1e-6, and in second-order steps, everything after the switch is on the final grid. A coarse iteration
+before the switch is never the converged one (as a single-precision one). At the switch the search for the lowest energy
 (the energy-rise checks of the DIIS ladder) restarts, the periodic full rebuilds count from it, and the coarse Fock
 matrices leave the DIIS subspace if the first final-grid iteration did not lower the commutator by a fifth (water
 aug-cc-pVTZ: kept, they held it at 3e-4 for three iterations; alanine def2-SVP: dropped, one iteration more).
