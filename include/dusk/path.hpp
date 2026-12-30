@@ -18,10 +18,12 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "dusk/hessian.hpp"
 #include "dusk/opt.hpp"
 
 namespace dusk {
@@ -43,6 +45,10 @@ struct PathOptions {
   bool relax_images = false;
   /// find_saddles: hartree above the start. A way uphill that goes further is given up, a higher transition state left out
   double max_barrier = 0.3;
+  /// Frequencies and thermochemistry of the transition states in the result (`selection`, `routes`) and of the minima on their two sides
+  bool frequencies = false;
+  ThermoOptions thermo;
+  int routes = 6;            ///< find_path, explore: so many routes at most, PathResult::routes
   OptConvergence convergence;  ///< of the minima; its grms and gmax also hold for the transition states
   bool grid_response = true;   ///< SCF overloads: SCF::gradient(r, grid_response)
   int verbosity = 0;           ///< 1: the course of the search on stdout, 2: also every climb on the model
@@ -50,10 +56,16 @@ struct PathOptions {
   std::function<void(const Molecule&, const EnergyGradient&)> on_point;
 };
 
+struct Vibrations {
+  Frequencies frequencies;
+  Thermo thermo;              ///< thermo.g: the free energy
+};
+
 struct PathMinimum {
   Molecule molecule;
   double energy = 0;
   bool converged = true;      ///< false: its minimisation ran out of steps
+  std::optional<Vibrations> vibrations;  ///< PathOptions::frequencies
 };
 
 struct PathSaddle {
@@ -66,12 +78,18 @@ struct PathSaddle {
   /// Bonds (pairs of atoms from 0, by covalent radii) of `to` that `from` does not have, and the other way round; both empty: another
   /// conformer
   std::vector<std::pair<int, int>> formed, broken;
+  std::optional<Vibrations> vibrations;  ///< PathOptions::frequencies; more than one imaginary mode: no transition state
 };
 
 /// One step of the route: from one minimum to the next
 struct PathStep {
   int from = -1, to = -1;     ///< PathResult::minima
   int saddle = -1;            ///< PathResult::saddles; -1: none found, the model sees no barrier (PathResult::message says so)
+};
+
+struct PathRoute {
+  double barrier = 0;         ///< its highest point above minimum 0, hartree
+  std::vector<PathStep> steps;
 };
 
 struct PathImage {
@@ -86,6 +104,8 @@ struct PathResult {
   std::vector<PathMinimum> minima;    ///< 0 and 1: the two structures
   std::vector<PathSaddle> saddles;    ///< in the order they were found, also those not on the route
   std::vector<PathStep> route;        ///< the one whose highest point is lowest, every part of it as low as possible
+  /// The route, then others from minimum 0 to 1: each the best one without the highest transition states of those before
+  std::vector<PathRoute> routes;
   std::vector<PathImage> images;      ///< along the route
   /// find_saddles from a minimum: the saddles that lead out of it, the lowest first, below PathOptions::max_barrier, each kind once
   std::vector<int> selection;
@@ -135,5 +155,27 @@ PathResult find_saddles(const Molecule& start, const EnergyGradientFunction& f, 
 PathResult find_saddles_scf(const Molecule& start, const SCFFactory& make, const SaddleStart& s = {}, const PathOptions& po = {},
                             const EnergyGradientFunction& add = {});
 PathResult find_saddles(const Molecule& start, const std::string& basis, const Options& o, const SaddleStart& s = {}, const PathOptions& po = {});
+
+/// Exploration of a whole network: transition states out of the start as by find_saddles with `directions`, then out of the minima reached,
+/// and so on. With a second structure the path between the two is searched first, and `routes` lists the ways from one to the other.
+struct Exploration {
+  SaddleStart ways;           ///< directions (0: 16), trivial, along; `minimum` is always on
+  /// Minima so many steps away from the structures given are left uphill too; separate molecules are not. 0: only the structures
+  int depth = 1;
+};
+PathResult explore(const Molecule& a, const std::optional<Molecule>& b, const EnergyGradientFunction& f, const Exploration& e = {}, const PathOptions& po = {});
+PathResult explore_scf(const Molecule& a, const std::optional<Molecule>& b, const SCFFactory& make, const Exploration& e = {}, const PathOptions& po = {},
+                       const EnergyGradientFunction& add = {});
+
+/// What a program that shows a search needs besides the result
+struct PathLabels {
+  std::string task, method, basis;
+  double seconds = 0;
+};
+/// <stem>.path.json (docs/reaction-path.md, "Files"), <stem>.path.xyz (images), <stem>.ts.xyz (transition states) and a Molden file of the modes for
+/// every structure with `vibrations`. Throws std::runtime_error for a file that cannot be written.
+void write_path_files(const std::string& stem, const PathResult& r, const PathLabels& l);
+/// The JSON alone; stem: for the names of the Molden files
+std::string path_json(const std::string& stem, const PathResult& r, const PathLabels& l);
 
 }  // namespace dusk
