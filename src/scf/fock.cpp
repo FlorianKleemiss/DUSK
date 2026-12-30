@@ -72,7 +72,9 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
     } else {
       // an eri_file computed here is written in the background; SCF::run waits for it (finish_eri_save)
-      jk_ = make_jk(basis, aux, split ? with_jk_share(opt, jk_share / 2) : opt, 0.0, &mol, true);
+      Options o = split ? with_jk_share(opt, jk_share / 2) : opt;
+      if (ax_ == 0 && bx_ == 0 && o.jk == JKMethod::COSX) o.jk = JKMethod::Auto;  // no exact exchange: J alone, without the COSX grid
+      jk_ = make_jk(basis, aux, o, 0.0, &mol, true);
     }
   }
   plan_.jk = (double)jk_->memory_bytes();

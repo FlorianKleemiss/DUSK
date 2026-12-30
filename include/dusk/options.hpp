@@ -14,8 +14,8 @@ enum class JKMethod {
   RI,      ///< density fitting; needs an auxiliary basis (SCF::set_aux_basis)
   Auto,    ///< RI if an auxiliary basis was given, else Stored (in memory if it fits memory_mb, else as for Stored)
   /// Semi-numerical exchange (chain of spheres, sgX; docs/cosx.md): K on the grid of cosx_grid_level; J by RI-J with an
-  /// auxiliary basis, else four-index as Auto without one. Gradient (and optimize) with cosx_overlap_fit = false only
-  /// (SCF::gradient throws with the fit); no Hessian.
+  /// auxiliary basis, else four-index as Auto without one. A functional without exact exchange runs as with
+  /// Auto. Gradient (and optimize) with cosx_overlap_fit = false only (SCF::gradient throws with the fit); no Hessian.
   COSX
 };
 enum class Guess { Core, SAD, SmallBasis, Read };

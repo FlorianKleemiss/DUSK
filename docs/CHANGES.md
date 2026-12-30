@@ -13,6 +13,7 @@ covers it. Commits and branches in brackets.
   - A hybrid screens the build on the final grid 1/c times as loosely, c its part of K. Not the coarse grid: there it cost
     3 more iterations (100 atoms B3LYP/def2-TZVP).
   - The switch to the final grid no longer waits for a commutator that the coarse grid cannot reach.
+  - A functional without exact exchange runs as with `JKMethod::Auto`, without the COSX grid (test_cosx).
 - Becke weights over all atoms at once and without atoms that cannot change a weight: 26 -> 7.6 s for 476 atoms at level 3.
 - The `dusk` target takes the compile options of the BITE submodule (instruction set, contraction), and `win-clang-release`
   builds with /Ob2: CMake's default for RelWithDebInfo is /Ob1, which inlines nothing that is not marked inline.
