@@ -43,6 +43,16 @@ class Diis {
       }
   }
   std::vector<double> extrapolate() { return cdiis(); }
+  /// adds df to every stored f; derr(d_i, e_i) corrects the error vector for it
+  template <class G>
+  void shift(const std::vector<double>& df, G&& derr) {
+    for (std::size_t i = 0; i < f_.size(); ++i) {
+      for (std::size_t k = 0; k < df.size(); ++k) f_[i][k] += df[k];
+      derr(d_[i], e_[i]);
+    }
+    for (std::size_t i = 0; i < f_.size(); ++i)
+      for (std::size_t j = 0; j <= i; ++j) ee_[i][j] = dot(e_[i], e_[j]);
+  }
 
   /// Pulay CDIIS: sum_i c_i f_i with sum c_i = 1 minimising |sum c_i e_i|. Near convergence the errors are almost
   /// collinear and the coefficients can reach the hundreds, amplifying the noise of the stored Fock matrices:
