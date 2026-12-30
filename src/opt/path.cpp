@@ -43,7 +43,7 @@ constexpr double kSameAtoms = 0.4, kSameAtom = 0.8;
 constexpr double kPull = 0.02;        // of a starting path towards the middle of its neighbours in space, 1/bohr^2
 constexpr int kTries = 3;             // starting paths for two minima that are not connected
 constexpr int kRounds = 40, kWayRounds = 60;  // for one band, for one way uphill
-constexpr double kNudge = 0.05;        // bohr, random and the same in every run, on every point of such a scan
+constexpr double kNudge = 0.05;        // bohr, random and the same in every run, on every third point of such a scan
 constexpr double kOver = 0.005;        // hartree below its highest point: a scan is over the top
 constexpr int kScan = 24;              // points of a relaxed scan uphill
 constexpr double kWayTrust = 0.06;    // kTrust for a way uphill: every climb ends in a computed point
@@ -584,7 +584,7 @@ class Search {
       Vec x = b.saddle, last = x;
       path[(std::size_t)i] = {x};
       std::mt19937 rng(po_.seed + (unsigned)i);
-      double steepest = 0, top = b.start_energy;
+      double steepest = 0, top = b.start_energy, before = value;
       int halved = 0;
       for (int k = 0; k < kScan && why[(std::size_t)i].empty(); ++k) {
         const double v = value + stride;
@@ -597,7 +597,14 @@ class Search {
         oo.convergence.grms = 1e-3, oo.convergence.gmax = 2e-3, oo.convergence.drms = oo.convergence.dmax = 1, oo.convergence.energy = 1;
         // off a symmetric structure: its gradient keeps the symmetry, and the way up would too (H2 leaving H2CO)
         Vec from(x);
-        for (double& c : from) c += kNudge * (rng() / 2147483648.0 - 1);
+        // on along the way so far: what follows the coordinate is mostly there already
+        if (path[(std::size_t)i].size() > 1) {
+          const double gone = angle || bond ? value - before : opt::ic_difference(ic, value, before);
+          const Vec d = moved(x, -1, opt::superimpose(x, last));
+          if (std::abs(gone) > 1e-6 && per_atom(d).second < 1.0) from = moved(std::move(from), stride / gone, d);
+        }
+        if (k % 3 == 0)  // every point costs a step or two more with it
+          for (double& c : from) c += kNudge * (rng() / 2147483648.0 - 1);
         OptResult o;
         OptStep now;
         oo.on_step = [&](const OptStep& s) {  // over the top for certain: the rest of the way down is not relaxed at this value
@@ -627,7 +634,7 @@ class Search {
           continue;
         }
         if (halved == 0 && o.energy > b.start_energy + po_.max_barrier + kOvershoot) why[(std::size_t)i] = "above the highest barrier asked for";
-        steepest = std::max(steepest, force), top = o.energy, value = v;
+        steepest = std::max(steepest, force), top = o.energy, before = value, value = v;
         last = std::move(x), x = y;
         path[(std::size_t)i].push_back(x);
         if (halved == 2) break;

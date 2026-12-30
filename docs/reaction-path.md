@@ -63,7 +63,7 @@ dusk_cli xyz=a.xyz xyz_end=b.xyz task=path path_start=other.xyz ...             
   one, else the softest direction both ways.
 - **From a minimum** each coordinate of `saddle_along` (2, 3 or 4 atoms) is followed both ways by a relaxed scan with computed forces, until the force
   along it changes its sign; then halfway back, twice. What lies behind the top is minimised. A new minimum is connected by a path that starts as the scan;
-  otherwise the search for the transition state goes on from the highest point, with a trust radius. Every point of a scan is moved by a random 0.05 bohr
+  otherwise the search for the transition state goes on from the highest point, with a trust radius. Every third point of a scan is moved by a random 0.05 bohr
   (the same in every run), because the gradient of a symmetric structure keeps its symmetry: H2 would leave H2CO along the symmetric, much higher way.
   The `path_explore` softest modes are followed on the model instead: a step along the mode and downhill in everything else, until a negative curvature
   takes over. A way more than 0.05 hartree above the highest barrier asked for (0.3 hartree with `task=saddle`) is given up.
