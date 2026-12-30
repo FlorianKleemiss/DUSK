@@ -176,8 +176,15 @@ struct Options {
   /// the fitting error). The converged solution is set by the exact gradient, only the path changes. Redundant, and
   /// ignored, when the Fock builds are RI already (jk = RI, or Auto with SCF::set_aux_basis). No effect without
   /// second-order steps or stability_check (SecondOrder::Off). The first-step line search stays exact.
+  /// Dropped (one line at verbosity 1, exact products) when the fitting tensor does not fit what the Fock builders leave
+  /// of the J/K share of memory_mb: recomputed in batches it costs more than the exact products.
   /// Part of what makes the J/K builders (and so the model) rebuild.
   bool hessian_df = false;
+  /// Screening threshold of the same products (all but the first-step line search) where they are exact and
+  /// integral-direct; used when larger than integral_threshold, 0 = integral_threshold. The converged solution is set by
+  /// the gradient, which keeps integral_threshold; far too loose a value (1e-5 in water) costs products. No effect
+  /// with integrals in memory or on disk, or with RI, COSX or a host builder. Part of what makes the model rebuild.
+  double hessian_threshold = 0.0;
 
   bool incremental_fock = true;    ///< build J/K and Vxc from the change since the last full build
   int full_rebuild_every = 8;      ///< iterations between full Fock rebuilds
@@ -237,6 +244,15 @@ struct Options {
   /// until they leave it (damped water/stretched N2: 1-2 more iterations), and the energies of those iterations
   /// (iteration callback, the energy-rise checks of the DIIS ladder) are off by up to 3e-5 Eh (FeCl4- def2-SVP).
   bool ri_mixed_precision = false;
+  /// JKMethod::RI: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to
+  /// its eigenvalues above guess_rank_cut times the largest one. Only the start orbitals see it. 0: exact.
+  double guess_rank_cut = 1e-4;
+  /// JKMethod::RI with B in core: in DIIS iterations (and the guess) K is built from its action on the occupied orbitals
+  /// alone, K = V (C^T V)^-1 V^T with V = K C. Exact between occupied and any orbitals, so energy, commutator and density
+  /// are those of the full K. One full build at the final density gives the virtual orbitals. Never under second order or
+  /// SOSCF.
+  /// From this many basis functions on (small molecules lose it again in extra iterations); 0: never.
+  int ri_occ_k_from = 0;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;
@@ -255,6 +271,14 @@ struct Options {
   /// needs the SCF's integrals after run() want a run without it. Left out silently with stability_check, broken_symmetry, a perturbation, a solvent, a
   /// host J/K builder, VV10 or Cartesian functions.
   bool symmetry = false;
+  /// Kohn-Sham: grid schedule of Vxc. > 0: from a cold start Vxc comes from the DFT grid of this level (below grid_level)
+  /// until the commutator first falls below xc_grid_switch, then from grid_level to convergence. The converged energy is
+  /// that of grid_level alone. 0: off.
+  int xc_coarse_level = 0;
+  double xc_grid_switch = 1e-3;
+  /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids
+  /// at the density of the switch, and grid_level alone takes over below this one. 0: straight to grid_level.
+  double xc_grid_final = 0;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };

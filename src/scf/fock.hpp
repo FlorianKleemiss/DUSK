@@ -39,7 +39,8 @@ class FockModel {
   /// dF[s] = first-order change of F[s] at D for the spin-density change dD (symmetric): one J/K build of dD,
   /// the XC kernel, and strength * Perturbation::response of the total density change.
   /// With Options::hessian_df and a Hessian auxiliary basis (and exact main builders) the J/K part comes from the RI
-  /// builders made for it (counted in responses_df), unless exact: Fock builds and energies never use them.
+  /// builders made for it (counted in responses_df), with Options::hessian_threshold and integral-direct main builders
+  /// from direct ones at that threshold, unless exact: Fock builds and energies never use either.
   /// xc_secant > 0: a meta-GGA XC kernel as the secant over D +- xc_secant dD (XC::response); others ignore it.
   /// Co, Y (both or neither): dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T, passed on to JKBuilder::build_response.
   /// Without `terms` the perturbations are left out (term_response adds them).
@@ -54,6 +55,12 @@ class FockModel {
   bool solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1) const;
   /// JKBuilder::release_response of every builder: called when a run's response products are done
   void release_response();
+  /// The first step's line search: J/K of the density Dn = Co Co^T (full, from orbitals), dF = the change of F from the density
+  /// D of the last full build to Dn with the XC kernel at D. mix_step(lambda, Dm) then makes the J/K of Dm = D + lambda
+  /// (Dn - D), which are linear in the density, the ones the next build at Dm uses. False: not possible, nothing done.
+  bool step_response(const std::vector<Matrix>& D, const std::vector<Matrix>& Dn, const std::vector<Matrix>& Co,
+                     std::vector<Matrix>& dF, double xc_secant);
+  void mix_step(double lambda, const std::vector<Matrix>& Dm);
   void save_terms();
   void restore_terms();
 
@@ -70,7 +77,8 @@ class FockModel {
 
   /// How Options::memory_mb is shared in the SCF stage (bytes; the constructor's plan, see docs/user-guide.md "Memory
   /// of the SCF"): the J/K builders within 3/4 of it (jk first, jk_sr from what jk leaves, response = B Co of the
-  /// factored RI-K products if it still fits, reserved = the rest of the 3/4 for the Options::hessian_df builders),
+  /// factored RI-K products if it still fits, reserved = the 3/4 less what these hold between builds, for the
+  /// Options::hessian_df builders; 0 when their tensor does not fit it and the option is dropped),
   /// scf = an estimate of the SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals), xc = what is left for the
   /// XC object (its work scratch, Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below
   /// about 64 MB, and its work scratch is kept whatever the budget).
@@ -92,6 +100,17 @@ class FockModel {
   /// Asks the K(1/r) builder for single-precision K in the next build() (JKBuilder::set_low_precision; the SCF's early
   /// DIIS iterations, Options::ri_mixed_precision). The next build without it is a full one. last_low: the last build used it.
   bool low_precision_k = false, last_low = false;
+  /// Asks the K(1/r) builder for Options::ri_occ_k_from in the next build() from occupied orbitals; last_occ: it was used
+  bool occ_only_k = false, last_occ = false;
+  /// Vxc and its response from the grid of Options::xc_coarse_level while set; the first build without it drops that grid
+  bool coarse_xc = false;
+  /// The XC kernel of Hessian products (response() without exact) from that grid as well, whatever grid the Fock builds use:
+  /// the steps are inexact Newton steps, their gradient is not touched
+  bool coarse_response = false;
+  /// The next build (coarse_xc set) evaluates both grids at its density: its Vxc is the fine grid's, later coarse builds
+  /// add the difference found here; xc_shift = this fine Vxc minus what the coarse builds gave until now. Reset by build().
+  bool correct_xc = false;
+  std::vector<Matrix> xc_shift;
   /// The next build() at the density of the last build keeps that build's J/K (and Vxc) when they were full,
   /// double-precision builds (no incremental part): the SCF's confirmation iteration (Options::confirm_convergence).
   /// The terms are evaluated again; the build is counted. Reset by build().
@@ -113,15 +132,23 @@ class FockModel {
   double exc_ = 0;                          ///< the XC energy of the last build
   double enuc_, ax_ = 1, bx_ = 0;
   std::unique_ptr<JKBuilder> jk_, jk_sr_;
-  // Options::hessian_df: RI builders for response() only, made at the first response (a run without second order never pays)
+  // Options::hessian_df, hessian_threshold: builders for response() only, made at the first response (a run without
+  // second order never pays)
+  const Molecule* mol_;
   const bite::Basis* basis_;
   const bite::Basis* haux_;
   Options opt_;
   double omega_ = 0;
+  bool loose_ = false;  ///< Options::hessian_threshold applies (integral-direct builders)
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
   MemoryPlan plan_;
-  std::unique_ptr<dft::XC> xc_;
-  std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_;
+  std::unique_ptr<dft::XC> xc_, xc_coarse_;
+  dft::XC* active_xc();
+  dft::XC* coarse_grid();
+  std::vector<Matrix> dvxc_;  ///< fine minus coarse Vxc at the last correct_xc build
+  double dexc_ = 0;
+  std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_, dJ_, dK_, dKS_;
+  bool mixed_ = false;  ///< Jacc_, Kacc_ are those of Dbuilt_ by mix_step
 };
 
 /// The Fock model of scf's last run(), for dusk/response.hpp; throws as response_products documents.

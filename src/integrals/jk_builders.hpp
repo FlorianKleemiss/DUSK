@@ -127,9 +127,11 @@ class RIBuilder final : public JKBuilder {
   // a new vector, not `= {}` (operator=(initializer_list) keeps the capacity)
   void release_response() override { zo_ = std::vector<double>(), zo_w_ = Matrix(); }
   bool prefers_orbitals() const override { return true; }
+  bool incremental_coulomb() const override { return !in_core(); }
   /// K of the following symmetric builds in single precision when B is in core (see JKBuilder::set_low_precision):
   /// B rows rounded to float in the gather, sgemm half-transform, ssyrk per column slice added to the double K.
   bool set_low_precision(bool on) override { return low_ = on && in_core(); }
+  bool set_occupied_only(bool on) override { return occ_only_ = on && in_core(); }
   bool in_core() const { return !B_.empty() || !B32_.empty(); }
   /// J from integrals (B not in core) of one shell pair per orbit, averaged over the group; symmetric densities only
   void set_symmetry(std::shared_ptr<const Symmetry> s);
@@ -186,6 +188,15 @@ class RIBuilder final : public JKBuilder {
   void coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J);
   std::shared_ptr<const SymmetryMap> sym_, sym_aux_;
   std::vector<int> pair_orbit_;
+  /// B_ holds the raw (mu nu|P) until something other than J needs it: this multiplies it by M^-1/2, once. A pure
+  /// functional never does; its J puts M^-1 on the naux-vector instead
+  void fit_tensor();
+  /// K = V M^-1 V^T per segment, V = K W, M = W^T V; false when M is not positive definite (K is then not touched)
+  template <class R>
+  bool exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K, std::vector<R>& z,
+                    std::vector<std::vector<R>>& work);
+  bool occ_only_ = false;
+  bool raw_ = false;
   /// Wo (in core only): K = Zo Z^T + Z Zo^T per segment, Zo = B Wo from zo_ (computed when Wo or the Q blocking changed)
   void exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                 const Matrix* Wo = nullptr);
