@@ -45,7 +45,9 @@ of the user's perturbations are added unprojected). There is no input-file, comm
 Ignored with `set_jk_builder`, `Options::broken_symmetry` and `Reference::RestrictedOpen`.
 
 A factory of `optimize_scf` or `hessian_fd_scf` must return an SCF with exactly the atoms it was given (1e-8 bohr, else
-`std::invalid_argument`): no `detect_symmetry` with its default tolerance and no `symmetrise` inside it.
+`std::invalid_argument`): no `detect_symmetry` with its default tolerance and no `symmetrise` inside it. The optimiser keeps
+the symmetry only as far as its internal coordinates do: the single out-of-plane coordinate of a three-coordinate atom (NH3)
+breaks a threefold axis in the first step, so detect the group again at every geometry.
 
 **Start density.** A guess from `set_guess` or an earlier run: asymmetry up to 1e-10 taken as it is; up to 1e-6 averaged,
 the warm start stays; up to 1e-3 averaged, DIIS (with `SecondOrder::On` second order) from it; beyond that the symmetry
@@ -187,7 +189,8 @@ objects use
 | 10 to 24 | one higher | one higher |
 | above 24 | one higher | two higher |
 
-and never above 5. Whole-grid objects and the automatic VV10 level are not changed. Verbosity 1 prints the raised level.
+and never above 4: a level of 4 or 5 stays as set (level 5 is not pruned and has about ten times the points of level 4; ferrocene
+at level 4 raised to 5 had 1.5 times the points of its whole grid). Whole-grid objects and the automatic VV10 level are not changed. Verbosity 1 prints the raised level.
 C60 after the rule, def2-SVP, fixed density, 8 random orientations, error against the reduced grid of level 5, rms (max)
 in 1e-6 Eh:
 
@@ -198,13 +201,16 @@ in 1e-6 Eh:
 
 ## When the symmetry does not hold
 
-- The SCF never moves atoms. An operation that misses an atom by more than 1e-8 bohr is refused.
-- An external term (point charges, field, XCW) removes an operation if max(1, |strength|) times the change of its Fock
-  matrix exceeds 1e-8. Every added term counts, at strength 0 too: otherwise the points E(+F), E(0), E(-F) of a scan have
+- The SCF never moves atoms. An operation that misses an atom by more than 1e-10 bohr is refused: symmetrise the
+  coordinates first. (At 1e-8 bohr the overlap and core Hamiltonian miss their limits, 1e-10 and 1e-8.)
+- An external term (point charges, field, XCW) removes an operation if it changes the term's Fock matrix by more than 1e-8
+  of the largest element, or |strength| times the change exceeds 1e-8. So every added term counts, at strength 0 and in
+  any unit: otherwise the points E(+F), E(0), E(-F) of a scan have
   different groups and quadratures (CH4 HF COSX: polarisability -10 or 67 instead of 12.62 a.u.). Finite differences
   between separate SCF objects, one of them without the term, need the common subgroup set in both. This is tested at the
   guess density, and at convergence again with |strength| times the change (a term may depend on the density); a failure
-  there ends the symmetry for good.
+  there ends the symmetry for good. A next run on the same object starts from that density and keeps the operations that
+  survive, so it can have a larger group than the first: run the first point of such a scan twice.
 - A group of order 1 is no symmetry: such a run is the run without one.
 - A spin density that is not invariant (partly filled degenerate level, antiferromagnetic state) ends the use of symmetry in
   that run with a warning. In the first DIIS iterations of a cold start (3; restricted runs up to 10 while the commutator
@@ -214,7 +220,8 @@ in 1e-6 Eh:
   set again, once, and the run goes on from the natural orbitals of the averaged density.
 - A symmetry-constrained solution can lie above a broken-symmetry one [7]; the stability analysis therefore searches the
   full space. With a symmetry set, the eigenvalue checks start from 6 vectors, unrestricted runs are checked after DIIS
-  and SOSCF too (restricted ones only after second order), and a negative eigenvalue gives a warning. The products of
+  and SOSCF too (restricted ones only after second order), and a negative eigenvalue gives a warning. With `stability_check` the run
+  follows an instability; a lower point that is not invariant ends the symmetry. The products of
   these checks are not carried to the next run, and a run with other operations than the one before starts without the
   stored preconditioner vectors (the trust radius stays).
 - Trial densities of response calculations are in general not invariant. Such code always gets the full builders.

@@ -106,8 +106,9 @@ struct LowK {
 // run that dropped it for a density and converges below kGuessAsymmetry gets it back. A read guess above kStartAsymmetry
 // is averaged: up to kDensityAsymmetry the warm start stays, above it DIIS starts from it.
 constexpr double kColdAsymmetry = 1e-2, kGuessAsymmetry = 1e-3, kStartAsymmetry = 1e-10;
-// An operation stays with a perturbation whose Fock matrix it changes by at most this
-constexpr double kTermResidual = 1e-8;
+// An operation stays with a perturbation whose Fock matrix it changes by at most this times the largest element, and by
+// at most this absolutely once multiplied by the strength; kTermNoise: a matrix that is zero to rounding is invariant
+constexpr double kTermResidual = 1e-8, kTermNoise = 1e-14;
 // FockModel::symmetric_response for a scope: the second-order steps stay among the invariant densities
 struct SymmetricResponse {
   FockModel& m;
@@ -599,7 +600,7 @@ Result SCF::Impl::run() {
 
   // Perturbations: keep the operations that leave the Fock matrix of every external term unchanged, tested at the guess
   // density. PCM is not tested: its surface is only approximately invariant and its F is averaged with the rest.
-  // Every term is tested whatever its strength, so that the points of a scan through 0 share one group and quadrature
+  // Every term is tested whatever its strength and unit, so that the points of a scan through 0 share one group and quadrature
   if (const auto full_group = sym ? sym : restorable; full_group && !terms.empty()) {
     std::vector<Matrix> Da = D;
     for (Matrix& d : Da) d = full_group->average(d, opt.threads);
@@ -612,11 +613,12 @@ Result SCF::Impl::run() {
       Matrix Fp(n, n);
       t.p->exact_evaluation(true);
       t.p->evaluate(Dt, Fp);
+      const double shape = std::max(kTermNoise, kTermResidual * la::maxabs(Fp));
       for (std::size_t g = 0; g < kept.size(); ++g) {
         if (!kept[g]) continue;
         const double e = full_group->residual(g, Fp);
         finite = finite && std::isfinite(e);
-        if (!(std::max(1.0, std::abs(t.strength)) * e <= kTermResidual)) kept[g] = 0;
+        if (!(e <= shape && std::abs(t.strength) * e <= kTermResidual)) kept[g] = 0;
       }
     }
     model.restore_terms();
@@ -1121,8 +1123,14 @@ Result SCF::Impl::run() {
           if (opt.verbosity >= 1)
             std::printf("     saddle point: on from the orbitals %.1f along its eigenvector, %.3e Eh lower\n", s_best, E - best);
           C = std::move(Cb), F = std::move(Fb), r.components = std::move(comp_b);
-          // a point that stays invariant goes on with the symmetric quadrature's energy and averaged F
-          if (sym && asymmetry(Db) <= kDensityAsymmetry) best = model.build(Db, true, F, &r.components);
+          // a point that stays invariant goes on with the symmetric quadrature's energy and averaged F; any other ends the
+          // symmetry here: the loop would average the density, back to the saddle
+          if (const double a = sym ? asymmetry(Db) : 0; sym && a <= kDensityAsymmetry) {
+            best = model.build(Db, true, F, &r.components);
+          } else if (sym) {
+            drop_symmetry(a, "the point below the saddle has asymmetry", "the symmetric solution is not the lowest");
+            reset_search();
+          }
           r.energy = Eprev = best;
           r.lowest_hessian_eigenvalue = std::numeric_limits<double>::quiet_NaN();
           r.hessian_eigenvalue_converged = true;  // no value, nothing to flag
@@ -1678,7 +1686,7 @@ Matrix SCF::gradient(const Result& r, bool grid_response) {
     if (!t.p->nuclear_gradient(Dt, gt))
       unsupported("a perturbation without a gradient (one-electron matrix, callback, constraint) has a non-zero strength; "
                   "electric_field and point_charges are differentiated, set the strength of the others to 0");
-    la::axpy(t.solvent ? gsolvent : gp, t.strength, gt);
+    la::axpy(t.solvent && I.run_group ? gsolvent : gp, t.strength, gt);  // without a symmetry one sum, in the order of the terms
   }
   Matrix g = scf_gradient(I.mol, I.basis, I.opt, I.ecp, *I.fock, wf, grid_response,
                           I.fock->reduced_run(I.run_group.get()));

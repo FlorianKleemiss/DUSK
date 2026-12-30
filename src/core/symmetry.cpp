@@ -23,6 +23,8 @@ namespace {
 using Vec3 = std::array<double, 3>;
 using Mat3 = std::array<double, 9>;
 constexpr Mat3 kUnit{1, 0, 0, 0, 1, 0, 0, 0, 1};
+// bohr, an atom and the image it stands for: larger misfits put the overlap matrix above the limit of SCF::run (1e-10)
+constexpr double kMisfit = 1e-10;
 
 Vec3 sub(const Vec3& a, const Vec3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 double dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -389,10 +391,10 @@ SymmetryGroup::SymmetryGroup(std::vector<SymmetryOperation> ops, const Molecule&
     for (std::size_t i = 0; i < n; ++i) {
       const Vec3 x = moved_by(ops_[g], pos_[i]);
       double d = 0;
-      const std::size_t j = nearest(mol, pos_, i, x, 1e-8, &d);
+      const std::size_t j = nearest(mol, pos_, i, x, kMisfit, &d);
       if (j == n) {
         nearest(mol, pos_, i, x, 1e300, &d);
-        fail(g, "atom " + std::to_string(i) + " is not mapped onto an atom of its kind", d);
+        fail(g, "atom " + std::to_string(i) + " is not mapped onto an atom of its kind (symmetrise the coordinates first)", d);
       }
       if (hit[j]++) fail(g, "two atoms are mapped onto atom " + std::to_string(j), d);
       image_[g][i] = j;

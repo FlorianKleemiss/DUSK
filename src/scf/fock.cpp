@@ -37,9 +37,10 @@ bool ri_single(const Options& opt) { return opt.ri_single_precision || std::gete
 constexpr double kReducedRi = 0.7;
 // One atom's grid stands for the m equal atoms of its orbit, so its error adds up m times: C60 (m = 60) in def2-SVP was
 // off by up to 0.9 mEh (PBE) and 4.9 mEh (HF COSX) at the default levels. Finer reduced grids from these m on (XC + 1;
-// COSX + 1, above kHugeOrbit + 2), never above the highest level
+// COSX + 1, above kHugeOrbit + 2), never above 4: that is fine enough, and the unpruned level 5 has ten times its points
+// (ferrocene: 1.5 times those of the whole grid of level 4)
 constexpr std::size_t kLargeOrbit = 10, kHugeOrbit = 24;
-constexpr int kHighestLevel = 5;
+constexpr int kHighestRaised = 4;
 }  // namespace
 
 FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
@@ -201,8 +202,8 @@ dft::XC* FockModel::xc(bool reduced) {
 int FockModel::reduced_level(int level, bool cosx, const char* what) const {
   const std::vector<std::size_t>& sizes = red_group_->orbit_sizes();
   const std::size_t m = *std::max_element(sizes.begin(), sizes.end());
-  if (m < kLargeOrbit || level < 1 || level >= kHighestLevel) return level;  // an invalid level stays invalid
-  const int raised = std::min(kHighestLevel, level + (cosx && m > kHugeOrbit ? 2 : 1));
+  if (m < kLargeOrbit || level < 1 || level >= kHighestRaised) return level;  // an invalid level stays invalid
+  const int raised = std::min(kHighestRaised, level + (cosx && m > kHugeOrbit ? 2 : 1));
   if (opt_.verbosity >= 1)
     std::printf("     symmetry: %s grid level %d -> %d, %zu equal atoms share one atom's grid\n", what, level, raised, m);
   return raised;

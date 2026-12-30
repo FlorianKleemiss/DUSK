@@ -1197,6 +1197,58 @@ TEST_CASE("symmetry: a perturbation is judged by strength times its operator, wh
   }
   CHECK(order[0] == order[1]);
   MESSAGE("orders " << order[0] << " " << order[1] << ", E(1) - E(1e-9) " << E[0] - E[1]);
+  // along an N-H bond (one mirror plane is left), at strength 0 and not: per V/m, in atomic units, and so large that
+  // rounding noise is above the absolute limit
+  std::array<double, 3> b{};
+  for (int c = 0; c < 3; ++c) b[c] = s.m.atoms[1].position[c] - s.m.atoms[0].position[c];
+  for (double u : {1.94469e-12, 1.0, 1e8})
+    for (double strength : {0.0, 0.002 / u}) {
+      SCF x = make_scf(s.m, options_for(kHf));
+      x.add_perturbation(electric_field(x, {b[0] * u, b[1] * u, b[2] * u}), strength);
+      x.set_symmetry(s.ops);
+      INFO("unit " << u << ", strength " << strength);
+      CHECK(x.run().symmetry_order == 2);
+    }
+}
+
+TEST_CASE("symmetry: a followed instability is not averaged back to the saddle point") {
+  struct Case {
+    std::string name;
+    Sys s;
+    Reference ref;
+  };
+  const Case cases[] = {{"H2 2.0 A", prepared(make_mol({{1, {0, 0, 0}}, {1, {0, 0, 2.0}}}), 160), Reference::Unrestricted},
+                        {"N2 1.4 A", prepared(make_mol({{7, {0, 0, 0}}, {7, {0, 0, 1.4}}}), 161), Reference::Unrestricted},
+                        {"C2 RHF", prepared(make_mol({{6, {0, 0, 0}}, {6, {0, 0, 1.24}}}), 162), Reference::Restricted}};
+  for (const Case& c : cases)
+    for (SecondOrder second : {SecondOrder::Auto, SecondOrder::Off}) {
+      INFO(c.name << ", second_order " << int(second));
+      Options o = options_for(kHfRi);
+      o.reference = c.ref, o.stability_check = true, o.second_order = second;
+      SCF x = make_scf(c.s.m, o), p = make_scf(c.s.m, o);
+      x.set_symmetry(c.s.ops);
+      const Result r = x.run(), q = p.run();
+      CHECK(r.converged);
+      CHECK(r.energy <= q.energy + 1e-8);
+      CHECK_FALSE(r.lowest_hessian_eigenvalue < -1e-4);
+      MESSAGE(c.name << ": E " << r.energy << ", without symmetry " << q.energy << ", follows " << r.stability_follows
+                     << ", order " << r.symmetry_order);
+    }
+}
+
+TEST_CASE("symmetry: operations that set_symmetry takes are taken by run()") {
+  const Sys s = prepared(nh3(), 6);
+  for (double d : {5e-11, 5e-10, 5e-9}) {
+    Molecule m = s.m;
+    m.atoms[1].position[0] += d;
+    SCF x = make_scf(m, options_for(kHf));
+    INFO("displacement " << d);
+    if (d > 1e-10) CHECK_THROWS_AS(x.set_symmetry(s.ops), std::invalid_argument);
+    else {
+      x.set_symmetry(s.ops);
+      CHECK(x.run().symmetry_order == 6);
+    }
+  }
 }
 
 TEST_CASE("symmetry: the gradient of the user's perturbations is not projected") {
