@@ -3,6 +3,10 @@
 
 #include "doctest.h"
 
+#include <array>
+#include <cmath>
+#include <numbers>
+
 #include <bite/drivers.hpp>
 
 #include "common.hpp"
@@ -78,6 +82,31 @@ TEST_SUITE("symmetry") {
       CHECK(b.converged);
       // COSX: its screening; the run without symmetry of the molecule mirrored or turned by 90 degrees moves by 4e-9
       CHECK(std::abs(a.energy - b.energy) < (c.jk == JKMethod::COSX ? 2e-8 : 1e-9));
+    }
+  }
+
+  // the whole Fock matrix is averaged: with Vxc alone rounding errors grew in DIIS, 14 iterations instead of 11 here
+  TEST_CASE("symmetry: as many iterations as without (benzene PBE), also with the coarse XC grid") {
+    std::vector<std::pair<int, std::array<double, 3>>> at;
+    for (int k = 0; k < 6; ++k)
+      for (const auto& [z, d] : {std::pair{6, 1.397}, std::pair{1, 2.481}})
+        at.push_back({z, {d * std::cos(k * std::numbers::pi / 3), d * std::sin(k * std::numbers::pi / 3), 0}});
+    Molecule m;
+    for (const auto& [z, x] : at) m.atoms.push_back({z, {x[0] / 0.529177210903, x[1] / 0.529177210903, 0}});
+    const bite::Basis b = load_basis(m, "def2-svp"), aux = load_basis(m, "def2-universal-jkfit");
+    for (const int coarse : {0, 1}) {
+      Result r[2];
+      for (int k = 0; k < 2; ++k) {
+        Options o;
+        o.method = "pbe", o.jk = JKMethod::RI, o.convergence = Convergence::tight(), o.symmetry = k > 0;
+        o.xc_coarse_level = coarse, o.xc_grid_final = coarse ? 1e-5 : 0;
+        SCF scf(m, b, o);
+        scf.set_aux_basis(aux);
+        r[k] = scf.run();
+        REQUIRE(r[k].converged);
+      }
+      CHECK(std::abs(r[1].energy - r[0].energy) < 1e-9);
+      CHECK(r[1].iterations <= r[0].iterations + 1);
     }
   }
 
