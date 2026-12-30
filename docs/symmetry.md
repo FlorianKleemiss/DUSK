@@ -12,10 +12,10 @@ grids is computed. Every finite point group is allowed, with axes in any orienta
 |---|---|---|
 | 0 | Operations, atom and shell maps, rotation matrices, detection | done (branch) |
 | 1 | Symmetrised Fock matrix, invariant density | done (branch) |
-| 2 | XC, VV10 and COSX on the grids of the unique atoms | done (branch); exact J and K are still built in full |
+| 2 | XC, VV10 and COSX on the grids of the unique atoms | done (branch) |
 | 3 | RI-J and RI-K with unique auxiliary shells | done (branch) |
 | 4 | Second-order SCF on the reduced builders | done (branch) |
-| 5 | Direct and stored exact J/K with unique shell quartets (needs BITE) | BITE part: draft RealUranar/BITE#56; not used here yet |
+| 5 | Direct and stored exact J/K with unique shell quartets (needs BITE) | done (branch); BITE part: draft RealUranar/BITE#56 |
 
 Not planned here: periodic boundary conditions, irrep labels, occupations per irrep, and savings in gradients, Hessians,
 TDDFT and the correlated methods. Those keep using the full builders and grids.
@@ -144,6 +144,37 @@ only in builds and second-order steps of invariant densities, also by COSX's RI-
 pairs forces a full build. K of the direct builder is computed as before. As above, the atoms have to sit on their images:
 J of one pair stands for all of its orbit.
 
+## Exact J and K from the unique shell quartets (stage 5)
+
+BITE's `build_jk` and `StoredJK` take the shell permutations of the group (`ShellSymmetry`), compute one shell quartet of
+every orbit and return skeletons. `FockModel` averages F over the group anyway, so there is nothing else to do. A builder
+of this kind takes invariant densities only, `build_nonsymmetric` throws.
+
+**What uses it.** The same builds and second-order steps as the reduced RI builders: those of invariant densities.
+Everything else takes the whole builder. COSX without an auxiliary basis takes its J from the reduced builder (one J
+tensor at a time, as RI-J: once the whole one exists, the reduced COSX uses it). **No reduced builder** with a host J/K
+callback, `Options::eri_file`, integrals on disk, or a group of order 1.
+
+**Stored or integral-direct** is decided with the size of the reduced tensor, which may fit `memory_mb` when the whole one
+does not. `jk = Direct` stays direct, `Stored` and `Auto` are stored while the reduced tensor fits. If it does not fit and
+`spill` is not `Never`, the whole builder (on disk) is taken. In a symmetric run the whole stored or spilled builder is
+made on first use only; the plan reserves what it would take. Reduced and whole tensors that do not fit the J/K share
+together (with a functional: what the XC object's plan leaves) replace each other, and the integrals are computed again.
+With a functional they always replace each other, because the XC object has the rest of `memory_mb`: a run that needs
+both kinds in turn (stability check, gradient) pays for it. One measurement, a stored run with a functional and a stability check:
+about 17 % slower than with the whole builder alone (n = 3 pairs, loaded machine, no interval).
+
+A range-separated hybrid holds two stored tensors (full and short-range). Both are reduced or neither: if only one of the
+reduced tensors fits, the whole builders are taken. The XC object, made after the first J/K builder, gets only what the
+reduced tensors leave of `memory_mb`.
+
+A degenerate open shell (benzene cation, CH4 cation) has several SCF solutions; runs with reduced and with whole builders
+may end in different ones, also in a saddle point if the stability check is off. That is the SCF, not the integrals.
+
+Against the whole builders, both averaged (tests): J and K 1.2e-11 or better, SCF energies 8e-11 Eh, gradients 2e-12 Eh/bohr,
+the same iteration counts. Stored bytes, def2-SVP: H2O 0.69, NH3 0.46, C2H4 0.37, CO2 0.58, benzene and SF6 0.12 of the
+whole tensor. The finite group of a linear molecule repeats every shell permutation equally often, which BITE accepts.
+
 ## Reduced quadratures (stage 2)
 
 h is the order of the group, U the unique atoms, m_A the size of the orbit of A. For an invariant density the group average
@@ -243,8 +274,19 @@ in 1e-6 Eh:
 
 ## Cost and use
 
-HF with exact J/K gains nothing until the direct part is done (stage 5) and is slower by the three group averages per
-iteration. Before stage 3 that held for RI too: benzene HF RI def2-SVP, 4 threads, time with over time without symmetry
+HF with exact J/K, whole SCF runs, def2-SVP, both runs with symmetry, 8 threads, n = 7 interleaved pairs, 95 %
+intervals (win-clang-release, one sitting, unloaded machine):
+
+| molecule (group order), nbf | stored tensor, whole / reduced, MB | HF Direct, whole / reduced, s | ratio | HF Stored, whole / reduced, s | ratio |
+|---|---|---|---|---|---|
+| benzene (24), 114 | 164 / 20 | 0.427 / 0.079 | 0.19 +- 0.02 | 0.103 / 0.028 | 0.27 +- 0.02 |
+| anti-hexane (4), 154 | 417 / 143 | 1.62 / 0.62 | 0.39 +- 0.03 | 0.330 / 0.137 | 0.42 +- 0.02 |
+| adamantane (24), 220 | 2116 / 158 | 8.67 / 0.72 | 0.083 +- 0.004 | 1.46 / 0.186 | 0.127 +- 0.008 |
+
+Without a symmetry nothing changed: alanine against `main`, HF Direct 1.01 +- 0.04, Stored 1.00 +- 0.04 (same sitting).
+
+Before stage 3 a symmetric RI run was slower than the run without symmetry, by the three group averages per iteration
+that a small saving does not pay back: benzene HF RI def2-SVP, 4 threads, time with over time without symmetry
 1.07 (95 % interval 1.04 to 1.11, n = 40 interleaved pairs; a second sitting 1.06 [1.04, 1.09]).
 Stage 3 against the whole RI builders, both runs with symmetry (def2-TZVP, def2-universal-jkfit, 8 threads, win-clang-release,
 one sitting, n = 7 interleaved pairs, 95 % intervals). The builders compared are the only difference.

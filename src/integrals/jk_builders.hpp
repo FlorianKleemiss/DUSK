@@ -8,11 +8,28 @@
 #include <vector>
 
 #include <bite/density_fitting.hpp>
+#include <bite/fock.hpp>
 
 #include "core/scratch.hpp"
 #include "integrals/jk.hpp"
 
 namespace dusk {
+
+class BasisSymmetry;
+
+/// The shell permutations of a symmetry group in BITE's layout, image[g * nshell + s]; empty (order 0, no symmetry to
+/// BITE) for a null group
+struct ShellImages {
+  explicit ShellImages(const BasisSymmetry* s);
+  bite::ShellSymmetry get() const { return {order, image.data()}; }
+  std::size_t order = 0;
+  std::vector<std::uint32_t> image;
+};
+
+/// The integral-direct J/K builder. With `sym` J and K are skeletons from the unique shell quartets (bite/fock.hpp,
+/// SYMMETRY): their average over the group is J and K, the densities must be invariant, build_nonsymmetric throws.
+std::unique_ptr<JKBuilder> make_direct_jk(const bite::Basis& basis, const Options& opt, double omega,
+                                          std::shared_ptr<const BasisSymmetry> sym = {});
 
 /// Four-centre integrals held in memory: a thin wrapper over bite::StoredJK (bite/stored_jk.hpp), which owns the storage,
 /// the screening and the file format. The operator (omega) is fixed when the tensor is created. Linear in D, any matrix is
@@ -20,7 +37,9 @@ namespace dusk {
 class StoredJK final : public JKBuilder {
  public:
   /// Computes and stores the integrals. Throws std::runtime_error naming the needed megabytes if they exceed opt.memory_mb.
-  StoredJK(const bite::Basis& basis, const Options& opt, double omega = 0.0);
+  /// With `sym` only the unique quartets are stored, and J and K are skeletons as make_direct_jk's.
+  StoredJK(const bite::Basis& basis, const Options& opt, double omega = 0.0,
+           std::shared_ptr<const BasisSymmetry> sym = {});
   /// Reads a tensor written by save(). Throws std::runtime_error (bite's reason) if the file is missing, truncated or
   /// corrupt (checksum), is for another basis, geometry, omega or integral_threshold, or does not fit opt.memory_mb.
   StoredJK(const bite::Basis& basis, const Options& opt, const std::filesystem::path& file, double omega = 0.0);
@@ -56,7 +75,8 @@ void wait_eri_save(const std::filesystem::path& file);
 double finish_eri_save(const std::filesystem::path& file);
 
 /// Exact bytes a StoredJK of this basis, threshold and omega holds (bite::StoredJK::bytes_needed).
-std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega = 0.0);
+std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega = 0.0,
+                            const BasisSymmetry* sym = nullptr);
 
 /// Stored four-centre integrals that do not fit Options::memory_mb, kept on disk (Options::spill, scratch_dir): a streaming
 /// StoredJK reads them back on every build with a buffer of 3/4 of memory_mb (at least one shell-quartet block). The file
@@ -90,7 +110,6 @@ class SpilledJK final : public JKBuilder {
   int builds_ = 0;  ///< streamed builds so far (Spill::Auto measures the second one both ways)
 };
 
-class BasisSymmetry;
 /// The unique auxiliary shells of a symmetry group, for RIBuilder (below)
 struct RISymmetry {
   std::shared_ptr<const BasisSymmetry> aux;  ///< the group's action on the auxiliary basis

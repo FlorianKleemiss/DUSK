@@ -219,8 +219,9 @@ Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options
     // grid; J from the COSX builder's J builder, RI-J or four-index).
     Timer tm("gradient_two_electron");
     const double ax = model.exchange_full(), bx = model.exchange_short();
-    JKBuilder* jk = model.jk(symmetric);
-    JKBuilder* jk_sr = bx != 0 ? model.jk_short(symmetric) : nullptr;
+    // exact J/K: the builders are of no use here, and asking for one could compute its tensor
+    JKBuilder* jk = model.exact_jk() ? nullptr : model.jk(symmetric);
+    JKBuilder* jk_sr = bx != 0 && !model.exact_jk() ? model.jk_short(symmetric) : nullptr;
     const CosxBuilder* cx = dynamic_cast<const CosxBuilder*>(jk);
     const CosxBuilder* cx_sr = dynamic_cast<const CosxBuilder*>(jk_sr);
     RIBuilder* ri = dynamic_cast<RIBuilder*>(cx ? cx->j_builder() : jk);

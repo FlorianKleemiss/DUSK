@@ -5,6 +5,11 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-30
 
+- A symmetric run with DUSK's exact J and K (direct or stored) computes the symmetry-unique shell quartets only (needs
+  BITE's `ShellSymmetry`), as does the exact J of COSX without an auxiliary basis; energies and gradients are those of the
+  whole builders (8e-11 Eh). The whole stored tensor is made only when something needs it. Not with a J/K callback,
+  `eri_file` or integrals on disk. Runs without a symmetry are unchanged. Tests: test_symmetry "symmetry: exact ...",
+  "symmetry: SCF with the exact builders ...", "symmetry: no exact builder ...". [symmetry-scf]
 - A symmetric run whose RI tensors do not fit `memory_mb` computes RI-J from one shell pair per orbit (from PR 52 by
   Florian Kleemiss; needs BITE's `ExecOptions::pair_mask`). K of the direct builder and runs without a symmetry are
   unchanged. Tests: test_symmetry "symmetry: J not in core from the unique shell pairs ...", "symmetry: SCF with J from

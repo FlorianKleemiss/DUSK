@@ -60,6 +60,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   // redundant when the Fock builds are RI already: then the response uses them (a host J/K hook is never RI)
   if (opt.hessian_df && hessian_aux && (hooked || resolve_jk_method(basis, aux != nullptr, opt, 0.0) != JKMethod::RI))
     haux_ = hessian_aux;
+  method_ = opt.jk;
   opt_.jk = JKMethod::RI;
   // Kohn-Sham: exact exchange ax K(1/r) + bx K(erfc(omega r)/r), plus Vxc; HF is ax = 1
   std::string method_lc = opt.method;
@@ -82,6 +83,16 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   ri_ = aux && !hooked && (cosx_ || resolve_jk_method(basis, true, opt, 0.0) == JKMethod::RI);
   // in a symmetric run the whole RI builders are made on first use only; the plan reserves what they would take
   const bool later = ri_ && !cosx_ && symmetric;
+  exact_ = !hooked && !cosx_ && (opt.jk == JKMethod::Auto ? !aux : opt.jk != JKMethod::RI);
+  // as are the whole stored (or spilled) exact ones; an integral-direct one holds nothing and is made now
+  auto exact_later = [&](const Options& o, double omega, double& planned) {
+    if (!(symmetric && exact_ && opt.jk != JKMethod::Direct && opt.eri_file.empty())) return false;
+    const double bytes = (double)stored_jk_bytes(basis, o, omega), mem = o.memory_mb * kMB;
+    if (bytes > mem && o.spill == Spill::Never) return false;
+    planned = bytes <= mem ? bytes : 0.75 * mem;  // on disk: the read buffer
+    return true;
+  };
+  bool defer_jk = false, defer_sr = false;
   // a range-separated hybrid with RI: both tensors in core if they fit the J/K share together, else half of it each
   // (the K(1/r) builder alone in core would leave the other too little: many passes of integral-direct RI)
   bool& split = split_;
@@ -98,12 +109,12 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       if (opt.jk == JKMethod::COSX)
         throw std::invalid_argument("set_jk_builder: Options::jk = COSX is DUSK's own semi-numerical exchange and bypasses the external builder");
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
-    } else if (!(cosx_ && symmetric)) {  // a COSX builder keeps nothing that the plan counts
+    } else if (!(cosx_ && symmetric) && !(defer_jk = exact_later(opt, 0.0, plan_.jk))) {  // COSX: nothing the plan counts
       // an eri_file computed here is written in the background; SCF::run waits for it (finish_eri_save)
       jk_ = make_jk(basis, aux, split ? with_jk_share(opt, jk_share / 2) : opt, 0.0, &mol, true);
     }
   }
-  plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0;
+  if (!defer_jk) plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0;
   if (later) {
     Timer tm("jk_setup");
     plan_.jk = std::min((double)RIBuilder::in_core_bytes(basis, *aux, ri_options(false), 0.0), split ? jk_share / 2 : jk_share);
@@ -114,7 +125,8 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     if (later) {
       plan_.jk_sr = std::min((double)RIBuilder::in_core_bytes(basis, *aux, ri_options(true), omega_),
                              split ? jk_share / 2 : jk_share - plan_.jk);
-    } else if (!(cosx_ && symmetric)) {
+    } else if (!(cosx_ && symmetric) &&
+               !(defer_sr = exact_later(with_jk_share(opt, jk_share - plan_.jk), omega_, plan_.jk_sr))) {
       jk_sr_ = make_jk(basis, aux, with_jk_share(opt, split ? jk_share / 2 : jk_share - plan_.jk), omega_, &mol);
       plan_.jk_sr = (double)jk_sr_->memory_bytes();
     }
@@ -136,7 +148,8 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     double window = 0;
     for (const JKBuilder* b : {jk_.get(), jk_sr_.get()})
       if (b) window = std::max(window, (double)b->memory_bytes() - (double)b->held_bytes());
-    plan_.reserved = std::max(0.0, jk_share - (jk_ ? (double)jk_->held_bytes() : 0.0) - (jk_sr_ ? (double)jk_sr_->held_bytes() : 0.0) - plan_.response);
+    plan_.reserved = std::max(0.0, jk_share - (jk_ ? (double)jk_->held_bytes() : defer_jk ? plan_.jk : 0.0) -
+                                       (jk_sr_ ? (double)jk_sr_->held_bytes() : defer_sr ? plan_.jk_sr : 0.0) - plan_.response);
     const Options o = with_jk_share(opt_, plan_.reserved);
     double need = (double)RIBuilder::in_core_bytes(basis, *haux_, o, 0.0);
     if (bx_ != 0) need += (double)RIBuilder::in_core_bytes(basis, *haux_, o, omega_);
@@ -148,7 +161,8 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     } else {
       for (JKBuilder* b : {jk_.get(), jk_sr_.get()})
         if (b && b->memory_bytes() > b->held_bytes()) b->limit_memory((std::size_t)((double)b->held_bytes() + plan_.reserved - need));
-      plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0, plan_.jk_sr = jk_sr_ ? (double)jk_sr_->memory_bytes() : 0.0;
+      if (!defer_jk) plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0;
+      if (!defer_sr) plan_.jk_sr = jk_sr_ ? (double)jk_sr_->memory_bytes() : 0.0;
     }
   }
   // only integral-direct builders have working memory but hold none of it
@@ -224,6 +238,18 @@ JKBuilder* FockModel::jk(bool reduced) {
     std::shared_ptr<JKBuilder>* j = &cx_j_;
     // one RI-J tensor at a time: the whole one, once made, serves the reduced COSX as well
     if (!reduced && !jk_ && cx_j_red_) cx_red_.reset(), cx_j_red_.reset(), built_jk_ = built_sr_ = nullptr;
+    if (!ri_ && reduced && !cx_red_ && !jk_ && reduced_exact && red_group_ && red_group_->order() > 1 &&
+        opt_.eri_file.empty()) {  // without an auxiliary basis: the exact J of the unique quartets
+      Timer tm("jk_setup");
+      Options o = opt_;
+      o.jk = JKMethod::Auto;
+      if (!cx_j_red_)
+        if (const double bytes = reduced_exact_bytes(o, 0.0); bytes >= 0) {
+          cx_j_red_ = make_reduced_exact(o, 0.0, bytes);
+          if (ks_) plan_.xc = std::min(plan_.xc, std::max(0.0, plan_.total - plan_.scf - (double)cx_j_red_->held_bytes()));
+        }
+      if (cx_j_red_) j = &cx_j_red_;
+    }
     if (ri_ && reduced && !cx_red_ && !jk_ && reduced_ri && ri_reduced()) {  // the RI-J of the unique shells for the reduced COSX
       Timer tm("jk_setup");
       const RISymmetry sym{aux_sym_, false};
@@ -232,6 +258,7 @@ JKBuilder* FockModel::jk(bool reduced) {
     }
     return cosx(reduced ? cx_red_ : jk_, reduced, 0.0, j, cx_plan_);
   }
+  if (exact_) return exact(false, reduced);
   if (!ri_) return jk_.get();
   return ri(false, reduced && reduced_ri && ri_reduced());
 }
@@ -239,6 +266,7 @@ JKBuilder* FockModel::jk(bool reduced) {
 JKBuilder* FockModel::jk_short(bool reduced) {
   if (bx_ == 0) return nullptr;
   if (cosx_) return cosx(reduced ? cx_sr_red_ : jk_sr_, reduced, omega_, nullptr, cx_sr_plan_);
+  if (exact_) return exact(true, reduced);
   if (!ri_) return jk_sr_.get();
   return ri(true, reduced && reduced_ri && ri_reduced());
 }
@@ -288,6 +316,74 @@ RIBuilder* FockModel::pair_orbit_j(JKBuilder* jk, bool red) {
   }
   ri->set_symmetry(red_sym_, aux_sym_);
   return ri;
+}
+
+double FockModel::reduced_exact_bytes(const Options& o, double omega) const {
+  if (o.jk != JKMethod::Direct) {
+    const double bytes = (double)stored_jk_bytes(*basis_, o, omega, red_sym_.get());
+    if (bytes <= o.memory_mb * kMB) return bytes;
+    // the whole one, which is larger, goes to disk then; there is no reduced builder on disk
+    if (o.spill != Spill::Never) return -1;
+  }
+  return 0;
+}
+
+std::unique_ptr<JKBuilder> FockModel::make_reduced_exact(const Options& o, double omega, double bytes) const {
+  if (opt_.verbosity >= 2)
+    std::printf("     symmetry: %sJ/K from the unique shell quartets, %s %.0f MB\n", omega != 0 ? "short-range " : "",
+                bytes > 0 ? "stored" : "integral-direct", bytes / kMB);
+  if (bytes > 0) return std::make_unique<StoredJK>(*basis_, o, omega, red_sym_);
+  return make_direct_jk(*basis_, o, omega, red_sym_);
+}
+
+JKBuilder* FockModel::exact(bool sr, bool reduced) {
+  reduced = reduced && reduced_exact && red_group_ && red_group_->order() > 1 && opt_.eri_file.empty() && !no_red_[sr];
+  if (reduced && !sr && bx_ != 0 && !jk_red_) {
+    // both operators reduced or neither: a build holds jk() and jk_short() together, and one kind frees the other's
+    Options p = opt_;
+    p.jk = method_;
+    const double r0 = reduced_exact_bytes(p, 0.0);
+    if (r0 < 0 || reduced_exact_bytes(with_jk_share(p, 0.75 * plan_.total - r0), omega_) < 0) {
+      no_red_[0] = no_red_[1] = true;
+      return exact(sr, false);
+    }
+  }
+  std::unique_ptr<JKBuilder>& own = reduced ? (sr ? jk_sr_red_ : jk_red_) : (sr ? jk_sr_ : jk_);
+  if (own) return own.get();
+  Timer tm("jk_setup");
+  const double share = 0.75 * plan_.total, omega = sr ? omega_ : 0.0;
+  std::unique_ptr<JKBuilder>&other = reduced ? jk_ : jk_red_, &other_sr = reduced ? jk_sr_ : jk_sr_red_;
+  auto held = [](const std::unique_ptr<JKBuilder>& b) { return b ? (double)b->held_bytes() : 0.0; };
+  Options o = opt_;
+  o.jk = method_;
+  // K(erfc) from what K(1/r) of its kind leaves of the J/K share
+  if (sr) o = with_jk_share(o, share - (reduced ? held(jk_red_) : plan_.jk));
+  double mine = sr ? plan_.jk_sr : plan_.jk;  // a whole one made here is stored or on disk, as planned
+  if (reduced) {
+    mine = reduced_exact_bytes(o, omega);
+    if (mine < 0) {
+      no_red_[sr] = true;
+      return exact(sr, false);
+    }
+  }
+  // as in ri(): the other kind goes when both do not fit the J/K share together, or what the plan of the XC object leaves
+  // shortcut: an integral file on disk counts with its read buffer, so it is written again after the reduced builder
+  // had to go; give it a smaller buffer when runs that alternate matter
+  const double all = held(jk_) + held(jk_sr_) + held(jk_red_) + held(jk_sr_red_);
+  if (mine > 0 && held(other) + held(other_sr) > 0 && all + mine > (ks_ ? plan_.total - plan_.scf - plan_.xc : share)) {
+    if (held(other) > 0) other.reset();
+    if (held(other_sr) > 0) other_sr.reset();
+    built_jk_ = built_sr_ = nullptr;
+  }
+  if (reduced) {
+    own = make_reduced_exact(o, omega, mine);
+    // the XC object, made after the first J/K builder, gets what the reduced tensors leave
+    if (ks_) plan_.xc = std::min(plan_.xc, std::max(0.0, plan_.total - plan_.scf - held(jk_red_) - held(jk_sr_red_)));
+  } else {
+    own = make_jk(*basis_, aux_, o, omega);
+  }
+  if (!sr) own->limit_memory((std::size_t)std::max(0.0, share - plan_.jk_sr));
+  return own.get();
 }
 
 double FockModel::reduced_jk_bytes() const {
@@ -360,6 +456,7 @@ void FockModel::adopt_group() {
   if (!group_ || (red_group_ && same_operations(*group_, *red_group_))) return;
   xc_red_.reset(), cx_red_.reset(), cx_sr_red_.reset();
   jk_red_.reset(), jk_sr_red_.reset(), cx_j_red_.reset(), aux_sym_.reset(), ri_red_ = -1;
+  no_red_[0] = no_red_[1] = false;
   if (red_group_) built_red_x_ = -1, built_jk_ = built_sr_ = nullptr;
   if (xc_last_red_ && xc_) xc_->suspend_ao_cache(false);
   xc_last_red_ = false;
@@ -374,7 +471,10 @@ bool FockModel::reduced_run(const SymmetryGroup* run) const {
 }
 
 bool FockModel::made_full_objects() const {
-  return (ks_ && xc_) || ((cosx_ || (ri_ && ri_red_ == 1)) && (jk_ || jk_sr_));
+  // a whole integral-direct builder holds nothing and is made with the model: not counted
+  auto tensor = [](const JKBuilder* b) { return dynamic_cast<const StoredJK*>(b) || dynamic_cast<const SpilledJK*>(b); };
+  return (ks_ && xc_) || ((cosx_ || (ri_ && ri_red_ == 1)) && (jk_ || jk_sr_)) ||
+         (exact_ && red_group_ && (tensor(jk_.get()) || tensor(jk_sr_.get())));
 }
 
 bool FockModel::invariant(const std::vector<Matrix>& D) const {

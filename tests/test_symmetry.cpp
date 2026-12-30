@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <map>
@@ -2465,4 +2466,305 @@ TEST_CASE("slow-symmetry: SCF with J from the unique shell pairs, more molecules
   pair_orbits_against_off("PtCl4 2- B3LYP COSX", prepared(ptcl4(), 173), options_for({"b3lyp", JKMethod::COSX}), false, 12);
   pair_orbits_against_off("Fe(CO)5 PBE", prepared(feco5(), 174), options_for({"pbe", JKMethod::RI}), true, 12);
   pair_orbits_against_off("Fe(CO)5 B3LYP", prepared(feco5(), 174), options_for({"b3lyp", JKMethod::RI}), false, 12);
+}
+
+// ---- exact J/K from the unique shell quartets (docs/symmetry.md, "Exact J and K from the unique shell quartets")
+namespace {
+struct WholeExact {  // FockModel::reduced_exact off for a scope
+  explicit WholeExact(bool off) { FockModel::reduced_exact = !off; }
+  ~WholeExact() { FockModel::reduced_exact = true; }
+};
+/// a builder of the unique quartets refuses non-symmetric densities (not for the host callback)
+bool from_unique_quartets(JKBuilder& b, std::size_t n) {
+  std::vector<Matrix> J, K;
+  try {
+    b.build_nonsymmetric({Matrix(n, n)}, &J, &K);
+  } catch (const std::logic_error&) {
+    return true;
+  }
+  return false;
+}
+Molecule co2() { return make_mol({{6, {0, 0, 0}}, {8, {0, 0, 1.16}}, {8, {0, 0, -1.16}}}); }
+Molecule n2() { return make_mol({{7, {0, 0, 0.55}}, {7, {0, 0, -0.55}}}); }
+
+/// reduced against whole builder, both averaged, stored and integral-direct, for invariant densities
+void exact_builders(const std::string& label, const Sys& s) {
+  INFO(label);
+  const bite::Basis basis = load_basis(s.m, "def2-svp");
+  const SymmetryGroup g(s.ops, s.m);
+  const auto sym = std::make_shared<const BasisSymmetry>(g, basis);
+  std::mt19937 gen(5);
+  std::uniform_real_distribution<double> u(-0.5, 0.5);
+  auto random = [&] {
+    Matrix X(basis.nbf(), basis.nbf());
+    for (std::size_t i = 0; i < X.rows; ++i)
+      for (std::size_t j = 0; j <= i; ++j) X(i, j) = X(j, i) = u(gen);
+    return sym->average(X, 0);
+  };
+  const std::vector<std::vector<Matrix>> densities{{random()}, {random(), random()}};
+  for (double omega : {0.0, -0.3}) {
+    Options o;
+    StoredJK whole(basis, o, omega), red(basis, o, omega, sym);
+    const auto direct = make_direct_jk(basis, o, omega), direct_red = make_direct_jk(basis, o, omega, sym);
+    const double ratio = double(red.bytes()) / double(whole.bytes());
+    CHECK(red.bytes() == stored_jk_bytes(basis, o, omega, sym.get()));
+    CHECK(ratio < 0.8);
+    CHECK(from_unique_quartets(red, basis.nbf()));
+    CHECK(from_unique_quartets(*direct_red, basis.nbf()));
+    CHECK_FALSE(from_unique_quartets(whole, basis.nbf()));
+    for (const auto& D : densities) {
+      const JK ws = averaged(whole, *sym, D, true), rs = averaged(red, *sym, D, true);
+      const JK wd = averaged(*direct, *sym, D, true), rd = averaged(*direct_red, *sym, D, true);
+      const double js = deviation(rs.J, ws.J), ks = deviation(rs.K, ws.K), jd = deviation(rd.J, wd.J),
+                   kd = deviation(rd.K, wd.K);
+      CHECK(js <= 1e-10);
+      CHECK(ks <= 1e-10);
+      CHECK(jd <= 1e-10);
+      CHECK(kd <= 1e-10);
+      MESSAGE(label << " order " << g.order() << " omega " << omega << " spins " << D.size() << ": bytes " << ratio
+                    << ", stored J " << js << " K " << ks << ", direct J " << jd << " K " << kd);
+    }
+  }
+}
+
+struct ExactRun {
+  Result r;
+  Matrix g;
+  bool reduced = false, full = false;
+};
+ExactRun exact_run(const Sys& s, const Options& o, bool whole, bool gradient = false) {
+  const WholeExact sw(whole);
+  SCF scf = make_scf(s.m, o);
+  scf.set_symmetry(s.ops);
+  ExactRun x;
+  x.r = scf.run();
+  CHECK(x.r.converged);
+  FockModel& model = response_model(scf, x.r);
+  x.full = model.made_full_objects();
+  if (gradient) x.g = scf.gradient(x.r);
+  if (x.r.symmetry_order > 1) {
+    JKBuilder* b = model.jk(true);
+    if (const auto* cx = dynamic_cast<const CosxBuilder*>(b)) b = cx->j_builder();
+    x.reduced = from_unique_quartets(*b, x.r.wfn.nbf);
+    if (JKBuilder* sr = model.jk_short(true); sr && !dynamic_cast<const CosxBuilder*>(sr))
+      CHECK(from_unique_quartets(*sr, x.r.wfn.nbf) == x.reduced);
+  }
+  return x;
+}
+void exact_against_whole(const std::string& label, const Sys& s, const Options& o, bool gradient = false) {
+  INFO(label);
+  const ExactRun a = exact_run(s, o, false, gradient), b = exact_run(s, o, true, gradient);
+  CHECK(a.reduced);
+  CHECK_FALSE(b.reduced);
+  CHECK(a.r.symmetry_order > 1);
+  CHECK(a.r.symmetry_order == b.r.symmetry_order);
+  const double de = std::abs(a.r.energy - b.r.energy);
+  CHECK(de <= 1e-9);
+  CHECK(std::abs(a.r.iterations - b.r.iterations) <= 1);
+  double dg = 0;
+  if (gradient) {
+    dg = difference(a.g, b.g);
+    CHECK(dg <= 1e-7);
+  }
+  MESSAGE(label << ": order " << a.r.symmetry_order << ", dE " << de << ", dg " << dg << ", iterations " << a.r.iterations
+                << "/" << b.r.iterations << ", whole tensor " << a.full);
+}
+void exact_hf_against_plain(const std::string& label, const Sys& s) {
+  for (const JKMethod jk : {JKMethod::Direct, JKMethod::Stored}) {
+    const std::string name = label + (jk == JKMethod::Direct ? " HF direct" : " HF stored");
+    INFO(name);
+    const Options o = options_for({"hf", jk});
+    exact_against_whole(name, s, o, true);
+    const ExactRun a = exact_run(s, o, false);
+    const Result p = make_scf(s.m, o).run();
+    CHECK(std::abs(a.r.energy - p.energy) <= 1e-9);
+    CHECK_FALSE(a.full);  // a symmetric HF run does not make the whole stored builder
+    MESSAGE(name << ": against no symmetry " << a.r.energy - p.energy);
+  }
+}
+void exact_methods(const std::string& name, const Sys& s, bool open_shell = true) {
+  exact_hf_against_plain(name, s);
+  exact_against_whole(name + " PBE direct", s, options_for({"pbe", JKMethod::Direct}), true);
+  exact_against_whole(name + " B3LYP", s, options_for({"b3lyp", JKMethod::Stored}), true);
+  exact_against_whole(name + " wB97X-V", s, options_for({"wb97x-v", JKMethod::Stored}), true);
+  exact_against_whole(name + " wB97X-V direct", s, options_for({"wb97x-v", JKMethod::Direct}));
+  // not benzene+: its degenerate level drops the symmetry, and the run is then not one of these builders
+  if (open_shell) exact_against_whole(name + "+ UHF", cation_of(s), options_for({"hf", JKMethod::Stored}, true), true);
+  for (const SecondOrder so : {SecondOrder::On, SecondOrder::Auto}) {
+    const std::string how = so == SecondOrder::On ? " second order" : " auto";
+    exact_against_whole(name + " HF" + how, s, options_for({"hf", JKMethod::Stored, so}));
+    exact_against_whole(name + " B3LYP direct" + how, s, options_for({"b3lyp", JKMethod::Direct, so}));
+  }
+  Options o = options_for({"b3lyp", JKMethod::COSX});
+  {  // COSX without an auxiliary basis: its J from the unique quartets
+    double E[2];
+    int it[2];
+    for (int whole : {0, 1}) {
+      const WholeExact sw(whole);
+      SCF scf(s.m, load_basis(s.m, "def2-svp"), o);
+      scf.set_symmetry(s.ops);
+      const Result r = scf.run();
+      E[whole] = r.energy, it[whole] = r.iterations;
+      auto* cx = static_cast<CosxBuilder*>(response_model(scf, r).jk(true));
+      CHECK(from_unique_quartets(*cx->j_builder(), r.wfn.nbf) == !whole);
+    }
+    INFO(name);
+    CHECK(std::abs(E[0] - E[1]) <= 1e-9);
+    CHECK(std::abs(it[0] - it[1]) <= 1);
+    MESSAGE(name << " COSX without an auxiliary basis: reduced - whole " << E[0] - E[1]);
+  }
+}
+}  // namespace
+
+TEST_CASE("symmetry: exact J and K from the unique shell quartets, builders") {
+  exact_builders("H2O", prepared(testing_dusk::water(), 180));
+  Sys n = prepared(nh3(), 181);
+  exact_builders("NH3", n);
+  std::erase_if(n.ops, [](const SymmetryOperation& g) {
+    const auto& W = g.W;
+    return W[0] * (W[4] * W[8] - W[5] * W[7]) - W[1] * (W[3] * W[8] - W[5] * W[6]) + W[2] * (W[3] * W[7] - W[4] * W[6]) < 0;
+  });
+  REQUIRE(n.ops.size() == 3);
+  exact_builders("NH3 C3", n);
+  exact_builders("C2H4", prepared(ethylene(), 182));
+  exact_builders("CO2", prepared(co2(), 183));
+  exact_builders("N2", prepared(n2(), 184));
+}
+
+TEST_CASE("slow-symmetry: exact J and K from the unique shell quartets, more builders") {
+  exact_builders("benzene", prepared(benzene(), 185));
+  exact_builders("CH4", prepared(ch4(), 186));
+  exact_builders("SF6", prepared(octahedron(), 187));
+  exact_builders("PtCl4 2-", prepared(ptcl4(), 188));
+}
+
+TEST_CASE("symmetry: SCF with the exact builders of the unique shell quartets") {
+  exact_methods("C2H4", prepared(ethylene(), 189));
+  exact_hf_against_plain("H2O", prepared(testing_dusk::water(), 190));
+  exact_hf_against_plain("CO2", prepared(co2(), 191));
+  exact_hf_against_plain("N2", prepared(n2(), 192));
+}
+
+TEST_CASE("slow-symmetry: SCF with the exact builders of the unique shell quartets, more molecules") {
+  exact_methods("NH3", prepared(nh3(), 193));
+  exact_methods("benzene", prepared(benzene(), 194), false);
+  exact_hf_against_plain("CH4", prepared(ch4(), 195));
+  exact_hf_against_plain("SF6", prepared(octahedron(), 196));
+  exact_hf_against_plain("PtCl4 2-", prepared(ptcl4(), 197));
+}
+
+TEST_CASE("symmetry: exact builders of the unique shell quartets and memory_mb") {
+  const Sys s = prepared(ethylene(), 198);
+  const Options base = options_for({"hf", JKMethod::Auto});
+  const bite::Basis basis = load_basis(s.m, "def2-svp");
+  const SymmetryGroup g0(s.ops, s.m);
+  const BasisSymmetry sym0(g0, basis);
+  const double whole = double(stored_jk_bytes(basis, base)), reduced = double(stored_jk_bytes(basis, base, 0.0, &sym0));
+  REQUIRE(reduced < 0.8 * whole);
+  MESSAGE("stored bytes: reduced " << reduced << ", whole " << whole);
+  const Result p = exact_run(s, base, false).r;
+  // reduced stored fits and the whole one does not (on disk, or integral-direct with spill Never); both fit but not together
+  struct Case {
+    double mb;
+    Spill spill;
+  };
+  for (const Case c : {Case{0.5 * (reduced + whole) / 1048576.0, Spill::Auto},
+                       Case{0.5 * (reduced + whole) / 1048576.0, Spill::Never},
+                       Case{1.1 * whole / 0.75 / 1048576.0, Spill::Auto}}) {
+    INFO(c.mb);
+    Options o = base;
+    o.memory_mb = c.mb, o.spill = c.spill, o.verbosity = 0;
+    SCF scf = make_scf(s.m, o);
+    scf.set_symmetry(s.ops);
+    const Result r = scf.run();
+    CHECK(std::abs(r.energy - p.energy) <= 1e-9);
+    FockModel& model = response_model(scf, r);
+    CHECK_FALSE(model.made_full_objects());
+    CHECK(model.reduced_jk_bytes() == doctest::Approx(reduced));
+    const SymmetryGroup g(s.ops, scf.molecule());
+    model.set_symmetry(std::make_shared<const BasisSymmetry>(g, scf.basis()), std::make_shared<const SymmetryGroup>(g));
+    const std::vector<Matrix> D{r.wfn.D[0]};
+    Matrix X(r.wfn.nbf, r.wfn.nbf);
+    for (std::size_t i = 0; i < X.rows; ++i)
+      for (std::size_t j = 0; j <= i; ++j) X(i, j) = X(j, i) = 0.01 * std::sin(1.0 + i * 7 + j);
+    std::vector<Matrix> F1, F2, dF, dFw;
+    const double E1 = model.build(D, false, F1, nullptr, false);
+    model.response(D, {X}, dF);  // the whole builder: X is not invariant
+    CHECK(model.made_full_objects() == (c.spill == Spill::Auto));
+    const double E2 = model.build(D, false, F2, nullptr, false);
+    model.response(D, {X}, dFw);
+    model.set_symmetry(nullptr);
+    CHECK(std::abs(E1 - E2) <= 1e-10);
+    CHECK(difference(F1[0], F2[0]) <= 1e-9);
+    CHECK(difference(dF[0], dFw[0]) <= 1e-10);
+    StoredJK ref(scf.basis(), base);
+    std::vector<Matrix> J, K;
+    ref.build({X}, &J, &K);
+    Matrix want = J[0];
+    la::axpy(want, 1.0, J[0]);
+    la::axpy(want, -1.0, K[0]);
+    CHECK(difference(dF[0], want) <= 1e-9);
+    MESSAGE("memory_mb " << c.mb << ": dE " << r.energy - p.energy << ", rebuilt " << E2 - E1 << ", response " << difference(dF[0], want));
+  }
+}
+
+TEST_CASE("symmetry: range-separated hybrid when only one of the two reduced stored tensors fits") {
+  // the two operators must take the same kind of builder: one kind frees the other's (was a use after free)
+  const Sys s = prepared(testing_dusk::water(), 197);
+  Options base = options_for({"wb97x", JKMethod::Stored});
+  base.verbosity = 0;
+  const bite::Basis basis = load_basis(s.m, "def2-svp");
+  const SymmetryGroup g0(s.ops, s.m);
+  const BasisSymmetry sym0(g0, basis);
+  const double r0 = double(stored_jk_bytes(basis, base, 0.0, &sym0)) / 1048576.0;
+  const Result p = exact_run(s, base, false).r;
+  for (int k = 0; k < 10; ++k) {
+    Options o = base;
+    o.memory_mb = r0 * (0.98 + 0.0025 * k);
+    INFO(o.memory_mb);
+    SCF scf = make_scf(s.m, o);
+    scf.set_symmetry(s.ops);
+    CHECK(std::abs(scf.run().energy - p.energy) <= 1e-9);
+  }
+}
+
+TEST_CASE("symmetry: no exact builder of the unique quartets with eri_file, spill or a host callback") {
+  const Sys s = prepared(testing_dusk::water(), 199);
+  const bite::Basis basis = load_basis(s.m, "def2-svp");
+  const std::filesystem::path file = std::filesystem::temp_directory_path() / "dusk_test_symmetry_199.eri";
+  Options eri = options_for({"hf", JKMethod::Stored}), spill = eri;
+  eri.eri_file = file.string();
+  spill.memory_mb = 0.01, spill.verbosity = 0, spill.spill = Spill::Always;  // Auto decides by timing
+  for (const Options& o : {eri, spill}) {
+    double E[2];
+    for (int whole : {0, 1}) {
+      const WholeExact sw(whole);
+      SCF scf = make_scf(s.m, o);
+      scf.set_symmetry(s.ops);
+      const Result r = scf.run();
+      E[whole] = r.energy;
+      FockModel& model = response_model(scf, r);
+      JKBuilder* red = model.jk(true);
+      CHECK(red == model.jk());
+      CHECK_FALSE(from_unique_quartets(*red, r.wfn.nbf));
+    }
+    CHECK(E[0] == E[1]);
+  }
+  std::filesystem::remove(file);
+  const Options o = options_for({"hf", JKMethod::Direct});
+  StoredJK host(basis, o);
+  SCF scf = make_scf(s.m, o);
+  scf.set_jk_builder([&](const Matrix* D, int nd, Matrix* J, Matrix* K) {
+    std::vector<Matrix> j, k;
+    host.build(std::vector<Matrix>(D, D + nd), &j, K ? &k : nullptr);
+    for (int i = 0; i < nd; ++i) {
+      J[i] = j[i];
+      if (K) K[i] = k[i];
+    }
+  });
+  scf.set_symmetry(s.ops);
+  const Result r = scf.run();
+  CHECK(r.symmetry_order == 1);
+  FockModel& model = response_model(scf, r);
+  CHECK(model.jk(true) == model.jk());
 }

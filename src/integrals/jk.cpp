@@ -43,13 +43,14 @@ constexpr std::size_t kDirectBuffersPerThread = 4;
 
 class DirectJK final : public JKBuilder {
  public:
-  DirectJK(const bite::Basis& basis, const Options& opt, double omega)
-      : basis_(basis), exec_(exec(opt)), threads_(opt.threads > 0 ? opt.threads : omp_get_max_threads()) {
+  DirectJK(const bite::Basis& basis, const Options& opt, double omega, const BasisSymmetry* sym = nullptr)
+      : basis_(basis), exec_(exec(opt)), threads_(opt.threads > 0 ? opt.threads : omp_get_max_threads()), images_(sym) {
     exec_.omega = omega;
   }
 
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override { run(D, J, K, exec_); }
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override {
+    if (images_.order > 1) throw std::logic_error("DirectJK: a builder of the unique quartets takes symmetric densities only");
     bite::ExecOptions e = exec_;
     e.nonsymmetric_k = true;
     run(D, J, K, e);
@@ -72,7 +73,8 @@ class DirectJK final : public JKBuilder {
     e.buffer_bytes = window_bytes(nd, J != nullptr, K != nullptr);
     std::vector<double> d(nd * nn), j(J ? nd * nn : 0), k(K ? nd * nn : 0);
     for (std::size_t s = 0; s < nd; ++s) std::copy(D[s].a.begin(), D[s].a.end(), d.begin() + s * nn);
-    bite::build_jk(basis_, nd, d.data(), J ? j.data() : nullptr, K ? k.data() : nullptr, e);
+    const bite::ShellSymmetry sym = images_.get();
+    bite::build_jk(basis_, nd, d.data(), J ? j.data() : nullptr, K ? k.data() : nullptr, e, &sym);
     auto split = [&](const std::vector<double>& v, std::vector<Matrix>& out) {
       out.assign(nd, Matrix(n, n));
       for (std::size_t s = 0; s < nd; ++s) std::copy(v.begin() + s * nn, v.begin() + (s + 1) * nn, out[s].a.begin());
@@ -84,6 +86,7 @@ class DirectJK final : public JKBuilder {
   const bite::Basis& basis_;
   bite::ExecOptions exec_;
   int threads_;
+  ShellImages images_;
 };
 
 class CallbackJK final : public JKBuilder {
@@ -130,6 +133,11 @@ OneElectron one_electron(const bite::Basis& basis, std::span<const bite::PointCh
     la::axpy(oe.T, -1.0, oe.V);
   }
   return oe;
+}
+
+std::unique_ptr<JKBuilder> make_direct_jk(const bite::Basis& basis, const Options& opt, double omega,
+                                          std::shared_ptr<const BasisSymmetry> sym) {
+  return std::make_unique<DirectJK>(basis, opt, omega, sym.get());
 }
 
 std::unique_ptr<JKBuilder> make_callback_jk(std::function<void(const Matrix*, int, Matrix*, Matrix*)> fn, std::size_t nbf) {
