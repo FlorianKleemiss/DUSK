@@ -18,6 +18,9 @@ struct Grid {
   std::size_t nblocks() const { return block.size() - 1; }
 };
 
+/// Grid size relative to level 1, levels 1-5 (levels 2-5: water 2.6, 4.9, 10.3, 98; alanine 2.5, 4.7, 9.8, 93)
+constexpr double kLevelPoints[5] = {1, 2.5, 5, 10, 100};
+
 /// level 1 (coarse) .. 5 (reference); threads for the Becke weights (0 = OpenMP default), the grid does not depend on it. Throws std::invalid_argument outside 1..5 or for Z > 118.
 /// radial_points > 0 replaces the level's radial count of every atom (the angular rules and pruning stay those of the level).
 /// pruning (Options::grid_pruning; levels 1-4, level 5 is never pruned): On the pruned rules, Off the level's

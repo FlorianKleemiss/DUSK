@@ -16,7 +16,8 @@ covers it. Commits and branches in brackets.
 - Such a run computes XC, VV10 and COSX exchange on the grids of the symmetry-unique atoms only, and `SCF::gradient`
   differentiates those quadratures. Its energy differs from the run without symmetry by the orientation error of the grid
   (up to 7e-5 Eh with COSX's level-1 grid for orbits of up to 6 atoms; docs/symmetry.md, "Reduced quadratures"). Orbits
-  of 10 atoms and more take finer reduced grids (XC + 1; COSX + 1, above 24 atoms + 2; at most 4). Every added
+  of 10 atoms and more take finer reduced grids (XC + 1; COSX + 1, above 24 atoms + 2; while that is
+  smaller than the whole grid). Every added
   perturbation reduces the group whatever its strength, so that a scan through 0 keeps one quadrature; a group of order 1
   is no symmetry; reduced objects are built only when used. [symmetry-scf]
 - Such a run builds RI-J and RI-K from the auxiliary shells of the unique atoms (B smaller by naux_U/naux: benzene 1/6,

@@ -87,7 +87,8 @@ struct Result {
   /// false only if the Davidson that gave lowest_hessian_eigenvalue stopped at its cap of Hessian products (60 for the
   /// post-run check, 40 for the stability check) with a residual above 1e-5: the value is then only a Ritz value (an upper
   /// bound of the lowest eigenvalue) and a verbosity-1 run prints a warning. true otherwise, also when no check ran
-  /// (first-order solver, checks off; the value is NaN then).
+  /// (first-order solver, checks off; the value is NaN then). With a symmetry, or with stability_check, the search stops
+  /// as soon as a value below -1e-4 proves a saddle point: such a value is an upper bound too, although this is true.
   bool hessian_eigenvalue_converged = true;
   /// J/K builds of this run(): of densities (one per iteration, plus the guess's) and of trial density changes
   /// (second-order micro-iterations, the first-step line search, the Hessian eigenvalue above)

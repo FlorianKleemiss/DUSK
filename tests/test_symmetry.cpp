@@ -1756,8 +1756,9 @@ TEST_CASE("symmetry: the average equals the dense formula for several groups") {
 }
 
 TEST_CASE("symmetry: large orbits take finer grids") {
-  auto check = [](const std::string& label, const Sys& s, const char* method, int xc_level, int cosx_level) {
+  auto check = [](const std::string& label, const Sys& s, const char* method, int xc_level, int cosx_level, int level = 3) {
     Options o = options_for({method, JKMethod::COSX});
+    o.grid_level = level;
     SCF x = make_scf(s.m, o, "sto-3g");
     x.set_symmetry(s.ops);
     const Result r = x.run();
@@ -1772,7 +1773,7 @@ TEST_CASE("symmetry: large orbits take finer grids") {
     o.cosx_grid_level = cosx_level;
     const bite::Basis aux = load_basis(x.molecule(), "def2-universal-jkfit");
     const auto ref = make_cosx(x.molecule(), x.basis(), &aux, o, 0.0, &g, &sym);
-    const dft::XC three(x.molecule(), x.basis(), method, 3, 0, 500.0, 0, 0, false, false, GridPruning::On, {&g});
+    const dft::XC three(x.molecule(), x.basis(), method, level, 0, 500.0, 0, 0, false, false, GridPruning::On, {&g});
     INFO(label);
     CHECK(xc->grid().size() == grid.size());
     CHECK(cx->npoints() == static_cast<CosxBuilder*>(ref.get())->npoints());
@@ -1782,6 +1783,10 @@ TEST_CASE("symmetry: large orbits take finer grids") {
   check("benzene (orbit 6)", prepared(benzene(), 116), "pbe", 3, 1);
   check("He12 (orbit 12)", prepared(he_icosahedron(1.7), 117), "wb97x-v", 4, 2);
   check("He48 (orbit 48)", prepared(he48(), 118), "pbe", 4, 3);
+  // 2 of 13 atoms on level 5 have more points than all 13 on level 4
+  Molecule m = he_icosahedron(1.7);
+  m.atoms.push_back(testing_dusk::make_mol({{10, {0, 0, 0}}}).atoms[0]);
+  check("NeHe12 on level 4", prepared(m, 120), "pbe", 4, 2, 4);
 }
 
 TEST_CASE("slow-symmetry: gradient of a case with raised grid levels (He12)") {
@@ -2079,6 +2084,100 @@ TEST_CASE("slow-symmetry: SCF with the RI builders of the unique shells, more mo
     against_whole(name + " wB97X-V", s, options_for({"wb97x-v", JKMethod::RI}));
     against_whole(name + " B3LYP COSX", s, options_for({"b3lyp", JKMethod::COSX}));
   }
+}
+
+TEST_CASE("symmetry: COSX without an auxiliary basis") {
+  const Sys s = prepared(testing_dusk::water(), 145);
+  const Options o = options_for({"hf", JKMethod::COSX});
+  auto run = [&](bool whole) {
+    const WholeRi sw(whole);
+    SCF scf(s.m, load_basis(s.m, "def2-svp"), o);
+    scf.set_symmetry(s.ops);
+    return scf.run();
+  };
+  const Result a = run(false), b = run(true);
+  CHECK(a.symmetry_order == 4);
+  CHECK(std::abs(a.energy - b.energy) <= 1e-10);
+}
+
+TEST_CASE("symmetry: equal eigenvalues of the metric at the cut are dropped together") {
+  // an E pair of this set lies at 1e-12 of the largest eigenvalue, and eigh splits it by more than 1e-6 relative; whether
+  // the cut then falls between the two depends on the orientation
+  for (unsigned seed : {150, 151, 152, 153, 154, 155}) {
+    const Sys s = prepared(nh3(), seed);
+    const bite::Basis basis = load_basis(s.m, "def2-svp");
+    std::vector<bite::Shell> shells;
+    for (std::size_t a = 0; a < s.m.atoms.size(); ++a)
+      for (int l = 0; l <= (s.m.atoms[a].Z == 1 ? 2 : 3); ++l)
+        for (double e = 0.052735890928338 * (1 + 0.1 * l); e < (s.m.atoms[a].Z == 1 ? 40.0 : 1500.0); e *= 1.5)
+          shells.push_back({l, s.m.atoms[a].position, {e}, {1.0}, 1, static_cast<int>(a)});
+    const bite::Basis aux(std::move(shells), bite::Angular::Spherical);
+    const SymmetryGroup g(s.ops, s.m);
+    const BasisSymmetry sym(g, basis);
+    const RISymmetry with_k{std::make_shared<const BasisSymmetry>(g, aux), true};
+    const Options o = options_for(kHfRi);
+    RIBuilder whole(basis, aux, o, 0.0), reduced(basis, aux, o, 0.0, false, &with_k);
+    const std::vector<Matrix> D{sym.average(make_scf(s.m, o).run().wfn.D[0], 0)};
+    const JK w = averaged(whole, sym, D, true), r = averaged(reduced, sym, D, true);
+    CHECK(deviation(r.J, w.J) <= 2e-8);
+    CHECK(deviation(r.K, w.K) <= 2e-8);
+    MESSAGE("dropped " << whole.fit_info().ndropped << ", J " << deviation(r.J, w.J) << ", K " << deviation(r.K, w.K));
+  }
+}
+
+TEST_CASE("symmetry: the rounding asymmetry of a symmetric step does not make the whole builders") {
+  const Sys s = prepared(ethylene(), 146);
+  for (const Method& x : {Method{"hf", JKMethod::RI}, Method{"pbe", JKMethod::RI}, Method{"b3lyp", JKMethod::COSX}}) {
+    SCF scf = make_scf(s.m, options_for({x.name, x.jk, SecondOrder::Off}));
+    scf.set_symmetry(s.ops);
+    const Result r = scf.run();
+    FockModel& model = response_model(scf, r);
+    const SymmetryGroup g(s.ops, scf.molecule());
+    const BasisSymmetry sym(g, scf.basis());
+    model.set_symmetry(std::make_shared<const BasisSymmetry>(sym), std::make_shared<const SymmetryGroup>(g));
+    model.symmetric_response = true;
+    const std::vector<Matrix> D{sym.average(r.wfn.D[0], 0)};
+    Matrix step(D[0].rows, D[0].cols);
+    la::axpy(step, 1e-6, D[0]);
+    step(0, 3) += 1e-9, step(3, 0) += 1e-9;  // 1e-3 of the step
+    std::vector<Matrix> a, b;
+    model.response(D, {step}, a, false);
+    model.response(D, {sym.average(step, 0)}, b, false);
+    model.symmetric_response = false;
+    INFO(std::string(x.name));
+    CHECK(sym.asymmetry(step, 0) > 1e-10);
+    CHECK(difference(a[0], b[0]) <= 1e-16);
+    CHECK_FALSE(model.made_full_objects());
+    model.set_symmetry(nullptr);
+  }
+}
+
+TEST_CASE("slow-symmetry: energies with the RI builders of the unique shells in def2-TZVP") {
+  // with the eigenvectors of the metric these were off by up to 3e-9 (CCl4) and 1e-8 Eh, depending on the orientation
+  const double a = 1.767 / std::sqrt(3.0), c = 1.915, d = 3.056;
+  const Molecule ccl4 = make_mol({{6, {0, 0, 0}}, {17, {a, a, a}}, {17, {a, -a, -a}}, {17, {-a, a, -a}}, {17, {-a, -a, a}}});
+  Atoms cr{{24, {0, 0, 0}}};
+  for (int i = 0; i < 3; ++i)
+    for (double t : {-1.0, 1.0})
+      for (const auto& [Z, r] : {std::pair<int, double>{6, c}, {8, d}}) {
+        std::array<double, 3> x{};
+        x[i] = t * r;
+        cr.push_back({Z, x});
+      }
+  for (const auto& [name, m] : {std::pair<std::string, Molecule>{"CCl4", ccl4}, {"Cr(CO)6", make_mol(cr)}})
+    for (unsigned seed : {160, 161, 162, 163}) {
+      const Sys s = prepared(m, seed);
+      double E[2];
+      for (int whole : {0, 1}) {
+        const WholeRi sw(whole);
+        SCF scf = make_scf(s.m, options_for(kHfRi), "def2-tzvp");
+        scf.set_symmetry(s.ops);
+        E[whole] = scf.run().energy;
+      }
+      INFO(name);
+      CHECK(std::abs(E[0] - E[1]) <= 1e-9);
+      MESSAGE(name << ": reduced - whole " << E[0] - E[1]);
+    }
 }
 
 TEST_CASE("symmetry: HF with the RI builders of the unique shells against the run without symmetry") {

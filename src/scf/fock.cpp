@@ -4,6 +4,7 @@
 #include "core/symmetry.hpp"
 #include "core/timer.hpp"
 #include "cosx/cosx.hpp"
+#include "dft/grid.hpp"
 #include "integrals/jk_builders.hpp"
 
 #include <algorithm>
@@ -37,10 +38,9 @@ bool ri_single(const Options& opt) { return opt.ri_single_precision || std::gete
 constexpr double kReducedRi = 0.7;
 // One atom's grid stands for the m equal atoms of its orbit, so its error adds up m times: C60 (m = 60) in def2-SVP was
 // off by up to 0.9 mEh (PBE) and 4.9 mEh (HF COSX) at the default levels. Finer reduced grids from these m on (XC + 1;
-// COSX + 1, above kHugeOrbit + 2), never above 4: that is fine enough, and the unpruned level 5 has ten times its points
-// (ferrocene: 1.5 times those of the whole grid of level 4)
+// COSX + 1, above kHugeOrbit + 2), but never one with more points than the whole grid of the level asked for (the
+// unpruned level 5 has ten times the points of level 4: ferrocene, 3 unique of 21 atoms, stays at 4)
 constexpr std::size_t kLargeOrbit = 10, kHugeOrbit = 24;
-constexpr int kHighestRaised = 4;
 }  // namespace
 
 FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
@@ -202,8 +202,11 @@ dft::XC* FockModel::xc(bool reduced) {
 int FockModel::reduced_level(int level, bool cosx, const char* what) const {
   const std::vector<std::size_t>& sizes = red_group_->orbit_sizes();
   const std::size_t m = *std::max_element(sizes.begin(), sizes.end());
-  if (m < kLargeOrbit || level < 1 || level >= kHighestRaised) return level;  // an invalid level stays invalid
-  const int raised = std::min(kHighestRaised, level + (cosx && m > kHugeOrbit ? 2 : 1));
+  if (m < kLargeOrbit || level < 1 || level >= 5) return level;  // an invalid level stays invalid
+  int raised = std::min(5, level + (cosx && m > kHugeOrbit ? 2 : 1));
+  auto points = [](int l, std::size_t atoms) { return dft::kLevelPoints[l - 1] * (double)atoms; };
+  while (raised > level && points(raised, sizes.size()) > points(level, mol_.atoms.size())) --raised;
+  if (raised == level) return level;
   if (opt_.verbosity >= 1)
     std::printf("     symmetry: %s grid level %d -> %d, %zu equal atoms share one atom's grid\n", what, level, raised, m);
   return raised;
@@ -212,7 +215,7 @@ int FockModel::reduced_level(int level, bool cosx, const char* what) const {
 JKBuilder* FockModel::jk(bool reduced) {
   if (cosx_) {
     std::shared_ptr<JKBuilder>* j = &cx_j_;
-    if (reduced && !cx_red_ && reduced_ri && ri_reduced()) {  // the RI-J of the unique shells for the reduced COSX
+    if (ri_ && reduced && !cx_red_ && reduced_ri && ri_reduced()) {  // the RI-J of the unique shells for the reduced COSX
       Timer tm("jk_setup");
       const RISymmetry sym{aux_sym_, false};
       if (!cx_j_red_) cx_j_red_ = std::make_shared<RIBuilder>(*basis_, *aux_, opt_, 0.0, ri_single(opt_), &sym);
@@ -521,13 +524,21 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   return E;
 }
 
-void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact,
+void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD_in, std::vector<Matrix>& dF, bool exact,
                          double xc_secant, const std::vector<Matrix>* Co, const std::vector<Matrix>* Y, bool terms) {
   const int ns = (int)D.size();
   // dD is symmetric (C_o kappa C_v^T + transpose), so the symmetric-density K of the JK builders applies
   std::vector<Matrix> J, K, KS, dV;
   const bool df = haux_ && !exact, own = !exact && (haux_ || loose_);
-  const bool red = reduced_step(D, dD);
+  bool red = reduced_step(D, dD_in);
+  // the rounding asymmetry of a symmetric step can grow above the limit (relative to a small dD): its average then, for
+  // dF is averaged below and at an invariant D that is dF of the averaged dD. Without its factors, which are not averaged
+  std::vector<Matrix> averaged_step;
+  if (!red && sym_ && symmetric_response && group_ && reduced_quadratures && invariant(D)) {
+    averaged_step = dD_in, symmetrise_matrices(averaged_step);
+    Co = Y = nullptr, red = true;
+  }
+  const std::vector<Matrix>& dD = averaged_step.empty() ? dD_in : averaged_step;
   if (red) adopt_group();
   JKBuilder* const main_jk = own ? nullptr : jk(red);
   JKBuilder* const main_sr = own || bx_ == 0 ? nullptr : jk_short(red);

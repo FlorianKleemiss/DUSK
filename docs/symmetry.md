@@ -114,8 +114,12 @@ float (H2O: 9e-6).
 
 **With K.** X = V^(-1/2), the symmetric root of the metric averaged over the group; B_U = (mn|P) X[:, U] sqrt(m_Q),
 computed from the integrals over all P, a batch of shell pairs at a time. K~ = sum_{Q in U} B_Q D B_Q and
-J~ = sum_{Q in U} B_Q (B_Q . D). Eigenvalues are dropped as the whole builder does: none where it takes Cholesky, else
-as many as its eigen path dropped, a set of equal ones as a whole. The metric is never reduced or cut in a reduced space
+J~ = sum_{Q in U} B_Q (B_Q . D). In a sum over all columns the rounding error of X cancels to first order, in the sum over
+U only as far as it is invariant: X from the eigenvectors of V made J, and SCF energies in def2-TZVP, wrong by 1e-9
+(benzene) to 1e-8 Eh (Cr(CO)6), with a sign that changed with the orientation. So where the whole builder takes Cholesky,
+X = L^-T Q is applied in two steps, the triangular solve with V = L L^T (V averaged) and then Q[:, U], Q^T the orthogonal
+polar factor of L. Where the whole builder drops eigenvalues, X comes from the eigenvectors and is averaged over the
+group; as many are dropped as there, a set of equal ones (within 4e-15 of the largest, the noise of the solver) as a whole. The metric is never reduced or cut in a reduced space
 (Carranza and Koester [10]: up to 1.1e-3 Eh).
 
 **What uses which.** A symmetric Fock build (and second-order step) takes the reduced builder; everything else (response
@@ -156,7 +160,7 @@ averaged with the rest.
 overlap fit is solved and its conditioning checked; K~ is a skeleton. J stays in full.
 
 **What uses which.** A Fock build takes the reduced XC and COSX objects when every spin density is invariant to 1e-6, a
-response product when in addition `symmetric_response` is on and every dD is invariant to 1e-6 of its largest element (the
+response product when in addition `symmetric_response` is on, with dD averaged where it is not invariant to 1e-6 of its largest element (the
 second-order steps and the first step's length). Everything else takes the objects of the whole grid, made on first use:
 response products, stability analysis (its line search included), the eigenvalue check after a cold second-order run,
 Hessians, TDDFT, properties. The reduced objects are made at the first build or response that uses them and kept until
@@ -189,8 +193,9 @@ objects use
 | 10 to 24 | one higher | one higher |
 | above 24 | one higher | two higher |
 
-and never above 4: a level of 4 or 5 stays as set (level 5 is not pruned and has about ten times the points of level 4; ferrocene
-at level 4 raised to 5 had 1.5 times the points of its whole grid). Whole-grid objects and the automatic VV10 level are not changed. Verbosity 1 prints the raised level.
+but never a level at which the unique atoms have more points than all atoms have at the level set (level 5 is not pruned
+and has about ten times the points of level 4: ferrocene, 3 unique of 21 atoms, stays at 4, where 5 had 1.5 times the
+points of its whole grid; B12H12, 2 of 24, goes to 5). Whole-grid objects and the automatic VV10 level are not changed. Verbosity 1 prints the raised level.
 C60 after the rule, def2-SVP, fixed density, 8 random orientations, error against the reduced grid of level 5, rms (max)
 in 1e-6 Eh:
 
@@ -204,7 +209,7 @@ in 1e-6 Eh:
 - The SCF never moves atoms. An operation that misses an atom by more than 1e-10 bohr is refused: symmetrise the
   coordinates first. (At 1e-8 bohr the overlap and core Hamiltonian miss their limits, 1e-10 and 1e-8.)
 - An external term (point charges, field, XCW) removes an operation if it changes the term's Fock matrix by more than 1e-8
-  of the largest element, or |strength| times the change exceeds 1e-8. So every added term counts, at strength 0 and in
+  of the largest element (1e-12 for a matrix that is zero to rounding), or |strength| times the change exceeds 1e-8. So every added term counts, at strength 0 and in
   any unit: otherwise the points E(+F), E(0), E(-F) of a scan have
   different groups and quadratures (CH4 HF COSX: polarisability -10 or 67 instead of 12.62 a.u.). Finite differences
   between separate SCF objects, one of them without the term, need the common subgroup set in both. This is tested at the

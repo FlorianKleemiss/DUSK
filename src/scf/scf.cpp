@@ -108,7 +108,7 @@ struct LowK {
 constexpr double kColdAsymmetry = 1e-2, kGuessAsymmetry = 1e-3, kStartAsymmetry = 1e-10;
 // An operation stays with a perturbation whose Fock matrix it changes by at most this times the largest element, and by
 // at most this absolutely once multiplied by the strength; kTermNoise: a matrix that is zero to rounding is invariant
-constexpr double kTermResidual = 1e-8, kTermNoise = 1e-14;
+constexpr double kTermResidual = 1e-8, kTermNoise = 1e-12;
 // FockModel::symmetric_response for a scope: the second-order steps stay among the invariant densities
 struct SymmetricResponse {
   FockModel& m;

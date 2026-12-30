@@ -391,31 +391,49 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
 }
 
 // X[:, U] sqrt(m), naux x ncol: X = V^(-1/2), the symmetric root of the metric averaged over the group. Only this root
-// commutes with the group (L^-T does not). Eigenvalues are dropped as the fitter did (Cholesky: none), a set of equal
-// ones as a whole, so that X stays invariant.
-std::vector<double> RIBuilder::symmetric_root() const {
+// commutes with the group (L^-T does not). A sum over the unique columns does not cancel rounding errors of X that are
+// not invariant, as the sum over all columns does: X from the eigenvectors made J wrong by up to 1e-8 Eh (Cr(CO)6
+// def2-TZVP). So where the fitter takes Cholesky, X = L^-T Q in two well-conditioned steps, V = L L^T and Q^T the
+// orthogonal factor of L: L is returned and Q[:, U] sqrt(m) instead of X. Else L is empty and X is averaged. Eigenvalues
+// are then dropped as the fitter did, a set of equal ones (to the noise of eigh, 5e-16 of the largest) as a whole.
+std::vector<double> RIBuilder::symmetric_root(Matrix& L) const {
   Timer tm("ri_root");
   const std::size_t n = fitter_.naux(), nu = cols_.size();
   Matrix M(n, n);
   const auto metric = fitter_.metric();
   std::copy(metric.begin(), metric.end(), M.a.begin());
   M = sym_->average(M, threads_);
-  std::vector<double> l;
+  std::vector<double> l, X(n * nu, 0.0);
+  L = Matrix();
+  if (fitter_.info().method == bite::FitInfo::Method::Cholesky) {
+    L = M;
+    const int nn = (int)n;
+    int info = 0;
+    DUSK_LAPACK(dpotrf)("U", &nn, L.data(), &nn, &info);  // column-major U^T U = row-major L L^T
+    for (std::size_t i = 0; i < n; ++i) std::fill_n(L.data() + i * n + i + 1, n - i - 1, 0.0);
+    Matrix Qt = L;
+    if (info == 0 && dusk::blas::polar(nn, Qt.data()) == 0) {
+      for (std::size_t p = 0; p < n; ++p)
+        for (std::size_t c = 0; c < nu; ++c) X[p * nu + c] = Qt(cols_[c], p) * std::sqrt(mult_[c]);
+      return X;
+    }
+    L = Matrix();
+  }
   const Matrix V = la::eigh(std::move(M), l);
+  M = Matrix(n, n);
   std::size_t nd = fitter_.info().ndropped;
   while (nd < n && !(l[nd] > 0)) ++nd;
-  while (nd > 0 && nd < n && l[nd] - l[nd - 1] <= 1e-6 * l[nd]) ++nd;
+  while (nd > 0 && nd < n && l[nd] - l[nd - 1] <= 1e-6 * l[nd] + 4e-15 * l[n - 1]) ++nd;
   const std::size_t nk = n - nd;
-  std::vector<double> X(n * nu, 0.0);
   if (nk == 0) return X;
-  Matrix A(n, nk), Vu(nu, nk);
-  for (std::size_t k = 0; k < nk; ++k) {
-    const double s = 1.0 / std::sqrt(l[nd + k]);
-    for (std::size_t p = 0; p < n; ++p) A(p, k) = V(p, nd + k) * s;
-    for (std::size_t c = 0; c < nu; ++c) Vu(c, k) = V(cols_[c], nd + k) * std::sqrt(mult_[c]);
-  }
-  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)n, (int)nu, (int)nk, 1.0, A.data(), (int)nk, Vu.data(), (int)nk,
-              0.0, X.data(), (int)nu);
+  Matrix A(n, nk);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t k = 0; k < nk; ++k) A(p, k) = V(p, nd + k) / std::sqrt(std::sqrt(l[nd + k]));
+  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)n, (int)n, (int)nk, 1.0, A.data(), (int)nk, A.data(), (int)nk,
+              0.0, M.data(), (int)n);
+  M = sym_->average(M, threads_);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t c = 0; c < nu; ++c) X[p * nu + c] = M(p, cols_[c]) * std::sqrt(mult_[c]);
   return X;
 }
 
@@ -438,7 +456,8 @@ void RIBuilder::reduced_tensor(const bite::Basis& aux, const std::vector<bite::S
   }
   const MklThreads guard(threads_);
   const std::size_t na = fitter_.naux();
-  const std::vector<double> X = symmetric_root();
+  Matrix L;
+  const std::vector<double> X = symmetric_root(L);
   std::size_t at = 0;  // rows done
   constexpr std::size_t bs = 64;  // fixed blocks of rows: the same bits for every thread count
   for (const auto& b : make_batches(basis_, pairs, std::max<std::size_t>(1, temp_bytes_ / (8 * na)))) {
@@ -456,6 +475,9 @@ void RIBuilder::reduced_tensor(const bite::Basis& aux, const std::vector<bite::S
         const std::size_t r0 = (std::size_t)k * bs, m = std::min(bs, b.nrow - r0);
         if (single) t.resize(m * nu);
         double* out = single ? t.data() : B_.data() + (at + r0) * nu;
+        if (L.rows)
+          cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, (int)m, (int)na, 1.0, L.data(), (int)na,
+                      buf_.data() + r0 * na, (int)na);
         cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)m, (int)nu, (int)na, 1.0, buf_.data() + r0 * na, (int)na,
                     X.data(), (int)nu, 0.0, out, (int)nu);
         if (single) std::copy(t.begin(), t.end(), B32_.begin() + (at + r0) * nu);

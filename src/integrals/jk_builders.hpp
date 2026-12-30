@@ -212,7 +212,7 @@ class RIBuilder final : public JKBuilder {
   void exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                 const Matrix* Wo = nullptr);
   std::size_t direct_columns(std::size_t rank) const;  ///< columns of W per pass of direct K
-  std::vector<double> symmetric_root() const;
+  std::vector<double> symmetric_root(Matrix& L) const;
   void reduced_tensor(const bite::Basis& aux, const std::vector<bite::ShellPair>& pairs, bool exchange);
   std::shared_ptr<const BasisSymmetry> sym_;  ///< of the auxiliary basis; null: the whole builder
   std::vector<std::size_t> cols_;             ///< reduced: the auxiliary function of each column of B

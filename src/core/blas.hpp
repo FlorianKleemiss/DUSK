@@ -182,6 +182,24 @@ inline int syevd(char jobz, int n, double* a, double* w) {
   return info;
 }
 
+/// Replaces the n x n matrix a = U s W^T by its orthogonal polar factor U W^T.
+inline int polar(int n, double* a) {
+  if (n == 0) return 0;
+  const std::size_t N = (std::size_t)n;
+  Aligned t(N * N), u(N * N), vt(N * N), s(N);
+  std::copy(a, a + N * N, t.p);  // read as column-major: a^T, whose polar factor is the transpose
+  std::vector<int> iwork(8 * N);
+  int info = 0, lwork = -1;
+  double q = 0.0;
+  DUSK_LAPACK(dgesdd)("A", &n, &n, t.p, &n, s.p, u.p, &n, vt.p, &n, &q, &lwork, iwork.data(), &info);
+  if (info != 0) return info;
+  lwork = (int)q;
+  Aligned work((std::size_t)lwork);
+  DUSK_LAPACK(dgesdd)("A", &n, &n, t.p, &n, s.p, u.p, &n, vt.p, &n, work.p, &lwork, iwork.data(), &info);
+  if (info == 0) cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans, n, n, n, 1.0, u.p, n, vt.p, n, 0.0, a, n);
+  return info;
+}
+
 /// Minimum-norm least squares min |a x - b| for the m x n matrix a; b has max(m, n) entries, x is its first n.
 inline int gelss(int m, int n, const double* a, double* b, double rcond) {
   const std::size_t M = (std::size_t)m, N = (std::size_t)n, nb = std::max(M, N);

@@ -274,9 +274,7 @@ constexpr int kCoarseRadial = 20;
 // kPrune and kKScreen are divided by the grid's size relative to level 1: their energy error is a sum over the points
 // (dropped points, screened point-pair terms), so it grows with the grid. With level 1's values on all levels, water
 // def2-SVP HF at level 5 (637k points, level 1 6.5k) was 3.9e-9 Eh off (exact-K error of the grid 1.0e-10, test
-// slow-cosx); scaled, -9.9e-11. Grid size relative to level 1, levels 2-5: water 2.6, 4.9, 10.3, 98; alanine 2.5, 4.7,
-// 9.8, 93
-constexpr double kLevelPoints[5] = {1, 2.5, 5, 10, 100};
+// slow-cosx); scaled by dft::kLevelPoints, -9.9e-11
 
 // Drops the points whose terms in K~ are all small: |w_g| max_u chi_u(r_g)^2 < eps (a term of K~_uv is
 // X_gu sum_t A_g[v][t] w_g (X P D)_gt) from xyz, w and atom of the grid (its blocks are left stale). Returns the indices
@@ -332,7 +330,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     Timer tm("cosx_grid");
     dft::Grid g = dft::make_grid(mol, lev, opt.threads, radial, GridPruning::On, mult);
     full = g.size();
-    kept = prune_points(basis, g, kPrune * opt.integral_threshold / kLevelPoints[lev - 1], opt, mult);
+    kept = prune_points(basis, g, kPrune * opt.integral_threshold / dft::kLevelPoints[lev - 1], opt, mult);
     dropped += full - kept.size();
     return g;
   };
@@ -360,7 +358,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     fo.cosx_overlap_fit = false;
     cx = build();
   }
-  cx->set_k_threshold(kKScreen * opt.integral_threshold / kLevelPoints[level - 1]);
+  cx->set_k_threshold(kKScreen * opt.integral_threshold / dft::kLevelPoints[level - 1]);
   cx->set_grid_origin(level, 0, gfull, std::move(gkept), std::move(g.atom), mult);
   std::size_t ncoarse = 0;
   // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
