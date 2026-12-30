@@ -124,7 +124,8 @@ overlap fit is solved and its conditioning checked; K~ is a skeleton. J stays in
 response product when in addition `symmetric_response` is on and every dD is invariant to 1e-6 of its largest element (the
 second-order steps and the first step's length). Everything else takes the objects of the whole grid, made on first use:
 response products, stability analysis (its line search included), the eigenvalue check after a cold second-order run,
-Hessians, TDDFT, properties. `SCF::gradient` of a symmetric run differentiates the reduced quadratures of that run and
+Hessians, TDDFT, properties. The reduced objects are made at the first build or response that uses them and kept until
+such a build of another group; the J builder and the point-potential plans of COSX outlive them. `SCF::gradient` of a symmetric run differentiates the reduced quadratures of that run and
 projects. Only one XC object holds an AO cache at a time; J builder and point-potential plan are shared.
 
 The energy differs from that of a run without symmetry by a grid error, because the lab grid's atomic grids all have one
@@ -142,12 +143,36 @@ default grids, root mean square (largest) over 16 random orientations of the mol
 The reduced quadrature samples fewer orientations of the atomic grids, so its error scatters 1.0 to 1.7 times as much; no bias
 is visible in the means. On the finest grids the two agree to 1e-6 Eh (tests).
 
+**Large orbits take finer grids.** The 1.0 to 1.7 above holds for orbits of up to 6 atoms. One atom's grid stands for the
+m equal atoms of its orbit, so its error adds up m times: with the default levels C60 (m = 60) was off by up to 0.9 mEh
+(PBE) and 4.9 mEh (HF COSX) in def2-SVP, 2.5 and 10 times the rms of the whole grid. With m the largest orbit, the reduced
+objects use
+
+| m | XC grid level | COSX grid level (final; the coarse grid stays one below) |
+|---|---|---|
+| below 10 | as set | as set |
+| 10 to 24 | one higher | one higher |
+| above 24 | one higher | two higher |
+
+and never above 5. Whole-grid objects and the automatic VV10 level are not changed. Verbosity 1 prints the raised level.
+C60 after the rule, def2-SVP, fixed density, 8 random orientations, error against the reduced grid of level 5, rms (max)
+in 1e-6 Eh:
+
+| C60 | whole grid, as set | reduced, as set | reduced, raised |
+|---|---|---|---|
+| PBE (XC level 3 -> 4) | 153 (296) | 388 (797) | 169 (254) |
+| HF COSX (level 1 -> 3) | 249 (384) | 2400 (4890) | 150 (265) |
+
 ## When the symmetry does not hold
 
 - The SCF never moves atoms. An operation that misses an atom by more than 1e-8 bohr is refused.
-- An external term (point charges, field, XCW) removes an operation if |strength| times the change of its Fock matrix
-  exceeds 1e-8. This is tested at the guess density, and for the whole group again at convergence (a term may depend on
-  the density); a failure there ends the symmetry for good.
+- An external term (point charges, field, XCW) removes an operation if max(1, |strength|) times the change of its Fock
+  matrix exceeds 1e-8. Every added term counts, at strength 0 too: otherwise the points E(+F), E(0), E(-F) of a scan have
+  different groups and quadratures (CH4 HF COSX: polarisability -10 or 67 instead of 12.62 a.u.). Finite differences
+  between separate SCF objects, one of them without the term, need the common subgroup set in both. This is tested at the
+  guess density, and at convergence again with |strength| times the change (a term may depend on the density); a failure
+  there ends the symmetry for good.
+- A group of order 1 is no symmetry: such a run is the run without one.
 - A spin density that is not invariant (partly filled degenerate level, antiferromagnetic state) ends the use of symmetry in
   that run with a warning. In the first DIIS iterations of a cold start (3; restricted runs up to 10 while the commutator
   is above 1e-2) it is averaged instead; an iteration with an averaged density is never accepted as converged. At a drop
@@ -157,13 +182,34 @@ is visible in the means. On the finest grids the two agree to 1e-6 Eh (tests).
 - A symmetry-constrained solution can lie above a broken-symmetry one [7]; the stability analysis therefore searches the
   full space. With a symmetry set, the eigenvalue checks start from 6 vectors, unrestricted runs are checked after DIIS
   and SOSCF too (restricted ones only after second order), and a negative eigenvalue gives a warning. The products of
-  these checks are not carried to the next run.
+  these checks are not carried to the next run, and a run with other operations than the one before starts without the
+  stored preconditioner vectors (the trust radius stays).
 - Trial densities of response calculations are in general not invariant. Such code always gets the full builders.
+
+## Cost and use
+
+HF with RI-K or exact J/K gains nothing until the RI and direct parts are done (stages 3 and 5) and is slower by the
+three group averages per iteration: benzene HF RI def2-SVP, 4 threads, time with over time without symmetry 1.07 (95 %
+interval 1.04 to 1.11, n = 40 interleaved pairs; a second sitting 1.06 [1.04, 1.09]).
+
+Whole-grid objects made after a symmetric run (response, Hessian) exist beside the reduced ones and add up to about 80 MB
+(measured, C6H14 UKS TPSS), inside the overhead rule of the user guide ("Memory of the SCF").
+
+How often symmetry helps, r = atoms / unique atoms. Test geometries:
+
+| atoms | geometries | with a symmetry | with r >= 1.5 |
+|---|---|---|---|
+| 1-9 | 147 | 142 | 95 |
+| 10-29 | 26 | 16 | 15 |
+| 30 and more | 16 | 2 | 2 |
+
+CIFs in the test sets: 71 unique, 44 with site information, 5 with atoms on special positions (Au2Br2, grown water,
+mohrs_salt twice, UF6).
 
 ## References
 
-Bibliographic data checked against Crossref. The full texts have not been read yet; the equations above were derived
-independently and are checked by the tests.
+Bibliographic data checked against Crossref. Except [10], read in full, the full texts have not been read yet; the
+equations above were derived independently and are checked by the tests.
 
 1. M. Dupuis, H. F. King, Int. J. Quantum Chem. 11, 613 (1977), doi:10.1002/qua.560110408
 2. P. D. Dacre, Chem. Phys. Lett. 7, 47 (1970), doi:10.1016/0009-2614(70)80244-5

@@ -42,6 +42,9 @@ class SymmetryGroup {
   std::vector<std::array<double, 3>> pos_;
 };
 
+/// The same operations (W and t bit for bit) in the same order
+bool same_operations(const SymmetryGroup& a, const SymmetryGroup& b);
+
 /// (2l+1) x (2l+1) row-major block D_l(W), l = 0..10, in BITE's order of the real solid harmonics.
 std::vector<double> rotation_block(int l, const std::array<double, 9>& W);
 

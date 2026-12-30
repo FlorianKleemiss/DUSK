@@ -384,14 +384,15 @@ Result SCF::Impl::run() {
     fock.reset();  // free the old integrals before the new ones are made
     fock = std::make_unique<FockModel>(mol, basis, aux ? &*aux : nullptr, opt, H, model_terms, uhf, jk_hook,
                                        hessian_aux ? &*hessian_aux : nullptr,
-                                       group && !jk_hook && opt.broken_symmetry == 0 && !rohf);
+                                       group && group->order() > 1 && !jk_hook && opt.broken_symmetry == 0 && !rohf);
     fock_key = model_key();
   }
   FockModel& model = *fock;
   // Symmetry (docs/symmetry.md): the group of this run, which perturbations and densities can only shrink or end
-  run_group.reset();
+  const std::shared_ptr<const SymmetryGroup> memory_group = std::move(run_group);  // of the run trah_memory is from; leaves it null
   std::shared_ptr<const SymmetryGroup> run_ops = group;
-  std::shared_ptr<const BasisSymmetry> sym = basis_symmetry;
+  // a group of order 1 is no symmetry
+  std::shared_ptr<const BasisSymmetry> sym = group && group->order() > 1 ? basis_symmetry : nullptr;
   if (sym && (jk_hook || opt.broken_symmetry != 0 || rohf)) {
     if (opt.verbosity >= 1)
       std::printf("     symmetry ignored: %s\n", jk_hook ? "J/K come from set_jk_builder"
@@ -597,9 +598,9 @@ Result SCF::Impl::run() {
   }
 
   // Perturbations: keep the operations that leave the Fock matrix of every external term unchanged, tested at the guess
-  // density. PCM is not tested: its surface is only approximately invariant and its F is averaged with the rest
-  if (const auto full_group = sym ? sym : restorable;
-      full_group && std::any_of(terms.begin(), terms.end(), [](const Term& t) { return t.strength != 0; })) {
+  // density. PCM is not tested: its surface is only approximately invariant and its F is averaged with the rest.
+  // Every term is tested whatever its strength, so that the points of a scan through 0 share one group and quadrature
+  if (const auto full_group = sym ? sym : restorable; full_group && !terms.empty()) {
     std::vector<Matrix> Da = D;
     for (Matrix& d : Da) d = full_group->average(d, opt.threads);
     Matrix Dt = Da[0];
@@ -608,7 +609,6 @@ Result SCF::Impl::run() {
     bool finite = true;
     model.save_terms();
     for (const Term& t : terms) {
-      if (t.strength == 0) continue;
       Matrix Fp(n, n);
       t.p->exact_evaluation(true);
       t.p->evaluate(Dt, Fp);
@@ -616,7 +616,7 @@ Result SCF::Impl::run() {
         if (!kept[g]) continue;
         const double e = full_group->residual(g, Fp);
         finite = finite && std::isfinite(e);
-        if (!(std::abs(t.strength) * e <= kTermResidual)) kept[g] = 0;
+        if (!(std::max(1.0, std::abs(t.strength)) * e <= kTermResidual)) kept[g] = 0;
       }
     }
     model.restore_terms();
@@ -645,11 +645,13 @@ Result SCF::Impl::run() {
       else restorable = std::move(reduced);
     }
   }
-  if (sym && run_ops->order() == 1) sym.reset(), model.set_symmetry(nullptr);
   // the micro-iterations stop at a residual below the gradient AND commutator thresholds: a coarser Newton step
   // leaves the commutator creeping to its threshold one diagonal step per Fock build
   Trah trah(model, std::vector<int>(nocc, nocc + ns), std::min(opt.convergence.gradient, opt.convergence.commutator), &S, rohf);
   trah.set_refine_steps(opt.trah_refine_steps);
+  // the stored vectors of a run with other operations (or none) are not invariant under these; the trust radius stays
+  if (sym && !(memory_group && same_operations(*memory_group, *run_ops)))
+    trah_memory.Q.clear(), trah_memory.W.clear(), trah_memory.C.clear();
   trah.recall(std::move(trah_memory));
   Soscf qn(trah);
   Diis diis(opt.diis_size);

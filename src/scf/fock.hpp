@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include <bite/point_potential.hpp>
+
 #include "dft/xc.hpp"
 #include "integrals/jk.hpp"
 #include "dusk/scf.hpp"
@@ -45,16 +47,18 @@ class FockModel {
   /// Symmetry of the Fock matrices (null: off): build() replaces every F[s] by its group average when every D[s] is
   /// invariant to kDensityAsymmetry, and leaves all of them plain otherwise. With the group `g` of `s`, build() takes
   /// XC and COSX K of such densities from the unique atoms' grids, and so does response() while symmetric_response is
-  /// on and every dD is invariant too. Those reduced objects are kept until another group is set.
+  /// on and every dD is invariant too. Those reduced objects are kept until a build or response takes the reduced
+  /// quadratures of another group; setting a group builds nothing.
   void set_symmetry(std::shared_ptr<const BasisSymmetry> s, std::shared_ptr<const SymmetryGroup> g = nullptr);
   /// Whether the Fock builds of a run with the group `run` (null: none) used the reduced quadratures: the argument of
   /// jk(), jk_short() and xc() for that run's gradient.
-  /// Throws std::logic_error if the reduced objects are another group's.
+  /// Throws std::logic_error if the reduced objects are another group's (or no build took them).
   bool reduced_run(const SymmetryGroup* run) const;
   /// An XC object or COSX builder of the whole grid has been made (tests)
   bool made_full_objects() const;
   static inline bool reduced_quadratures = true;  ///< false: every build from the whole grid (tests)
   bool averaged = false;  ///< the last build() was averaged
+  int reduced_setups = 0;  ///< XC objects and COSX builders made for the unique atoms (tests)
   /// response() and term_response() average dF too (only with a symmetry): for steps within the invariant densities.
   /// Off for searches of the full space.
   bool symmetric_response = false;
@@ -141,6 +145,14 @@ class FockModel {
 
  private:
   void symmetrise_matrices(std::vector<Matrix>& F) const;
+  /// Before the reduced quadratures of group_ are used: drops the reduced objects of another group
+  void adopt_group();
+  /// Level of a reduced grid (docs/symmetry.md, "Reduced quadratures"), printed at verbosity 1 when raised
+  int reduced_level(int level, bool cosx, const char* what) const;
+  /// The whole-grid COSX builder (reduced false) or that of the unique atoms, made if `own` is empty; j and plan are
+  /// shared by all builders of one operator
+  JKBuilder* cosx(std::unique_ptr<JKBuilder>& own, bool reduced, double omega, std::shared_ptr<JKBuilder>* j,
+                  std::shared_ptr<const bite::PointPotentialPlan>& plan);
   bool invariant(const std::vector<Matrix>& D) const;
   bool reduced_step(const std::vector<Matrix>& D, const std::vector<Matrix>& dD) const;
   std::shared_ptr<const BasisSymmetry> sym_;
@@ -152,6 +164,8 @@ class FockModel {
   std::unique_ptr<dft::XC> xc_red_;
   std::unique_ptr<JKBuilder> cx_red_, cx_sr_red_;
   int built_red_k_ = 0, built_red_x_ = 0;
+  std::shared_ptr<JKBuilder> cx_j_;  // COSX: the J builder and the point-potential plans outlive the reduced objects
+  std::shared_ptr<const bite::PointPotentialPlan> cx_plan_, cx_sr_plan_;
   bool xc_last_red_ = false;
   const Molecule& mol_;
   const bite::Basis* aux_;

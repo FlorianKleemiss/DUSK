@@ -407,6 +407,11 @@ SymmetryGroup::SymmetryGroup(std::vector<SymmetryOperation> ops, const Molecule&
   }
 }
 
+bool same_operations(const SymmetryGroup& a, const SymmetryGroup& b) {
+  return std::equal(a.ops().begin(), a.ops().end(), b.ops().begin(), b.ops().end(),
+                    [](const SymmetryOperation& x, const SymmetryOperation& y) { return x.W == y.W && x.t == y.t; });
+}
+
 Matrix SymmetryGroup::project_gradient(const Matrix& g) const {
   const std::size_t h = ops_.size(), n = pos_.size();
   if (g.rows != n || g.cols != 3) throw std::invalid_argument("symmetry: the gradient does not fit the molecule");
@@ -496,37 +501,66 @@ Matrix BasisSymmetry::average(const Matrix& X, int threads) const {
     for (std::size_t j = 0; j < i && symmetric; ++j) symmetric = X(i, j) == X(j, i);
   const std::size_t h = image_.size();
   const long ns = static_cast<long>(shells_.size());
-  Matrix Y(nbf_, nbf_);
+  // The average is invariant, so its block row of shell s follows from that of the unique shell of its orbit by one
+  // operation: only those rows A are averaged over the group. Every element of X enters A (a NaN reaches the output), and
+  // every block of A and Y is written by one iteration only and summed in the same order (no thread dependence)
+  std::vector<std::size_t> from(ns), by(ns);
+  for (long s = 0; s < ns; ++s) {
+    from[s] = s;
+    for (std::size_t g = 0; g < h; ++g)
+      if (image_[g][s] < from[s]) from[s] = image_[g][s];
+    for (std::size_t g = h; g-- > 0;)
+      if (image_[g][from[s]] == (std::size_t)s) by[s] = g;
+  }
+  std::vector<std::vector<std::size_t>> back(h, std::vector<std::size_t>(ns));
+  for (std::size_t g = 0; g < h; ++g)
+    for (long s = 0; s < ns; ++s) back[g][image_[g][s]] = s;
+  Matrix A(nbf_, nbf_), Y(nbf_, nbf_);
+  auto sandwich = [&](const Matrix& M, std::size_t i0, std::size_t j0, const Shell& P, const Shell& Q, std::size_t g, bool out,
+                      std::vector<double>& tmp, std::vector<double>& acc) {  // D1^T M D2, out: D1 M D2^T
+    const std::size_t f1 = 2 * P.l + 1, n1 = P.ncontr * f1, f2 = 2 * Q.l + 1, n2 = Q.ncontr * f2;
+    const double *D1 = D_[g][P.l].data(), *D2 = D_[g][Q.l].data();
+    tmp.assign(n1 * n2, 0.0);
+    for (std::size_t i = 0; i < n1; ++i)
+      for (std::size_t c = 0; c < n2; c += f2)
+        for (std::size_t n = 0; n < f2; ++n) {
+          const double x = M(i0 + i, j0 + c + n);
+          for (std::size_t m = 0; m < f2; ++m) tmp[i * n2 + c + m] += x * (out ? D2[m * f2 + n] : D2[n * f2 + m]);
+        }
+    for (std::size_t c = 0; c < n1; c += f1)
+      for (std::size_t n = 0; n < f1; ++n)
+        for (std::size_t m = 0; m < f1; ++m) {
+          const double d = out ? D1[m * f1 + n] : D1[n * f1 + m];
+          for (std::size_t j = 0; j < n2; ++j) acc[(c + m) * n2 + j] += d * tmp[(c + n) * n2 + j];
+        }
+  };
   OmpExceptions guard;
-#pragma omp parallel for schedule(dynamic) num_threads(threads > 0 ? threads : omp_get_max_threads())
+  const int nt = threads > 0 ? threads : omp_get_max_threads();
+  const long nu = static_cast<long>(unique_.size());
+#pragma omp parallel for collapse(2) schedule(dynamic, 8) num_threads(nt)
+  for (long u = 0; u < nu; ++u)
+    for (long q = 0; q < ns; ++q)
+      guard.run([&] {
+        const Shell &P = shells_[unique_[u]], &Q = shells_[q];
+        const std::size_t n1 = P.ncontr * (2 * P.l + 1), n2 = Q.ncontr * (2 * Q.l + 1);
+        std::vector<double> acc(n1 * n2, 0.0), tmp;
+        for (std::size_t g = 0; g < h; ++g)
+          sandwich(X, shells_[image_[g][unique_[u]]].offset, shells_[image_[g][q]].offset, P, Q, g, false, tmp, acc);
+        for (std::size_t i = 0; i < n1; ++i)
+          for (std::size_t j = 0; j < n2; ++j) A(P.offset + i, Q.offset + j) = acc[i * n2 + j] / static_cast<double>(h);
+      });
+  guard.rethrow();
+#pragma omp parallel for schedule(dynamic) num_threads(nt)
   for (long s = 0; s < ns; ++s)
     guard.run([&] {
       const Shell& P = shells_[s];
-      const std::size_t f1 = 2 * P.l + 1, n1 = P.ncontr * f1;
+      const std::size_t n1 = P.ncontr * (2 * P.l + 1);
       std::vector<double> acc, tmp;
-      // every block of Y is written by one iteration only and summed in the same order: no thread dependence
       for (long q = 0; q < (symmetric ? s + 1 : ns); ++q) {
         const Shell& Q = shells_[q];
-        const std::size_t f2 = 2 * Q.l + 1, n2 = Q.ncontr * f2;
+        const std::size_t n2 = Q.ncontr * (2 * Q.l + 1);
         acc.assign(n1 * n2, 0.0);
-        for (std::size_t g = 0; g < h; ++g) {
-          const double *D1 = D_[g][P.l].data(), *D2 = D_[g][Q.l].data();
-          const std::size_t i0 = shells_[image_[g][s]].offset, j0 = shells_[image_[g][q]].offset;
-          tmp.assign(n1 * n2, 0.0);  // X[g s, g q] D2
-          for (std::size_t i = 0; i < n1; ++i)
-            for (std::size_t c = 0; c < n2; c += f2)
-              for (std::size_t n = 0; n < f2; ++n) {
-                const double x = X(i0 + i, j0 + c + n);
-                for (std::size_t m = 0; m < f2; ++m) tmp[i * n2 + c + m] += x * D2[n * f2 + m];
-              }
-          for (std::size_t c = 0; c < n1; c += f1)  // acc += D1^T tmp
-            for (std::size_t n = 0; n < f1; ++n)
-              for (std::size_t m = 0; m < f1; ++m) {
-                const double d = D1[n * f1 + m];
-                for (std::size_t j = 0; j < n2; ++j) acc[(c + m) * n2 + j] += d * tmp[(c + n) * n2 + j];
-              }
-        }
-        for (double& v : acc) v /= static_cast<double>(h);
+        sandwich(A, shells_[from[s]].offset, shells_[back[by[s]][q]].offset, P, Q, by[s], true, tmp, acc);
         for (std::size_t i = 0; i < n1; ++i)
           for (std::size_t j = 0; j < n2; ++j) {
             double v = acc[i * n2 + j];

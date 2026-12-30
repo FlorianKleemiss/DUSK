@@ -265,7 +265,7 @@ struct Options {
   bool cosx_grid_schedule = true;
   /// Kohn-Sham: grid schedule of Vxc. > 0: from a cold start Vxc comes from the DFT grid of this level (below grid_level)
   /// until the commutator first falls below xc_grid_switch, then from grid_level to convergence. The converged energy is
-  /// that of grid_level alone. 0: off.
+  /// that of grid_level alone. 0: off. Ignored with a symmetry (SCF::set_symmetry).
   int xc_coarse_level = 0;
   double xc_grid_switch = 1e-3;
   /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids

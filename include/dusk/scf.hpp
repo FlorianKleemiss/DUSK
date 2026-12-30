@@ -203,8 +203,11 @@ class SCF {
   /// Point-group symmetry (docs/symmetry.md): the Fock matrices of run() are averaged over these operations, so that
   /// the densities are exactly invariant. Empty (the default): none. The molecule and the basis must already be exactly
   /// symmetric (symmetrise, before the basis is made); throws std::invalid_argument if not, and set_ecp checks again.
-  /// run() drops operations that a perturbation does not have, and the whole symmetry if a spin density does not have
-  /// it (Result::symmetry_broken). Ignored with set_jk_builder, Options::broken_symmetry or Reference::RestrictedOpen.
+  /// A group of order 1 is no symmetry. run() drops the operations that any added perturbation does not have, whatever its
+  /// strength (0 too, so that the points of a scan share one group and quadrature; finite differences between separate
+  /// SCF objects, one of them without the perturbation, need the common subgroup set here in both), and the whole
+  /// symmetry if a spin density does not have it (Result::symmetry_broken). Ignored with set_jk_builder,
+  /// Options::broken_symmetry or Reference::RestrictedOpen.
   void set_symmetry(const std::vector<SymmetryOperation>& ops);
   /// Start the next run() from these orbitals (same basis) instead of Options::guess.
   void set_guess(const Wavefunction& wfn);
