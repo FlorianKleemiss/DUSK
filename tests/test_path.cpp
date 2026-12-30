@@ -352,6 +352,34 @@ TEST_CASE("saddle: the reactions of formaldehyde without naming a bond; the meth
   CHECK(627.5095 * (turn.saddles[(std::size_t)turn.selection[0]].energy - turn.minima[0].energy) == doctest::Approx(3.2).epsilon(0.1));
 }
 
+TEST_CASE("saddle: an energy that fails at some structures ends one way, any other exception the search") {
+  // two valleys along the O-H distances of water; no solution for H closer than 2 bohr to the other H
+  const dusk::Options o = tight("hf");
+  dusk::PathOptions po;
+  po.workers = 2, po.explore = 1, po.max_barrier = 0.1;
+  dusk::SaddleStart s;
+  s.minimum = true, s.directions = 2;
+  const dusk::Molecule start = molecule({8, 1, 1}, {0, 0, 0, 0, 0.76, 0.59, 0, -0.76, 0.59});
+  std::atomic<int> failures{0};
+  const auto f = [&](bool other) {
+    return [&, other](const dusk::Molecule& m) {
+      double h = 0;
+      for (int k = 0; k < 3; ++k) h += std::pow(m.atoms[1].position[k] - m.atoms[2].position[k], 2);
+      if (std::sqrt(h) < 2.4) {
+        ++failures;
+        if (other) throw std::bad_alloc();
+        throw std::runtime_error("no solution");
+      }
+      dusk::SCF scf(m, dusk::load_basis(m, "sto-3g"), o);
+      const dusk::Result r = scf.run();
+      return dusk::EnergyGradient{r.energy, scf.gradient(r), 0};
+    };
+  };
+  CHECK_NOTHROW(dusk::find_saddles(start, f(false), s, po));
+  CHECK(failures > 0);
+  CHECK_THROWS_AS(dusk::find_saddles(start, f(true), s, po), std::bad_alloc);
+}
+
 TEST_CASE("saddle: from a guess along a coordinate; mirror images are products; the limit of evaluations holds in the scans") {
   const dusk::Options o = tight("hf");
   dusk::PathOptions po;

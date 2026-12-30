@@ -109,8 +109,8 @@ exponential of the same length was several times worse.
 - Not an intrinsic reaction coordinate: the images follow the gradient of the model without masses.
 - The number of negative curvatures of a transition state is that of the model; only the one along the reaction is computed. `task=path+freq` checks all.
 - The electronic state is the one the SCF finds at each geometry. Bonds that break into open shells need `reference=uhf` and care.
-- A step of the route without a transition state means that the model sees no barrier, sure to half of `path_error`. `message` says so. Between two
-  true minima there is one, however low.
+- A step of the route without a transition state means that the model sees no barrier, sure to half of `path_error`, or after ten rounds none above 0.3 of
+  it (0.2 kcal/mol). `message` says so. Between two true minima there is one, however low.
 - Structures are the same when their inverse distances agree to 0.06 and, superimposed, their atoms to 0.4 bohr RMS and 0.8 bohr at most. Two minima closer
   than that are taken as one.
 - With several workers the results are the same from run to run, whichever ends first, as long as each SCF runs with one thread. More threads round the last
