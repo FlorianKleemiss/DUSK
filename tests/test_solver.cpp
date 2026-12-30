@@ -1054,7 +1054,7 @@ TEST_CASE("solver: hessian_df is ignored with RI Fock builds, without second ord
 TEST_CASE("solver: hessian_df gives way to exact products when its tensor does not fit memory_mb") {
   Options o = tight();
   o.jk = JKMethod::Direct;
-  o.memory_mb = 1;
+  o.memory_mb = 0.2;  // below the tensor alone (0.3 MB), so for any number of threads
   const DfPair p = hessian_df_pair(water(), "def2-svp", o);
   REQUIRE(p.on.converged);
   CHECK(p.on.response_builds > 0);

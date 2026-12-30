@@ -4,6 +4,37 @@ For whoever continues the work. Everything here was true at commit `ca1dbdc` plu
 `docs/STATUS.md` is the chronological working log of the first two days (newest block on top, old names
 "molscf"/"gtoint"/"libgtoint" in it); read it only for history. This file is the summary.
 
+## NEXT (2026-12-29): BITE e19d112 (PR #53, W52) in the submodule, AVX2 default
+
+- Submodule 1cc7fa2 -> e19d112 (197 BITE commits). Breaking changes (BITE `docs/breaking-changes.md`): none touches a
+  DUSK call site (finite thresholds, one `Angular`, no BITE exception caught). `ExecOptions` grew a member: recompile.
+- BITE's default became `BITE_ARCH=portable` (BITE #52). Standalone on x86-64 DUSK now sets `BITE_AVX2=ON` (= the old
+  x86-64-v3); as a subproject (NoSpherA2) it sets nothing; a given or cached `BITE_ARCH`/`BITE_AVX2` wins. Configure
+  prints `DUSK: BITE instruction set: ...`. Table in `docs/building.md`. Machine code checked (llvm-objdump, %ymm/%zmm/
+  vfmadd; a plain "ymm" grep matches "nonsymmetric"): standalone Windows and Linux, BITE AVX2 in 75/79 resp. 70/79
+  objects, DUSK 0; Linux portable and two NoSpherA2-like parents (-msse4.2, BITE_ARCH=portable FORCE; and a parent with
+  DUSK only): DUSK 0, BITE AVX only in the 17 `*_avx2` copies and the AVX-512 `row_one_v4` of `stored_jk` (all run-time
+  dispatched); Windows clang-cl portable: no AVX at all (no dispatch with clang-cl/MSVC/GCC: SSE2, ~1.5x slower).
+- Tested: Windows clang-cl 72/72 (python skipped), Linux clang 22 + MKL head node 72/72; warnings as before (Linux 48
+  in both BITE versions; Windows 68 from `getenv`/`fopen` in tests/examples/bench, not BITE). Energies old vs new BITE:
+  same DUSK, head node, 8 cases from `2026-12-24_accuracy` (closed shell + ECP, UHF, ROHF, RI-JK, PBE0, r2SCAN, X2C,
+  MP2; gradients for HF/UHF/PBE0): |dE| <= 3.6e-12 Eh (X2C, E = -7244.5), MP2 e_corr 1.8e-15, gradients <= 1.3e-14;
+  run dir `/work/akkleemiss/lukas/agent-work/dusk/2026-12-29_bite-w52/energy`. Speed (old / new as configured / new
+  portable + dispatch, one exclusive Slurm job, `.../2026-12-29_bite-w52/speed`, job 2957282): queued, not run at the
+  time of the merge (the accuracy arrays held every node).
+- For NoSpherA2: its forced `portable` + SSE4.2 stays SSE4.2 in DUSK and BITE; on Linux/clang BITE's hot kernels then
+  run as AVX2 copies chosen at run time (BITE measured 0.99 of x86-64-v3); on Windows (clang-cl) there are no such
+  copies, BITE stays at the parent's flags (unchanged, it forced portable before too). An old NoSpherA2 build directory may still cache
+  `BITE_ARCH=x86-64-v3` from before its FORCE; the configure line shows it.
+- BITE bug (minor, not filed): with clang-cl and `BITE_AVX2=ON` the configure check tests `/arch:AVX2`
+  (`cmake/Avx2Option.cmake` is included at `Options.cmake:37`, before `BITE_CLANG_CL` is set at :70); the build itself
+  uses `/clang:-march=x86-64-v3`. Reproducer: configure BITE with clang-cl and `-DBITE_AVX2=ON`, the status line says
+  `compiler OK (/arch:AVX2)`.
+- New in BITE, not used yet: `pnucp_deriv_atoms`/`pnucp_gradient` (X2C gradients), `coulomb_3c_deriv_atoms_*`
+  (density/coefficients/half/mo: per-atom RI derivatives, RI-K), workspace estimate and cap (`workspace_bytes`,
+  `ExecOptions::workspace_bytes_max`, `retained_bytes`: could serve `memory_mb`), `multipole_deriv_atoms`/
+  `multipole_hessian`, `contract_point_potential_multi`, `cpu_supported()`.
+
 ## NEXT (2026-12-21): improvement run of 18-20 Dec merged (main ed313d34)
 
 - Source: Lukas's handover archive `DUSK_handover_2026-12-21.zip` (made on another computer; copy of the archive in

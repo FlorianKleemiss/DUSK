@@ -38,6 +38,11 @@ covers it. Commits and branches in brackets.
   grid level, the converged energy that of `grid_level`. Test: test_jk "the cheap guess K, the coarse XC grid and J from
   raw integrals end at the energy of the plain run". [xc-grid-schedule]
 
+- `stability_check` with `ri_occ_k_from`: the full K is built before the analysis. Without it the lowest eigenvalue was
+  wrong (NO/def2-SVP HF 0.79 instead of 0); the energies were not affected. Test: test_jk "the cheap guess K, ...".
+- `hessian_df` with integral-direct Fock builds: the fitting tensor and the buffers of these builds share the J/K part of
+  `memory_mb`; the tensor no longer takes all of it on top of the buffers. Test: test_jk "hessian_df's tensor and ...".
+
 - Second order with a perturbation that has a response (XCW, PCM) computes 3 instead of 5 perturbation responses per
   Hessian product: `Trah::learn` no longer repeats those of `solve`. Results change by rounding only. Tests: the
   existing ones of test_solver and test_convergence. [trah-single-response]
