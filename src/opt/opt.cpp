@@ -21,7 +21,7 @@ namespace {
 
 using Vec = std::vector<double>;
 constexpr double kLinearRebuild = 175.0 * 3.14159265358979323846 / 180.0;
-constexpr double kInvariance = 1e-4;  // net force or torque (Eh/bohr) above which the internals cannot be used
+constexpr double kInvariance = 1e-4;  // rigid_gradient (Eh/bohr) above which the internals cannot be used
 constexpr double kRigidCurvature = 0.01;  // model curvature of overall translations and rotations (Eh/bohr^2)
 
 double dotv(const Vec& a, const Vec& b) {
@@ -79,18 +79,16 @@ std::pair<double, double> per_atom(const Vec& v) {
   return {std::sqrt(s / std::max<std::size_t>(n, 1)), m};
 }
 
-/// Largest of |net force| and |net torque about the centroid| of a gradient
-double net_force_torque(const Vec& x, const Vec& g) {
-  const std::size_t n = x.size() / 3;
-  double c[3] = {0, 0, 0}, f[3] = {0, 0, 0}, t[3] = {0, 0, 0};
-  for (std::size_t i = 0; i < n; ++i)
-    for (int k = 0; k < 3; ++k) c[k] += x[3 * i + k] / n, f[k] += g[3 * i + k];
-  for (std::size_t i = 0; i < n; ++i) {
-    const double r[3] = {x[3 * i] - c[0], x[3 * i + 1] - c[1], x[3 * i + 2] - c[2]};
-    const double* q = &g[3 * i];
-    t[0] += r[1] * q[2] - r[2] * q[1], t[1] += r[2] * q[0] - r[0] * q[2], t[2] += r[0] * q[1] - r[1] * q[0];
+/// Largest part of an atom's gradient that belongs to an overall translation or rotation: what the internal coordinates
+/// cannot follow. A DFT grid leaves a net torque that grows with the molecule but is little per atom (glycine trimer PBE: a
+/// torque of 1e-4 hartree sent the run to Cartesian coordinates and twice the number of steps)
+double rigid_gradient(const Vec& x, const Vec& g) {
+  Vec r(g.size(), 0.0);
+  for (const Vec& v : opt::rigid_motions(x)) {
+    const double p = dotv(v, g);
+    for (std::size_t i = 0; i < r.size(); ++i) r[i] += p * v[i];
   }
-  return std::max(std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]));
+  return per_atom(r).second;
 }
 
 /// Step that minimises the quadratic model g.s + s.H.s/2 by RFO, or on the sphere |s| = trust if the RFO step is
@@ -148,12 +146,40 @@ struct Frame {
 struct Coordinates {
   bool cartesian = true;
   std::vector<opt::Ic> ics;
+  std::optional<opt::Ic> held;  // OptOptions::hold; the last of `ics` in internal coordinates
+  double value = 0;             // that it keeps
+  Vec direction;                // OptOptions::hold_direction, normalised
   std::vector<int> Z;
+
+  bool holds() const { return held || !direction.empty(); }
+  /// The Cartesian direction that is held at x, normalised; empty: none
+  Vec along(const Vec& x) const {
+    if (!held) return direction;
+    Vec t(x.size(), 0.0);
+    opt::ic_derivative(*held, x, t.data());
+    const double n = normv(t);
+    for (double& v : t) v /= n;
+    return t;
+  }
+  /// The gradient without its part along that direction
+  Vec free(const Vec& x, Vec g) const {
+    if (!holds()) return g;
+    const Vec t = along(x);
+    const double p = dotv(t, g);
+    for (std::size_t i = 0; i < g.size(); ++i) g[i] -= p * t[i];
+    return g;
+  }
 
   Frame frame(const Vec& x, const Vec& gx) const {
     Frame f;
     if (cartesian) {
       f.q = x, f.gq = gx;
+      if (holds()) {
+        const Vec t = along(x);
+        f.P = Matrix(x.size(), x.size());
+        for (std::size_t i = 0; i < x.size(); ++i)
+          for (std::size_t j = 0; j < x.size(); ++j) f.P(i, j) = (i == j ? 1.0 : 0.0) - t[i] * t[j];
+      }
       return f;
     }
     f.q = opt::values(ics, x);
@@ -161,6 +187,12 @@ struct Coordinates {
     f.Ginv = pinv_sym(la::gemm(f.B, false, f.B, true), 1e-8);
     f.P = la::gemm(la::gemm(f.B, false, f.B, true), false, f.Ginv, false);
     f.gq = matvec(f.Ginv, matvec(f.B, gx));
+    if (held) {  // no step along the last coordinate (Peng et al.: the projector with a constraint)
+      const std::size_t n = f.P.rows, c = n - 1;
+      const Vec p(f.P.a.begin() + (std::ptrdiff_t)(c * n), f.P.a.end());
+      for (std::size_t i = 0; i < n && p[c] > 1e-10; ++i)
+        for (std::size_t j = 0; j < n; ++j) f.P(i, j) -= p[i] * p[j] / p[c];
+    }
     return f;
   }
   Vec diff(const Vec& q1, const Vec& q0) const {
@@ -225,37 +257,6 @@ Matrix model_internal(const std::vector<opt::Ic>& ics, const std::vector<int>& Z
   return H;
 }
 
-/// Orthonormal overall translations and rotations of x (3N), as columns
-std::vector<Vec> rigid_motions(const Vec& x) {
-  const std::size_t n = x.size() / 3;
-  double c[3] = {0, 0, 0};
-  for (std::size_t i = 0; i < n; ++i)
-    for (int k = 0; k < 3; ++k) c[k] += x[3 * i + k] / n;
-  std::vector<Vec> v;
-  for (int k = 0; k < 6; ++k) {
-    Vec t(x.size(), 0.0);
-    for (std::size_t i = 0; i < n; ++i) {
-      if (k < 3) {
-        t[3 * i + k] = 1;
-      } else {  // e_k x (r - c)
-        const double r[3] = {x[3 * i] - c[0], x[3 * i + 1] - c[1], x[3 * i + 2] - c[2]};
-        const int a = (k - 3 + 1) % 3, b = (k - 3 + 2) % 3;
-        t[3 * i + b] = r[a], t[3 * i + a] = -r[b];
-      }
-    }
-    for (const Vec& u : v) {
-      const double p = dotv(u, t);
-      for (std::size_t i = 0; i < t.size(); ++i) t[i] -= p * u[i];
-    }
-    const double nt = normv(t);
-    if (nt > 1e-6) {
-      for (double& e : t) e /= nt;
-      v.push_back(std::move(t));
-    }
-  }
-  return v;
-}
-
 /// Cartesian Hessian B^T H_q B from internal coordinates (any, spanning or not), a diagonal floor, and a curvature
 /// for overall translations and rotations (they only cost energy with an external field or point charges, where the
 /// orientation term is of the order of the dipole times the field)
@@ -264,7 +265,7 @@ Matrix to_cartesian(const Matrix& Hq, const Matrix& B, const Vec& x, double floo
   Matrix H(n3, n3);
   if (Hq.rows) H = la::gemm(B, true, la::gemm(Hq, false, B, false), false);
   for (std::size_t i = 0; i < n3; ++i) H(i, i) += floor;
-  for (const Vec& v : rigid_motions(x))
+  for (const Vec& v : opt::rigid_motions(x))
     for (std::size_t i = 0; i < n3; ++i)
       for (std::size_t j = 0; j < n3; ++j) H(i, j) += kRigidCurvature * v[i] * v[j];
   return H;
@@ -307,12 +308,14 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     g = eg.gradient.a;
     return eg;
   };
+  Coordinates C;
+  C.Z = Z;
   auto record = [&](const Vec& x, const EnergyGradient& eg, OptStep st) {
     st.step = static_cast<int>(res.trajectory.size());
     st.molecule = at_positions(start, x);
     st.energy = eg.energy;
     st.gradient = eg.gradient;
-    std::tie(st.grms, st.gmax) = per_atom(eg.gradient.a);
+    std::tie(st.grms, st.gmax) = per_atom(C.free(x, eg.gradient.a));
     st.scf_iterations = eg.scf_iterations;
     if (oo.verbosity >= 1)
       std::printf("  opt %3d  E = %18.10f  dE = %10.3e  grms = %9.2e  gmax = %9.2e  drms = %9.2e  dmax = %9.2e  trust = %8.2e%s%s\n",
@@ -331,9 +334,15 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
   EnergyGradient eg = evaluate(x, g);
   double E = eg.energy, trust = std::min(oo.trust, oo.trust_max);
 
-  Coordinates C;
-  C.Z = Z;
-  const std::vector<opt::Ic> spanning = spanning_internals(Z, x);
+  if (!oo.hold.empty()) C.held = opt::coordinate(oo.hold, x), C.value = opt::ic_value(*C.held, x);
+  if (!oo.hold_direction.empty()) {
+    const double n = oo.hold_direction.size() == n3 ? normv(oo.hold_direction) : 0;
+    if (!(n > 0) || !std::isfinite(n) || C.held)
+      throw std::invalid_argument("optimize: hold_direction needs 3N finite components, not all 0, and no `hold`");
+    for (double v : oo.hold_direction) C.direction.push_back(v / n);
+  }
+  std::vector<opt::Ic> spanning = spanning_internals(Z, x);
+  if (C.held && !spanning.empty()) spanning.push_back(*C.held);
   Matrix H;
   auto go_cartesian = [&](const std::string& why) {  // keeps what the internal Hessian knows
     Matrix Hq = H, B;
@@ -347,12 +356,12 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     res.cartesian = true;
     if (!why.empty()) note(why);
   };
-  if (oo.coordinates == OptCoordinates::Redundant && !spanning.empty() && net_force_torque(x, g) <= kInvariance) {
+  if (oo.coordinates == OptCoordinates::Redundant && C.direction.empty() && !spanning.empty() && rigid_gradient(x, g) <= kInvariance) {
     C.cartesian = false;
     C.ics = spanning;
     H = model_internal(C.ics, Z, x);
   } else {
-    go_cartesian(oo.coordinates == OptCoordinates::Cartesian ? ""
+    go_cartesian(oo.coordinates == OptCoordinates::Cartesian || !C.direction.empty() ? ""
                  : spanning.empty() ? (natom > 1 ? "internal coordinates do not span the molecule: Cartesian coordinates" : "")
                                     : "net force or torque: Cartesian coordinates");
   }
@@ -366,7 +375,7 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
       // along rotations change nothing but the displacement criteria
       Matrix P(n3, n3);
       for (std::size_t i = 0; i < n3; ++i) P(i, i) = 1;
-      const std::vector<Vec> rigid = rigid_motions(x);
+      const std::vector<Vec> rigid = opt::rigid_motions(x);
       for (const Vec& v : rigid)
         for (std::size_t i = 0; i < n3; ++i)
           for (std::size_t j = 0; j < n3; ++j) P(i, j) -= v[i] * v[j];
@@ -394,7 +403,7 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     // projected Hessian and gradient (Peng et al.): redundant directions get a large curvature
     Matrix Hp = H;
     Vec gp = fr.gq;
-    if (!C.cartesian) {
+    if (fr.P.rows) {
       const std::size_t nq = fr.q.size();
       Hp = la::gemm(la::gemm(fr.P, false, H, false), false, fr.P, false);
       for (std::size_t i = 0; i < nq; ++i)
@@ -402,13 +411,15 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
       gp = matvec(fr.P, fr.gq);
     }
     double pred = 0;
-    const Vec s = trust_step(Hp, gp, trust, pred);
+    Vec s = trust_step(Hp, gp, trust, pred);
+    if (C.held && !C.cartesian) s.back() = opt::ic_difference(*C.held, C.value, fr.q.back());
     Vec xn;
     if (!C.back_transform(x, fr, s, xn)) {
       go_cartesian("back-transformation of an internal step failed: Cartesian coordinates");
       fr = C.frame(x, g);
       continue;
     }
+    if (C.held) xn = opt::with_value(*C.held, C.value, Z, std::move(xn));  // what the step left off the value
     Vec gn;
     const EnergyGradient egn = evaluate(xn, gn);
     const double dE = egn.energy - E, ratio = pred < 0 ? dE / pred : (dE <= 0 ? 1.0 : -1.0);
@@ -440,11 +451,12 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     res.converged = std::abs(dE) <= conv.energy && last.grms <= conv.grms && last.gmax <= conv.gmax &&
                     last.drms <= conv.drms && last.dmax <= conv.dmax;
     if (res.converged) break;
-    if (!C.cartesian && net_force_torque(x, g) > kInvariance) {
+    if (!C.cartesian && rigid_gradient(x, g) > kInvariance) {
       go_cartesian("net force or torque: Cartesian coordinates");
       fr = C.frame(x, g);
     } else if (!C.cartesian && opt::largest_angle(C.ics, x) > kLinearRebuild) {  // an angle went (nearly) linear
       std::vector<opt::Ic> ics = spanning_internals(Z, x);
+      if (C.held && !ics.empty()) ics.push_back(*C.held);
       if (ics.empty()) {
         go_cartesian("an angle became linear: Cartesian coordinates");
       } else {
@@ -478,6 +490,26 @@ bool reorthonormalise(Wavefunction& w, const Matrix& S) {
   }
   return true;
 }
+
+EnergyGradient evaluate_scf(const Molecule& m, const SCFFactory& make, std::optional<Wavefunction>& prev, bool grid_response,
+                            const EnergyGradientFunction& add, Result* out) {
+  SCF scf = make(m);
+  if (prev) {
+    Wavefunction w = *prev;
+    if (reorthonormalise(w, scf.overlap())) scf.set_guess(w);
+  }
+  Result r = scf.run();
+  EnergyGradient eg{r.energy, scf.gradient(r, grid_response), r.iterations};
+  prev = r.wfn;
+  if (add) {
+    const EnergyGradient e = add(m);
+    if (e.gradient.rows != eg.gradient.rows || e.gradient.cols != 3) throw std::invalid_argument("the added gradient is not natom x 3");
+    eg.energy += e.energy;
+    for (std::size_t k = 0; k < eg.gradient.a.size(); ++k) eg.gradient.a[k] += e.gradient.a[k];
+  }
+  if (out) *out = std::move(r);
+  return eg;
+}
 }  // namespace opt
 
 OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptOptions& oo, const EnergyGradientFunction& add) {
@@ -490,24 +522,17 @@ OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptO
     if (opt::reorthonormalise(w, scf.overlap())) scf.set_guess(w);
   };
   auto f = [&](const Molecule& m) {
-    SCF scf = make(m);
     // COSX level 1: its gradient error (1e-3 hartree/bohr, docs/cosx.md "Review") exceeds the default criteria and has led
     // alanine to another structure; the level is not raised (that would change the energy the run reports)
-    if (!prev && oo.verbosity > 0 && scf.options().jk == JKMethod::COSX && scf.options().cosx_grid_level < 2)
-      std::printf("opt: warning: COSX grid level 1: its gradient error (1e-3 hartree/bohr) can lead the optimisation to "
-                  "another structure; use cosx_grid_level = 2 or higher (docs/cosx.md)\n");
-    warm_start(scf);
-    Result r = scf.run();
-    Matrix g = scf.gradient(r, oo.grid_response);
-    prev = r.wfn;
-    EnergyGradient eg{r.energy, std::move(g), r.iterations};
-    if (add) {
-      const EnergyGradient e = add(m);
-      if (e.gradient.rows != eg.gradient.rows || e.gradient.cols != 3)
-        throw std::invalid_argument("optimize_scf: the added gradient is not natom x 3");
-      eg.energy += e.energy;
-      for (std::size_t k = 0; k < eg.gradient.a.size(); ++k) eg.gradient.a[k] += e.gradient.a[k];
-    }
+    const auto made = [&](const Molecule& at) {
+      SCF scf = make(at);
+      if (!prev && oo.verbosity > 0 && scf.options().jk == JKMethod::COSX && scf.options().cosx_grid_level < 2)
+        std::printf("opt: warning: COSX grid level 1: its gradient error (1e-3 hartree/bohr) can lead the optimisation to "
+                    "another structure; use cosx_grid_level = 2 or higher (docs/cosx.md)\n");
+      return scf;
+    };
+    Result r;
+    EnergyGradient eg = opt::evaluate_scf(m, made, prev, oo.grid_response, add, &r);
     recent.emplace_back(positions(m), std::move(r));
     if (recent.size() > 4) recent.pop_front();
     return eg;

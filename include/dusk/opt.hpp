@@ -59,6 +59,11 @@ struct OptOptions {
   /// empty: the Lindh model. In internal coordinates it is transformed with the generalised inverse of the Wilson B
   /// matrix (the gradient term dropped); a later rebuild of the internals starts from the model again.
   Matrix hessian;
+  /// The atoms of a bond (2), an angle (3, the vertex in the middle) or a dihedral (4) that keeps the value it has at the
+  /// start; empty: none. The gradient criteria of `convergence` then leave out the force along it.
+  std::vector<int> hold;
+  /// 3N Cartesian components: no step along this direction, for the points of a path; empty: none. Cartesian coordinates.
+  std::vector<double> hold_direction;
   int verbosity = 0;          ///< 1: one line per evaluation on stdout
   std::function<void(const OptStep&)> on_step;  ///< called after every evaluation (progress, a trajectory file)
 };
@@ -104,7 +109,8 @@ using SCFFactory = std::function<SCF(const Molecule&)>;
 /// Minimises f from `start`. Any energy works (an SCF plus dispersion, a solvent model, a force field); f must be
 /// deterministic and its gradient consistent with its energy. Exceptions of f propagate unchanged (on_step has seen every
 /// step before). Throws std::invalid_argument for no atoms, options out of range (max_steps < 1, trust <= 0,
-/// trust_min > trust_max, a negative criterion, a non-empty hessian that is not 3N x 3N and finite), and for an energy
+/// trust_min > trust_max, a negative criterion, a non-empty hessian that is not 3N x 3N and finite, a `hold` that is no bond,
+/// angle or dihedral of the molecule or is not defined at the start, both `hold` and `hold_direction`), and for an energy
 /// that is not finite or a gradient that is not natom x 3 and finite.
 OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const OptOptions& oo = {});
 /// The SCF energy: one SCF object per geometry from `make`, its run() started from the previous geometry's orbitals

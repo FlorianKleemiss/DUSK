@@ -6,6 +6,8 @@
 // Every key is listed in docs/user-guide.md, "Command-line driver". An unknown key, a key given twice in one source or
 // a value that does not parse is an error: a typo never changes a calculation. Exit code 0 = done, 1 = the SCF did
 // not converge (the JSON is still written), 2 = error (the JSON then holds {"error": "..."}).
+#include <omp.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -37,6 +39,8 @@
 #include "dusk/mp2.hpp"
 #include "dusk/mpn.hpp"
 #include "dusk/opt.hpp"
+#include "dusk/path.hpp"
+#include "dusk/scan.hpp"
 #include "dusk/scf.hpp"
 #include "dusk/solvent.hpp"
 #include "dusk/tddft.hpp"
@@ -416,7 +420,7 @@ int run(Keys& K) {
   tdo.relaxed = td_dens == "relaxed" || td_dens == "both";
 
   // geometry optimisation (dusk/opt.hpp, docs/geomopt.md)
-  const std::string task = K.choice("task", "energy", {"energy", "opt", "freq", "opt+freq"});
+  const std::string task = K.choice("task", "energy", {"energy", "opt", "freq", "opt+freq", "path", "path+freq", "scan"});
   const bool optimise = task == "opt" || task == "opt+freq";
   dusk::OptOptions oo;
   const std::string opt_conv = K.choice("opt_convergence", "normal", {"normal", "tight", "loose"});
@@ -436,8 +440,27 @@ int run(Keys& K) {
   oo.verbosity = o.verbosity;
   const std::string opt_xyz = K.s("opt_xyz"), opt_trajectory = K.s("opt_trajectory");
 
+  // reaction path between xyz= and xyz_end= (dusk/path.hpp, docs/reaction-path.md)
+  const bool want_path = task == "path" || task == "path+freq", want_scan = task == "scan", moves = optimise || want_path || want_scan;
+  const std::string xyz_end = K.s("xyz_end"), path_xyz = K.s("path_xyz"), path_saddles = K.s("path_saddles"), path_points = K.s("path_points");
+  dusk::PathOptions po;
+  po.images = K.i("path_images", po.images), po.workers = K.i("path_workers", po.workers), po.explore = K.i("path_explore", po.explore);
+  po.detour = K.d("path_detour", po.detour), po.seed = (unsigned)K.i("path_seed", (int)po.seed);
+  po.max_evaluations = K.i("path_max_evaluations", po.max_evaluations), po.max_minima = K.i("path_max_minima", po.max_minima);
+  po.optimize_ends = K.b("path_optimize_ends", po.optimize_ends), po.path_error = K.d("path_error", po.path_error);
+  po.relax_images = K.b("path_relax", po.relax_images);
+  po.convergence = oo.convergence, po.grid_response = grid_response, po.verbosity = o.verbosity;
+
+  // relaxed scan along a bond, an angle or a dihedral (dusk/scan.hpp); atoms from 1, angstrom and degrees as in the files
+  dusk::RelaxedScanOptions sc;
+  for (double a : K.list("scan_atoms")) sc.atoms.push_back((int)a - 1);
+  const double scan_unit = sc.atoms.size() == 2 ? bite::bohr_per_angstrom : 3.14159265358979323846 / 180;
+  sc.from = K.d("scan_from", 0) * scan_unit, sc.to = K.d("scan_to", 0) * scan_unit;
+  sc.points = K.i("scan_points", sc.points), sc.back = K.b("scan_back", sc.back), sc.optimization = oo;
+  const std::string scan_xyz = K.s("scan_xyz");
+
   // harmonic frequencies and thermochemistry (dusk/hessian.hpp, docs/hessian.md)
-  const bool want_freq = task == "freq" || task == "opt+freq";
+  const bool want_freq = task == "freq" || task == "opt+freq" || task == "path+freq";
   dusk::HessianOptions ho;
   ho.step = K.d("freq_step", ho.step);
   ho.grid_response = grid_response;
@@ -491,9 +514,17 @@ int run(Keys& K) {
   for (const auto& [k, v] : K.kv)
     if (k.rfind("td_", 0) == 0 && td == "none") fail("'" + k + "' needs td=tda or td=rpa");
   for (const auto& [k, v] : K.kv)
-    if (k.rfind("opt_", 0) == 0 && !optimise) fail("'" + k + "' needs task=opt or task=opt+freq");
+    if (k.rfind("opt_", 0) == 0 && !optimise && !((want_path || want_scan) && k == "opt_convergence")) fail("'" + k + "' needs task=opt or task=opt+freq");
   for (const auto& [k, v] : K.kv)
-    if (k.rfind("freq_", 0) == 0 && !want_freq) fail("'" + k + "' needs task=freq or task=opt+freq");
+    if ((k.rfind("path_", 0) == 0 || k == "xyz_end") && !want_path) fail("'" + k + "' needs task=path or task=path+freq");
+  for (const auto& [k, v] : K.kv)
+    if (k.rfind("scan_", 0) == 0 && !want_scan) fail("'" + k + "' needs task=scan");
+  if (want_scan && (!K.has("scan_atoms") || !K.has("scan_from") || !K.has("scan_to")))
+    fail("task=scan needs scan_atoms= (2, 3 or 4 atom numbers from 1: bond, angle, dihedral), scan_from= and scan_to= (angstrom or degrees)");
+  if (want_path && xyz_end.empty()) fail("task=path needs xyz_end=, the structure at the other end with its atoms in the order of xyz=");
+  if (want_path && (!field.empty() || !pc_inline.empty() || !pc_file.empty())) fail("task=path: no field or point charges");
+  for (const auto& [k, v] : K.kv)
+    if (k.rfind("freq_", 0) == 0 && !want_freq) fail("'" + k + "' needs task=freq, task=opt+freq or task=path+freq");
   if (want_freq && (!field.empty() || !pc_inline.empty() || !pc_file.empty()))
     fail("task=freq: no field or point charges (the frequencies project out translations and rotations of a free molecule)");
   if (want_freq && dispersion == "d4") fail("task=freq: D4 has no gradient here (dispersion=d3bj or d3zero)");
@@ -515,8 +546,8 @@ int run(Keys& K) {
     // shortcut: no post methods, unrelaxed densities or gradient on a double hybrid (post=mp2 would be the unscaled
     // KS-MP2); density=relaxed gives its relaxed density (double_hybrid, relaxed_density); add the rest with
     // double-hybrid gradients
-    if (!post.empty() || want_gradient || want_unrelaxed || optimise || want_freq)
-      fail(o.method + ": a double hybrid takes no post methods, unrelaxed densities, gradient, task=opt or task=freq here "
+    if (!post.empty() || want_gradient || want_unrelaxed || moves || want_freq)
+      fail(o.method + ": a double hybrid takes no post methods, unrelaxed densities, gradient, task=opt, task=path or task=freq here "
                       "(density=relaxed only)");
     std::string bare = lower(o.method);
     std::erase_if(bare, [](char c) { return c == '-' || c == '_'; });
@@ -525,17 +556,17 @@ int run(Keys& K) {
     if (dispersion == "d4" && bare == "dsdpbep86" && !K.has("d4_functional"))
       fail(o.method + ": give d4_functional= (dftd4's dsdpbep86 set may belong to another DSD-PBEP86 parametrisation)");
   }
-  if (optimise && dispersion == "d4") fail("task=opt: D4 has no gradient here (dispersion=d3bj or d3zero)");
+  if (moves && dispersion == "d4") fail("task=" + task + ": D4 has no gradient here (dispersion=d3bj or d3zero)");
   // COSX (docs/cosx.md "Gradient", "Frequencies"): a gradient, and frequencies by its differences, without the overlap
   // fit only; no analytic Hessian. Refused here, before the SCF, so that no SCF runs and no output file (molden,
   // density_file, opt_trajectory) is written for a run that cannot finish
   if (jk == "cosx" && want_freq && freq_analytic)
     fail("task=freq freq_method=analytic: COSX exchange (jk=cosx) has no analytic Hessian (freq_method=fd with "
          "cosx_overlap_fit=false)");
-  if (jk == "cosx" && o.cosx_overlap_fit && (want_gradient || optimise || want_freq))
-    fail(std::string(want_freq ? "task=freq" : optimise ? "task=opt" : "gradient=true") +
+  if (jk == "cosx" && o.cosx_overlap_fit && (want_gradient || moves || want_freq))
+    fail(std::string(want_freq ? "task=freq" : moves ? "task=" + task : "gradient=true") +
          " with jk=cosx needs cosx_overlap_fit=false (the overlap-fitted COSX exchange has no gradient, docs/cosx.md)");
-  if (jk == "cosx" && o.cosx_grid_level < 2 && (optimise || want_freq))
+  if (jk == "cosx" && o.cosx_grid_level < 2 && (moves || want_freq))
     std::fprintf(stderr, "dusk_cli: warning: jk=cosx with cosx_grid=1: its gradient error (1e-3 hartree/bohr) can lead "
                  "task=opt to another structure and move frequencies; use cosx_grid=2 or higher (docs/cosx.md)\n");
   for (const auto& t : post) {  // densities a method cannot give are refused, not skipped
@@ -550,11 +581,13 @@ int run(Keys& K) {
 
   // ---- geometry, basis ----
   if (!basis_dir.empty()) dusk::set_basis_directory(basis_dir);
-  dusk::Molecule mol = dusk::read_xyz(xyz, charge, mult);
+  dusk::Molecule mol = dusk::read_xyz(xyz, charge, mult), mol_end;
+  if (want_path) mol_end = dusk::read_xyz(xyz_end, charge, mult);
   const double to_bohr = units == "bohr" ? 1.0 : bite::bohr_per_angstrom;
   if (units == "bohr")
-    for (auto& a : mol.atoms)
-      for (auto& x : a.position) x /= bite::bohr_per_angstrom;
+    for (dusk::Molecule* m : {&mol, &mol_end})
+      for (auto& a : m->atoms)
+        for (auto& x : a.position) x /= bite::bohr_per_angstrom;
   std::vector<bite::PointCharge> pcs;
   for (std::size_t k = 0; k < pc_inline.size(); k += 4)
     pcs.push_back({pc_inline[k], {pc_inline[k + 1] * to_bohr, pc_inline[k + 2] * to_bohr, pc_inline[k + 3] * to_bohr}});
@@ -626,6 +659,89 @@ int run(Keys& K) {
       if (!(f << xyz_text(mol, "dusk_cli task=opt, E = " + num(opt.energy)))) fail("cannot write opt_xyz '" + opt_xyz + "'");
     }
   }
+  Obj scan_out;
+  if (want_scan) {  // the rest runs at the last point
+    const dusk::RelaxedScan r = dusk::relaxed_scan_scf(mol, build, sc, add);
+    opt_converged = r.converged;
+    std::vector<double> v, e, f;
+    std::string frames, geo = "[";
+    for (const auto& q : r.points) {
+      v.push_back(q.value / scan_unit), e.push_back(q.energy), f.push_back(q.force);
+      frames += xyz_text(q.molecule, "value = " + num(q.value / scan_unit) + ", E = " + num(q.energy) + (q.converged ? "" : ", not converged"));
+      std::string one = "[";
+      for (const auto& a : q.molecule.atoms)
+        one += (one.size() > 1 ? ", " : "") + arr3({a.position[0] / bite::bohr_per_angstrom, a.position[1] / bite::bohr_per_angstrom, a.position[2] / bite::bohr_per_angstrom});
+      geo += (geo.size() > 1 ? ", " : "") + one + "]";
+      if (o.verbosity > 0) std::printf("scan: %10.4f  E %.8f  %d evaluations%s\n", v.back(), q.energy, q.evaluations, q.converged ? "" : ", not converged");
+    }
+    if (!scan_xyz.empty()) {
+      std::ofstream file(scan_xyz);
+      if (!(file << frames)) fail("cannot write '" + scan_xyz + "'");
+    }
+    scan_out = {{"converged", boolean(r.converged)}, {"evaluations", num(r.evaluations)}, {"values", arr(v)}, {"energies", arr(e)}, {"forces", arr(f)}, {"geometries", geo + "]"}};
+    mol = r.points.back().molecule;
+  }
+  Obj path_out;
+  if (want_path) {  // the rest runs at the highest transition state of the route
+    const dusk::Options all = o;
+    if (po.workers > 1) o.threads = std::max(1, (all.threads > 0 ? all.threads : omp_get_max_threads()) / po.workers), o.memory_mb /= po.workers;
+    o.verbosity = std::max(0, o.verbosity - 1);
+    std::ofstream points;
+    if (!path_points.empty()) {
+      points.open(path_points);
+      if (!points) fail("cannot write path_points '" + path_points + "'");
+      points.precision(12);
+    }
+    if (points.is_open())
+      po.on_point = [&](const dusk::Molecule& m, const dusk::EnergyGradient& e) {  // energy; per atom Z, position, gradient (atomic units)
+        points << m.atoms.size() << ' ' << e.energy << '\n';
+        for (std::size_t a = 0; a < m.atoms.size(); ++a) {
+          points << m.atoms[a].Z;
+          for (int k = 0; k < 3; ++k) points << ' ' << m.atoms[a].position[k];
+          for (int k = 0; k < 3; ++k) points << ' ' << e.gradient(a, k);
+          points << '\n';
+        }
+        points.flush();
+      };
+    const dusk::PathResult r = dusk::find_path_scf(mol, mol_end, build, po, add);
+    o = all;
+    opt_converged = r.connected;
+    const auto geometry = [&](const dusk::Molecule& m) {
+      std::string g = "[";
+      for (const auto& a : m.atoms)
+        g += (g.size() > 1 ? ", " : "") + arr3({a.position[0] / bite::bohr_per_angstrom, a.position[1] / bite::bohr_per_angstrom, a.position[2] / bite::bohr_per_angstrom});
+      return g + "]";
+    };
+    const auto list = [](const std::vector<std::string>& v) {
+      std::string t = "[";
+      for (const std::string& x : v) t += (t.size() > 1 ? ", " : "") + x;
+      return t + "]";
+    };
+    std::vector<std::string> minima, saddles, route;
+    std::string frames, tops;
+    for (const auto& m : r.minima) minima.push_back(obj({{"energy", num(m.energy)}, {"geometry", geometry(m.molecule)}}));
+    for (const auto& t : r.saddles) {
+      saddles.push_back(obj({{"energy", num(t.energy)}, {"curvature", num(t.curvature)}, {"from", num(t.from)}, {"to", num(t.to)}, {"geometry", geometry(t.molecule)}}));
+      tops += xyz_text(t.molecule, "transition state between minima " + std::to_string(t.from) + " and " + std::to_string(t.to) + ", E = " + num(t.energy));
+    }
+    for (const auto& t : r.route) route.push_back(obj({{"from", num(t.from)}, {"to", num(t.to)}, {"saddle", num(t.saddle)}}));
+    std::vector<double> e, d, at;
+    for (const auto& i : r.images) {
+      e.push_back(i.energy), d.push_back(i.error), at.push_back(i.s);
+      frames += xyz_text(i.molecule, "s = " + num(i.s) + " bohr, E = " + num(i.energy));
+    }
+    for (const auto& [name, text] : {std::pair{path_xyz, frames}, std::pair{path_saddles, tops}})
+      if (!name.empty()) {
+        std::ofstream f(name);
+        if (!(f << text)) fail("cannot write '" + name + "'");
+      }
+    path_out = {{"connected", boolean(r.connected)}, {"message", str(r.message)}, {"barrier", num(r.barrier)}, {"evaluations", num(r.evaluations)},
+                {"rounds", num(r.rounds)}, {"minima", list(minima)}, {"transition_states", list(saddles)}, {"route", list(route)},
+                {"path_length", arr(at)}, {"path_energies", arr(e)}, {"path_errors", arr(d)}};
+    double top = -1e300;
+    for (const auto& t : r.route)
+      if (t.saddle >= 0 && r.saddles[t.saddle].energy > top) top = r.saddles[t.saddle].energy, mol = r.saddles[t.saddle].molecule;
+  }
   const bite::Basis basis = dusk::load_basis(mol, basis_name);
   dusk::SCF scf = build(mol);
   if (opt_wfn) scf.set_guess(*opt_wfn);
@@ -681,6 +797,8 @@ int run(Keys& K) {
              {"nmo", num(r.wfn.nmo)},
              {"scf", obj(scf_out)}};
   if (optimise) res.push_back({"optimization", obj(opt_out)});
+  if (want_path) res.push_back({"reaction_path", obj(path_out)});
+  if (want_scan) res.push_back({"scan", obj(scan_out)});
   if (want_freq) {  // at the final geometry; the reference SCF starts from the orbitals of the SCF above
     bool first = true;
     const auto freq_t0 = std::chrono::steady_clock::now();

@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <numeric>
+#include <stdexcept>
 
 #include "core/linalg.hpp"
 #include "eeq/eeq_params.hpp"
@@ -45,9 +46,6 @@ double dihedral(const V3& a, const V3& b, const V3& c, const V3& d) {
   return std::atan2(dot(cross(B, A), G) / norm(G), dot(A, B));
 }
 
-/// Covalent radius in bohr (Pyykko-Atsumi, the EEQ table; 1.5 angstrom beyond it)
-double rcov(int Z) { return (Z >= 1 && Z <= eeq::kMaxZ ? eeq::param(Z).rcov : 1.5) * kBohrPerAngstrom; }
-
 int lindh_row(int Z) { return Z <= 2 ? 0 : Z <= 10 ? 1 : 2; }
 double rho(const std::vector<int>& Z, const std::vector<double>& x, int i, int j) {
   static const double alpha[3][3] = {{1.0000, 0.3949, 0.3949}, {0.3949, 0.2800, 0.2800}, {0.3949, 0.2800, 0.2800}};
@@ -58,6 +56,9 @@ double rho(const std::vector<int>& Z, const std::vector<double>& x, int i, int j
 }
 
 }  // namespace
+
+// Pyykko-Atsumi, the EEQ table; 1.5 angstrom beyond it
+double covalent_radius(int Z) { return (Z >= 1 && Z <= eeq::kMaxZ ? eeq::param(Z).rcov : 1.5) * kBohrPerAngstrom; }
 
 double ic_value(const Ic& ic, const std::vector<double>& x) {
   switch (ic.type) {
@@ -130,7 +131,7 @@ std::vector<Ic> build_internals(const std::vector<int>& Z, const std::vector<dou
   };
   for (int i = 0; i < n; ++i)
     for (int j = i + 1; j < n; ++j)
-      if (dist(i, j) < 1.3 * (rcov(Z[i]) + rcov(Z[j]))) bond(i, j);
+      if (dist(i, j) < 1.3 * (covalent_radius(Z[i]) + covalent_radius(Z[j]))) bond(i, j);
   for (;;) {  // join fragments by their shortest inter-fragment distance
     int bi = -1, bj = -1;
     double best = 0;
@@ -220,6 +221,123 @@ double largest_angle(const std::vector<Ic>& ics, const std::vector<double>& x) {
       m = std::max({m, angle(at(x, c.a), at(x, c.b), at(x, c.c)), angle(at(x, c.b), at(x, c.c), at(x, c.d))});
   }
   return m;
+}
+
+
+std::vector<std::vector<double>> rigid_motions(const std::vector<double>& x) {
+  const std::size_t n = x.size() / 3;
+  double c[3] = {0, 0, 0};
+  for (std::size_t i = 0; i < n; ++i)
+    for (int k = 0; k < 3; ++k) c[k] += x[3 * i + k] / n;
+  std::vector<std::vector<double>> v;
+  for (int k = 0; k < 6; ++k) {
+    std::vector<double> t(x.size(), 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+      if (k < 3) {
+        t[3 * i + k] = 1;
+      } else {  // e_k x (r - c)
+        const double r[3] = {x[3 * i] - c[0], x[3 * i + 1] - c[1], x[3 * i + 2] - c[2]};
+        const int a = (k - 3 + 1) % 3, b = (k - 3 + 2) % 3;
+        t[3 * i + b] = r[a], t[3 * i + a] = -r[b];
+      }
+    }
+    for (const auto& u : v) {
+      const double p = std::inner_product(u.begin(), u.end(), t.begin(), 0.0);
+      for (std::size_t i = 0; i < t.size(); ++i) t[i] -= p * u[i];
+    }
+    const double nt = std::sqrt(std::inner_product(t.begin(), t.end(), t.begin(), 0.0));
+    if (nt > 1e-6) {
+      for (double& e : t) e /= nt;
+      v.push_back(std::move(t));
+    }
+  }
+  return v;
+}
+
+Ic coordinate(const std::vector<int>& atoms, const std::vector<double>& x) {
+  const std::size_t n = atoms.size();
+  if (n < 2 || n > 4) throw std::invalid_argument("a held or scanned coordinate has 2 (bond), 3 (angle) or 4 (dihedral) atoms");
+  for (std::size_t i = 0; i < n; ++i)
+    if (atoms[i] < 0 || 3 * (std::size_t)atoms[i] >= x.size() || std::count(atoms.begin(), atoms.end(), atoms[i]) > 1)
+      throw std::invalid_argument("a held or scanned coordinate needs different atoms of the molecule");
+  for (std::size_t i = 0; i + 2 < n; ++i)
+    if (const double a = angle(at(x, atoms[i]), at(x, atoms[i + 1]), at(x, atoms[i + 2])); a > kLinear || a < kPi - kLinear)
+      throw std::invalid_argument("a held or scanned angle or dihedral is not defined where three of its atoms are in line");
+  return {n == 2 ? IcType::Bond : n == 3 ? IcType::Angle : IcType::Dihedral, atoms[0], atoms[1], n > 2 ? atoms[2] : 0, n > 3 ? atoms[3] : 0};
+}
+
+std::vector<double> with_value(const Ic& ic, double value, const std::vector<int>& Z, std::vector<double> x) {
+  // the atoms that move: beyond the last bond of a bond or an angle, beyond the middle one of a dihedral
+  const int from = ic.type == IcType::Bond ? ic.a : ic.type == IcType::Angle ? ic.b : ic.b;
+  const int to = ic.type == IcType::Bond ? ic.b : ic.c;
+  const std::vector<Ic> all = build_internals(Z, x);
+  std::vector<char> moves(Z.size(), 0);
+  std::vector<int> next{to};
+  moves[(std::size_t)to] = 1;
+  while (!next.empty()) {
+    const int i = next.back();
+    next.pop_back();
+    for (const Ic& b : all) {
+      if (b.type != IcType::Bond || (b.a != i && b.b != i)) continue;
+      const int j = b.a == i ? b.b : b.a;
+      if ((i == to && j == from) || moves[(std::size_t)j]) continue;
+      moves[(std::size_t)j] = 1, next.push_back(j);
+    }
+  }
+  const bool ring = moves[(std::size_t)from] || (ic.type == IcType::Angle && moves[(std::size_t)ic.a]) || (ic.type == IcType::Dihedral && (moves[(std::size_t)ic.a] || !moves[(std::size_t)ic.d]));
+  for (int it = 0; it < 50; ++it) {
+    const double d = ic_difference(ic, value, ic_value(ic, x));
+    if (std::abs(d) < 1e-12) break;
+    if (ring) {
+      std::vector<double> row(x.size(), 0.0);
+      ic_derivative(ic, x, row.data());
+      const double n2 = std::inner_product(row.begin(), row.end(), row.begin(), 0.0);
+      for (std::size_t i = 0; i < x.size(); ++i) x[i] += std::clamp(d, -0.2, 0.2) / n2 * row[i];
+      continue;
+    }
+    const V3 o = at(x, from), p = at(x, to);
+    V3 axis = sub(p, o);  // of the shift or the turn
+    if (ic.type == IcType::Angle) axis = cross(sub(at(x, ic.a), o), axis);
+    axis = scale(axis, 1 / norm(axis));
+    const double c = std::cos(d), s = std::sin(d);
+    for (int i = 0; i < (int)Z.size(); ++i) {
+      if (!moves[(std::size_t)i]) continue;
+      V3 v = sub(at(x, i), o);
+      if (ic.type == IcType::Bond) v = add(v, scale(axis, d));
+      else v = add(add(scale(v, c), scale(cross(axis, v), s)), scale(axis, dot(axis, v) * (1 - c)));  // Rodrigues
+      for (int k = 0; k < 3; ++k) x[3 * (std::size_t)i + (std::size_t)k] = o[(std::size_t)k] + v[(std::size_t)k];
+    }
+    if (it > 2 && std::abs(ic_difference(ic, value, ic_value(ic, x))) > 1e-9) throw std::logic_error("with_value: the coordinate does not follow");
+  }
+  return x;
+}
+
+// Horn's quaternions: the turn is the eigenvector of the largest eigenvalue of a 4 x 4 matrix of the correlations
+std::vector<double> superimpose(const std::vector<double>& a, const std::vector<double>& b) {
+  const std::size_t n = a.size() / 3;
+  double ca[3] = {0, 0, 0}, cb[3] = {0, 0, 0}, R[3][3] = {};
+  for (std::size_t i = 0; i < n; ++i)
+    for (int k = 0; k < 3; ++k) ca[k] += a[3 * i + k] / (double)n, cb[k] += b[3 * i + k] / (double)n;
+  for (std::size_t i = 0; i < n; ++i)
+    for (int p = 0; p < 3; ++p)
+      for (int q = 0; q < 3; ++q) R[p][q] += (b[3 * i + p] - cb[p]) * (a[3 * i + q] - ca[q]);
+  Matrix F(4, 4);
+  F(0, 0) = R[0][0] + R[1][1] + R[2][2];
+  for (int p = 0; p < 3; ++p) {
+    const int q = (p + 1) % 3, r = (p + 2) % 3;
+    F(0, p + 1) = F(p + 1, 0) = R[q][r] - R[r][q];
+    F(p + 1, p + 1) = R[p][p] - R[q][q] - R[r][r];
+    F(p + 1, q + 1) = F(q + 1, p + 1) = R[p][q] + R[q][p];
+  }
+  std::vector<double> w, x(b.size());
+  const Matrix V = la::eigh(F, w);
+  const double s = V(0, 3), u[3] = {V(1, 3), V(2, 3), V(3, 3)};
+  for (std::size_t i = 0; i < n; ++i) {  // v + 2 u x (u x v + s v)
+    const V3 v{b[3 * i] - cb[0], b[3 * i + 1] - cb[1], b[3 * i + 2] - cb[2]}, e{u[0], u[1], u[2]};
+    const V3 t = cross(e, add(cross(e, v), scale(v, s)));
+    for (int k = 0; k < 3; ++k) x[3 * i + k] = ca[k] + v[k] + 2 * t[k];
+  }
+  return x;
 }
 
 }  // namespace dusk::opt
