@@ -10,6 +10,7 @@
 #include <bite/density_fitting.hpp>
 
 #include "core/scratch.hpp"
+#include "core/symmetry.hpp"
 #include "integrals/jk.hpp"
 
 namespace dusk {
@@ -130,6 +131,8 @@ class RIBuilder final : public JKBuilder {
   /// B rows rounded to float in the gather, sgemm half-transform, ssyrk per column slice added to the double K.
   bool set_low_precision(bool on) override { return low_ = on && in_core(); }
   bool in_core() const { return !B_.empty() || !B32_.empty(); }
+  /// J from integrals (B not in core) of one shell pair per orbit, averaged over the group; symmetric densities only
+  void set_symmetry(std::shared_ptr<const Symmetry> s);
   const bite::FitInfo& fit_info() const { return fitter_.info(); }
   /// B[mu nu][q] of the in-core tensor (0 for a skipped pair); for tests.
   double b(std::size_t mu, std::size_t nu, std::size_t q) const;
@@ -181,6 +184,8 @@ class RIBuilder final : public JKBuilder {
     double sign;
   };
   void coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J);
+  std::shared_ptr<const SymmetryMap> sym_, sym_aux_;
+  std::vector<int> pair_orbit_;
   /// Wo (in core only): K = Zo Z^T + Z Zo^T per segment, Zo = B Wo from zo_ (computed when Wo or the Q blocking changed)
   void exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                 const Matrix* Wo = nullptr);

@@ -32,6 +32,8 @@ namespace dusk {
 class FockModel;  // internal (src/scf/fock.hpp)
 struct AnalyticHessianContext;  // internal (src/hessian/analytic_context.hpp)
 
+struct Symmetry;
+
 struct Molecule {
   std::vector<bite::Atom> atoms;  ///< positions in bohr
   int charge = 0;
@@ -39,6 +41,8 @@ struct Molecule {
   /// Core electrons replaced by an ECP, per atom (empty = none; set by SCF::set_ecp). Atom::Z stays the true
   /// atomic number; nelectrons(), nuclear_repulsion() and the nuclear attraction use z_eff().
   std::vector<int> ncore;
+  /// Internal (Options::symmetry): set on the copy the SCF's grids and builders are made from, null in every other molecule
+  std::shared_ptr<const Symmetry> symmetry{};
 
   double z_eff(std::size_t i) const { return atoms[i].Z - (i < ncore.size() ? ncore[i] : 0); }
   int nelectrons() const;           ///< sum of z_eff - charge

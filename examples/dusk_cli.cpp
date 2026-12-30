@@ -341,6 +341,7 @@ int run(Keys& K) {
   o.cosx_grid_level = K.i("cosx_grid", o.cosx_grid_level);
   o.cosx_overlap_fit = K.b("cosx_overlap_fit", o.cosx_overlap_fit);
   o.cosx_grid_schedule = K.b("cosx_schedule", o.cosx_grid_schedule);
+  const bool nosym = K.b("nosym", false);
 
   const std::string dispersion = K.choice("dispersion", "none", {"none", "d4", "d3bj", "d3zero"});
   const std::string d4_name = K.s("d4_functional", o.method);
@@ -520,6 +521,8 @@ int run(Keys& K) {
     if (dispersion == "d4" && bare == "dsdpbep86" && !K.has("d4_functional"))
       fail(o.method + ": give d4_functional= (dftd4's dsdpbep86 set may belong to another DSD-PBEP86 parametrisation)");
   }
+  // the symmetry of the molecule in every run that ends with the SCF; what follows it needs builders for any density
+  o.symmetry = !nosym && !optimise && !want_freq && !want_gradient && post.empty() && td == "none" && !dusk::is_double_hybrid(o.method);
   if (optimise && dispersion == "d4") fail("task=opt: D4 has no gradient here (dispersion=d3bj or d3zero)");
   // COSX (docs/cosx.md "Gradient", "Frequencies"): a gradient, and frequencies by its differences, without the overlap
   // fit only; no analytic Hessian. Refused here, before the SCF, so that no SCF runs and no output file (molden,

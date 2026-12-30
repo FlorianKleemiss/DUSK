@@ -3,6 +3,13 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-30
+
+- `Options::symmetry` (default off): the point-group symmetry of the molecule in the grids of Vxc and COSX and in RI-J from
+  integrals (user guide, "Symmetry"). `dusk_cli` uses it in every run that ends with the SCF, `nosym=true` switches it off. 476
+  atoms with D2 symmetry, def2-SVP, COSX, 16 threads, together with the COSX work of #49: HF 1270 -> 503 s, B3LYP
+  1447 -> 621 s. Tests: suite `symmetry`. [point-group]
+
 ## 2026-12-28
 
 - Second order with a perturbation that has a response (XCW, PCM) computes 3 instead of 5 perturbation responses per

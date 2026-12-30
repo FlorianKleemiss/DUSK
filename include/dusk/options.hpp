@@ -247,6 +247,14 @@ struct Options {
   /// below level 1: level 1 with 20 radial points per atom) until its commutator first falls below 1e-4, then on
   /// cosx_grid_level to convergence. The converged energy is that of cosx_grid_level alone. docs/cosx.md.
   bool cosx_grid_schedule = true;
+  /// Uses the symmetry of the molecule (every rotation, reflection, rotoinversion that maps it onto itself within 1e-5 bohr and
+  /// the coordinate axes onto each other, so the grids too; not for linear molecules): the Vxc and COSX grids and RI-J from integrals take one atom or shell pair per orbit and the
+  /// matrices are averaged over the group. The state found has the full symmetry; when the density loses it (degenerate
+  /// frontier orbitals), the run starts again without. The atoms are put on exactly symmetric positions first
+  /// (SCF::molecule() has them). Energy and orbitals only: SCF::gradient and everything else that
+  /// needs the SCF's integrals after run() want a run without it. Left out silently with stability_check, a perturbation, a solvent, a
+  /// host J/K builder, VV10 or Cartesian functions.
+  bool symmetry = false;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };

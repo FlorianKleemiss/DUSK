@@ -387,6 +387,13 @@ void RIBuilder::fitted_pairs(const Matrix& W, std::vector<double>& b) {
   }
 }
 
+void RIBuilder::set_symmetry(std::shared_ptr<const Symmetry> s) {
+  if (in_core()) return;  // J from B is a small part of the build
+  sym_ = std::make_shared<const SymmetryMap>(basis_, s);
+  sym_aux_ = std::make_shared<const SymmetryMap>(fitter_.aux(), s);
+  pair_orbit_ = sym_->pair_orbits();
+}
+
 void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
   const std::size_t n = basis_.nbf(), nd = D.size(), na = fitter_.naux();
   J.assign(nd, Matrix(n, n));
@@ -394,6 +401,36 @@ void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
     std::vector<double> d(nd * n * n), j(nd * n * n);
     for (std::size_t s = 0; s < nd; ++s) std::copy(D[s].a.begin(), D[s].a.end(), d.begin() + s * n * n);
     Timer tm("ri_fit_coulomb");  // B not in core: J by the fitter
+    if (sym_) {
+      std::vector<double> g(nd * na), c(nd * na);
+      std::vector<unsigned char> mask(pair_orbit_.size());
+      for (std::size_t p = 0; p < mask.size(); ++p) mask[p] = pair_orbit_[p] != 0;
+      const auto weigh = [&](std::vector<double>& m) {
+        for (std::size_t i = 0, p = 0; i < basis_.nshell(); ++i)
+          for (std::size_t j = 0; j <= i; ++j, ++p) {
+            const bite::ShellView a = basis_.shell(i), b = basis_.shell(j);
+            for (std::size_t s = 0; pair_orbit_[p] != 1 && s < nd; ++s)
+              for (std::size_t x = 0; x < (std::size_t)a.nfunc; ++x)
+                for (std::size_t y = 0; y < (std::size_t)b.nfunc; ++y) {
+                  m[(s * n + a.offset + x) * n + b.offset + y] *= pair_orbit_[p];
+                  if (i != j) m[(s * n + b.offset + y) * n + a.offset + x] *= pair_orbit_[p];
+                }
+          }
+      };
+      weigh(d);
+      bite::ExecOptions e = fitter_.options().exec;
+      bite::contract_3c_density(basis_, fitter_.aux(), bite::FitMetric::Coulomb, nd, d.data(), g.data(), e);
+      for (std::size_t s = 0; s < nd; ++s) sym_aux_->average(&g[s * na]);
+      fitter_.solve(nd, g.data(), c.data());
+      e.pair_mask = mask;
+      bite::contract_3c_coefficients(basis_, fitter_.aux(), bite::FitMetric::Coulomb, nd, c.data(), j.data(), e);
+      weigh(j);
+      for (std::size_t s = 0; s < nd; ++s) {
+        std::copy(j.begin() + s * n * n, j.begin() + (s + 1) * n * n, J[s].a.begin());
+        sym_->average(J[s], threads_);
+      }
+      return;
+    }
     fitter_.coulomb_matrix(basis_, nd, d.data(), j.data());
     for (std::size_t s = 0; s < nd; ++s) std::copy(j.begin() + s * n * n, j.begin() + (s + 1) * n * n, J[s].a.begin());
     return;

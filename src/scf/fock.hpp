@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/symmetry.hpp"
 #include "dft/xc.hpp"
 #include "integrals/jk.hpp"
 #include "dusk/scf.hpp"
@@ -78,6 +79,12 @@ class FockModel {
   };
   const MemoryPlan& memory_plan() const { return plan_; }
 
+  /// Options::symmetry is in use. symmetry_error: the largest element of D - its average over the group found by a build();
+  /// past kSymmetryLost the matrices are not those of D (the run then starts again without)
+  bool symmetric() const { return sym_ != nullptr; }
+  static constexpr double kSymmetryLost = 1e-5;
+  double symmetry_error = 0;
+
   int builds = 0, responses = 0;  ///< Fock builds of densities and of trial density changes
   int responses_df = 0;           ///< of responses, those with the density-fitting builders of Options::hessian_df
   /// Handed to Perturbation::exact_evaluation before every evaluate(): false in DIIS and SOSCF iterations
@@ -92,6 +99,12 @@ class FockModel {
   std::vector<double> term_energies;  ///< E_p of each term at the last build with terms
 
  private:
+  Molecule sym_mol_;  // with Molecule::symmetry: the grids and builders are made from it
+  std::shared_ptr<const SymmetryMap> sym_;
+  void average(std::vector<Matrix>& m) const {
+    if (sym_)
+      for (Matrix& x : m) sym_->average(x, opt_.threads);
+  }
   const Matrix& H_;
   const std::vector<Term>& terms_;
   bool uhf_, hooked_ = false;

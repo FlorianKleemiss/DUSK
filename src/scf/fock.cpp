@@ -47,6 +47,19 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       throw std::invalid_argument("set_jk_builder: method '" + opt.method +
                                   "' has range-separated exact exchange, which needs a long-range K the external builder cannot give");
   }
+  const Molecule* m = &mol;  // for the grids and builders: with Molecule::symmetry when it is used
+  if (opt.symmetry && !opt.stability_check && !hooked && terms.empty() && fun.vv10_b == 0 && basis.angular() == bite::Angular::Spherical) {
+    Timer tm("symmetry");
+    if (auto s = find_symmetry(mol)) {
+      sym_ = std::make_shared<const SymmetryMap>(basis, s);
+      sym_mol_ = mol, sym_mol_.symmetry = s, m = &sym_mol_;
+      if (opt.verbosity >= 1) {
+        std::size_t unique = 0;
+        for (int o : s->orbit) unique += o > 0;
+        std::printf("     symmetry: %zu operations, %zu of %zu atoms unique\n", s->order(), unique, mol.atoms.size());
+      }
+    }
+  }
   // One budget for the SCF stage (MemoryPlan): the J/K builders within 3/4 of memory_mb - the K(1/r) builder first, as
   // it always was, the K(erfc) builder of a range-separated hybrid from what it leaves -, the XC object what is left
   // of memory_mb after them and the SCF's own matrices
@@ -70,14 +83,14 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
     } else {
       // an eri_file computed here is written in the background; SCF::run waits for it (finish_eri_save)
-      jk_ = make_jk(basis, aux, split ? with_jk_share(opt, jk_share / 2) : opt, 0.0, &mol, true);
+      jk_ = make_jk(basis, aux, split ? with_jk_share(opt, jk_share / 2) : opt, 0.0, m, true);
     }
   }
   plan_.jk = (double)jk_->memory_bytes();
   if (bx_ != 0) {
     Timer tm("jk_setup");
     omega_ = -fun.omega;
-    jk_sr_ = make_jk(basis, aux, with_jk_share(opt, split ? jk_share / 2 : jk_share - plan_.jk), omega_, &mol);
+    jk_sr_ = make_jk(basis, aux, with_jk_share(opt, split ? jk_share / 2 : jk_share - plan_.jk), omega_, m);
     plan_.jk_sr = (double)jk_sr_->memory_bytes();
   }
   // build_response's B Co (second-order steps; RI-K in core): only within what the builders leave of the J/K share
@@ -96,7 +109,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   if (ks) {
     plan_.xc = std::max(0.0, plan_.total - plan_.jk - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf);
     Timer tm("xc_setup");  // grid_build is timed inside
-    xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, plan_.xc / kMB,
+    xc_ = std::make_unique<dft::XC>(*m, basis, opt.method, opt.grid_level, opt.threads, plan_.xc / kMB,
                                        opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted,
                                        opt.grid_pruning);
   }
@@ -127,6 +140,13 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     ~LowOff() { if (jk) jk->set_low_precision(false); }
   } low_off{low ? jk_.get() : nullptr};
   full = full || occ || (kacc_low_ && !low);  // a double K after single-precision ones: not on top of them
+  if (sym_ && !same) {
+    std::vector<Matrix> Da = D;
+    average(Da);
+    symmetry_error = 0;
+    for (int s = 0; s < ns; ++s)
+      for (std::size_t k = 0; k < Da[s].a.size(); ++k) symmetry_error = std::max(symmetry_error, std::abs(Da[s].a[k] - D[s].a[k]));
+  }
   std::vector<Matrix> dd = same ? std::vector<Matrix>() : D, J, K, KS;
   if (!full && !same)
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
@@ -157,6 +177,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   if (xc_ && !(same && xc_full_)) {
     Timer tm("xc");
     exc = exc_ = xc_->evaluate(D, Vxc_, xc_incremental);
+    average(Vxc_);
     xc_full_ = !xc_incremental;
   }
   Matrix Jt = Jacc_[0];
@@ -207,8 +228,11 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   return E;
 }
 
-void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact,
+void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD0, std::vector<Matrix>& dF, bool exact,
                          double xc_secant, const std::vector<Matrix>* Co, const std::vector<Matrix>* Y, bool terms) {
+  std::vector<Matrix> dDa;
+  if (sym_) dDa = dD0, average(dDa), Co = Y = nullptr;  // the symmetric part of the trial
+  const std::vector<Matrix>& dD = sym_ ? dDa : dD0;
   const int ns = (int)D.size();
   // dD is symmetric (C_o kappa C_v^T + transpose), so the symmetric-density K of the JK builders applies
   std::vector<Matrix> J, K, KS, dV;
@@ -231,6 +255,7 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   if (xc_) {
     Timer tm("xc_response");
     xc_->response(D, dD, dV, xc_secant, Co, Y);
+    average(dV);
   }
   Matrix Jt = J[0];
   la::axpy(Jt, 1.0, J[uhf_ ? 1 : 0]);

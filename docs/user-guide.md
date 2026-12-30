@@ -106,6 +106,7 @@ Frequently used fields:
 | `memory_mb` | 8000 | one budget for the SCF stage: J/K builders (stored integrals, RI tensor), XC grid cache, SCF matrices ("Memory of the SCF" below); post-HF methods have their own rules (section 8) |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
 | `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
+| `symmetry` | false | the grids of Vxc and COSX and RI-J from integrals over the symmetry-unique atoms only ("Symmetry" below). `dusk_cli` switches it on for runs that end with the SCF; `nosym=true` switches it off |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
@@ -729,6 +730,25 @@ returns, and is taken only when it fits `memory_mb` next to B; otherwise, and
 for integral-direct RI (B not in memory), the products use the density path as before. Results agree with the density
 path to rounding (K 1e-15 relative, test "jk: RI-K of response densities from factors = density path ..."). The
 linear-response products (`response_products`, section 14) take AO trial matrices and keep the density path.
+
+### Symmetry (`Options::symmetry`, 2026-12-30)
+
+The rotations, reflections and rotoinversions that map the molecule onto itself (within 1e-5 bohr) and the coordinate axes
+onto each other are used to save work: the grids of Vxc and of COSX keep the points of one atom per orbit, RI-J computed
+from integrals keeps one shell pair per orbit, and each matrix is averaged over the group. Threefold, sixfold and tilted
+axes are left out, because they do not map the angular grids onto themselves; so are linear molecules. The energy is that of the
+run without symmetry within the screening: 7e-11 Eh for butane HF/def2-TZVP with COSX, tight convergence and threshold 1e-14, 2e-8 Eh
+for 476 atoms PBE/def2-SVP at the first density. At the default settings COSX runs scatter by about 1e-7 Eh, with symmetry or without.
+
+- The atoms are first put on exactly symmetric positions (at most 1e-5 bohr away; `SCF::molecule()` returns them). Without this, coordinates
+  2e-10 bohr off their images moved the energy of 476 atoms by 2e-5 Eh.
+- The density has the full symmetry. If it loses it (degenerate frontier orbitals), the run starts again without. A state of lower energy that
+  breaks the symmetry is not looked for: with `stability_check` symmetry is not used.
+- Energy, orbitals and density only: `SCF::gradient`, response, correlated methods and Hessians need a run with `symmetry = false` (they throw).
+- Not used with a perturbation, a solvent, an external J/K builder, VV10 or Cartesian functions.
+- J from the in-core tensor, the RI-K and the diagonalisation do not use it.
+
+`dusk_cli` uses it in every run that ends with the SCF; `nosym=true` switches it off. The library default is off.
 
 ### Semi-numerical exchange (COSX, 2026-12-18)
 

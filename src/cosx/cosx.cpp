@@ -118,7 +118,7 @@ void add_xt_g(const double* X, const double* G, std::size_t nb, std::size_t n, d
 
 CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights,
                          const Options& opt, double omega, std::unique_ptr<JKBuilder> j,
-                         std::shared_ptr<const bite::PointPotentialPlan> plan)
+                         std::shared_ptr<const bite::PointPotentialPlan> plan, std::shared_ptr<const SymmetryMap> symmetry)
     : basis_(basis),
       xyz_(std::move(points)),
       w_(std::move(weights)),
@@ -128,6 +128,7 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
       fit_(opt.cosx_overlap_fit),
       plan_(plan ? std::move(plan)
                  : std::make_shared<const bite::PointPotentialPlan>(basis, false, cosx_exec(opt, 0.0), plan_budget(opt))),
+      sym_(std::move(symmetry)),
       j_(std::move(j)),
       plan_budget_(plan_budget(opt)) {
   if (xyz_.size() != 3 * w_.size()) throw std::invalid_argument("CosxBuilder: 3 coordinates per weight expected");
@@ -146,6 +147,7 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
     cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)n, (int)n, (int)nb, 1.0, X.data(), (int)n, WX.data(), (int)n,
                 1.0, Sn.data(), (int)n);
   }
+  if (sym_) sym_->average(Sn, threads_);
   bite::ExecOptions e = cosx_exec(opt, 0.0);
   P_ = Matrix(n, n);
   P_.a = bite::overlap(basis_, e);
@@ -238,6 +240,8 @@ void CosxBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, st
   for (std::size_t s = 0; s < D.size(); ++s)
     for (std::size_t i = 0; i < n; ++i)
       for (std::size_t j = 0; j < n; ++j) (*K)[s](i, j) = 0.5 * (Kt[s](i, j) + Kt[s](j, i));
+  if (sym_)
+    for (Matrix& k : *K) sym_->average(k, threads_);
 }
 
 void CosxBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
@@ -255,6 +259,8 @@ void CosxBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<M
   for (std::size_t s = 0; s < D.size(); ++s)
     for (std::size_t i = 0; i < n; ++i)
       for (std::size_t j = 0; j < n; ++j) (*K)[s](i, j) = 0.5 * (Kt[2 * s](i, j) + Kt[2 * s + 1](j, i));
+  if (sym_)
+    for (Matrix& k : *K) sym_->average(k, threads_);
 }
 
 namespace {
@@ -317,6 +323,8 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
                                      const Options& opt, double omega) {
   const int level = opt.cosx_grid_level;
   if (level < 1 || level > 5) throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(level));
+  std::shared_ptr<const SymmetryMap> sym;
+  if (mol.symmetry) sym = std::make_shared<const SymmetryMap>(basis, mol.symmetry);
   std::size_t dropped = 0, full = 0;
   std::vector<std::size_t> kept;
   auto grid = [&](int lev, int radial) {
@@ -337,9 +345,9 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     if (omega == 0) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
       Options o = opt;
       o.jk = aux ? JKMethod::RI : JKMethod::Auto;
-      j = make_jk(basis, aux, o, 0.0);
+      j = make_jk(basis, aux, o, 0.0, &mol);
     }
-    return std::make_unique<CosxBuilder>(basis, g.xyz, g.w, fo, omega, std::move(j));
+    return std::make_unique<CosxBuilder>(basis, g.xyz, g.w, fo, omega, std::move(j), nullptr, sym);
   };
   std::unique_ptr<CosxBuilder> cx;
   try {
@@ -359,7 +367,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     dft::Grid c = grid(std::max(1, level - 1), level == 1 ? kCoarseRadial : 0);
     ncoarse = c.w.size();
     try {
-      auto cc = std::make_unique<CosxBuilder>(basis, std::move(c.xyz), std::move(c.w), fo, omega, nullptr, cx->plan());
+      auto cc = std::make_unique<CosxBuilder>(basis, std::move(c.xyz), std::move(c.w), fo, omega, nullptr, cx->plan(), sym);
       cc->set_k_threshold(kCoarseScreen * opt.integral_threshold);
       cx->set_coarse(std::move(cc));
     } catch (const std::runtime_error& e) {  // the fit of the coarse grid failed: no schedule
