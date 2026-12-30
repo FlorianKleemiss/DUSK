@@ -381,3 +381,18 @@ TEST_CASE("cosx: overlap fit refuses an ill-conditioned grid overlap, water def2
   o.cosx_overlap_fit = false;
   CHECK_NOTHROW(CosxBuilder(basis, xyz, w, o, 0.0, nullptr));
 }
+
+TEST_CASE("cosx: a functional without exact exchange runs with density fitting alone, water PBE def2-SVP") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  Result r[2];
+  for (int k = 0; k < 2; ++k) {
+    Options o = tight();
+    o.method = "pbe", o.jk = k ? JKMethod::COSX : JKMethod::RI;
+    SCF scf(mol, basis, o);
+    scf.set_aux_basis(aux);
+    r[k] = scf.run();
+  }
+  CHECK(std::abs(r[1].energy - r[0].energy) < 1e-10);
+  CHECK(r[1].iterations == r[0].iterations);
+}

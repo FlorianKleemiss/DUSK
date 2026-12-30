@@ -13,6 +13,18 @@ covers it. Commits and branches in brackets.
 - `SCF::set_fock_projector`: the host projects the spin Fock matrices, the Hessian products and the starting densities, for
   orbitals that keep a symmetry it knows, also one that exchanges the spins. C++ only. Test: test_solver "solver:
   set_fock_projector keeps the symmetry it projects onto". [fock-projector]
+- COSX exchange of large molecules two to three times faster. [xc-grid-schedule]
+  - Matrix products and the overlap fit only over the functions that reach a window of 128 points (7 % of 4720 functions at
+    476 atoms), in single precision on the coarse grid.
+  - One full K on the final grid; later density changes from the coarse grid (docs/cosx.md, "Grid schedule").
+  - BITE's `ExecOptions::single_below`: weak shell pairs, and all pairs on the coarse grid, in single precision.
+  - A hybrid screens the build on the final grid 1/c times as loosely, c its part of K. Not the coarse grid: there it cost
+    3 more iterations (100 atoms B3LYP/def2-TZVP).
+  - The switch to the final grid no longer waits for a commutator that the coarse grid cannot reach.
+  - A functional without exact exchange runs as with `JKMethod::Auto`, without the COSX grid (test_cosx).
+- Becke weights over all atoms at once and without atoms that cannot change a weight: 26 -> 7.6 s for 476 atoms at level 3.
+- The `dusk` target takes the compile options of the BITE submodule (instruction set, contraction), and `win-clang-release`
+  builds with /Ob2: CMake's default for RelWithDebInfo is /Ob1, which inlines nothing that is not marked inline.
 
 ## 2026-12-28
 

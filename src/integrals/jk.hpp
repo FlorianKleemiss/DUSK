@@ -62,6 +62,12 @@ class JKBuilder {
     (void)on;
     return false;
   }
+  /// While on (and true was returned), build() takes K of density differences from COSX's coarse grid at the final grid's
+  /// screening threshold.
+  virtual bool set_differences(bool on) {
+    (void)on;
+    return false;
+  }
   /// As build() for any square densities: J of the symmetric part (all J depends on), K of D as passed (bite's
   /// ExecOptions::nonsymmetric_k: K[D] = K[(D + D^T)/2] + K[(D - D^T)/2], the second part antisymmetric). Builders
   /// that cannot (the host callback of SCF::set_jk_builder) throw std::invalid_argument.
