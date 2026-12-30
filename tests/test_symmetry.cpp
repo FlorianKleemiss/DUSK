@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 
 #include <bite/bite.hpp>
@@ -329,4 +330,32 @@ TEST_CASE("symmetry: broken input is rejected") {
       break;
     }
   CHECK_THROWS_AS(BasisSymmetry(g, bite::Basis(shells, bite::Angular::Spherical)), std::invalid_argument);
+}
+
+TEST_CASE("symmetry: nearly linear molecules and unusable input") {
+  // a chain with a small bow, C2v: a fit quadratic in the covariance lost the rotation about the axis and found nothing
+  std::size_t wrong = 0;
+  for (const auto& [n, bow] : std::vector<std::pair<int, double>>{{6, 2e-3}, {10, 2e-3}, {10, 1e-2}, {30, 3e-3}})
+    for (unsigned seed = 0; seed < 100; ++seed) {
+      Molecule m;
+      for (int i = 0; i < n; ++i) {
+        const double u = 2.0 * i / (n - 1) - 1;
+        m.atoms.push_back({6, {(i - 0.5 * (n - 1)) * 2.4, bow * u * u, 0}});
+      }
+      m = tilted(m, seed);
+      auto ops = detect_symmetry(m, 1e-4);
+      if (ops.size() != 4) ++wrong;
+      else CHECK_NOTHROW(symmetrise(m, ops));
+    }
+  CHECK(wrong == 0);
+
+  Molecule twice = make_mol({{6, {0, 0, 0}}, {1, {1, 0, 0}}, {1, {1, 0, 0}}, {8, {0, 1.2, 0.3}}});
+  CHECK_THROWS_AS(detect_symmetry(twice), std::invalid_argument);
+
+  Molecule m = nh3();
+  const SymmetryGroup g = exact_group(m);
+  const bite::Basis basis = load_basis(m, "def2-svp");
+  Matrix X(basis.nbf(), basis.nbf());
+  X(3, 3) = std::numeric_limits<double>::quiet_NaN();
+  CHECK_FALSE(BasisSymmetry(g, basis).asymmetry(X, 1) <= 1e-6);
 }

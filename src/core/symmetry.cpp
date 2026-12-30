@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -107,29 +108,25 @@ Vec3 centre_of(const Molecule& m) {
   return c;
 }
 
-/// The orthogonal matrix with determinant s that best maps x onto y; x must not all lie on one line. Two singular
-/// directions and their cross products: defined for planar x too, where s alone decides between the two solutions.
+/// The orthogonal matrix with determinant s that best maps x onto y; x must not all lie on one line. Horn's quaternion fit
+/// (as best_rotation in hessian.cpp; an improper one is minus the rotation onto -y): linear in the covariance, so nearly
+/// linear molecules keep the rotation about their axis
 Mat3 fit(const std::vector<Vec3>& x, const std::vector<Vec3>& y, double s) {
-  Matrix M(3, 3);
+  Mat3 M{};
   for (std::size_t a = 0; a < x.size(); ++a)
     for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j) M(i, j) += y[a][i] * x[a][j];
+      for (int j = 0; j < 3; ++j) M[3 * i + j] += x[a][i] * s * y[a][j];
+  Matrix N(4, 4);
+  N(0, 0) = M[0] + M[4] + M[8], N(1, 1) = M[0] - M[4] - M[8], N(2, 2) = M[4] - M[0] - M[8], N(3, 3) = M[8] - M[0] - M[4];
+  N(0, 1) = N(1, 0) = M[5] - M[7], N(0, 2) = N(2, 0) = M[6] - M[2], N(0, 3) = N(3, 0) = M[1] - M[3];
+  N(1, 2) = N(2, 1) = M[1] + M[3], N(1, 3) = N(3, 1) = M[2] + M[6], N(2, 3) = N(3, 2) = M[5] + M[7];
   std::vector<double> w;
-  const Matrix V = la::eigh(la::gemm(M, true, M, false), w);
-  Vec3 v[3], u[3];
-  for (int k = 0; k < 2; ++k) {
-    v[k] = {V(0, 2 - k), V(1, 2 - k), V(2, 2 - k)};
-    for (int i = 0; i < 3; ++i) u[k][i] = M(i, 0) * v[k][0] + M(i, 1) * v[k][1] + M(i, 2) * v[k][2];
-  }
-  u[0] = unit(u[0]);
-  const double p = dot(u[0], u[1]);
-  for (int i = 0; i < 3; ++i) u[1][i] -= p * u[0][i];
-  u[1] = unit(u[1]);
-  u[2] = cross(u[0], u[1]);
-  v[2] = cross(v[0], v[1]);
-  Mat3 W{};
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) W[3 * i + j] = u[0][i] * v[0][j] + u[1][i] * v[1][j] + s * u[2][i] * v[2][j];
+  const Matrix V = la::eigh(N, w);
+  const double q = V(0, 3), a = V(1, 3), b = V(2, 3), c = V(3, 3);
+  Mat3 W{q * q + a * a - b * b - c * c, 2 * (a * b - q * c), 2 * (a * c + q * b),
+         2 * (a * b + q * c), q * q - a * a + b * b - c * c, 2 * (b * c - q * a),
+         2 * (a * c - q * b), 2 * (b * c + q * a), q * q - a * a - b * b + c * c};
+  for (double& v : W) v *= s;
   return polar(W);
 }
 
@@ -262,6 +259,7 @@ std::vector<SymmetryOperation> detect_symmetry(const Molecule& m, double toleran
         add(W);
       }
     }
+  if (ops.empty()) throw std::invalid_argument("detect_symmetry: two atoms coincide");
   for (std::size_t k = 0; k < ops.size(); ++k)
     if (det(ops[k].W) > 0 && max_diff(ops[k].W, kUnit) < max_diff(ops[0].W, kUnit)) std::swap(ops[0], ops[k]);
   ops[0] = {kUnit, {0, 0, 0}};
@@ -287,17 +285,18 @@ double symmetrise(Molecule& m, std::vector<SymmetryOperation>& ops) {
       image[g][i] = j;
     }
   }
+  const Vec3 c = centre_of(m);
   std::vector<std::vector<std::size_t>> table(h, std::vector<std::size_t>(h));  // table[g][a] = g a
   bool identity = false;
   for (std::size_t g = 0; g < h; ++g) {
     std::vector<int> hit(h, 0);
     for (std::size_t a = 0; a < h; ++a) {
       const Mat3 P = mm(ops[g].W, ops[a].W);
-      const Vec3 t = moved_by(ops[g], ops[a].t);
+      const Vec3 gac = moved_by(ops[g], moved_by(ops[a], c));
       std::size_t k = 0;
       for (std::size_t j = 1; j < h; ++j)
         if (max_diff(ops[j].W, P) < max_diff(ops[k].W, P)) k = j;
-      if (!(max_diff(ops[k].W, P) <= kNear && norm(sub(ops[k].t, t)) <= kNear) || hit[k]++)
+      if (!(max_diff(ops[k].W, P) <= kNear && norm(sub(moved_by(ops[k], c), gac)) <= kNear) || hit[k]++)
         fail("the operations do not form a group (product of " + std::to_string(g) + " and " + std::to_string(a) + ")");
       for (std::size_t i = 0; i < n; ++i)
         if (image[g][image[a][i]] != image[k][i]) fail("the atom permutations do not form a group");
@@ -328,7 +327,6 @@ double symmetrise(Molecule& m, std::vector<SymmetryOperation>& ops) {
   if (!(closure <= 1e-12)) fail("the rotation matrices do not converge to a group, closure " + sci(closure));
 
   // the common fixed point: the group average of the images of the (invariant) centre
-  const Vec3 c = centre_of(m);
   Vec3 p{};
   for (std::size_t g = 0; g < h; ++g) {
     const Vec3 x = moved_by(ops[g], c);
@@ -532,6 +530,9 @@ Matrix BasisSymmetry::average(const Matrix& X, int threads) const {
 }
 
 double BasisSymmetry::asymmetry(const Matrix& X, int threads) const {
+  // maxabs skips NaN, which would pass as invariant
+  for (double v : X.a)
+    if (!std::isfinite(v)) return std::numeric_limits<double>::quiet_NaN();
   Matrix d = average(X, threads);
   la::axpy(d, -1.0, X);
   return la::maxabs(d);
