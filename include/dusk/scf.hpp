@@ -81,8 +81,8 @@ struct Result {
   /// Options::solvent: the reaction-field energy, docs/pcm.md): they add up to `energy`
   std::map<std::string, double> components;
   /// Lowest eigenvalue of the orbital Hessian at the solution (negative: a saddle point). NaN unless the run converged
-  /// and either the second-order solver was used (SecondOrder::On, or Auto after it took over) or
-  /// Options::stability_check is on.
+  /// and either the second-order solver was used (SecondOrder::On, or Auto after it took over), the run is unrestricted
+  /// and a symmetry was set (SCF::set_symmetry), or Options::stability_check is on.
   double lowest_hessian_eigenvalue = std::numeric_limits<double>::quiet_NaN();
   /// false only if the Davidson that gave lowest_hessian_eigenvalue stopped at its cap of Hessian products (60 for the
   /// post-run check, 40 for the stability check) with a residual above 1e-5: the value is then only a Ritz value (an upper
@@ -204,7 +204,7 @@ class SCF {
   /// the densities are exactly invariant. Empty (the default): none. The molecule and the basis must already be exactly
   /// symmetric (symmetrise, before the basis is made); throws std::invalid_argument if not, and set_ecp checks again.
   /// run() drops operations that a perturbation does not have, and the whole symmetry if a spin density does not have
-  /// it (Result::symmetry_broken). Ignored with set_jk_builder or Options::broken_symmetry.
+  /// it (Result::symmetry_broken). Ignored with set_jk_builder, Options::broken_symmetry or Reference::RestrictedOpen.
   void set_symmetry(const std::vector<SymmetryOperation>& ops);
   /// Start the next run() from these orbitals (same basis) instead of Options::guess.
   void set_guess(const Wavefunction& wfn);

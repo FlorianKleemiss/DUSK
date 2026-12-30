@@ -550,12 +550,30 @@ double BasisSymmetry::asymmetry(const Matrix& X, int threads) const {
 }
 
 double BasisSymmetry::residual(std::size_t g, const Matrix& X) const {
-  const Matrix T = matrix(static_cast<int>(g));
-  Matrix d = la::gemm(la::gemm(T, true, X, false), false, T, false);
-  la::axpy(d, -1.0, X);
-  for (double v : d.a)
-    if (!std::isfinite(v)) return std::numeric_limits<double>::quiet_NaN();  // maxabs would skip it
-  return la::maxabs(d);
+  double worst = 0;
+  std::vector<double> tmp;
+  for (std::size_t s = 0; s < shells_.size(); ++s)
+    for (std::size_t q = 0; q < shells_.size(); ++q) {
+      const Shell &P = shells_[s], &Q = shells_[q];
+      const std::size_t f1 = 2 * P.l + 1, f2 = 2 * Q.l + 1;
+      const std::size_t i0 = shells_[image_.at(g)[s]].offset, j0 = shells_[image_[g][q]].offset;
+      const double *D1 = D_[g][P.l].data(), *D2 = D_[g][Q.l].data();
+      for (std::size_t c = 0; c < P.ncontr * f1; c += f1)
+        for (std::size_t e = 0; e < Q.ncontr * f2; e += f2) {
+          tmp.assign(f1 * f2, 0.0);  // X[g s, g q] D2
+          for (std::size_t n = 0; n < f1; ++n)
+            for (std::size_t k = 0; k < f2; ++k)
+              for (std::size_t m = 0; m < f2; ++m) tmp[n * f2 + m] += X(i0 + c + n, j0 + e + k) * D2[k * f2 + m];
+          for (std::size_t m = 0; m < f1; ++m)
+            for (std::size_t j = 0; j < f2; ++j) {
+              double v = -X(P.offset + c + m, Q.offset + e + j);
+              for (std::size_t n = 0; n < f1; ++n) v += D1[n * f1 + m] * tmp[n * f2 + j];
+              if (!std::isfinite(v)) return std::numeric_limits<double>::quiet_NaN();  // std::max would skip it
+              worst = std::max(worst, std::abs(v));
+            }
+        }
+    }
+  return worst;
 }
 
 Matrix BasisSymmetry::matrix(int g) const {

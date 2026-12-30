@@ -32,12 +32,24 @@ dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"));
 scf.set_symmetry(ops);
 dusk::Result r = scf.run();
 if (r.symmetry_broken) { /* a spin density is not invariant: r is the solution without symmetry */ }
+if (r.lowest_hessian_eigenvalue < -1e-4) { /* a saddle point: run again with options().stability_check = true */ }
 int order = r.symmetry_order;                          // operations in use; 1: none
 ```
 
-The Fock matrices of the SCF are averaged over the group, and `SCF::gradient` of such a run is projected. There is no
-input-file, command-line or C interface for it yet. Ignored with `set_jk_builder` and `Options::broken_symmetry`.
-A guess further than 1e-6 from invariance is averaged (up to 1e-2; beyond that the symmetry is dropped).
+**Open shells and transition-metal molecules, closed-shell ones too: set `Options::stability_check`.** A symmetric
+solution can be a saddle point of the energy. A run without symmetry often leaves it by rounding; a symmetric one cannot.
+Closed-shell example: TiO singlet ends 9.6e-3 Eh too high with symmetry, and a restricted DIIS run gives no message.
+
+The Fock matrices of the SCF are averaged over the group, and `SCF::gradient` of such a run is projected (the gradients
+of the user's perturbations are added unprojected). There is no input-file, command-line or C interface for it yet.
+Ignored with `set_jk_builder`, `Options::broken_symmetry` and `Reference::RestrictedOpen`.
+
+A factory of `optimize_scf` or `hessian_fd_scf` must return an SCF with exactly the atoms it was given (1e-8 bohr, else
+`std::invalid_argument`): no `detect_symmetry` with its default tolerance and no `symmetrise` inside it.
+
+**Start density.** A guess from `set_guess` or an earlier run: asymmetry up to 1e-10 taken as it is; up to 1e-6 averaged,
+the warm start stays; up to 1e-3 averaged, DIIS (with `SecondOrder::On` second order) from it; beyond that the symmetry
+is dropped. A SAD or small-basis guess is averaged up to 1e-2.
 
 ## Conventions
 
@@ -133,10 +145,19 @@ is visible in the means. On the finest grids the two agree to 1e-6 Eh (tests).
 ## When the symmetry does not hold
 
 - The SCF never moves atoms. An operation that misses an atom by more than 1e-8 bohr is refused.
-- An external term (point charges, field, XCW) that an operation does not leave invariant removes that operation.
+- An external term (point charges, field, XCW) removes an operation if |strength| times the change of its Fock matrix
+  exceeds 1e-8. This is tested at the guess density, and for the whole group again at convergence (a term may depend on
+  the density); a failure there ends the symmetry for good.
 - A spin density that is not invariant (partly filled degenerate level, antiferromagnetic state) ends the use of symmetry in
-  that run with a warning. DUSK never averages it silently. A symmetry-constrained solution can lie above a broken-symmetry
-  one [7]; the stability analysis therefore searches the full space.
+  that run with a warning. In the first DIIS iterations of a cold start (3; restricted runs up to 10 while the commutator
+  is above 1e-2) it is averaged instead; an iteration with an averaged density is never accepted as converged. At a drop
+  under DIIS or second order the next orbitals are those of the plain Fock matrix of the averaged density.
+- If such a run converges to a density within 1e-3 of invariance after all (the asymmetry was passing), the symmetry is
+  set again, once, and the run goes on from the natural orbitals of the averaged density.
+- A symmetry-constrained solution can lie above a broken-symmetry one [7]; the stability analysis therefore searches the
+  full space. With a symmetry set, the eigenvalue checks start from 6 vectors, unrestricted runs are checked after DIIS
+  and SOSCF too (restricted ones only after second order), and a negative eigenvalue gives a warning. The products of
+  these checks are not carried to the next run.
 - Trial densities of response calculations are in general not invariant. Such code always gets the full builders.
 
 ## References

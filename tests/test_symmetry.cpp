@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iomanip>
 #include <map>
 #include <limits>
 #include <random>
@@ -19,6 +20,7 @@
 #include "dft/xc.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/hessian.hpp"
+#include "dusk/opt.hpp"
 #include "dusk/perturbation.hpp"
 #include "dusk/response.hpp"
 #include "dusk/tddft.hpp"
@@ -1174,4 +1176,342 @@ TEST_CASE("symmetry: results do not depend on the thread count more than without
     MESSAGE(std::string(x.name) << ": |E(1) - E(8)| " << de << " with symmetry, " << plain << " without; D "
                    << difference(a.wfn.D[0], b.wfn.D[0]) << " / " << difference(c.wfn.D[0], d.wfn.D[0]));
   }
+}
+
+// ---- perturbations, dropping and restoring, saddle points, factories -------------------------------------------------
+
+TEST_CASE("symmetry: a perturbation is judged by strength times its operator, whatever the unit") {
+  const Sys s = prepared(nh3(), 6);
+  double E[2];
+  int order[2];
+  const double unit[2] = {1.0, 1e-9};
+  for (int k = 0; k < 2; ++k) {
+    const double u = unit[k];
+    SCF x = make_scf(s.m, options_for(kHf)), p = make_scf(s.m, options_for(kHf));
+    for (SCF* y : {&x, &p}) y->add_perturbation(electric_field(*y, {0.6 * u, -0.64 * u, 0.48 * u}), 0.01 / u);
+    x.set_symmetry(s.ops);
+    const Result r = x.run();
+    E[k] = r.energy, order[k] = r.symmetry_order;
+    CHECK(std::abs(r.energy - p.run().energy) <= 1e-9);
+  }
+  CHECK(order[0] == order[1]);
+  MESSAGE("orders " << order[0] << " " << order[1] << ", E(1) - E(1e-9) " << E[0] - E[1]);
+}
+
+TEST_CASE("symmetry: the gradient of the user's perturbations is not projected") {
+  const Sys s = prepared(make_mol({{2, {0, 0, 0}}, {1, {0, 0, 0.77}}}, 1), 15);
+  std::array<double, 3> b{}, f{};
+  for (int k = 0; k < 3; ++k) b[k] = s.m.atoms[1].position[k] - s.m.atoms[0].position[k];
+  f = {b[1], -b[0], 0.0};
+  const double len = std::hypot(f[0], f[1]);
+  for (double& v : f) v *= 0.01 / len;
+  SCF x = make_scf(s.m, options_for(kHf), "sto-3g"), p = make_scf(s.m, options_for(kHf), "sto-3g");
+  for (SCF* y : {&x, &p}) y->add_perturbation(electric_field(*y, f), 1.0);
+  x.set_symmetry(s.ops);
+  const Result r = x.run();
+  Matrix d = x.gradient(r);
+  la::axpy(d, -1.0, p.gradient(p.run()));
+  CHECK(la::maxabs(d) <= 1e-6);
+  MESSAGE("HeH+ in a perpendicular field: order " << r.symmetry_order << ", gradient difference " << la::maxabs(d));
+}
+
+TEST_CASE("symmetry: a density-dependent perturbation is tested again at convergence") {
+  const Sys s = prepared(testing_dusk::water(), 25);
+  const bite::Basis bs = load_basis(s.m, "def2-svp");
+  const std::size_t n = bs.nbf();
+  const std::array<double, 3> dir{0.3, 0.8, -0.52};
+  const auto r = bite::multipole(bs, s.m.atoms[0].position, 1);
+  Matrix V(n, n);
+  for (int c = 0; c < 3; ++c)
+    for (std::size_t k = 0; k < n * n; ++k) V.a[k] += dir[c] * r[c * n * n + k];
+  std::vector<double> t;  // Tr DV from the guess to convergence
+  {
+    SCF x = make_scf(s.m, options_for(kHf));
+    x.add_perturbation(callback_perturbation([&](const Matrix& D, Matrix&) {
+      t.push_back(la::dot(D, V));
+      return 0.0;
+    }), 1.0);
+    x.run();
+  }
+  // a one-sided wall that the guess density does not reach
+  const double sgn = t.back() > t.front() ? 1 : -1, wall = t.front() + 0.3 * (t.back() - t.front());
+  SCF x = make_scf(s.m, options_for(kHf)), p = make_scf(s.m, options_for(kHf));
+  for (SCF* y : {&x, &p})
+    y->add_perturbation(callback_perturbation([&](const Matrix& D, Matrix& F) {
+      const double v = std::max(0.0, sgn * (la::dot(D, V) - wall));
+      la::axpy(F, sgn * v * 2, V);
+      return v * v;
+    }), 1.0);
+  x.set_symmetry(s.ops);
+  const Result a = x.run(), b = p.run();
+  CHECK(a.converged);
+  CHECK(a.symmetry_order == 1);
+  CHECK(std::abs(a.energy - b.energy) <= 1e-8);
+  MESSAGE("wall: order " << a.symmetry_order << ", |dE| " << std::abs(a.energy - b.energy) << ", iterations "
+                         << a.iterations << "/" << b.iterations);
+}
+
+TEST_CASE("symmetry: the residual of one operation by shell blocks equals the dense formula") {
+  const Sys s = prepared(nh3(), 7);
+  const SymmetryGroup g(s.ops, s.m);
+  const bite::Basis basis = load_basis(s.m, "def2-tzvp");
+  CHECK(basis.max_l() >= 3);
+  const BasisSymmetry sym(g, basis);
+  std::mt19937 gen(3);
+  std::uniform_real_distribution<double> u(-1, 1);
+  Matrix X(basis.nbf(), basis.nbf());
+  for (double& v : X.a) v = u(gen);
+  double worst = 0;
+  for (std::size_t k = 0; k < g.order(); ++k) {
+    const Matrix T = sym.matrix(static_cast<int>(k));
+    Matrix d = la::gemm(la::gemm(T, true, X, false), false, T, false);
+    la::axpy(d, -1.0, X);
+    worst = std::max(worst, std::abs(la::maxabs(d) - sym.residual(k, X)));
+  }
+  CHECK(worst <= 1e-13);
+  MESSAGE("residual against dense: " << worst);
+}
+
+namespace {
+Molecule tetrahedral(int centre, int Z, double d, int charge = 0, int mult = 1) {
+  const double a = d / std::sqrt(3.0);
+  return make_mol({{centre, {0, 0, 0}}, {Z, {a, a, a}}, {Z, {a, -a, -a}}, {Z, {-a, a, -a}}, {Z, {-a, -a, a}}}, charge, mult);
+}
+Molecule octahedral(int centre, int Z, double d, int charge = 0, int mult = 1) {
+  return make_mol({{centre, {0, 0, 0}}, {Z, {d, 0, 0}}, {Z, {-d, 0, 0}}, {Z, {0, d, 0}},
+                   {Z, {0, -d, 0}}, {Z, {0, 0, d}}, {Z, {0, 0, -d}}}, charge, mult);
+}
+/// a run with the symmetry that ends on the full group, and its distance from the run without
+void check_kept(const std::string& label, const Sys& s, const Options& o, double tol, const char* basis = "def2-svp") {
+  SCF x = make_scf(s.m, o, basis);
+  x.set_symmetry(s.ops);
+  const Result r = x.run(), p = make_scf(s.m, o, basis).run();
+  const bool uhf = o.reference != Reference::Restricted;
+  const double dD = asymmetry_of(x, s.ops, r.wfn.D, uhf);
+  INFO(label);
+  CHECK(r.converged);
+  CHECK(r.symmetry_order == static_cast<int>(s.ops.size()));
+  CHECK_FALSE(r.symmetry_broken);
+  CHECK(dD <= 1e-9);
+  CHECK(std::abs(r.energy - p.energy) <= tol);
+  MESSAGE(label << ": order " << r.symmetry_order << " of " << s.ops.size() << ", D " << dD << ", E - E(plain) "
+                << r.energy - p.energy << ", iterations " << r.iterations << "/" << p.iterations);
+}
+}  // namespace
+
+TEST_CASE("symmetry: a plain run followed by a symmetric one on the same object is exactly invariant") {
+  const Molecule ethylene = make_mol({{6, {0, 0, 0.67}}, {6, {0, 0, -0.67}}, {1, {0.93, 0, 1.23}}, {1, {-0.93, 0, 1.23}},
+                                      {1, {0.93, 0, -1.23}}, {1, {-0.93, 0, -1.23}}});
+  for (const Molecule& m : {nh3(), ethylene}) {
+    const Sys s = prepared(m, 81);
+    SCF x = make_scf(s.m, options_for({"pbe", JKMethod::Direct, SecondOrder::Auto, 4}));
+    const double before = asymmetry_of(x, s.ops, x.run().wfn.D, false);
+    x.set_symmetry(s.ops);
+    const Result r = x.run();
+    const double dD = asymmetry_of(x, s.ops, r.wfn.D, false);
+    CHECK(r.converged);
+    CHECK(r.symmetry_order == static_cast<int>(s.ops.size()));
+    CHECK(dD <= 1e-11);
+    MESSAGE("order " << r.symmetry_order << ": D " << before << " before, " << dD << " after, " << r.iterations
+                     << " iterations");
+  }
+}
+
+TEST_CASE("symmetry: a weakly broken-symmetry start stays broken") {
+  const Sys s = prepared(make_mol({{1, {0, 0, 0}}, {1, {0, 0, 1.21}}}), 82);
+  Options o = options_for(kHf, true);
+  o.broken_symmetry = 45;
+  SCF x = make_scf(s.m, o);
+  const Result start = x.run();
+  x.options().broken_symmetry = 0;
+  const double a = asymmetry_of(x, s.ops, start.wfn.D, true);
+  x.set_symmetry(s.ops);
+  const Result r = x.run();
+  CHECK(r.converged);
+  CHECK(r.energy - start.energy <= 1e-9);
+  MESSAGE("H2 1.21 A: start asymmetry " << a << ", E - E(start) " << r.energy - start.energy << ", broken "
+                                        << r.symmetry_broken << ", <S^2> " << r.s_squared);
+}
+
+TEST_CASE("slow-symmetry: a symmetry dropped for a passing density comes back") {
+  check_kept("C2 PBE", prepared(make_mol({{6, {0, 0, 0}}, {6, {0, 0, 1.25}}}), 83), options_for({"pbe"}), 1e-6);
+  Options core = options_for({"pbe", JKMethod::RI});
+  core.guess = Guess::Core;
+  // at the default grid the two quadratures differ by 4.7e-6 here: compared on the finest grid
+  core.grid_level = 5;
+  check_kept("TiCl4 core guess", prepared(tetrahedral(22, 17, 2.17), 84), core, 1e-6);
+  Options stab = options_for(kHf, true);
+  stab.stability_check = true;
+  check_kept("LiH 4 A UHF stability", prepared(make_mol({{3, {0, 0, 0}}, {1, {0, 0, 4.0}}}), 85), stab, 1e-9);
+}
+
+TEST_CASE("symmetry: the symmetry comes back after a warm start from a run in a field") {
+  const Sys s = prepared(ch4(), 86);
+  SCF x = make_scf(s.m, options_for(kHf));
+  const std::size_t f = x.add_perturbation(electric_field(x, {0.012, -0.0128, 0.0096}), 1.0);
+  x.run();
+  x.set_strength(f, 0.0);
+  x.set_symmetry(s.ops);
+  const Result r = x.run(), p = make_scf(s.m, options_for(kHf)).run();
+  const double dD = asymmetry_of(x, s.ops, r.wfn.D, false);
+  CHECK(r.converged);
+  CHECK(r.symmetry_order == 24);
+  CHECK_FALSE(r.symmetry_broken);
+  CHECK(dD <= 1e-9);
+  CHECK(std::abs(r.energy - p.energy) <= 1e-9);
+  MESSAGE("CH4 after a field: D " << dD << ", |dE| " << std::abs(r.energy - p.energy) << ", iterations " << r.iterations);
+}
+
+TEST_CASE("slow-symmetry: CrO4 2- does not lose the symmetry to the first iterations") {
+  const Sys s = prepared(tetrahedral(24, 8, 1.65, -2), 87);
+  const Options o = options_for({"pbe", JKMethod::RI});
+  SCF x = make_scf(s.m, o);
+  x.set_symmetry(s.ops);
+  const Result r = x.run(), p = make_scf(s.m, o).run();
+  CHECK(r.converged);
+  CHECK(r.symmetry_order == 24);
+  CHECK(r.iterations <= p.iterations + 3);
+  MESSAGE("CrO4 2-: order " << r.symmetry_order << ", iterations " << r.iterations << "/" << p.iterations);
+}
+
+TEST_CASE("slow-symmetry: at a drop the plain Fock matrix orients the open level (CO2+)") {
+  for (unsigned seed : {1u, 2u, 3u}) {
+    const Sys s = prepared(make_mol({{6, {0, 0, 0}}, {8, {0, 0, 1.16}}, {8, {0, 0, -1.16}}}, 1, 2), seed);
+    Options o = options_for({"pbe"}, true);
+    o.convergence = Convergence{}, o.integral_threshold = Options{}.integral_threshold;  // as the review ran it
+    SCF x = make_scf(s.m, o);
+    x.set_symmetry(s.ops);
+    const Result r = x.run();
+    CHECK(r.converged);
+    CHECK(r.iterations <= 15);
+    MESSAGE("CO2+ orientation " << seed << ": " << r.iterations << " iterations, order " << r.symmetry_order);
+  }
+}
+
+TEST_CASE("symmetry: ROHF ignores the symmetry") {
+  const Sys s = prepared(testing_dusk::methyl(), 88);
+  Options o = options_for(kHf, true);
+  o.reference = Reference::RestrictedOpen;
+  SCF x = make_scf(s.m, o);
+  x.set_symmetry(s.ops);
+  const Result r = x.run(), p = make_scf(s.m, o).run();
+  CHECK(r.converged);
+  CHECK(r.symmetry_order == 1);
+  CHECK_FALSE(r.symmetry_broken);
+  CHECK(r.energy == p.energy);
+  CHECK(r.iterations == p.iterations);
+  CHECK(r.wfn.D[0].a == p.wfn.D[0].a);
+  CHECK(r.wfn.C[0].a == p.wfn.C[0].a);
+  CHECK(r.wfn.F[0].a == p.wfn.F[0].a);
+}
+
+TEST_CASE("slow-symmetry: an open shell is not averaged past the third iteration (FeF6 4-)") {
+  // the reference energy is that of a broken-symmetry solution, so of one orientation's grid (spread 2e-4 Eh): the
+  // review's one, Euler angles from mt19937_64(1077), and its default thresholds
+  Molecule m = octahedral(26, 9, 2.1, -4, 5);
+  std::mt19937_64 gen(1077);
+  std::uniform_real_distribution<double> u(0, 1);
+  const double al = 2 * pi * u(gen), be = std::acos(2 * u(gen) - 1), ga = 2 * pi * u(gen);
+  const double ca = std::cos(al), sa = std::sin(al), cb = std::cos(be), sb = std::sin(be), cg = std::cos(ga),
+               sg = std::sin(ga);
+  const Mat3 R{ca * cb * cg - sa * sg, -ca * cb * sg - sa * cg, ca * sb, sa * cb * cg + ca * sg,
+               -sa * cb * sg + ca * cg, sa * sb, -sb * cg, sb * sg, cb};
+  std::array<double, 3> t;
+  t[0] = u(gen), t[1] = -u(gen), t[2] = 2 * u(gen);
+  for (auto& a : m.atoms) {
+    const auto p = a.position;
+    for (int i = 0; i < 3; ++i) a.position[i] = R[3 * i] * p[0] + R[3 * i + 1] * p[1] + R[3 * i + 2] * p[2] + t[i];
+  }
+  Sys s{m, detect_symmetry(m)};
+  symmetrise(s.m, s.ops);
+  Options o = options_for({"pbe", JKMethod::RI}, true);
+  o.convergence = Convergence{}, o.integral_threshold = Options{}.integral_threshold;
+  SCF x = make_scf(s.m, o);
+  x.set_symmetry(s.ops);
+  const Result r = x.run();
+  CHECK(r.converged);
+  CHECK(std::abs(r.energy + 1860.53839) <= 1e-5);
+  MESSAGE("FeF6 4-: E " << std::setprecision(12) << r.energy << ", order " << r.symmetry_order << ", " << r.iterations
+                        << " iterations");
+}
+
+TEST_CASE("symmetry: a field scan under second order keeps the symmetry") {
+  const Sys s = prepared(make_mol({{9, {0, 0, 0}}, {1, {0, 0, 0.92}}}), 90);
+  std::array<double, 3> axis{};
+  for (int k = 0; k < 3; ++k) axis[k] = s.m.atoms[1].position[k] - s.m.atoms[0].position[k];
+  const double len = std::hypot(axis[0], axis[1], axis[2]);
+  for (double& v : axis) v /= len;
+  for (bool stability : {false, true}) {
+    Options o = options_for(kHfSo);
+    o.stability_check = stability;
+    SCF x = make_scf(s.m, o);
+    const std::size_t f = x.add_perturbation(electric_field(x, axis), 0.0);
+    x.set_symmetry(s.ops);
+    for (double field : {0.0, 0.002, 0.004, 0.008}) {
+      x.set_strength(f, field);
+      const Result r = x.run();
+      const double dD = asymmetry_of(x, s.ops, r.wfn.D, false);
+      CHECK(r.converged);
+      CHECK(r.symmetry_order == 8);
+      CHECK(dD <= 1e-11);
+      MESSAGE("HF field " << field << ", stability " << stability << ": order " << r.symmetry_order << ", D " << dD);
+    }
+  }
+}
+
+TEST_CASE("slow-symmetry: CO2+ under second order") {
+  const Sys s = prepared(make_mol({{6, {0, 0, 0}}, {8, {0, 0, 1.16}}, {8, {0, 0, -1.16}}}, 1, 2), 1);
+  Options o = options_for({"pbe", JKMethod::Direct, SecondOrder::On}, true);
+  o.convergence = Convergence{}, o.integral_threshold = Options{}.integral_threshold;
+  SCF x = make_scf(s.m, o);
+  x.set_symmetry(s.ops);
+  const Result r = x.run();
+  CHECK(r.converged);
+  CHECK(r.iterations <= 15);
+  MESSAGE("CO2+ second order: " << r.iterations << " iterations, order " << r.symmetry_order);
+}
+
+namespace {
+/// a converged run with the symmetry of s, for its Result::lowest_hessian_eigenvalue
+double lowest_with_symmetry(const Sys& s, const Options& o) {
+  SCF x = make_scf(s.m, o);
+  x.set_symmetry(s.ops);
+  const Result r = x.run();
+  CHECK(r.converged);
+  return r.lowest_hessian_eigenvalue;
+}
+}  // namespace
+
+TEST_CASE("slow-symmetry: a symmetric saddle point is found (Ni atom, N2, N3)") {
+  const double ni = lowest_with_symmetry(prepared(make_mol({{28, {0, 0, 0}}}), 91), options_for(kHf, true));
+  CHECK(ni < -1e-4);
+  MESSAGE("Ni atom singlet UHF: " << ni);
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    const double v = lowest_with_symmetry(prepared(make_mol({{7, {0, 0, 0}}, {7, {0, 0, 1.8}}}), seed),
+                                          options_for({"pbe", JKMethod::Direct, SecondOrder::On}));
+    CHECK(std::abs(v - 0.3213) <= 1e-3);
+    MESSAGE("N2 1.8 A, orientation " << seed << ": " << v);
+  }
+  const double n3 = lowest_with_symmetry(
+      prepared(make_mol({{7, {0, 0, 0}}, {7, {0, 0, 1.18}}, {7, {0, 0, -1.18}}}, 0, 2), 92), options_for(kHf, true));
+  CHECK(std::abs(n3 + 0.0048) <= 1e-3);
+  MESSAGE("N3 UHF: " << n3);
+}
+
+TEST_CASE("symmetry: a factory that moves the atoms is refused") {
+  Molecule m = tilted(nh3(), 93);
+  for (auto& a : m.atoms)
+    for (double& x : a.position) x = std::round(x * 1e4) / 1e4;  // as read from a file: not exactly symmetric
+  const Options o = options_for(kHf);
+  const SCFFactory moving = [&](const Molecule& g) {
+    Molecule t = g;
+    auto ops = detect_symmetry(t);
+    symmetrise(t, ops);
+    return make_scf(t, o, "sto-3g");
+  };
+  const SCFFactory plain = [&](const Molecule& g) { return make_scf(g, o, "sto-3g"); };
+  CHECK_THROWS_AS(hessian_fd_scf(m, moving), std::invalid_argument);
+  CHECK_THROWS_AS(optimize_scf(m, moving), std::invalid_argument);
+  CHECK_NOTHROW(hessian_fd_scf(m, plain));
+  CHECK_NOTHROW(optimize_scf(m, plain));
 }

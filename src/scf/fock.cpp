@@ -331,8 +331,8 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
     Timer tm("jk_setup");
     // within what the Fock builders left of the J/K share (MemoryPlan::reserved)
     hjk_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved));
-    if (bx_ != 0) hjk_sr_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes()),
-        omega_);
+    if (bx_ != 0)
+      hjk_sr_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes()), omega_);
   }
   {
     Timer tm("jk_build");

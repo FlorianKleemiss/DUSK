@@ -321,8 +321,7 @@ std::vector<std::size_t> prune_points(const bite::Basis& basis, dft::Grid& grid,
 
 std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
                                      const Options& opt, double omega, const SymmetryGroup* group,
-                                         const BasisSymmetry* sym,
-                                     std::shared_ptr<JKBuilder> shared_j,
+                                     const BasisSymmetry* sym, std::shared_ptr<JKBuilder> shared_j,
                                      std::shared_ptr<const bite::PointPotentialPlan> plan) {
   const std::vector<double> mult = group ? group->atom_weights() : std::vector<double>{};
   const int level = opt.cosx_grid_level;

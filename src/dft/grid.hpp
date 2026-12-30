@@ -28,8 +28,7 @@ struct Grid {
 /// (the unique atoms of a symmetry with their orbit sizes). Points are dropped by the weight before the factor, and the
 /// Becke partition runs over all atoms either way.
 Grid make_grid(const Molecule& mol, int level, int threads = 0, int radial_points = 0,
-    GridPruning pruning = GridPruning::On,
-               const std::vector<double>& multiplicity = {});
+               GridPruning pruning = GridPruning::On, const std::vector<double>& multiplicity = {});
 
 /// The points (3 per point), weights and atom of each, reordered into blocks: what make_grid returns for its points.
 Grid block_grid(const std::vector<double>& xyz, const std::vector<double>& w, const std::vector<int>& atom);

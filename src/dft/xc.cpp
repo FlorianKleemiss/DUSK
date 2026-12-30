@@ -334,7 +334,7 @@ struct XC::Impl {
        int radial_points, int nl_level, bool inc, bool polarized, GridPruning prune, const GridChoice& choice)
       : basis(b), f(parse_functional(method)),
         grid(choice.grid ? *choice.grid : timed_grid(mol, level, nt, radial_points, prune, choice.symmetry)),
-            threads(nt),
+        threads(nt),
         incremental(inc) {
     if (nl_level < 0 || nl_level > 5) throw std::invalid_argument("nl_grid_level must be 0 (automatic) or 1..5");
     // the laplacian needs the AO second derivatives; their six components are reduced to the laplacian at once
@@ -469,8 +469,7 @@ struct XC::Impl {
 
 XC::XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
        double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized,
-           GridPruning grid_pruning,
-       const GridChoice& choice)
+       GridPruning grid_pruning, const GridChoice& choice)
     : impl_(std::make_unique<Impl>(mol, basis, method, grid_level, threads, cache_mb, radial_points, nl_grid_level,
                                    incremental, polarized, grid_pruning, choice)) {
   impl_->method = method, impl_->level = grid_level, impl_->radial_points = radial_points, impl_->nl_level = nl_grid_level;

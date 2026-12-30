@@ -21,7 +21,6 @@ namespace dusk {
 /// then to be projected on the invariant gradients.
 Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options& opt,
                     const std::vector<bite::EcpCenter>& ecp, FockModel& model, const Wavefunction& wf,
-                        bool grid_response,
-                    bool symmetric = false);
+                    bool grid_response, bool symmetric = false);
 
 }  // namespace dusk

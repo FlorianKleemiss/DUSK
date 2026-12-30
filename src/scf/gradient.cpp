@@ -162,8 +162,7 @@ void ri_exchange_gradient(const bite::Basis& basis, RIBuilder& ri, const std::ve
 
 Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options& opt,
                     const std::vector<bite::EcpCenter>& ecp, FockModel& model, const Wavefunction& wf,
-                        bool grid_response,
-                    bool symmetric) {
+                    bool grid_response, bool symmetric) {
   const std::size_t n = basis.nbf(), na = mol.atoms.size(), nn = n * n;
   const int nat = (int)na, ns = wf.unrestricted ? 2 : 1;
   const double occ = wf.unrestricted ? 1.0 : 2.0;  // restricted: D[0] is the alpha density
