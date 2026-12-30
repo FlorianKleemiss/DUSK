@@ -20,6 +20,7 @@
 #include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 #include "dusk/solvent.hpp"
+#include "dusk/symmetry.hpp"
 
 struct dusk_scf {
   std::unique_ptr<dusk::SCF> scf;
@@ -267,6 +268,62 @@ int dusk_set_hessian_aux_basis(dusk_scf* scf, const char* aux) {
   });
 }
 
+int dusk_find_symmetry(size_t natom, const int* Z, double* xyz, double tolerance, double* ops, size_t nops,
+                       size_t* nop, double* shift) {
+  return guard([&] {
+    if (!natom || !Z || !xyz || !nop) bad("natom must be > 0 and Z, xyz, nop must not be NULL");
+    if (!finite_positive(tolerance)) bad("invalid tolerance (finite and > 0)");
+    dusk::Molecule mol;
+    for (size_t i = 0; i < natom; ++i) mol.atoms.push_back({Z[i], {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]}});
+    double moved = 0;
+    const auto found = dusk::find_symmetry(mol, tolerance, &moved);
+    need_room(ops, nops, 12 * found.size(), false, "dusk_find_symmetry ops");
+    for (const auto& g : found) {
+      ops = std::copy(g.W.begin(), g.W.end(), ops);
+      ops = std::copy(g.t.begin(), g.t.end(), ops);
+    }
+    for (size_t i = 0; i < natom; ++i) std::copy(mol.atoms[i].position.begin(), mol.atoms[i].position.end(), xyz + 3 * i);
+    *nop = found.size();
+    if (shift) *shift = moved;
+    return 0;
+  });
+}
+
+int dusk_symmetrise(size_t natom, const int* Z, double* xyz, size_t nop, double* ops, double* shift) {
+  return guard([&] {
+    if (!natom || !Z || !xyz || !nop || !ops) bad("natom and nop must be > 0 and Z, xyz, ops must not be NULL");
+    dusk::Molecule mol;
+    for (size_t i = 0; i < natom; ++i) mol.atoms.push_back({Z[i], {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]}});
+    std::vector<dusk::SymmetryOperation> g(nop);
+    for (size_t k = 0; k < nop; ++k) {
+      std::copy(ops + 12 * k, ops + 12 * k + 9, g[k].W.begin());
+      std::copy(ops + 12 * k + 9, ops + 12 * k + 12, g[k].t.begin());
+    }
+    const double moved = dusk::symmetrise(mol, g);
+    for (const auto& o : g) {
+      ops = std::copy(o.W.begin(), o.W.end(), ops);
+      ops = std::copy(o.t.begin(), o.t.end(), ops);
+    }
+    for (size_t i = 0; i < natom; ++i) std::copy(mol.atoms[i].position.begin(), mol.atoms[i].position.end(), xyz + 3 * i);
+    if (shift) *shift = moved;
+    return 0;
+  });
+}
+
+int dusk_set_symmetry(dusk_scf* scf, size_t nop, const double* ops) {
+  return guard([&] {
+    auto& s = *need(scf).scf;
+    if (nop && !ops) bad("ops is NULL");
+    std::vector<dusk::SymmetryOperation> g(nop);
+    for (size_t k = 0; k < nop; ++k) {
+      std::copy(ops + 12 * k, ops + 12 * k + 9, g[k].W.begin());
+      std::copy(ops + 12 * k + 9, ops + 12 * k + 12, g[k].t.begin());
+    }
+    s.set_symmetry(g);
+    return 0;
+  });
+}
+
 int dusk_destroy(dusk_scf* scf) {
   delete scf;
   return 0;
@@ -429,6 +486,8 @@ int dusk_run(dusk_scf* scf, dusk_result* result) {
       }
       r.e_solvent = comp("solvent");
       r.hessian_eigenvalue_converged = h.res.hessian_eigenvalue_converged ? 1 : 0;
+      r.symmetry_order = h.res.symmetry_order;
+      r.symmetry_broken = h.res.symmetry_broken ? 1 : 0;
       std::memcpy(result, &r, std::min(result->struct_size, sizeof r));  // caller sets struct_size
     }
     return h.res.converged ? 0 : 1;

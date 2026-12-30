@@ -581,7 +581,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
   double held = 0, freed = 0;
   {
     const FockModel::MemoryPlan& plan = model.memory_plan();
-    held = plan.jk + plan.jk_sr + plan.scf;
+    held = plan.jk + plan.jk_sr + plan.scf + model.reduced_jk_bytes();
     if (dft::XC* xc = model.xc()) {
       const double cache = static_cast<double>(xc->ao_cache_bytes());
       held += static_cast<double>(xc->buffer_bytes());

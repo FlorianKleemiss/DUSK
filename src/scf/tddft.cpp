@@ -373,7 +373,7 @@ bool z_solve_occupied(Ctx& c, const Vec& b, double tol, int max_iterations, Vec&
   const bool low = opt.ri_mixed_precision && tol >= 1e-6;
   // Tight solves restart the conjugate gradients on the full grid and lose more there than the coarse steps save; VV10 costs
   // the same on both grids
-  bool coarse = opt.xc_coarse_level > 0 && fm.xc() && tol >= kCoarseKernelTol && fm.xc()->functional().vv10_b == 0;
+  bool coarse = opt.xc_coarse_level > 0 && fm.has_xc() && tol >= kCoarseKernelTol && fm.functional().vv10_b == 0;
   std::vector<Matrix> D, Co;
   for (std::size_t s = 0; s < ns; ++s) D.push_back(c.r.wfn.D[s]), Co.push_back(sp.Co[s]);
   auto norm = [](const Vec& v) { return std::sqrt(dot(v, v)); };

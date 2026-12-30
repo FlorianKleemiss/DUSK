@@ -866,9 +866,9 @@ TEST_CASE("jk: J and K of a range-separated hybrid from one fitted tensor") {
   const auto two = sum(k_of(make_jk(basis, &aux, with(JKMethod::RI)), &J2), k_of(make_jk(basis, &aux, with(JKMethod::RI), om)));
   Options small = with(JKMethod::RI);
   small.memory_mb = 0.01;
-  const auto one = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, false, sr, om), &J1);
-  const auto direct = k_of(std::make_unique<RIBuilder>(basis, aux, small, 0.0, false, sr, om), &Jd);
-  const auto single = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, true, sr, om), &Jf);
+  const auto one = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, false, nullptr, sr, om), &J1);
+  const auto direct = k_of(std::make_unique<RIBuilder>(basis, aux, small, 0.0, false, nullptr, sr, om), &Jd);
+  const auto single = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, true, nullptr, sr, om), &Jf);
   const double e2 = la::dot(D, two[0]) - la::dot(D, exact[0]), e1 = la::dot(D, one[0]) - la::dot(D, exact[0]);
   MESSAGE("exchange energy error: two fits ", -e2, ", one tensor ", -e1, "; max|K1 - K2| = ", max_diff(one, two));
   CHECK(std::abs(e2) < 2e-5);

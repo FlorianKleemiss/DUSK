@@ -8,11 +8,28 @@
 #include <vector>
 
 #include <bite/density_fitting.hpp>
+#include <bite/fock.hpp>
 
 #include "core/scratch.hpp"
 #include "integrals/jk.hpp"
 
 namespace dusk {
+
+class BasisSymmetry;
+
+/// The shell permutations of a symmetry group in BITE's layout, image[g * nshell + s]; empty (order 0, no symmetry to
+/// BITE) for a null group
+struct ShellImages {
+  explicit ShellImages(const BasisSymmetry* s);
+  bite::ShellSymmetry get() const { return {order, image.data()}; }
+  std::size_t order = 0;
+  std::vector<std::uint32_t> image;
+};
+
+/// The integral-direct J/K builder. With `sym` J and K are skeletons from the unique shell quartets (bite/fock.hpp,
+/// SYMMETRY): their average over the group is J and K, the densities must be invariant, build_nonsymmetric throws.
+std::unique_ptr<JKBuilder> make_direct_jk(const bite::Basis& basis, const Options& opt, double omega,
+                                          std::shared_ptr<const BasisSymmetry> sym = {});
 
 /// Four-centre integrals held in memory: a thin wrapper over bite::StoredJK (bite/stored_jk.hpp), which owns the storage,
 /// the screening and the file format. The operator (omega) is fixed when the tensor is created. Linear in D, any matrix is
@@ -20,7 +37,9 @@ namespace dusk {
 class StoredJK final : public JKBuilder {
  public:
   /// Computes and stores the integrals. Throws std::runtime_error naming the needed megabytes if they exceed opt.memory_mb.
-  StoredJK(const bite::Basis& basis, const Options& opt, double omega = 0.0);
+  /// With `sym` only the unique quartets are stored, and J and K are skeletons as make_direct_jk's.
+  StoredJK(const bite::Basis& basis, const Options& opt, double omega = 0.0,
+           std::shared_ptr<const BasisSymmetry> sym = {});
   /// Reads a tensor written by save(). Throws std::runtime_error (bite's reason) if the file is missing, truncated or
   /// corrupt (checksum), is for another basis, geometry, omega or integral_threshold, or does not fit opt.memory_mb.
   StoredJK(const bite::Basis& basis, const Options& opt, const std::filesystem::path& file, double omega = 0.0);
@@ -56,7 +75,8 @@ void wait_eri_save(const std::filesystem::path& file);
 double finish_eri_save(const std::filesystem::path& file);
 
 /// Exact bytes a StoredJK of this basis, threshold and omega holds (bite::StoredJK::bytes_needed).
-std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega = 0.0);
+std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega = 0.0,
+                            const BasisSymmetry* sym = nullptr);
 
 /// Stored four-centre integrals that do not fit Options::memory_mb, kept on disk (Options::spill, scratch_dir): a streaming
 /// StoredJK reads them back on every build with a buffer of 3/4 of memory_mb (at least one shell-quartet block). The file
@@ -90,6 +110,12 @@ class SpilledJK final : public JKBuilder {
   int builds_ = 0;  ///< streamed builds so far (Spill::Auto measures the second one both ways)
 };
 
+/// The unique auxiliary shells of a symmetry group, for RIBuilder (below)
+struct RISymmetry {
+  std::shared_ptr<const BasisSymmetry> aux;  ///< the group's action on the auxiliary basis
+  bool exchange;                             ///< false: J only, a K request throws std::logic_error
+};
+
 /// Density-fitted J and K (Coulomb metric), (mu nu|la si) ~ sum_Q B[mu nu][Q] B[la si][Q], B = (mu nu|P) M^-1/2.
 /// B is held as the shell-pair blocks of bite's b_tensor_pairs over the significant shell pairs only (pairs whose
 /// three-index integrals are all screened are exact zero rows and are skipped: memory and K work scale with the kept
@@ -109,6 +135,10 @@ class SpilledJK final : public JKBuilder {
 /// build_nonsymmetric: the antisymmetric part of K from the whole fitted tensor (2 nbf^2 naux doubles, refused above
 /// the budget).
 /// omega != 0 selects the range-separated operator (one fitter per omega), the same for metric and integrals.
+/// With RISymmetry (docs/symmetry.md) B has the columns of the unique auxiliary shells only, and J and K are skeletons:
+/// their average over the group is what the builder without it gives. Such a builder takes invariant densities only,
+/// its tensor is in core (std::runtime_error if it does not fit), and b() and build_nonsymmetric() throw. Not together
+/// with sr (std::invalid_argument): the triangular factor U mixes the columns, so B's do not transform like the shells.
 class RIBuilder final : public JKBuilder {
  public:
   /// single: B stored as float (K and J still accumulate in double).
@@ -116,7 +146,7 @@ class RIBuilder final : public JKBuilder {
   /// the Coulomb fit (mu nu| ~ V M^-1 (P|, K = V M^-1 W M^-1 V^T, W = M + sr (P|erfc|Q). X X^T = M^-1 as before,
   /// X^T W X = U U^T (eigenvalues between 1 + sr and 1, U upper triangular): B = V X U, K = B B^T, J = B (U^T U)^-1 B^T.
   RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
-            bool single = false, double sr = 0, double omega_sr = 0);
+            bool single = false, const RISymmetry* sym = nullptr, double sr = 0, double omega_sr = 0);
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_occ(const std::vector<Matrix>& C, const std::vector<Matrix>& D, std::vector<Matrix>* J,
@@ -128,7 +158,8 @@ class RIBuilder final : public JKBuilder {
                       std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   /// With Z = B Co [nu][k][Q]: from Y, V = Z (Zy^T Co) + Zy (Z^T Co), Zy = B Y; for any D, V = sum_nu B (D Z). B not in core:
   /// one pass over its batches with Y, two without (one more for the first Z), two such blocks of all Q in memory; false
-  /// when they do not fit 3/4 of the budget (a batch has the last quarter).
+  /// when they do not fit 3/4 of the budget (a batch has the last quarter), and for a reduced builder (V would be a
+  /// skeleton in some columns only, which no average completes).
   bool exchange_occupied(const std::vector<Matrix>& Co, const std::vector<Matrix>& D, const std::vector<Matrix>* Y, bool low,
                          std::vector<Matrix>& V) override;
   // a new vector, not `= {}` (operator=(initializer_list) keeps the capacity)
@@ -141,7 +172,17 @@ class RIBuilder final : public JKBuilder {
   /// JKBuilder::set_low_precision): B rows rounded to float in the gather, sgemm half-transform, ssyrk (build_response:
   /// sgemm, and Zo kept as float) per column slice added to the double K.
   bool set_low_precision(bool on) override { return low_ = on && in_core(); }
-  bool set_occupied_only(bool on) override { return occ_only_ = on && in_core(); }
+  // not for a reduced builder: K = V M^-1 V^T needs the averaged K W
+  bool set_occupied_only(bool on) override { return occ_only_ = on && in_core() && !sym_; }
+  bool reduced() const { return sym_ != nullptr; }
+  /// The group acting on the orbital and auxiliary bases, for set_invariant_density(); only a whole builder that is not
+  /// in core takes them.
+  void set_symmetry(std::shared_ptr<const BasisSymmetry> orbital, std::shared_ptr<const BasisSymmetry> aux);
+  /// J of the following builds, of invariant densities only, from one shell pair per orbit: a skeleton, whose average
+  /// over the group is J (docs/symmetry.md). True if that is in effect (set_symmetry() given and B not in core).
+  bool set_invariant_density(bool on) { return skeleton_ = on && orb_sym_ && !in_core(); }
+  std::size_t columns() const { return ncol_; }  ///< of B: naux, or the functions of the unique auxiliary shells
+  std::size_t tensor_bytes() const { return B_.size() * sizeof(double) + B32_.size() * sizeof(float); }  ///< of B; tests
   bool in_core() const { return !B_.empty() || !B32_.empty(); }
   const bite::FitInfo& fit_info() const { return fitter_.info(); }
   /// B[mu nu][q] of the in-core tensor (0 for a skipped pair); for tests.
@@ -162,7 +203,9 @@ class RIBuilder final : public JKBuilder {
   /// Estimate of estimated_bytes() of a builder for these arguments with B in core, before any integral is computed:
   /// B of the significant shell pairs (aux.nbf() columns, no metric functions dropped), the temporary block and the
   /// thread buffers. For FockModel's split of memory_mb between the two builders of a range-separated hybrid.
-  static std::size_t in_core_bytes(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega);
+  /// columns: of B, 0 for aux.nbf().
+  static std::size_t in_core_bytes(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
+                                   std::size_t columns = 0);
   /// In core: the budget becomes at most bytes - thread_bytes() (it only decides build_response's B Co then).
   /// Direct: unchanged (the batches and Z were sized for it).
   void limit_memory(std::size_t bytes) override;
@@ -215,6 +258,17 @@ class RIBuilder final : public JKBuilder {
   void exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                 const Matrix* Wo = nullptr);
   std::size_t direct_columns(std::size_t rank) const;  ///< columns of W per pass of direct K
+  std::vector<double> symmetric_root(Matrix& L) const;
+  void reduced_tensor(const bite::Basis& aux, const std::vector<bite::ShellPair>& pairs, bool exchange);
+  std::shared_ptr<const BasisSymmetry> sym_;  ///< of the auxiliary basis; null: the whole builder
+  std::vector<std::size_t> cols_;             ///< reduced: the auxiliary function of each column of B
+  std::shared_ptr<const BasisSymmetry> orb_sym_, aux_sym_;  ///< set_symmetry
+  std::vector<std::size_t> pair_orbit_;       ///< orb_sym_->pair_orbits()
+  bool skeleton_ = false;                     ///< set_invariant_density
+  /// J not in core of skeleton_: d, j are the nd densities and Coulomb matrices, d is overwritten
+  void skeleton_coulomb(std::size_t nd, std::vector<double>& d, std::vector<double>& j);
+  std::vector<double> mult_;                  ///< reduced: its orbit size
+  std::size_t ncol_ = 0, q0_ = 0;             ///< columns of B, and the leading zero ones (dropped by the fitter)
 
   const bite::Basis& basis_;
   int threads_;

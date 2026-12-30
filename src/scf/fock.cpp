@@ -1,10 +1,11 @@
 #include "scf/fock.hpp"
 
-#include "cosx/cosx.hpp"
-
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
+#include "core/symmetry.hpp"
 #include "core/timer.hpp"
+#include "cosx/cosx.hpp"
+#include "dft/grid.hpp"
 #include "integrals/jk_builders.hpp"
 
 #include <algorithm>
@@ -30,19 +31,41 @@ Options with_jk_share(const Options& opt, double bytes) {
   o.memory_mb = std::max(bytes, 0.0) / 0.75 / kMB;
   return o;
 }
+// the builder in double precision again, also when a build throws
+struct LowOff {
+  JKBuilder* jk;
+  ~LowOff() { if (jk) jk->set_low_precision(false); }
+};
+// RIBuilder::set_invariant_density for a scope (null: nothing)
+struct SkeletonJ {
+  RIBuilder* ri;
+  const bool on;
+  explicit SkeletonJ(RIBuilder* b) : ri(b), on(b && b->set_invariant_density(true)) {}
+  ~SkeletonJ() { if (ri) ri->set_invariant_density(false); }
+};
+// as make_jk
+bool ri_single(const Options& opt) { return opt.ri_single_precision || std::getenv("DUSK_RI_SINGLE") != nullptr; }
+// a reduced RI builder pays below this share of the auxiliary functions
+constexpr double kReducedRi = 0.7;
+// One atom's grid stands for the m equal atoms of its orbit, so its error adds up m times: C60 (m = 60) in def2-SVP was
+// off by up to 0.9 mEh (PBE) and 4.9 mEh (HF COSX) at the default levels. Finer reduced grids from these m on (XC + 1;
+// COSX + 1, above kHugeOrbit + 2), but never one with more points than the whole grid of the level asked for (the
+// unpruned level 5 has ten times the points of level 4: ferrocene, 3 unique of 21 atoms, stays at 4)
+constexpr std::size_t kLargeOrbit = 10, kHugeOrbit = 24;
 }  // namespace
 
 std::unique_ptr<JKBuilder> FockModel::make_full(const bite::Basis* aux, const Options& opt, const Molecule* mol, bool save) const {
   if (one_tensor_)
-    return std::make_unique<RIBuilder>(*basis_, *aux, opt, 0.0, opt.ri_single_precision || std::getenv("DUSK_RI_SINGLE") != nullptr,
-                                       bx_ / ax_, omega_);
+    return std::make_unique<RIBuilder>(*basis_, *aux, opt, 0.0, ri_single(opt), nullptr, bx_ / ax_, omega_);
   return make_jk(*basis_, aux, opt, 0.0, mol, save);
 }
 
-FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
+FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& options,
                      const Matrix& H, const std::vector<Term>& terms, bool unrestricted, JKCallback external_jk,
-                     const bite::Basis* hessian_aux)
-    : H_(H), terms_(terms), uhf_(unrestricted), enuc_(mol.nuclear_repulsion()), mol_(&mol), basis_(&basis), haux_(nullptr), opt_(opt) {
+                     const bite::Basis* hessian_aux, bool symmetric)
+    : mol_(mol), aux_(aux), H_(H), terms_(terms), uhf_(unrestricted), enuc_(mol.nuclear_repulsion()), basis_(&basis),
+      haux_(nullptr), opt_(options) {
+  Options opt = options;
   const bool hooked = (bool)external_jk;
   hooked_ = hooked;
   // redundant when the Fock builds are RI already: then the response uses them (a host J/K hook is never RI)
@@ -52,8 +75,8 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   // Kohn-Sham: exact exchange ax K(1/r) + bx K(erfc(omega r)/r), plus Vxc; HF is ax = 1
   std::string method_lc = opt.method;
   for (char& c : method_lc) c = (char)std::tolower((unsigned char)c);
-  const bool ks = method_lc != "hf";
-  dft::Functional fun;
+  const bool ks = ks_ = method_lc != "hf";
+  dft::Functional& fun = fun_;
   if (ks) {
     fun = dft::parse_functional(opt.method);
     ax_ = fun.alpha, bx_ = fun.beta;
@@ -61,6 +84,9 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       throw std::invalid_argument("set_jk_builder: method '" + opt.method +
                                   "' has range-separated exact exchange, which needs a long-range K the external builder cannot give");
   }
+  if (ax_ == 0 && bx_ == 0 && !hooked && opt.jk == JKMethod::COSX) opt.jk = JKMethod::Auto;  // no exact exchange: J alone, without the COSX grid
+  method_ = opt.jk;
+  cosx_ = !hooked && opt.jk == JKMethod::COSX;
   omega_ = -fun.omega;
   one_tensor_ = opt.ri_rsh_one_tensor && bx_ != 0 && ax_ > 0 && ax_ + bx_ > 0.05 * ax_ && aux && !hooked &&
                 resolve_jk_method(basis, true, opt, 0.0) == JKMethod::RI;
@@ -69,15 +95,28 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   // of memory_mb after them and the SCF's own matrices
   plan_.total = opt.memory_mb * kMB;
   const double jk_share = 0.75 * plan_.total;
+  ri_ = aux && !hooked && (cosx_ || resolve_jk_method(basis, true, opt, 0.0) == JKMethod::RI);
+  // in a symmetric run the whole RI builders are made on first use only; the plan reserves what they would take
+  const bool later = ri_ && !cosx_ && symmetric;
+  exact_ = !hooked && !cosx_ && (opt.jk == JKMethod::Auto ? !aux : opt.jk != JKMethod::RI);
+  // as are the whole stored (or spilled) exact ones; an integral-direct one holds nothing and is made now
+  auto exact_later = [&](const Options& o, double omega, double& planned) {
+    if (!(symmetric && exact_ && opt.jk != JKMethod::Direct && opt.eri_file.empty())) return false;
+    const double bytes = (double)stored_jk_bytes(basis, o, omega), mem = o.memory_mb * kMB;
+    if (bytes > mem && o.spill == Spill::Never) return false;
+    planned = bytes <= mem ? bytes : 0.75 * mem;  // on disk: the read buffer
+    return true;
+  };
+  bool defer_jk = false, defer_sr = false;
   // a range-separated hybrid with RI: both tensors in core if they fit the J/K share together, else half of it each
   // (the K(1/r) builder alone in core would leave the other too little: many passes of integral-direct RI)
-  bool split = false;
-  if (bx_ != 0 && !one_tensor_ && aux && !hooked && resolve_jk_method(basis, true, opt, 0.0) == JKMethod::RI) {
+  bool& split = split_;
+  if (short_range() && aux && !hooked && resolve_jk_method(basis, true, opt, 0.0) == JKMethod::RI) {
     Timer tm("jk_setup");
     split = (double)RIBuilder::in_core_bytes(basis, *aux, opt, 0.0) + (double)RIBuilder::in_core_bytes(basis, *aux, opt, -fun.omega) >
             jk_share;
   }
-  {
+  if (!later) {
     Timer tm("jk_setup");
     if (hooked) {  // SCF::set_jk_builder replaces every builder; what it cannot express is refused
       if (opt.jk == JKMethod::RI)
@@ -85,29 +124,39 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       if (opt.jk == JKMethod::COSX)
         throw std::invalid_argument("set_jk_builder: Options::jk = COSX is DUSK's own semi-numerical exchange and bypasses the external builder");
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
-    } else {
+    } else if (!(cosx_ && symmetric) && !(defer_jk = exact_later(opt, 0.0, plan_.jk))) {  // COSX: nothing the plan counts
       // an eri_file computed here is written in the background; SCF::run waits for it (finish_eri_save)
       Options o = split ? with_jk_share(opt, jk_share / 2) : opt;
-      if (ax_ == 0 && bx_ == 0 && o.jk == JKMethod::COSX) o.jk = JKMethod::Auto;  // no exact exchange: J alone, without the COSX grid
       jk_ = make_full(aux, o, &mol, true);
     }
   }
-  plan_.jk = (double)jk_->memory_bytes();
-  if (auto* cx = dynamic_cast<CosxBuilder*>(jk_.get()); cx && ks) cx->set_share(ax_);
-  if (bx_ != 0 && !one_tensor_) {
+  if (!defer_jk) plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0;
+  if (auto* cx = dynamic_cast<CosxBuilder*>(jk_.get()); cx && ks) cx->set_share(ax_);  // cosx() does it for those made later
+  if (later) {
     Timer tm("jk_setup");
-    jk_sr_ = make_jk(basis, aux, with_jk_share(opt, split ? jk_share / 2 : jk_share - plan_.jk), omega_, &mol);
-    plan_.jk_sr = (double)jk_sr_->memory_bytes();
+    plan_.jk = std::min((double)RIBuilder::in_core_bytes(basis, *aux, ri_options(false), 0.0), split ? jk_share / 2 : jk_share);
+  }
+  if (short_range()) {
+    Timer tm("jk_setup");
+    if (later) {
+      plan_.jk_sr = std::min((double)RIBuilder::in_core_bytes(basis, *aux, ri_options(true), omega_),
+                             split ? jk_share / 2 : jk_share - plan_.jk);
+    } else if (!(cosx_ && symmetric) &&
+               !(defer_sr = exact_later(with_jk_share(opt, jk_share - plan_.jk), omega_, plan_.jk_sr))) {
+      jk_sr_ = make_jk(basis, aux, with_jk_share(opt, split ? jk_share / 2 : jk_share - plan_.jk), omega_, &mol);
+      plan_.jk_sr = (double)jk_sr_->memory_bytes();
+    }
   }
   // build_response's B Co (second-order steps; RI-K in core): only within what the builders leave of the J/K share
-  if (ax_ != 0) {
+  if (ax_ != 0 && (jk_ || later)) {
     // the occupied columns of build_response's factors: both spins, or the alpha orbitals of a restricted reference
     const int ne = std::max(0, mol.nelectrons());
     const std::size_t r = (std::size_t)(unrestricted ? ne : std::max(0, (ne + mol.multiplicity - 1) / 2));
-    const double with = (double)jk_->memory_bytes(r);
+    double with = jk_ ? (double)jk_->memory_bytes(r) : plan_.jk + 8.0 * (double)basis.nbf() * (double)r * (double)aux->nbf();
+    if (!jk_ && with > (split ? jk_share / 2 : jk_share)) with = plan_.jk;
     if (with > plan_.jk && with + plan_.jk_sr <= jk_share) plan_.response = with - plan_.jk;
   }
-  jk_->limit_memory((std::size_t)std::max(0.0, jk_share - plan_.jk_sr));
+  if (jk_) jk_->limit_memory((std::size_t)std::max(0.0, jk_share - plan_.jk_sr));
   // The chunk buffers of integral-direct Fock builds are free again when a Hessian product runs, but the fitting tensor
   // stays allocated during the next Fock build: these buffers get what it leaves, at least a quarter of their window
   // (one buffer a thread)
@@ -115,10 +164,11 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     double window = 0;
     for (const JKBuilder* b : {jk_.get(), jk_sr_.get()})
       if (b) window = std::max(window, (double)b->memory_bytes() - (double)b->held_bytes());
-    plan_.reserved = std::max(0.0, jk_share - (double)jk_->held_bytes() - (jk_sr_ ? (double)jk_sr_->held_bytes() : 0.0) - plan_.response);
+    plan_.reserved = std::max(0.0, jk_share - (jk_ ? (double)jk_->held_bytes() : defer_jk ? plan_.jk : 0.0) -
+                                       (jk_sr_ ? (double)jk_sr_->held_bytes() : defer_sr ? plan_.jk_sr : 0.0) - plan_.response);
     const Options o = with_jk_share(opt_, plan_.reserved);
     double need = (double)RIBuilder::in_core_bytes(basis, *haux_, o, 0.0);
-    if (jk_sr_) need += (double)RIBuilder::in_core_bytes(basis, *haux_, o, omega_);
+    if (short_range()) need += (double)RIBuilder::in_core_bytes(basis, *haux_, o, omega_);
     if (need + window / 4 > plan_.reserved) {  // batches would recompute the tensor several times per product
       if (opt.verbosity >= 1)
         std::printf("     hessian_df needs %.0f MB, memory_mb leaves %.0f: exact Hessian products\n", need / kMB, plan_.reserved / kMB);
@@ -127,11 +177,12 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     } else {
       for (JKBuilder* b : {jk_.get(), jk_sr_.get()})
         if (b && b->memory_bytes() > b->held_bytes()) b->limit_memory((std::size_t)((double)b->held_bytes() + plan_.reserved - need));
-      plan_.jk = (double)jk_->memory_bytes(), plan_.jk_sr = jk_sr_ ? (double)jk_sr_->memory_bytes() : 0.0;
+      if (!defer_jk) plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0;
+      if (!defer_sr) plan_.jk_sr = jk_sr_ ? (double)jk_sr_->memory_bytes() : 0.0;
     }
   }
   // only integral-direct builders have working memory but hold none of it
-  loose_ = opt.hessian_threshold > opt.integral_threshold && jk_->memory_bytes() > 0 && jk_->held_bytes() == 0;
+  loose_ = opt.hessian_threshold > opt.integral_threshold && jk_ && jk_->memory_bytes() > 0 && jk_->held_bytes() == 0;
   // DIIS pairs, the accumulated J, K, K(erfc), Vxc and the built density, orbitals, overlap and orthogonaliser (estimate)
   const double n = (double)basis.nbf(), nd = unrestricted ? 2.0 : 1.0;
   plan_.scf = 8.0 * n * n * (nd * (2.0 * std::max(opt.diis_size, 0) + 5.0) + 10.0);
@@ -142,39 +193,353 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     // with the hessian_df tensor the J/K part is the whole share: `reserved` counts the Fock builds' buffers as free
     const double jk_all = haux_ ? jk_share : plan_.jk + plan_.jk_sr + plan_.response;
     plan_.xc = std::max(0.0, plan_.total - jk_all - plan_.scf - plan_.model);
-    Timer tm("xc_setup");  // grid_build is timed inside
-    xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, (opt.xc_coarse_level > 0 && opt.xc_coarse_level < opt.grid_level ? 0.75 : 1.0) * plan_.xc / kMB,
-                                       opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted,
-                                       opt.grid_pruning);
+    if (!symmetric) xc();
   }
-  if (auto* cx = dynamic_cast<CosxBuilder*>(jk_.get()); cx && cx->coarse() && ax_ != 0) {
-    // the potentials of COSX's coarse grid: what is left of memory_mb (the coarse XC grid is built later, coarse_grid())
-    const double xc = xc_ ? (double)(xc_->ao_cache_bytes() + xc_->buffer_bytes() + xc_->work_bytes()) + 0.25 * plan_.xc : 0.0;
-    plan_.store = std::max(0.0, plan_.total - (double)cx->base_bytes() - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf - plan_.model - xc);
-    cx->set_store((std::size_t)plan_.store);
-  }
-  if (opt.verbosity >= 2)
-    std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, model Hessian %.0f, XC %.0f (AO cache %.0f, "
-                "buffers %.0f, work %.0f), up to %.0f for the COSX potentials\n",
+  if (auto* cx = dynamic_cast<CosxBuilder*>(jk_.get()); cx) store_potentials(*cx, true), whole_store_ = true;
+  if (opt.verbosity >= 2) {
+    char xc_use[96] = "";  // a symmetric model has no XC object yet
+    if (xc_ || !ks)  // HF: zeros
+      std::snprintf(xc_use, sizeof xc_use, " (AO cache %.0f, buffers %.0f, work %.0f)",
+                    xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0,
+                    xc_ ? (double)xc_->work_bytes() / kMB : 0.0);
+    std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, model Hessian %.0f, XC %.0f%s, "
+                "up to %.0f for the COSX potentials\n",
                 opt.memory_mb, plan_.jk / kMB,
-                jk_sr_ ? (" + K(erfc) " + std::to_string((long long)(plan_.jk_sr / kMB)) + " MB").c_str() : "",
-                plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.model / kMB, plan_.xc / kMB,
-                xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0,
-                xc_ ? (double)xc_->work_bytes() / kMB : 0.0, plan_.store / kMB);
+                short_range() ? (" + K(erfc) " + std::to_string((long long)(plan_.jk_sr / kMB)) + " MB").c_str() : "",
+                plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.model / kMB, plan_.xc / kMB, xc_use, plan_.store / kMB);
+  }
 }
 
-dft::XC* FockModel::active_xc() {
-  if (coarse_xc && xc_) return coarse_grid();
+dft::XC* FockModel::xc(bool reduced) {
+  if (!ks_) return nullptr;
+  std::unique_ptr<dft::XC>& x = reduced ? xc_red_ : xc_;
+  if (!x) {
+    Timer tm("xc_setup");  // grid_build is timed inside
+    dft::GridChoice choice;
+    int level = opt_.grid_level, nl_level = opt_.nl_grid_level;
+    if (reduced) {
+      choice.symmetry = red_group_.get();
+      ++reduced_setups;
+      // the automatic VV10 grid stays that of Options::grid_level
+      if (!nl_level) nl_level = dft::nl_grid_default(level);
+      level = reduced_level(level, false, "XC");
+    }
+    double share = plan_.xc;
+    // made after the reduced COSX builder: that has its potentials already
+    if (const auto* cx = static_cast<const CosxBuilder*>(cx_red_.get()); cx && !reduced)
+      share = std::clamp(left_with(*cx) - (double)cx->store_bytes(), 0.0, share);
+    x = std::make_unique<dft::XC>(mol_, *basis_, opt_.method, level, opt_.threads,
+                                  (!reduced && coarse_level() ? 0.75 : 1.0) * share / kMB,
+                                  opt_.grid_radial_points, nl_level, opt_.incremental_fock, uhf_,
+                                  opt_.grid_pruning, choice);
+    if (reduced && opt_.verbosity >= 2)
+      std::printf("     symmetry: XC on the %zu points of the unique atoms%s; AO cache %.0f MB, buffers %.0f, work %.0f\n",
+                  x->grid().size(),
+                  x->nl_grid().size() ? (", VV10 on " + std::to_string(x->nl_grid().size()) + " points").c_str() : "",
+                  (double)x->ao_cache_bytes() / kMB, (double)x->buffer_bytes() / kMB, (double)x->work_bytes() / kMB);
+  }
+  // one AO cache at a time: the plan has memory for one
+  dft::XC* other = (reduced ? xc_ : xc_red_).get();
+  if (reduced != xc_last_red_ && other) other->suspend_ao_cache(true), x->suspend_ao_cache(false);
+  xc_last_red_ = reduced;
+  return x.get();
+}
+
+int FockModel::reduced_level(int level, bool cosx, const char* what) const {
+  const std::vector<std::size_t>& sizes = red_group_->orbit_sizes();
+  const std::size_t m = *std::max_element(sizes.begin(), sizes.end());
+  if (m < kLargeOrbit || level < 1 || level >= 5) return level;  // an invalid level stays invalid
+  int raised = std::min(5, level + (cosx && m > kHugeOrbit ? 2 : 1));
+  auto points = [](int l, std::size_t atoms) { return dft::kLevelPoints[l - 1] * (double)atoms; };
+  while (raised > level && points(raised, sizes.size()) > points(level, mol_.atoms.size())) --raised;
+  if (raised == level) return level;
+  if (opt_.verbosity >= 1)
+    std::printf("     symmetry: %s grid level %d -> %d, %zu equal atoms share one atom's grid\n", what, level, raised, m);
+  return raised;
+}
+
+JKBuilder* FockModel::jk(bool reduced) {
+  if (cosx_) {
+    std::shared_ptr<JKBuilder>* j = &cx_j_;
+    // one RI-J tensor at a time: the whole one, once made, serves the reduced COSX as well
+    if (!reduced && !jk_ && cx_j_red_) cx_red_.reset(), cx_j_red_.reset(), built_jk_ = built_sr_ = nullptr;
+    if (!ri_ && reduced && !cx_red_ && !jk_ && reduced_exact && red_group_ && red_group_->order() > 1 &&
+        opt_.eri_file.empty()) {  // without an auxiliary basis: the exact J of the unique quartets
+      Timer tm("jk_setup");
+      Options o = opt_;
+      o.jk = JKMethod::Auto;
+      if (!cx_j_red_)
+        if (const double bytes = reduced_exact_bytes(o, 0.0); bytes >= 0) {
+          cx_j_red_ = make_reduced_exact(o, 0.0, bytes);
+          if (ks_) plan_.xc = std::min(plan_.xc, std::max(0.0, plan_.total - plan_.scf - plan_.model - (double)cx_j_red_->held_bytes()));
+        }
+      if (cx_j_red_) j = &cx_j_red_;
+    }
+    if (ri_ && reduced && !cx_red_ && !jk_ && reduced_ri && ri_reduced()) {  // the RI-J of the unique shells for the reduced COSX
+      Timer tm("jk_setup");
+      const RISymmetry sym{aux_sym_, false};
+      if (!cx_j_red_) cx_j_red_ = std::make_shared<RIBuilder>(*basis_, *aux_, opt_, 0.0, ri_single(opt_), &sym);
+      j = &cx_j_red_;
+    }
+    return cosx(reduced ? cx_red_ : jk_, reduced, 0.0, j, cx_plan_);
+  }
+  if (exact_) return exact(false, reduced);
+  if (!ri_) return jk_.get();
+  return ri(false, reduced && reduced_ri && ri_reduced());
+}
+
+JKBuilder* FockModel::jk_short(bool reduced) {
+  if (!short_range()) return nullptr;
+  if (cosx_) return cosx(reduced ? cx_sr_red_ : jk_sr_, reduced, omega_, nullptr, cx_sr_plan_);
+  if (exact_) return exact(true, reduced);
+  if (!ri_) return jk_sr_.get();
+  return ri(true, reduced && reduced_ri && ri_reduced());
+}
+
+// the options of a whole or reduced RI builder: its part of the J/K share, as the constructor gives it
+Options FockModel::ri_options(bool sr) const {
+  const double share = 0.75 * plan_.total;
+  if (cosx_ || (!sr && !split_)) return opt_;
+  return with_jk_share(opt_, split_ ? share / 2 : share - plan_.jk);
+}
+
+bool FockModel::ri_reduced() {
+  if (ri_red_ >= 0 || !red_group_) return ri_red_ == 1;
+  ri_red_ = 0;
+  if (one_tensor_) {  // its factor of the metric does not commute with the group (RIBuilder)
+    if (opt_.verbosity >= 1) std::printf("     symmetry: RI from all auxiliary shells (ri_rsh_one_tensor)\n");
+    return false;
+  }
+  Timer tm("jk_setup");
+  try {
+    aux_sym_ = std::make_shared<const BasisSymmetry>(*red_group_, *aux_);
+  } catch (const std::invalid_argument& e) {  // equivalent atoms with different auxiliary functions
+    if (opt_.verbosity >= 1) std::printf("     symmetry: RI from all auxiliary shells (%s)\n", e.what());
+    return false;
+  }
+  std::size_t nu = 0;
+  for (std::size_t s : aux_sym_->unique_shells()) nu += aux_->shell(s).nfunc;
+  if ((double)nu > kReducedRi * (double)aux_->nbf()) return false;
+  ri_red_bytes_ = 0;
+  for (int sr = 0; sr < (bx_ != 0 && !cosx_ ? 2 : 1); ++sr) {  // both reduced, or both whole
+    const Options o = ri_options(sr);
+    const std::size_t bytes = RIBuilder::in_core_bytes(*basis_, *aux_, o, sr ? omega_ : 0.0, nu);
+    if ((double)bytes > 0.75 * o.memory_mb * kMB) return false;
+    ri_red_bytes_ += bytes;
+  }
+  ri_red_ = 1;
+  return true;
+}
+
+RIBuilder* FockModel::pair_orbit_j(JKBuilder* jk, bool red) {
+  if (!red || !direct_ri_j || !aux_) return nullptr;
+  if (const auto* cx = dynamic_cast<const CosxBuilder*>(jk)) jk = cx->j_builder();
+  auto* ri = dynamic_cast<RIBuilder*>(jk);
+  if (!ri || ri->in_core() || ri->reduced()) return nullptr;
+  if (!aux_sym_) {
+    try {
+      aux_sym_ = std::make_shared<const BasisSymmetry>(*red_group_, *aux_);
+    } catch (const std::invalid_argument&) {  // equivalent atoms with different auxiliary functions
+      return nullptr;
+    }
+  }
+  ri->set_symmetry(red_sym_, aux_sym_);
+  return ri;
+}
+
+double FockModel::reduced_exact_bytes(const Options& o, double omega) const {
+  if (o.jk != JKMethod::Direct) {
+    const double bytes = (double)stored_jk_bytes(*basis_, o, omega, red_sym_.get());
+    if (bytes <= o.memory_mb * kMB) return bytes;
+    // the whole one, which is larger, goes to disk then; there is no reduced builder on disk
+    if (o.spill != Spill::Never) return -1;
+  }
+  return 0;
+}
+
+std::unique_ptr<JKBuilder> FockModel::make_reduced_exact(const Options& o, double omega, double bytes) const {
+  if (opt_.verbosity >= 2)
+    std::printf("     symmetry: %sJ/K from the unique shell quartets, %s %.0f MB\n", omega != 0 ? "short-range " : "",
+                bytes > 0 ? "stored" : "integral-direct", bytes / kMB);
+  if (bytes > 0) return std::make_unique<StoredJK>(*basis_, o, omega, red_sym_);
+  return make_direct_jk(*basis_, o, omega, red_sym_);
+}
+
+JKBuilder* FockModel::exact(bool sr, bool reduced) {
+  reduced = reduced && reduced_exact && red_group_ && red_group_->order() > 1 && opt_.eri_file.empty() && !no_red_[sr];
+  if (reduced && !sr && bx_ != 0 && !jk_red_) {
+    // both operators reduced or neither: a build holds jk() and jk_short() together, and one kind frees the other's
+    Options p = opt_;
+    p.jk = method_;
+    const double r0 = reduced_exact_bytes(p, 0.0);
+    if (r0 < 0 || reduced_exact_bytes(with_jk_share(p, 0.75 * plan_.total - r0), omega_) < 0) {
+      no_red_[0] = no_red_[1] = true;
+      return exact(sr, false);
+    }
+  }
+  std::unique_ptr<JKBuilder>& own = reduced ? (sr ? jk_sr_red_ : jk_red_) : (sr ? jk_sr_ : jk_);
+  if (own) return own.get();
+  Timer tm("jk_setup");
+  const double share = 0.75 * plan_.total, omega = sr ? omega_ : 0.0;
+  std::unique_ptr<JKBuilder>&other = reduced ? jk_ : jk_red_, &other_sr = reduced ? jk_sr_ : jk_sr_red_;
+  auto held = [](const std::unique_ptr<JKBuilder>& b) { return b ? (double)b->held_bytes() : 0.0; };
+  Options o = opt_;
+  o.jk = method_;
+  // K(erfc) from what K(1/r) of its kind leaves of the J/K share
+  if (sr) o = with_jk_share(o, share - (reduced ? held(jk_red_) : plan_.jk));
+  double mine = sr ? plan_.jk_sr : plan_.jk;  // a whole one made here is stored or on disk, as planned
+  if (reduced) {
+    mine = reduced_exact_bytes(o, omega);
+    if (mine < 0) {
+      no_red_[sr] = true;
+      return exact(sr, false);
+    }
+  }
+  // as in ri(): the other kind goes when both do not fit the J/K share together, or what the plan of the XC object leaves
+  // shortcut: an integral file on disk counts with its read buffer, so it is written again after the reduced builder
+  // had to go; give it a smaller buffer when runs that alternate matter
+  const double all = held(jk_) + held(jk_sr_) + held(jk_red_) + held(jk_sr_red_);
+  if (mine > 0 && held(other) + held(other_sr) > 0 && all + mine > (ks_ ? plan_.total - plan_.scf - plan_.model - plan_.xc : share)) {
+    if (held(other) > 0) other.reset();
+    if (held(other_sr) > 0) other_sr.reset();
+    built_jk_ = built_sr_ = nullptr;
+  }
+  if (reduced) {
+    own = make_reduced_exact(o, omega, mine);
+    // the XC object, made after the first J/K builder, gets what the reduced tensors leave
+    if (ks_) plan_.xc = std::min(plan_.xc, std::max(0.0, plan_.total - plan_.scf - plan_.model - held(jk_red_) - held(jk_sr_red_)));
+  } else {
+    own = make_jk(*basis_, aux_, o, omega);
+  }
+  if (!sr) own->limit_memory((std::size_t)std::max(0.0, share - plan_.jk_sr));
+  return own.get();
+}
+
+double FockModel::reduced_jk_bytes() const {
+  return (jk_red_ ? (double)jk_red_->held_bytes() : 0.0) + (jk_sr_red_ ? (double)jk_sr_red_->held_bytes() : 0.0);
+}
+
+JKBuilder* FockModel::ri(bool sr, bool reduced) {
+  std::unique_ptr<JKBuilder>& own = reduced ? (sr ? jk_sr_red_ : jk_red_) : (sr ? jk_sr_ : jk_);
+  if (own) return own.get();
+  // the other kind goes first when both do not fit the J/K share together, or (Kohn-Sham) what the plan of the XC object
+  // leaves, which is one kind only; its next use makes it again
+  // shortcut: that plan is a limit, a small molecule fills little of it; test the XC object's bytes when the repeated
+  // tensors of runs that alternate cost too much
+  std::unique_ptr<JKBuilder>&other = reduced ? jk_ : jk_red_, &other_sr = reduced ? jk_sr_ : jk_sr_red_;
+  const double held = (other ? (double)other->held_bytes() : 0.0) + (other_sr ? (double)other_sr->held_bytes() : 0.0);
+  const double mine = reduced ? (double)ri_red_bytes_ : plan_.jk + plan_.jk_sr;
+  if (held > 0 && held + mine > (ks_ ? plan_.total - plan_.scf - plan_.model - plan_.xc : 0.75 * plan_.total)) other.reset(), other_sr.reset(), built_jk_ = built_sr_ = nullptr;
+  Timer tm("jk_setup");
+  const Options o = ri_options(sr);
+  const double omega = sr ? omega_ : 0.0;
+  if (reduced) {
+    const RISymmetry sym{aux_sym_, sr || ax_ != 0};
+    own = std::make_unique<RIBuilder>(*basis_, *aux_, o, omega, ri_single(opt_), &sym);
+  } else {
+    own = sr ? make_jk(*basis_, aux_, o, omega) : make_full(aux_, o);
+    if (!sr) own->limit_memory((std::size_t)std::max(0.0, 0.75 * plan_.total - plan_.jk_sr));
+  }
+  if (opt_.verbosity >= 2) {
+    const auto* b = static_cast<const RIBuilder*>(own.get());
+    std::printf("     symmetry: %sRI builder from %zu of %zu auxiliary functions%s, %.0f MB\n", sr ? "short-range " : "",
+                b->columns(), aux_->nbf(), b->in_core() ? "" : " (not in core)", (double)b->memory_bytes() / kMB);
+  }
+  return own.get();
+}
+
+JKBuilder* FockModel::cosx(std::unique_ptr<JKBuilder>& own, bool reduced, double omega, std::shared_ptr<JKBuilder>* j,
+                           std::shared_ptr<const bite::PointPotentialPlan>& plan) {
+  if (!own) {
+    Timer tm("jk_setup");
+    // the builder the constructor made for the whole grid (a model without a symmetry) has them already
+    if (const auto* whole = static_cast<const CosxBuilder*>((omega == 0 ? jk_ : jk_sr_).get()); whole) {
+      if (!plan) plan = whole->plan();
+      if (j == &cx_j_ && !*j) *j = whole->shared_j();
+    }
+    Options o = cosx_options();
+    if (reduced) {
+      ++reduced_setups;
+      o.cosx_grid_level = reduced_level(o.cosx_grid_level, true, omega == 0 ? "COSX" : "short-range COSX");
+    }
+    own = make_cosx(mol_, *basis_, aux_, o, omega, reduced ? red_group_.get() : nullptr, reduced ? red_sym_.get() : nullptr,
+                    j ? *j : nullptr, plan);
+    auto* made = static_cast<CosxBuilder*>(own.get());
+    if (omega == 0 && ks_) made->set_share(ax_);
+    plan = made->plan();
+    // the memory left holds the potentials of one builder: the reduced one, unless the constructor gave it to the whole one
+    if (omega == 0 && reduced && !whole_store_) store_potentials(*made, false);
+    if (j) *j = made->shared_j();
+  }
+  return own.get();
+}
+
+double FockModel::left_with(const CosxBuilder& cx) const {
+  return plan_.total - (double)cx.base_bytes() - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf - plan_.model;
+}
+
+void FockModel::store_potentials(CosxBuilder& cx, bool whole) {
+  if (!cx.coarse() || ax_ == 0) return;
+  // the coarse XC grid is built later (coarse_grid()), but never with a symmetry
+  const dft::XC* xc = ks_ ? this->xc(!whole) : nullptr;
+  const double held = xc ? (double)(xc->ao_cache_bytes() + xc->buffer_bytes() + xc->work_bytes()) + (whole ? 0.25 * plan_.xc : 0.0) : 0.0;
+  plan_.store = std::max(0.0, left_with(cx) - held);
+  cx.set_store((std::size_t)plan_.store);
+}
+
+Options FockModel::cosx_options() const {
+  Options o = opt_;
+  o.jk = JKMethod::COSX;  // opt_.jk is that of the hessian_df builders
+  return o;
+}
+
+void FockModel::set_symmetry(std::shared_ptr<const BasisSymmetry> s, std::shared_ptr<const SymmetryGroup> g) {
+  sym_ = std::move(s), group_ = std::move(g), averaged = false;
+}
+
+void FockModel::adopt_group() {
+  if (!group_ || (red_group_ && same_operations(*group_, *red_group_))) return;
+  xc_red_.reset(), cx_red_.reset(), cx_sr_red_.reset();
+  jk_red_.reset(), jk_sr_red_.reset(), cx_j_red_.reset(), aux_sym_.reset(), ri_red_ = -1;
+  no_red_[0] = no_red_[1] = false;
+  if (red_group_) built_red_x_ = -1, built_jk_ = built_sr_ = nullptr;
+  if (xc_last_red_ && xc_) xc_->suspend_ao_cache(false);
+  xc_last_red_ = false;
+  red_group_ = group_, red_sym_ = sym_;
+}
+
+bool FockModel::reduced_run(const SymmetryGroup* run) const {
+  if (!run || !reduced_quadratures) return false;
+  if (!red_group_ || !same_operations(*run, *red_group_))
+    throw std::logic_error("FockModel: the reduced quadratures belong to another symmetry group than the run");
+  return true;
+}
+
+bool FockModel::made_full_objects() const {
+  // a whole integral-direct builder holds nothing and is made with the model: not counted
+  auto tensor = [](const JKBuilder* b) { return dynamic_cast<const StoredJK*>(b) || dynamic_cast<const SpilledJK*>(b); };
+  return (ks_ && xc_) || ((cosx_ || (ri_ && ri_red_ == 1)) && (jk_ || jk_sr_)) ||
+         (exact_ && red_group_ && (tensor(jk_.get()) || tensor(jk_sr_.get())));
+}
+
+bool FockModel::invariant(const std::vector<Matrix>& D) const {
+  for (const Matrix& d : D)
+    if (!(sym_->asymmetry(d, opt_.threads) <= kDensityAsymmetry)) return false;
+  return true;
+}
+
+dft::XC* FockModel::active_xc(bool reduced) {
+  if (coarse_xc && ks_ && !reduced) return coarse_grid();
   if (!coarse_response) xc_coarse_.reset();
   dvxc_.clear(), dexc_ = 0;
-  return xc_.get();
+  return xc(reduced);
 }
 
 dft::XC* FockModel::coarse_grid() {
   if (!xc_coarse_) {
     Timer tm("xc_setup");
     // without VV10: its grid is the same coarse one in both objects, so it would cost here what it costs there
-    xc_coarse_ = std::make_unique<dft::XC>(*mol_, *basis_, opt_.method, opt_.xc_coarse_level, opt_.threads, 0.25 * plan_.xc / kMB, 0,
+    xc_coarse_ = std::make_unique<dft::XC>(mol_, *basis_, opt_.method, opt_.xc_coarse_level, opt_.threads, 0.25 * plan_.xc / kMB, 0,
                                            -1, opt_.incremental_fock, uhf_, opt_.grid_pruning);
   }
   return xc_coarse_.get();
@@ -207,49 +572,82 @@ static void build_spins(JKBuilder& jk, const std::vector<Matrix>* Co, const std:
     if (m) m->push_back(Matrix((*m)[0]));
 }
 
+// response(): the reduced quadratures only for a step among the invariant densities
+bool FockModel::reduced_step(const std::vector<Matrix>& D, const std::vector<Matrix>& dD) const {
+  if (!(sym_ && group_ && reduced_quadratures && symmetric_response)) return false;
+  Timer tm("symmetry");
+  bool red = invariant(D);
+  for (std::size_t s = 0; red && s < dD.size(); ++s)
+    red = sym_->asymmetry(dD[s], opt_.threads) <= kDensityAsymmetry * la::maxabs(dD[s]);
+  return red;
+}
+
 double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,
                         std::map<std::string, double>* parts, bool with_terms, const std::vector<Matrix>* Cocc, double mix) {
   const int ns = (int)D.size();
   const std::size_t n = H_.rows;
   const double w = uhf_ ? 1.0 : 2.0;  // restricted: the stored spin density stands for both spins
-  // the last K must be a K of all orbitals and at least of this build's precision
-  const bool linear = mix > 0 && Cocc && (ax_ != 0 || jk_sr_) && Dbuilt_.size() == D.size() && !last_occ && (!kacc_low_ || low_precision_k);
+  bool inv = false;  // decides the quadratures here and the averaging below
+  if (sym_) {
+    Timer tm("symmetry");
+    inv = invariant(D);
+  }
+  // the accumulated J/K and the incremental Vxc belong to one object: a switch between them forces a full pass
+  const bool red = inv && group_ && reduced_quadratures;
+  // skeletons are linear in what is left of D's asymmetry, and energies and averages inherit it (5e-9 Eh from 1e-11)
+  std::vector<Matrix> Dinv;
+  if (red) {
+    Timer tm("symmetry");
+    Dinv = D, symmetrise_matrices(Dinv);
+  }
+  const std::vector<Matrix>& Ds = red ? Dinv : D;
+  if (red) adopt_group();  // before built_red_* is read: another group's objects force a full build
+  const bool x_switched = ks_ && int(red) != built_red_x_;
+  built_red_x_ = red && ks_;
+  JKBuilder* const jk = this->jk(red);
+  JKBuilder* const jk_sr = jk_short(red);
+  const SkeletonJ skel(pair_orbit_j(jk, red));  // J of jk_sr is never asked for
+  // a skeleton J and a whole one do not add up either
+  const bool k_switched = jk != built_jk_ || jk_sr != built_sr_ || skel.on != built_skel_;
+  built_jk_ = jk, built_sr_ = jk_sr, built_skel_ = skel.on, built_red_ = red;
+  full = full || k_switched;
+  // a damped density from the orbitals and the last J/K: those must come from the builders of this build (a skeleton and a whole
+  // matrix do not mix), and the last K must be a K of all orbitals and at least of this build's precision
+  const bool linear = mix > 0 && Cocc && !k_switched && (ax_ != 0 || jk_sr) && Dbuilt_.size() == D.size() && !last_occ && (!kacc_low_ || low_precision_k);
   const dft::XC::Blend blend_xc{Cocc, &Dlast_, mix, false};
   const dft::XC::Blend* const bxc = mix > 0 && Cocc ? &blend_xc : nullptr;
   if (mix > 0 && !linear) Cocc = nullptr;
-  const bool occ = Cocc && (ax_ != 0 || jk_sr_ || !jk_->incremental_coulomb()) && jk_->prefers_orbitals() && (!jk_sr_ || jk_sr_->prefers_orbitals());
-  const bool xc_incremental = !full;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
+  const bool occ = Cocc && (ax_ != 0 || jk_sr || !jk->incremental_coulomb()) && jk->prefers_orbitals() && (!jk_sr || jk_sr->prefers_orbitals());
+  const bool xc_incremental = !full && !x_switched;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
   // reuse_built: D is the density of the last build, whose J/K were a full double-precision build: keep them (and its
   // Vxc if that was a full evaluation)
   const bool mixed = std::exchange(mixed_, false);
-  bool same = ((std::exchange(reuse_built, false) && jk_full_) || mixed) && Dbuilt_.size() == D.size();
+  bool same = ((std::exchange(reuse_built, false) && jk_full_) || mixed) && Dbuilt_.size() == D.size() && !k_switched;
   for (int s = 0; same && s < ns; ++s) same = D[s].a == Dbuilt_[s].a;
-  const bool low = !same && low_precision_k && ax_ != 0 && jk_->set_low_precision(true);
-  struct LowOff {  // the builder back in double after this build, also when it throws
-    JKBuilder* jk;
-    ~LowOff() { if (jk) jk->set_low_precision(false); }
-  } low_off{low ? jk_.get() : nullptr};
-  const bool part = !same && occ_only_k && occ && !linear && ax_ != 0 && jk_->set_occupied_only(true);
+  const bool low = !same && low_precision_k && ax_ != 0 && jk->set_low_precision(true);
+  const LowOff low_off{low ? jk : nullptr};
+  const bool part = !same && occ_only_k && occ && !linear && ax_ != 0 && jk->set_occupied_only(true);
   struct OccOff {
     JKBuilder* jk;
     ~OccOff() { if (jk) jk->set_occupied_only(false); }
-  } occ_off{part ? jk_.get() : nullptr};
+  } occ_off{part ? jk : nullptr};
   full = full || occ || last_occ || (kacc_low_ && !low);  // a double K after single-precision ones: not on top of them
-  const bool diff = coarse_differences && !full && !same && !low && jk_->set_differences(true);
+  const bool diff = coarse_differences && !full && !same && !low && jk->set_differences(true);
   struct DiffOff {
     JKBuilder* jk;
     ~DiffOff() { if (jk) jk->set_differences(false); }
-  } diff_off{diff ? jk_.get() : nullptr};
-  std::vector<Matrix> dd = same ? std::vector<Matrix>() : D, J, K, KS;
+  } diff_off{diff ? jk : nullptr};
+  std::vector<Matrix> dd = same ? std::vector<Matrix>() : full ? Ds : D, J, K, KS;
   if (occ && linear && !same)
     for (int s = 0; s < ns; ++s)
       for (std::size_t i = 0; i < dd[s].a.size(); ++i) dd[s].a[i] = (dd[s].a[i] - mix * Dbuilt_[s].a[i]) / (1 - mix);  // Cocc Cocc^T
   else if (!full && !same)
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
+  if (!same && red && (!full || (occ && linear))) symmetrise_matrices(dd);
   if (!same) {
     Timer tm("jk_build");
-    build_spins(*jk_, occ ? Cocc : nullptr, dd, &J, ax_ != 0 ? &K : nullptr);
-    if (jk_sr_) build_spins(*jk_sr_, occ ? Cocc : nullptr, dd, nullptr, &KS);
+    build_spins(*jk, occ ? Cocc : nullptr, dd, &J, ax_ != 0 ? &K : nullptr);
+    if (jk_sr) build_spins(*jk_sr, occ ? Cocc : nullptr, dd, nullptr, &KS);
   }
   last_low = same && mixed ? kacc_low_ : low;
   if (!same) last_occ = part;
@@ -271,12 +669,14 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     jk_full_ = full && !low && !part && (!blend || jk_full_);
   }
   double exc = exc_;
-  if (xc_ && !(same && xc_full_ && !mixed)) {
-    dft::XC* xc = active_xc();
+  if (ks_ && !(same && xc_full_ && !mixed && !x_switched)) {
+    dft::XC* xc = active_xc(red);
     Timer tm("xc");
-    exc_ = xc->evaluate(D, Vxc_, xc_incremental, xc != xc_.get() && single_xc, bxc);
-    Dlast_ = D;
-    if (xc != xc_.get()) {
+    // (with a symmetry both grids are never in use: SCF::Impl::run switches the schedule off, and active_xc(true) ignores it)
+    const bool coarse = coarse_xc && !red;
+    exc_ = xc->evaluate(Ds, Vxc_, xc_incremental, coarse && single_xc, bxc);
+    Dlast_ = Ds;
+    if (coarse) {
       std::vector<Matrix> Vc = Vxc_;
       const double ec = exc_;
       // the correction to first order in D, so that the energy fits its Fock matrix (a constant left 6e-6 Eh at a commutator of 1e-4)
@@ -287,7 +687,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
       if (std::exchange(correct_xc, false)) {
         xc_shift = std::move(Vxc_);
         exc_shift = -exc_;
-        exc_ = xc_->evaluate(D, Vxc_, xc_incremental, single_xc);
+        exc_ = this->xc()->evaluate(D, Vxc_, xc_incremental, single_xc);
         dexc_ = exc_ - ec, exc_shift += exc_;
         dvxc_ = Vxc_;
         for (std::size_t s = 0; s < Vc.size(); ++s) {
@@ -308,8 +708,8 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     F[s] = H_;
     la::axpy(F[s], 1.0, Jt);
     if (ax_ != 0) la::axpy(F[s], -ax_, Kacc_[s]);
-    if (jk_sr_) la::axpy(F[s], -bx_, KSacc_[s]);
-    if (xc_) la::axpy(F[s], 1.0, Vxc_[s]);
+    if (jk_sr) la::axpy(F[s], -bx_, KSacc_[s]);
+    if (ks_) la::axpy(F[s], 1.0, Vxc_[s]);
   }
   ++builds;
 
@@ -317,12 +717,12 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   la::axpy(Dt, 1.0, D[uhf_ ? 1 : 0]);
   double e1 = 0, ex = 0;
   for (int s = 0; s < ns; ++s) {
-    e1 += w * la::dot(D[s], H_);
+    e1 += w * la::dot(Ds[s], H_);
     // K = Kf[Df] + Kc[D - Df]: Tr D K takes the coarse grid's error of a small change times all of D (476 atoms HF: 6e-6 Eh).
     // Tr Df Kf[D - Df] = Tr (D - Df) Kf[Df] is known on the final grid; only the quadratic term is left to the coarse one
-    if (ax_ != 0) ex -= 0.5 * w * ax_ * (Kfine_.empty() ? la::dot(D[s], Kacc_[s])
-                                                        : la::dot(D[s], Kfine_[s]) + la::dot(D[s], Kacc_[s]) - la::dot(Dfine_[s], Kacc_[s]));
-    if (jk_sr_) ex -= 0.5 * w * bx_ * la::dot(D[s], KSacc_[s]);
+    if (ax_ != 0) ex -= 0.5 * w * ax_ * (Kfine_.empty() ? la::dot(Ds[s], Kacc_[s])
+                                                        : la::dot(Ds[s], Kfine_[s]) + la::dot(Ds[s], Kacc_[s]) - la::dot(Dfine_[s], Kacc_[s]));
+    if (jk_sr) ex -= 0.5 * w * bx_ * la::dot(Ds[s], KSacc_[s]);
   }
   double epert = 0, esolv = 0;
   bool solvent = false;
@@ -342,8 +742,16 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     }
     for (int s = 0; s < ns; ++s) la::axpy(F[s], t.strength, Fp);
   }
+  // the average completes the skeletons, so it comes first; a projector that does not commute with the group makes the next
+  // densities asymmetric, which ends the symmetry (SCF::Impl::run)
+  averaged = false;
+  if (inv) {
+    Timer tm("symmetry");
+    symmetrise_matrices(F), averaged = true;
+  }
   if (project) project(F);
-  const double ec = 0.5 * la::dot(Dt, Jt);
+  double ec = red ? 0 : 0.5 * la::dot(Dt, Jt);  // without symmetry as before, bit for bit
+  for (int s = 0; red && s < 2; ++s) ec += 0.5 * la::dot(Ds[uhf_ ? s : 0], Jt);
   double E = enuc_ + e1 + ec + ex + exc + epert;
   if (solvent) E += esolv;
   if (parts) {
@@ -354,22 +762,26 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
 }
 
 double FockModel::final_exchange(const std::vector<Matrix>& D, std::vector<Matrix>& F, std::vector<Matrix>& shift) {
-  std::vector<Matrix> K;
+  // a skeleton needs the averaged density, as in build()
+  std::vector<Matrix> Ds = D, K;
+  if (built_red_) symmetrise_matrices(Ds);
   {
     Timer tm("jk_build");
-    jk_->build(D, nullptr, &K);
+    built_jk_->build(Ds, nullptr, &K);
   }
   double dE = 0;
   shift = std::move(Kacc_);
   for (std::size_t s = 0; s < K.size(); ++s) {
     la::axpy(shift[s], -1.0, K[s]);
     for (double& v : shift[s].a) v *= ax_;
-    dE += 0.5 * (uhf_ ? 1.0 : 2.0) * la::dot(D[s], shift[s]);
+    dE += 0.5 * (uhf_ ? 1.0 : 2.0) * la::dot(Ds[s], shift[s]);
   }
-  if (project) project(shift);  // F and the stored Fock matrices, which it is added to, are projected
+  // as build() does with the whole F: Kacc_ stays a skeleton if it was one
+  if (averaged) symmetrise_matrices(shift);
+  if (project) project(shift);
   for (std::size_t s = 0; s < K.size(); ++s) la::axpy(F[s], 1.0, shift[s]);
   Kacc_ = std::move(K);
-  Dfine_ = D, Kfine_ = Kacc_;
+  Dfine_ = std::move(Ds), Kfine_ = Kacc_;
   kacc_low_ = last_low = jk_full_ = false;
   return dE;
 }
@@ -495,10 +907,10 @@ bool FockModel::solvent_only() const {
 // iteration counts of 14 open-shell cases by less than 5 %). At most `bytes` of memory
 void FockModel::make_model(double bytes) {
   std::vector<bite::Shell> js, ks;
-  for (std::size_t a = 0; a < mol_->atoms.size(); ++a)
-    for (double r : valence_radii(mol_->atoms[a].Z))
-      for (int l = 0; l <= (mol_->atoms[a].Z > 2 ? 1 : 0); ++l) {
-        js.push_back({l, mol_->atoms[a].position, {0.2 / (r * r)}, {1.0}, 1, (int)a});
+  for (std::size_t a = 0; a < mol_.atoms.size(); ++a)
+    for (double r : valence_radii(mol_.atoms[a].Z))
+      for (int l = 0; l <= (mol_.atoms[a].Z > 2 ? 1 : 0); ++l) {
+        js.push_back({l, mol_.atoms[a].position, {0.2 / (r * r)}, {1.0}, 1, (int)a});
         if (l == 0) ks.push_back(js.back());
       }
   maux_j_ = std::make_unique<bite::Basis>(std::move(js), bite::Angular::Spherical);
@@ -534,19 +946,31 @@ void FockModel::model_response(const std::vector<Matrix>& Co, const std::vector<
   if (own < ns) dFCo.push_back(Matrix(dFCo[0]));
 }
 
-void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact,
+void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD_in, std::vector<Matrix>& dF, bool exact,
                          double xc_secant, const std::vector<Matrix>* Co, const std::vector<Matrix>* Y, bool terms) {
   const int ns = (int)D.size();
   // dD is symmetric (C_o kappa C_v^T + transpose), so the symmetric-density K of the JK builders applies
   std::vector<Matrix> J, K, KS, dV;
   const bool df = haux_ && !exact, own = !exact && (haux_ || loose_);
+  bool red = reduced_step(D, dD_in);
+  // the rounding asymmetry of a symmetric step can grow above the limit (relative to a small dD): its average then, for
+  // dF is averaged below and at an invariant D that is dF of the averaged dD. Without its factors, which are not averaged
+  std::vector<Matrix> averaged_step;
+  if (!red && sym_ && symmetric_response && group_ && reduced_quadratures && invariant(D)) {
+    averaged_step = dD_in, symmetrise_matrices(averaged_step);
+    Co = Y = nullptr, red = true;
+  }
+  const std::vector<Matrix>& dD = averaged_step.empty() ? dD_in : averaged_step;
+  if (red) adopt_group();
+  JKBuilder* const main_jk = own ? nullptr : jk(red);
+  JKBuilder* const main_sr = own ? nullptr : jk_short(red);
   if (own && !hjk_) {
     Timer tm("jk_setup");
     Options o = opt_;
     if (df) o = with_jk_share(opt_, plan_.reserved);  // within what the Fock builders left of the J/K share
     else o.jk = JKMethod::Direct, o.integral_threshold = opt_.hessian_threshold;
     hjk_ = make_full(haux_, o);
-    if (jk_sr_) {
+    if (short_range()) {
       if (df) o = with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes());
       hjk_sr_ = make_jk(*basis_, haux_, o, omega_);
     }
@@ -554,19 +978,19 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   {
     Timer tm("jk_build");
     // Hessian products need a self-adjoint K (JKBuilder::set_response_mode); an exact step change keeps the Fock build's K
-    const ResponseModeScope rm{exact ? nullptr : (own ? hjk_ : jk_).get(), exact ? nullptr : (own ? hjk_sr_ : jk_sr_).get()};
-    JKBuilder* b = (own ? hjk_ : jk_).get();
-    // RI only: for COSX set_low_precision means the coarse grid
-    struct LowOff {
-      JKBuilder* jk;
-      ~LowOff() { if (jk) jk->set_low_precision(false); }
-    } low_off{low_precision_response && !exact && (df || opt_.jk == JKMethod::RI) && b->set_low_precision(true) ? b : nullptr};
+    JKBuilder* const b = own ? hjk_.get() : main_jk;
+    JKBuilder* const bs = own ? hjk_sr_.get() : main_sr;
+    const ResponseModeScope rm{exact ? nullptr : b, exact ? nullptr : bs};
+    // single precision: RI-K. For COSX it means the coarse grid, which a step length (exact) may ask for and which the response
+    // mode of the Hessian products ignores
+    const LowOff low_off{(exact ? low_precision_k : low_precision_response) && b->set_low_precision(true) ? b : nullptr};
+    const SkeletonJ skel(own ? nullptr : pair_orbit_j(b, red));  // dF is averaged below
     build_spins(*b, Y ? Co : nullptr, dD, &J, ax_ != 0 ? &K : nullptr, Co ? Y : nullptr);
-    if (jk_sr_) build_spins(*(own ? hjk_sr_ : jk_sr_), nullptr, dD, nullptr, &KS);
+    if (bs) build_spins(*bs, nullptr, dD, nullptr, &KS);
   }
   if (df) ++responses_df;
-  if (xc_) {
-    dft::XC* xc = coarse_response && !exact ? coarse_grid() : active_xc();
+  if (ks_) {
+    dft::XC* xc = coarse_response && !exact && !red ? coarse_grid() : active_xc(red);
     Timer tm("xc_response");
     xc->response(D, dD, dV, xc_secant, Co, Y, nullptr, exact);  // exact: the first step's length
   }
@@ -575,18 +999,28 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   dF.assign(ns, Jt);
   for (int s = 0; s < ns; ++s) {
     if (ax_ != 0) la::axpy(dF[s], -ax_, K[s]);
-    if (jk_sr_) la::axpy(dF[s], -bx_, KS[s]);
-    if (xc_) la::axpy(dF[s], 1.0, dV[s]);
+    if (short_range()) la::axpy(dF[s], -bx_, KS[s]);
+    if (ks_) la::axpy(dF[s], 1.0, dV[s]);
   }
   ++responses;
-  if (terms) term_response(D, dD, dF);
+  // term_response averages the whole dF when a term had a response
+  if (!(terms && term_response(D, dD, dF)) && sym_ && symmetric_response) symmetrise_matrices(dF);
   if (project) project(dF);
+}
+
+void FockModel::symmetrise_matrices(std::vector<Matrix>& F) const {
+  for (Matrix& f : F) f = sym_->average(f, opt_.threads);
+}
+
+void FockModel::invariant_step(Matrix& X) const {
+  if (symmetric_steps()) X = sym_->average(X, opt_.threads);
 }
 
 bool FockModel::occupied_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, const std::vector<Matrix>& Co,
                                   const std::vector<Matrix>* Y, bool low, bool coarse, std::vector<Matrix>& G) {
   const std::size_t ns = D.size(), n = H_.rows;
-  if (hooked_ || project || (xc_ && !xc_->analytic_kernel())) return false;  // project needs whole matrices
+  // project and the average over a group need whole matrices; the products here are those of the whole builders and grids
+  if (hooked_ || project || symmetric_steps() || (ks_ && !xc()->analytic_kernel())) return false;
   std::vector<Matrix> dF(ns, Matrix(n, n)), J, dV;
   if (term_response(D, dD, dF, false)) return false;
   auto exchange = [&](JKBuilder* jk, double w) {
@@ -600,12 +1034,13 @@ bool FockModel::occupied_response(const std::vector<Matrix>& D, const std::vecto
   for (const Matrix& c : Co) G.emplace_back(n, c.cols);
   {
     Timer tm("jk_build");
-    if (!jk_->prefers_orbitals() || !exchange(jk_.get(), ax_) || !exchange(jk_sr_.get(), bx_)) return false;
-    jk_->build(dD, &J, nullptr);
+    JKBuilder* const jk = this->jk();
+    if (!jk->prefers_orbitals() || !exchange(jk, ax_) || !exchange(jk_short(), bx_)) return false;
+    jk->build(dD, &J, nullptr);
   }
   term_response(D, dD, dF);
-  if (xc_) {
-    dft::XC* xc = coarse && opt_.xc_coarse_level > 0 ? coarse_grid() : xc_.get();
+  if (ks_) {
+    dft::XC* xc = coarse && opt_.xc_coarse_level > 0 ? coarse_grid() : this->xc();
     Timer tm("xc_response");
     xc->response(D, dD, dV, 0, Y ? &Co : nullptr, Y);
   }
@@ -613,7 +1048,7 @@ bool FockModel::occupied_response(const std::vector<Matrix>& D, const std::vecto
   la::axpy(Jt, 1.0, J[uhf_ ? 1 : 0]);
   for (std::size_t s = 0; s < ns; ++s) {
     la::axpy(dF[s], 1.0, Jt);
-    if (xc_) la::axpy(dF[s], 1.0, dV[s]);
+    if (ks_) la::axpy(dF[s], 1.0, dV[s]);
     la::axpy(G[s], 1.0, la::gemm(dF[s], false, Co[s], false));
   }
   ++responses;
@@ -638,6 +1073,7 @@ bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Ma
       for (std::size_t s = 0; s < D.size(); ++s) la::axpy(dF[s], t.strength, F1);
     }
   }
+  if (any && sym_ && symmetric_response) symmetrise_matrices(dF);
   return any;
 }
 
@@ -656,39 +1092,47 @@ bool FockModel::solvent_response(const Matrix& Dt, const Matrix& dDt, Matrix& F1
 
 bool FockModel::step_response(const std::vector<Matrix>& D, const std::vector<Matrix>& Dn, const std::vector<Matrix>& Co,
                               std::vector<Matrix>& dF, double xc_secant) {
-  if (last_occ || !terms_.empty() || Dbuilt_.size() != D.size()) return false;
-  const bool orb = jk_->prefers_orbitals() && (!jk_sr_ || jk_sr_->prefers_orbitals());
+  if (!built_jk_ || last_occ || !terms_.empty() || Dbuilt_.size() != D.size()) return false;
+  JKBuilder *const jk = built_jk_, *const jk_sr = built_sr_;  // mix_step adds the J/K of this step to theirs
+  const bool orb = jk->prefers_orbitals() && (!jk_sr || jk_sr->prefers_orbitals());
   const std::size_t ns = D.size();
   for (std::size_t s = 0; s < ns; ++s)
     if (D[s].a != Dbuilt_[s].a) return false;
-  std::vector<Matrix> step = Dn, dV;
+  std::vector<Matrix> step = Dn, dV, to = Dn;
   for (std::size_t s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
+  // the J/K of the last build may be skeletons: only a step among the invariant densities gives others to add to them
+  const bool red = reduced_step(D, step);
+  if (built_red_ && !red) return false;
+  if (red) symmetrise_matrices(step), symmetrise_matrices(to);  // as build() does with its densities
   {
     Timer tm("jk_build");
+    const SkeletonJ skel(built_skel_ ? pair_orbit_j(jk, true) : nullptr);
     // the precision of Kacc_, also when the caller has switched the builder to single: mix_step adds the two
-    const bool low = ax_ != 0 && jk_->set_low_precision(kacc_low_);
-    build_spins(*jk_, orb ? &Co : nullptr, orb ? Dn : step, &dJ_, ax_ != 0 ? &dK_ : nullptr);
-    if (low) jk_->set_low_precision(false);
-    if (jk_sr_) build_spins(*jk_sr_, orb ? &Co : nullptr, orb ? Dn : step, nullptr, &dKS_);
+    const bool low = ax_ != 0 && jk->set_low_precision(kacc_low_);
+    build_spins(*jk, orb ? &Co : nullptr, orb ? to : step, &dJ_, ax_ != 0 ? &dK_ : nullptr);
+    if (low) jk->set_low_precision(false);
+    if (jk_sr) build_spins(*jk_sr, orb ? &Co : nullptr, orb ? to : step, nullptr, &dKS_);
   }
   for (std::size_t s = 0; orb && s < ns; ++s) {
     la::axpy(dJ_[s], -1.0, Jacc_[s]);
     if (ax_ != 0) la::axpy(dK_[s], -1.0, Kacc_[s]);
-    if (jk_sr_) la::axpy(dKS_[s], -1.0, KSacc_[s]);
+    if (jk_sr) la::axpy(dKS_[s], -1.0, KSacc_[s]);
   }
-  if (xc_) {
-    dft::XC* xc = active_xc();
+  if (ks_) {
+    if (red) adopt_group();
+    dft::XC* xc = active_xc(red);
     Timer tm("xc_response");
-    xc->response(D, step, dV, xc_secant, nullptr, nullptr, &Co, true);
+    xc->response(red ? Dlast_ : D, step, dV, xc_secant, nullptr, nullptr, &Co, true);  // Dlast_: D as the last build averaged it
   }
   Matrix Jt = dJ_[0];
   la::axpy(Jt, 1.0, dJ_[uhf_ ? 1 : 0]);
   dF.assign(ns, Jt);
   for (std::size_t s = 0; s < ns; ++s) {
     if (ax_ != 0) la::axpy(dF[s], -ax_, dK_[s]);
-    if (jk_sr_) la::axpy(dF[s], -bx_, dKS_[s]);
-    if (xc_) la::axpy(dF[s], 1.0, dV[s]);
+    if (jk_sr) la::axpy(dF[s], -bx_, dKS_[s]);
+    if (ks_) la::axpy(dF[s], 1.0, dV[s]);
   }
+  if (sym_ && symmetric_response) symmetrise_matrices(dF);
   ++responses;
   return true;
 }
@@ -697,7 +1141,7 @@ void FockModel::mix_step(double lambda, const std::vector<Matrix>& Dm) {
   for (std::size_t s = 0; s < Dm.size(); ++s) {
     la::axpy(Jacc_[s], lambda, dJ_[s]);
     if (ax_ != 0) la::axpy(Kacc_[s], lambda, dK_[s]);
-    if (jk_sr_) la::axpy(KSacc_[s], lambda, dKS_[s]);
+    if (short_range()) la::axpy(KSacc_[s], lambda, dKS_[s]);
   }
   dJ_.clear(), dK_.clear(), dKS_.clear();
   Dbuilt_ = Dm;
@@ -708,7 +1152,8 @@ void FockModel::release_response() {
   mixed_ = false;
   xc_coarse_.reset(), dvxc_.clear(), dexc_ = 0, correct_xc = false;
   mj_.reset(), mk_.reset(), mk_sr_.reset();
-  for (JKBuilder* b : {jk_.get(), jk_sr_.get(), hjk_.get(), hjk_sr_.get()})
+  for (JKBuilder* b : {jk_.get(), jk_sr_.get(), hjk_.get(), hjk_sr_.get(), cx_red_.get(), cx_sr_red_.get(), jk_red_.get(),
+                       jk_sr_red_.get()})
     if (b) b->release_response();
 }
 

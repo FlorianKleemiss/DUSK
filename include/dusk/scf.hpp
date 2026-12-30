@@ -81,13 +81,14 @@ struct Result {
   /// Options::solvent: the reaction-field energy, docs/pcm.md): they add up to `energy`
   std::map<std::string, double> components;
   /// Lowest eigenvalue of the orbital Hessian at the solution (negative: a saddle point). NaN unless the run converged
-  /// and either the second-order solver was used (SecondOrder::On, or Auto after it took over) or
-  /// Options::stability_check is on.
+  /// and either the second-order solver was used (SecondOrder::On, or Auto after it took over), the run is unrestricted
+  /// and a symmetry was set (SCF::set_symmetry), or Options::stability_check is on.
   double lowest_hessian_eigenvalue = std::numeric_limits<double>::quiet_NaN();
   /// false only if the Davidson that gave lowest_hessian_eigenvalue stopped at its cap of Hessian products (60 for the
   /// post-run check, 40 for the stability check) with a residual above 1e-5: the value is then only a Ritz value (an upper
   /// bound of the lowest eigenvalue) and a verbosity-1 run prints a warning. true otherwise, also when no check ran
-  /// (first-order solver, checks off; the value is NaN then).
+  /// (first-order solver, checks off; the value is NaN then). With a symmetry, or with stability_check, the search stops
+  /// as soon as a value below -1e-4 proves a saddle point: such a value is an upper bound too, although this is true.
   bool hessian_eigenvalue_converged = true;
   /// J/K builds of this run(): of densities (one per iteration, plus the guess's) and of trial density changes
   /// (second-order micro-iterations, the first-step line search, the Hessian eigenvalue above)
@@ -132,6 +133,10 @@ struct Result {
   /// stamp is that of the same object's last run(), so the Result of another object (another geometry, basis or
   /// method) or of an earlier run() is refused instead of being differentiated with the wrong integrals.
   std::uint64_t run_stamp = 0;
+  /// Operations of SCF::set_symmetry in use at the end of the run (1: none)
+  int symmetry_order = 1;
+  /// A symmetry was set but dropped during the run because a spin density did not have it
+  bool symmetry_broken = false;
   Wavefunction wfn;
 };
 
@@ -173,6 +178,8 @@ struct IterationInfo {
 ///    propagates out of run().
 using JKCallback = std::function<void(const Matrix* D, int nd, Matrix* J, Matrix* K)>;
 
+struct SymmetryOperation;  // dusk/symmetry.hpp
+
 class SCF {
  public:
   SCF(Molecule mol, bite::Basis basis, Options options = {});
@@ -194,6 +201,15 @@ class SCF {
   /// charges at every evaluation, so they may be created before or after; an empty list changes nothing.
   void set_ecp(std::vector<bite::EcpCenter> centers);
   const std::vector<bite::EcpCenter>& ecp() const;
+  /// Point-group symmetry (docs/symmetry.md): the Fock matrices of run() are averaged over these operations, so that
+  /// the densities are exactly invariant. Empty (the default): none. The molecule and the basis must already be exactly
+  /// symmetric (symmetrise, before the basis is made); throws std::invalid_argument if not, and set_ecp checks again.
+  /// A group of order 1 is no symmetry. run() drops the operations that any added perturbation does not have, whatever its
+  /// strength (0 too, so that the points of a scan share one group and quadrature; finite differences between separate
+  /// SCF objects, one of them without the perturbation, need the common subgroup set here in both), and the whole
+  /// symmetry if a spin density does not have it (Result::symmetry_broken). Ignored with set_jk_builder,
+  /// Options::broken_symmetry or Reference::RestrictedOpen.
+  void set_symmetry(const std::vector<SymmetryOperation>& ops);
   /// Start the next run() from these orbitals (same basis) instead of Options::guess.
   void set_guess(const Wavefunction& wfn);
   /// Basis of the Guess::SmallBasis calculation, instead of loading Options::guess_basis by name.
@@ -216,6 +232,8 @@ class SCF {
   /// have that symmetry to the convergence thresholds and the run ends at the best solution that has it. A partly filled
   /// degenerate level gives a density without it, whose energy is then not that of the projected Fock matrix: the host
   /// checks. stability_check sees the projected Hessian only. An empty function removes it; takes effect at the next run().
+  /// With set_symmetry the Fock matrices are averaged over the group first; a projection that does not commute with it ends
+  /// the symmetry of the run (Result::symmetry_broken).
   void set_fock_projector(std::function<void(std::vector<Matrix>&)> project);
   /// Called after every Fock build of run(), before the convergence test; an empty function removes it.
   void set_iteration_callback(std::function<void(const IterationInfo&)> f);

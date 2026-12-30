@@ -1168,7 +1168,9 @@ TEST_CASE("capi: a dusk_options of the previous size keeps the new defaults") {
   static_assert(offsetof(dusk_options, grid_pruning) == offsetof(dusk_options, ri_mixed_precision) + sizeof(int));
   static_assert(sizeof(dusk_options) == offsetof(dusk_options, reserved5) + sizeof(int));  // no tail padding
   static_assert(offsetof(dusk_result, hessian_eigenvalue_converged) == offsetof(dusk_result, e_solvent) + sizeof(double));
-  static_assert(sizeof(dusk_result) - offsetof(dusk_result, hessian_eigenvalue_converged) <= sizeof(double));  // int + padding
+  // symmetry_order, symmetry_broken appended (2026-12-30) after the int + padding of the previous version
+  static_assert(offsetof(dusk_result, symmetry_order) == offsetof(dusk_result, hessian_eigenvalue_converged) + sizeof(double));
+  static_assert(sizeof(dusk_result) == offsetof(dusk_result, symmetry_broken) + sizeof(int));  // no tail padding
   const std::size_t prev = offsetof(dusk_options, relativity);
   const auto mol = water();
   // previous-size options: the head set, the new tail garbage (relativity -1 would be refused if it were read)
@@ -1765,4 +1767,90 @@ TEST_CASE("capi: dusk_opt_options_default and dusk_freq_options_default never wr
     CHECK(g.s.qrrho == 0);
     CHECK(g.intact());
   }
+}
+
+TEST_CASE("capi: symmetry found, set and used by dusk_run; a misfit is an error") {
+  Molecule w = water();
+  std::vector<int> Z;
+  std::vector<double> xyz;
+  for (const auto& a : w.atoms) {
+    Z.push_back(a.Z);
+    xyz.insert(xyz.end(), a.position.begin(), a.position.end());
+  }
+  std::vector<double> ops(12 * 120, -7.0), x = xyz;
+  std::size_t nop = 99;
+  double shift = -1;
+  CHECK(dusk_find_symmetry(Z.size(), Z.data(), x.data(), 1e-3, ops.data(), 12 * 4 - 1, &nop, &shift) ==
+        DUSK_ERR_BUFFER_TOO_SMALL);
+  CHECK((x == xyz && nop == 99 && shift == -1 && ops[0] == -7.0));
+  CHECK(dusk_find_symmetry(Z.size(), Z.data(), x.data(), 0.0, ops.data(), ops.size(), &nop, &shift) ==
+        DUSK_ERR_INVALID_ARGUMENT);
+  REQUIRE(dusk_find_symmetry(Z.size(), Z.data(), x.data(), 1e-3, ops.data(), ops.size(), &nop, &shift) == 0);
+  REQUIRE(nop == 4);
+  Handle h{dusk_create(Z.size(), Z.data(), x.data(), 0, 1, "def2-svp", nullptr)};
+  REQUIRE(h.p);
+  const dusk_options o = tight_c(false);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  dusk_result plain{}, sym{};
+  plain.struct_size = sym.struct_size = sizeof(dusk_result);
+  REQUIRE(dusk_run(h.p, &plain) == 0);
+  CHECK(plain.symmetry_order == 1);
+  REQUIRE(dusk_set_symmetry(h.p, nop, ops.data()) == 0);
+  REQUIRE(dusk_run(h.p, &sym) == 0);
+  CHECK(sym.symmetry_order == 4);
+  CHECK(sym.symmetry_broken == 0);
+  CHECK(std::abs(sym.energy - plain.energy) < 1e-9);
+
+  std::vector<double> wrong(ops.begin(), ops.begin() + 24);  // identity and a shifted identity
+  std::copy(ops.begin(), ops.begin() + 12, wrong.begin() + 12);
+  wrong[21] += 1.0;
+  CHECK(dusk_set_symmetry(h.p, 2, wrong.data()) == DUSK_ERR_FAILED);
+  CHECK(std::string(dusk_last_error()).find("symmetry operation") != std::string::npos);
+  CHECK(dusk_set_symmetry(h.p, 2, nullptr) == DUSK_ERR_INVALID_ARGUMENT);
+  REQUIRE(dusk_run(h.p, &sym) == 0);
+  CHECK(sym.symmetry_order == 4);  // what it had
+  REQUIRE(dusk_set_symmetry(h.p, 0, nullptr) == 0);
+  REQUIRE(dusk_run(h.p, &sym) == 0);
+  CHECK(sym.symmetry_order == 1);
+}
+
+TEST_CASE("capi: symmetry operations given by the caller (NH3)") {
+  const double r = 1.77, z = -0.53, c = -0.5, s = std::sqrt(3.0) / 2;
+  const int Z[4] = {7, 1, 1, 1};
+  const double xyz[12] = {0, 0, 0.19, r, 0, z, r * c, r * s, z, r * c, -r * s, z};
+  // C3v about z: the rotations by 0, 120, 240 degrees and their products with the mirror y -> -y
+  std::vector<double> ops;
+  for (double mirror : {1.0, -1.0})
+    for (double sn : {0.0, s, -s}) {
+      const double cs = sn == 0 ? 1.0 : c;
+      ops.insert(ops.end(), {cs, -sn * mirror, 0, sn, cs * mirror, 0, 0, 0, 1, 0, 0, 0});
+    }
+  {  // coordinates rounded as in a CIF: refused as they are, accepted after dusk_symmetrise with the same operations
+    double x[12], shift = -1;
+    for (int i = 0; i < 12; ++i) x[i] = std::round(xyz[i] * 1e4) / 1e4;
+    std::vector<double> g = ops, bad2(ops.begin(), ops.begin() + 24);
+    Handle r{dusk_create(4, Z, x, 0, 1, "def2-svp", nullptr)};
+    REQUIRE(r.p);
+    CHECK(dusk_set_symmetry(r.p, 6, ops.data()) == DUSK_ERR_FAILED);
+    const std::vector<double> x0(x, x + 12);
+    CHECK(dusk_symmetrise(4, Z, x, 2, bad2.data(), &shift) == DUSK_ERR_FAILED);  // E and C3 alone: no group
+    CHECK((std::equal(x0.begin(), x0.end(), x) && shift == -1));
+    REQUIRE_MESSAGE(dusk_symmetrise(4, Z, x, 6, g.data(), &shift) == 0, dusk_last_error());
+    CHECK((shift > 0 && shift < 2e-4));
+    Handle q{dusk_create(4, Z, x, 0, 1, "def2-svp", nullptr)};
+    REQUIRE(q.p);
+    CHECK_MESSAGE(dusk_set_symmetry(q.p, 6, g.data()) == 0, dusk_last_error());
+  }
+  Handle h{dusk_create(4, Z, xyz, 0, 1, "def2-svp", nullptr)};
+  REQUIRE(h.p);
+  const dusk_options o = tight_c(false);
+  REQUIRE(dusk_set_options(h.p, &o) == 0);
+  dusk_result plain{}, sym{};
+  plain.struct_size = sym.struct_size = sizeof(dusk_result);
+  REQUIRE(dusk_run(h.p, &plain) == 0);
+  REQUIRE_MESSAGE(dusk_set_symmetry(h.p, 6, ops.data()) == 0, dusk_last_error());
+  REQUIRE(dusk_run(h.p, &sym) == 0);
+  CHECK(sym.symmetry_order == 6);
+  CHECK(std::abs(sym.energy - plain.energy) < 1e-9);
+  MESSAGE("NH3 |dE| " << std::abs(sym.energy - plain.energy));
 }

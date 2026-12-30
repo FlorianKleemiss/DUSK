@@ -5,6 +5,50 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-30
 
+- The symmetry of `SCF::set_symmetry` together with the SCF changes below (docs/symmetry.md, "Together with the other SCF
+  features"): quasi-Newton steps from the model Hessian are put back among the invariant rotations; COSX's one K of the final
+  grid and its stored potentials work on the unique atoms' grids; J and K of damped densities and of the first step's length
+  also come from the reduced builders; `ri_rsh_one_tensor` takes the whole tensor; the VV10 pairs over images are summed
+  once per outer point in double precision; `set_fock_projector` acts after the average. Tests: test_symmetry
+  "symmetry: quasi-Newton steps ...", "symmetry: COSX with the K of the final grid ...", "symmetry: a range-separated hybrid
+  with one RI tensor ...", "symmetry: together with set_fock_projector", "symmetry: densities averaged in the first
+  iterations and damping". [merge of symmetry-scf with #49, #50, #55, #56]
+- C API `dusk_symmetrise` (python `Lib.symmetrise`): exact operations and symmetric coordinates from the host's own
+  operations, before `dusk_set_symmetry`. Test: test_capi "capi: symmetry operations given by the caller (NH3)". [symmetry-scf]
+- Symmetric runs: `FockModel::build` averages the density over the group before the reduced builders, grids and the
+  energy use it. What rounding left of its asymmetry (1e-11) gave up to 2e-8 Eh with exact J/K in diffuse or large
+  basis sets. Test: test_symmetry "slow-symmetry: exact builders with a diffuse basis far from the origin". [symmetry-scf]
+- The point-group symmetry reaches the interfaces: `dusk::find_symmetry` (detect and symmetrise), `dusk_cli
+  symmetry=off|auto` (default off; `symmetry_tolerance`), C API `dusk_find_symmetry`, `dusk_set_symmetry`, appended
+  `dusk_result.symmetry_order` / `symmetry_broken`, and the python ctypes wrappers. Tests: test_symmetry "symmetry:
+  find_symmetry ...", test_capi "capi: symmetry ...", test_cli "cli: symmetry=auto ...". [symmetry-scf]
+- A symmetric run with DUSK's exact J and K (direct or stored) computes the symmetry-unique shell quartets only (needs
+  BITE's `ShellSymmetry`), as does the exact J of COSX without an auxiliary basis; energies and gradients are those of the
+  whole builders (8e-11 Eh). The whole stored tensor is made only when something needs it. Not with a J/K callback,
+  `eri_file` or integrals on disk. Runs without a symmetry are unchanged. Tests: test_symmetry "symmetry: exact ...",
+  "symmetry: SCF with the exact builders ...", "symmetry: no exact builder ...". [symmetry-scf]
+- A symmetric run whose RI tensors do not fit `memory_mb` computes RI-J from one shell pair per orbit (from PR 52 by
+  Florian Kleemiss; needs BITE's `ExecOptions::pair_mask`). K of the direct builder and runs without a symmetry are
+  unchanged. Tests: test_symmetry "symmetry: J not in core from the unique shell pairs ...", "symmetry: SCF with J from
+  the unique shell pairs ...". [symmetry-scf]
+- `optimize_scf` and `hessian_fd_scf` throw `std::invalid_argument` when the factory's SCF does not have the requested
+  atoms (1e-8 bohr); before, a factory that moved them gave wrong gradients silently. Test: test_symmetry "symmetry: a
+  factory that moves the atoms is refused". [symmetry-scf]
+- `SCF::set_symmetry` (C++): the Fock matrices are averaged over a point group given as `dusk/symmetry.hpp` operations,
+  so that the densities are exactly invariant; `Result::symmetry_order`, `symmetry_broken`; `SCF::gradient` is projected.
+  Perturbations reduce the group (judged by strength times operator, again at convergence), a spin density without the
+  symmetry ends it (warning; restored once if the converged density has it after all). Unrestricted symmetric runs check
+  for a saddle point. Runs without operations are unchanged. Tests: test_symmetry "symmetry: ...", "slow-symmetry: ...". [symmetry-scf]
+- Such a run computes XC, VV10 and COSX exchange on the grids of the symmetry-unique atoms only, and `SCF::gradient`
+  differentiates those quadratures. Its energy differs from the run without symmetry by the orientation error of the grid
+  (up to 7e-5 Eh with COSX's level-1 grid for orbits of up to 6 atoms; docs/symmetry.md, "Reduced quadratures"). Orbits
+  of 10 atoms and more take finer reduced grids (XC + 1; COSX + 1, above 24 atoms + 2; while that is
+  smaller than the whole grid). Every added
+  perturbation reduces the group whatever its strength, so that a scan through 0 keeps one quadrature; a group of order 1
+  is no symmetry; reduced objects are built only when used. [symmetry-scf]
+- Such a run builds RI-J and RI-K from the auxiliary shells of the unique atoms (B smaller by naux_U/naux: benzene 1/6,
+  C2H4 0.42), when that is at most 0.7 and the tensor fits `memory_mb`; energies and gradients are those of the whole
+  builder (6e-10 Eh). Tests: test_symmetry "symmetry: RI...", "symmetry: SCF with the RI builders...". [symmetry-scf]
 - `Options::ri_mixed_precision` also covers K of the Hessian products of second-order steps (`jk = RI` or `hessian_df`): B Co
   is kept as float, so it needs half the memory (52 atoms/def2-SVP: peak 13.6 -> 10.3 GB). Gradient, energy and the
   convergence test stay double. Two equal spin densities take one build there too, which keeps a UHF run at a closed-shell

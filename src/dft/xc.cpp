@@ -18,6 +18,7 @@
 #include <bite/grid.hpp>
 
 #include "core/omp_exceptions.hpp"
+#include "core/symmetry.hpp"
 #include "core/linalg.hpp"
 #include "core/timer.hpp"
 
@@ -241,9 +242,9 @@ bool is_double_hybrid_method(const std::string& method) {
 }
 
 static Grid timed_grid(const Molecule& mol, int level, int threads, int radial_points,
-                       GridPruning prune = GridPruning::On) {
+                       GridPruning prune = GridPruning::On, const SymmetryGroup* sym = nullptr) {
   Timer tm("grid_build");
-  return make_grid(mol, level, threads, radial_points, prune);
+  return make_grid(mol, level, threads, radial_points, prune, sym ? sym->atom_weights() : std::vector<double>{});
 }
 
 struct XC::Impl {
@@ -261,6 +262,9 @@ struct XC::Impl {
   Grid nl_grid;
   std::vector<std::vector<std::size_t>> nl_shells, nl_bfs;
   std::vector<std::size_t> nl_chunk_end;
+  // VV10 on the unique atoms' points: the operations whose images of nl_grid are the inner points of the double sum
+  // (empty: nl_grid is the whole grid and its own inner one)
+  std::vector<SymmetryOperation> nl_images;
   double e_nl = 0;
   std::vector<Matrix> nl_D, nl_V;                     // evaluate: the density of the last pass over the VV10 pairs,
   double nl_E = 0;                                    // its potential and energy, in single precision or not
@@ -350,8 +354,10 @@ struct XC::Impl {
   }
 
   Impl(const Molecule& mol, const bite::Basis& b, const std::string& method, int level, int nt, double cache_mb,
-       int radial_points, int nl_level, bool inc, bool polarized, GridPruning prune)
-      : basis(b), f(parse_functional(method)), grid(timed_grid(mol, level, nt, radial_points, prune)), threads(nt),
+       int radial_points, int nl_level, bool inc, bool polarized, GridPruning prune, const GridChoice& choice)
+      : basis(b), f(parse_functional(method)),
+        grid(choice.grid ? *choice.grid : timed_grid(mol, level, nt, radial_points, prune, choice.symmetry)),
+        threads(nt),
         incremental(inc) {
     if (nl_level < -1 || nl_level > 5) throw std::invalid_argument("nl_grid_level must be 0 (automatic) or 1..5");
     if (nl_level < 0) f.vv10_b = f.vv10_C = 0;  // the semi-local part alone
@@ -375,7 +381,22 @@ struct XC::Impl {
     const std::vector<double> R = bite::ao_shell_radii(basis, 1e-12, lapl ? 2 : 0);
     block_lists(grid, R, shells, bfs);
     if (f.vv10_b != 0) {
-      nl_grid = timed_grid(mol, nl_level > 0 ? nl_level : nl_grid_default(level), nt, 0);
+      const int nll = nl_level > 0 ? nl_level : nl_grid_default(level);
+      if (choice.nl_grid)
+        nl_grid = *choice.nl_grid;
+      else if (!choice.symmetry)
+        nl_grid = timed_grid(mol, nll, nt, 0);
+      else {
+        // the double sum over the unique points costs h N_U^2 against (r N_U)^2 on the whole grid: the whole grid
+        // (its matrix is averaged with the rest) where that is cheaper
+        Grid full = timed_grid(mol, nll, nt, 0);
+        nl_grid = timed_grid(mol, nll, nt, 0, GridPruning::On, choice.symmetry);
+        const double r = (double)full.size() / (double)nl_grid.size();
+        if (r * r <= (double)choice.symmetry->order())
+          nl_grid = std::move(full);
+        else
+          nl_images = choice.symmetry->ops();
+      }
       block_lists(nl_grid, R, nl_shells, nl_bfs);
     } else
       nl_grid.block.push_back(0);  // no blocks
@@ -471,9 +492,10 @@ struct XC::Impl {
 };
 
 XC::XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
-       double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized, GridPruning grid_pruning)
+       double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized,
+       GridPruning grid_pruning, const GridChoice& choice)
     : impl_(std::make_unique<Impl>(mol, basis, method, grid_level, threads, cache_mb, radial_points, nl_grid_level,
-                                   incremental, polarized, grid_pruning)) {
+                                   incremental, polarized, grid_pruning, choice)) {
   impl_->method = method, impl_->level = grid_level, impl_->radial_points = radial_points, impl_->nl_level = nl_grid_level;
   impl_->prune = grid_pruning;
 }
@@ -2497,13 +2519,49 @@ double XC::Impl::nl_kernel(const std::vector<double>& rho, const std::vector<dou
     kap[m] = kvv * std::pow(R, 1.0 / 6);
     rw[m] = G.w[i] * R;
   }
+  // the inner points: the outer ones, or with a symmetry their images under all h operations, each with 1/h of the
+  // weight. |r_i - g r_j| = |g^-1 r_i - r_j| keeps the double sum symmetric in i and j, so the formulas of the
+  // potential, dE/dw and dE/dr (with respect to the unique points) are the same with the inner sum over the images
+  std::vector<double> xim, yim, zim, wim, kim, rim;
+  if (!nl_images.empty()) {
+    const double h = (double)nl_images.size();
+    for (const SymmetryOperation& g : nl_images)
+      for (std::ptrdiff_t m = 0; m < M; ++m) {
+        std::vector<double>* const to[3] = {&xim, &yim, &zim};
+        for (int c = 0; c < 3; ++c)
+          to[c]->push_back(g.W[3 * c] * x[m] + g.W[3 * c + 1] * y[m] + g.W[3 * c + 2] * z[m] + g.t[c]);
+        wim.push_back(w0[m]), kim.push_back(kap[m]), rim.push_back(rw[m] / h);
+      }
+  }
   {
-    const double *px = x.data(), *py = y.data(), *pz = z.data(), *pw = w0.data(), *pk = kap.data(), *pr = rw.data();
-    if (!fr) {
+    const double *px = x.data(), *py = y.data(), *pz = z.data(), *pw = w0.data(), *pk = kap.data();
+    const bool img = !nl_images.empty();
+    const double *jx = img ? xim.data() : px, *jy = img ? yim.data() : py, *jz = img ? zim.data() : pz,
+                 *jw = img ? wim.data() : pw, *jk = img ? kim.data() : pk, *jr = img ? rim.data() : rw.data();
+    const std::ptrdiff_t Mj = img ? (std::ptrdiff_t)rim.size() : M;
+    if (img && !fr) {
+      // images: the inner points are others than the outer ones, so each pair is summed for its outer point only, in double
+#pragma omp parallel for schedule(static) num_threads(nt)
+      for (std::ptrdiff_t i = 0; i < M; ++i) {
+        const double xi = px[i], yi = py[i], zi = pz[i], wi = pw[i], ki = pk[i];
+        double sf = 0, su = 0, sw = 0;
+#pragma omp simd reduction(+ : sf, su, sw)
+        for (std::ptrdiff_t j = 0; j < Mj; ++j) {
+          const double dx = jx[j] - xi, dy = jy[j] - yi, dz = jz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
+          const double gp = r2 * jw[j] + jk[j], g = r2 * wi + ki, gt = g + gp;
+          double t = jr[j] / (g * gp * gt);
+          sf += t;
+          t *= 1 / g + 1 / gt;
+          su += t;
+          sw += t * r2;
+        }
+        F[i] = -1.5 * sf, U[i] = su, W[i] = sw;
+      }
+    } else if (!fr) {
       // each pair of tiles once, for both its points. Round d pairs tile a with tile a + d (cyclic): every tile is then
       // once the first (sums in A) and once the second (sums in B) of a pair, so no two threads write the same element
       // and the order of the additions does not depend on the thread count
-      const double* src[6] = {px, py, pz, pw, pk, pr};
+      const double* src[6] = {px, py, pz, pw, pk, rw.data()};
       std::vector<float> f[6];
       const float* fs[6];
       for (int c = 0; c < 6; ++c) f[c].assign(src[c], src[c] + M), fs[c] = f[c].data();
@@ -2543,15 +2601,15 @@ double XC::Impl::nl_kernel(const std::vector<double>& rho, const std::vector<dou
         const double xi = px[i], yi = py[i], zi = pz[i], wi = pw[i], ki = pk[i];
         double sf = 0, su = 0, sw = 0, qx = 0, qy = 0, qz = 0;
 #pragma omp simd reduction(+ : sf, su, sw, qx, qy, qz)
-        for (std::ptrdiff_t j = 0; j < M; ++j) {
-          const double dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
-          const double gp = r2 * pw[j] + pk[j], g = r2 * wi + ki, gt = g + gp;
-          const double t = pr[j] / (g * gp * gt), ig = 1 / g, igt = 1 / gt;
+        for (std::ptrdiff_t j = 0; j < Mj; ++j) {
+          const double dx = jx[j] - xi, dy = jy[j] - yi, dz = jz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
+          const double gp = r2 * jw[j] + jk[j], g = r2 * wi + ki, gt = g + gp;
+          const double t = jr[j] / (g * gp * gt), ig = 1 / g, igt = 1 / gt;
           sf += t;
           const double u = t * (ig + igt);
           su += u;
           sw += u * r2;
-          const double q = t * (wi * ig + pw[j] / gp + (wi + pw[j]) * igt);
+          const double q = t * (wi * ig + jw[j] / gp + (wi + jw[j]) * igt);
           qx += q * dx, qy += q * dy, qz += q * dz;
         }
         F[i] = -1.5 * sf, U[i] = su, W[i] = sw;

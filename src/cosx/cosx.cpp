@@ -14,6 +14,7 @@
 #include "core/blas.hpp"
 #include "core/linalg.hpp"
 #include "core/omp_exceptions.hpp"
+#include "core/symmetry.hpp"
 #include "core/timer.hpp"
 #include "dft/grid.hpp"
 
@@ -239,8 +240,8 @@ void add_xt_w_x(const std::vector<AoWindow>& win, const double* w, std::size_t n
 }  // namespace
 
 CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights,
-                         const Options& opt, double omega, std::unique_ptr<JKBuilder> j,
-                         std::shared_ptr<const bite::PointPotentialPlan> plan)
+                         const Options& opt, double omega, std::shared_ptr<JKBuilder> j,
+                         std::shared_ptr<const bite::PointPotentialPlan> plan, const BasisSymmetry* sym)
     : basis_(basis),
       xyz_(std::move(points)),
       w_(std::move(weights)),
@@ -264,6 +265,8 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
     ao_windows(basis_, &xyz_[3 * p0], std::min(batch_, np - p0), win, threads_);
     add_xt_w_x(win, &w_[p0], n, Sn.data(), threads_);
   }
+  // the sum over the unique atoms' points is a skeleton: averaged it is the overlap on the images of all points
+  if (sym) Sn = sym->average(Sn, threads_);
   bite::ExecOptions e = cosx_exec(opt, 0.0);
   P_ = Matrix(n, n);
   P_.a = bite::overlap(basis_, e);
@@ -405,14 +408,14 @@ constexpr int kCoarseRadial = 20;
 // kPrune and kKScreen are divided by the grid's size relative to level 1: their energy error is a sum over the points
 // (dropped points, screened point-pair terms), so it grows with the grid. With level 1's values on all levels, water
 // def2-SVP HF at level 5 (637k points, level 1 6.5k) was 3.9e-9 Eh off (exact-K error of the grid 1.0e-10, test
-// slow-cosx); scaled, -9.9e-11. Grid size relative to level 1, levels 2-5: water 2.6, 4.9, 10.3, 98; alanine 2.5, 4.7,
-// 9.8, 93
-constexpr double kLevelPoints[5] = {1, 2.5, 5, 10, 100};
+// slow-cosx); scaled by dft::kLevelPoints, -9.9e-11
 
 // Drops the points whose terms in K~ are all small: |w_g| max_u chi_u(r_g)^2 < eps (a term of K~_uv is
 // X_gu sum_t A_g[v][t] w_g (X P D)_gt) from xyz, w and atom of the grid (its blocks are left stale). Returns the indices
 // of the kept points in the grid as it came.
-std::vector<std::size_t> prune_points(const bite::Basis& basis, dft::Grid& grid, double eps, const Options& opt) {
+// mult (empty, or per atom): the factor in the weights, taken out so that a symmetry's points are kept as without it.
+std::vector<std::size_t> prune_points(const bite::Basis& basis, dft::Grid& grid, double eps, const Options& opt,
+                                      const std::vector<double>& mult) {
   std::vector<double>&xyz = grid.xyz, &w = grid.w;
   const std::size_t n = basis.nbf(), np = w.size(), batch = batch_points(opt, n);
   std::vector<std::size_t> kept(np);
@@ -428,7 +431,8 @@ std::vector<std::size_t> prune_points(const bite::Basis& basis, dft::Grid& grid,
     for (std::ptrdiff_t g = 0; g < (std::ptrdiff_t)nb; ++g) {
       double m = 0;
       for (std::size_t u = 0; u < n; ++u) m = std::max(m, std::abs(X[g * n + u]));
-      keep[p0 + g] = std::abs(w[p0 + g]) * m * m >= eps;
+      const double f = mult.empty() ? 1.0 : mult[grid.atom[p0 + g]];
+      keep[p0 + g] = std::abs(w[p0 + g]) * m * m >= eps * f;
     }
   }
   const bool atoms = grid.atom.size() == np;
@@ -486,16 +490,19 @@ void order_points(dft::Grid& g, std::vector<std::size_t>& kept) {
 }  // namespace
 
 std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
-                                     const Options& opt, double omega) {
+                                     const Options& opt, double omega, const SymmetryGroup* group,
+                                     const BasisSymmetry* sym, std::shared_ptr<JKBuilder> shared_j,
+                                     std::shared_ptr<const bite::PointPotentialPlan> plan) {
+  const std::vector<double> mult = group ? group->atom_weights() : std::vector<double>{};
   const int level = opt.cosx_grid_level;
   if (level < 1 || level > 5) throw std::invalid_argument("cosx_grid_level must be 1..5, got " + std::to_string(level));
   std::size_t dropped = 0, full = 0;
   std::vector<std::size_t> kept;
   auto grid = [&](int lev, int radial) {
     Timer tm("cosx_grid");
-    dft::Grid g = dft::make_grid(mol, lev, opt.threads, radial);
+    dft::Grid g = dft::make_grid(mol, lev, opt.threads, radial, GridPruning::On, mult);
     full = g.size();
-    kept = prune_points(basis, g, kPrune * opt.integral_threshold / kLevelPoints[lev - 1], opt);
+    kept = prune_points(basis, g, kPrune * opt.integral_threshold / dft::kLevelPoints[lev - 1], opt, mult);
     dropped += full - kept.size();
     order_points(g, kept);
     return g;
@@ -506,13 +513,13 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
   const std::size_t npts = g.size();
   Options fo = opt;  // options of the builders: the overlap fit is dropped when the final grid cannot carry it
   auto build = [&]() {
-    std::unique_ptr<JKBuilder> j;
-    if (omega == 0) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
+    std::shared_ptr<JKBuilder> j = shared_j;
+    if (omega == 0 && !j) {  // RI-J with an auxiliary basis, else the exact J that Auto picks without one
       Options o = opt;
       o.jk = aux ? JKMethod::RI : JKMethod::Auto;
       j = make_jk(basis, aux, o, 0.0);
     }
-    return std::make_unique<CosxBuilder>(basis, g.xyz, g.w, fo, omega, std::move(j));
+    return std::make_unique<CosxBuilder>(basis, g.xyz, g.w, fo, omega, std::move(j), plan, sym);
   };
   std::unique_ptr<CosxBuilder> cx;
   try {
@@ -524,18 +531,19 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     fo.cosx_overlap_fit = false;
     cx = build();
   }
-  cx->set_k_threshold(kKScreen * opt.integral_threshold / kLevelPoints[level - 1]);
+  cx->set_k_threshold(kKScreen * opt.integral_threshold / dft::kLevelPoints[level - 1]);
   // the final grid: pairs below 1e6 times the screening threshold in single precision (100 atoms def2-TZVP: max |dK| 3e-10
   // against 4.5e-8 of the screening)
-  cx->set_single_below(1e6 * kKScreen * opt.integral_threshold / kLevelPoints[level - 1]);
-  cx->set_grid_origin(level, 0, gfull, std::move(gkept), std::move(g.atom));
+  cx->set_single_below(1e6 * kKScreen * opt.integral_threshold / dft::kLevelPoints[level - 1]);
+  cx->set_grid_origin(level, 0, gfull, std::move(gkept), std::move(g.atom), mult);
   std::size_t ncoarse = 0;
   // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
   if (opt.cosx_grid_schedule && omega == 0) {
     dft::Grid c = grid(std::max(1, level - 1), level == 1 ? kCoarseRadial : 0);
     ncoarse = c.w.size();
     try {
-      auto cc = std::make_unique<CosxBuilder>(basis, std::move(c.xyz), std::move(c.w), fo, omega, nullptr, cx->plan());
+      auto cc = std::make_unique<CosxBuilder>(basis, std::move(c.xyz), std::move(c.w), fo, omega, nullptr,
+          cx->plan(), sym);
       cc->set_k_threshold(kCoarseScreen * opt.integral_threshold);
       cx->set_coarse(std::move(cc));
     } catch (const std::runtime_error& e) {  // the fit of the coarse grid failed: no schedule
@@ -544,9 +552,11 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     }
   }
   if (opt.verbosity >= 2)
-    std::printf("     COSX exchange%s: %zu grid points (level %d), coarse grid %zu points, %zu dropped, overlap fit %s (grid "
-                "overlap eigenvalues %.3f .. %.3f, coarse %.3f .. %.3f), J %s; plan %zu MB, %zu of %zu pairs kept\n",
-                omega != 0 ? " (range-separated)" : "", npts, level, ncoarse, dropped, cx->fitted() ? "on" : "off",
+    std::printf("     COSX exchange%s%s: %zu grid points (level %d), coarse grid %zu points, "
+                "%zu dropped, overlap fit %s (grid overlap eigenvalues %.3f .. %.3f, coarse %.3f .. %.3f), "
+                "J %s; plan %zu MB, %zu of %zu pairs kept\n",
+                omega != 0 ? " (range-separated)" : "", group ? " on the unique atoms of the symmetry" : "",
+                npts, level, ncoarse, dropped, cx->fitted() ? "on" : "off",
                 cx->fit_eigen()[0], cx->fit_eigen()[1], cx->coarse() ? cx->coarse()->fit_eigen()[0] : 0.0,
                 cx->coarse() ? cx->coarse()->fit_eigen()[1] : 0.0,
                 omega != 0 ? "not built" : aux ? "RI" : "four-index", cx->plan_bytes() >> 20, cx->plan_cached_pairs(),
@@ -559,7 +569,8 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
 namespace dusk {
 
 void CosxBuilder::set_grid_origin(int level, int radial, std::size_t full, std::vector<std::size_t> kept,
-                                  std::vector<int> atom) {
+                                  std::vector<int> atom, std::vector<double> multiplicity) {
+  origin_mult_ = std::move(multiplicity);
   if (kept.size() != w_.size() || atom.size() != w_.size())
     throw std::invalid_argument("CosxBuilder::set_grid_origin: one index and one atom per point expected");
   origin_level_ = level, origin_radial_ = radial, origin_full_ = full;
@@ -665,7 +676,8 @@ void CosxBuilder::gradient(const Molecule& mol, const std::vector<Matrix>& D, do
     for (std::size_t i = 0; i < 3 * nat; ++i) acc[i] += at[i];
   if (grid_response) {
     Timer tw("gradient_cosx_weights");
-    const dft::Grid G = dft::make_grid(mol, origin_level_, exec_.nthreads, origin_radial_);
+    const dft::Grid G = dft::make_grid(mol, origin_level_, exec_.nthreads, origin_radial_, GridPruning::On,
+        origin_mult_);
     if (G.size() != origin_full_)
       throw std::logic_error("CosxBuilder::gradient: the molecule's grid differs from the one of the builder (" +
                              std::to_string(G.size()) + " points, built with " + std::to_string(origin_full_) + ")");
