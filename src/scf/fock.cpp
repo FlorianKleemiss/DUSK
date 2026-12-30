@@ -263,6 +263,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     if (jk_sr_) la::axpy(F[s], -bx_, KSacc_[s]);
     if (xc_) la::axpy(F[s], 1.0, Vxc_[s]);
   }
+  average(F);  // rounding errors without the symmetry would grow in DIIS (benzene PBE: 1e-8 Eh, 4 iterations more)
   ++builds;
 
   Matrix Dt = D[0];
