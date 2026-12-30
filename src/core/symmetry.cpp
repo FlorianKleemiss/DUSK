@@ -574,6 +574,43 @@ Matrix BasisSymmetry::average(const Matrix& X, int threads) const {
   return Y;
 }
 
+void BasisSymmetry::expand(double* v) const {
+  std::vector<bool> done(shells_.size(), false);
+  for (std::size_t u : unique_) {
+    done[u] = true;
+    const Shell& P = shells_[u];
+    const std::size_t nf = 2 * P.l + 1;
+    for (std::size_t g = 0; g < image_.size(); ++g) {
+      const std::size_t s = image_[g][u];
+      if (done[s]) continue;
+      done[s] = true;
+      const double* D = D_[g][P.l].data();
+      for (std::size_t c = 0; c < P.ncontr * nf; c += nf)
+        for (std::size_t n = 0; n < nf; ++n) {
+          double x = 0;
+          for (std::size_t m = 0; m < nf; ++m) x += D[n * nf + m] * v[P.offset + c + m];
+          v[shells_[s].offset + c + n] = x;
+        }
+    }
+  }
+}
+
+void BasisSymmetry::average_unique(double* v) const {
+  std::vector<double> acc;
+  for (std::size_t u : unique_) {
+    const Shell& P = shells_[u];
+    const std::size_t nf = 2 * P.l + 1;
+    acc.assign(P.ncontr * nf, 0.0);
+    for (std::size_t g = 0; g < image_.size(); ++g) {
+      const double *D = D_[g][P.l].data(), *x = v + shells_[image_[g][u]].offset;
+      for (std::size_t c = 0; c < acc.size(); c += nf)
+        for (std::size_t n = 0; n < nf; ++n)
+          for (std::size_t m = 0; m < nf; ++m) acc[c + m] += D[n * nf + m] * x[c + n];
+    }
+    for (std::size_t i = 0; i < acc.size(); ++i) v[P.offset + i] = acc[i] / static_cast<double>(image_.size());
+  }
+}
+
 double BasisSymmetry::asymmetry(const Matrix& X, int threads) const {
   // maxabs skips NaN, which would pass as invariant
   for (double v : X.a)

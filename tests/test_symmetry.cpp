@@ -24,6 +24,7 @@
 #include "dusk/perturbation.hpp"
 #include "dusk/response.hpp"
 #include "dusk/tddft.hpp"
+#include "integrals/jk_builders.hpp"
 #include "scf/fock.hpp"
 #include "x2c/x2c.hpp"
 
@@ -1776,5 +1777,383 @@ TEST_CASE("symmetry: occupied-orbital K, a coarse XC grid and loose Hessian inte
     const Result r = symmetric(o), p = make_scf(s.m, o).run();
     CHECK(std::abs(r.energy - p.energy) <= 1e-9);
     MESSAGE("hessian_threshold: dE " << r.energy - p.energy);
+  }
+}
+
+// ---- RI-J and RI-K from the unique auxiliary shells ------------------------------------------------------------------
+
+namespace {
+Molecule ethylene() {
+  return make_mol({{6, {0, 0, 0.67}}, {6, {0, 0, -0.67}}, {1, {0.93, 0, 1.23}}, {1, {-0.93, 0, 1.23}},
+                   {1, {0.93, 0, -1.23}}, {1, {-0.93, 0, -1.23}}});
+}
+Molecule ptcl4() {
+  const double d = 2.32;
+  return make_mol({{78, {0, 0, 0}}, {17, {d, 0, 0}}, {17, {-d, 0, 0}}, {17, {0, d, 0}}, {17, {0, -d, 0}}}, -2);
+}
+
+struct JK {
+  std::vector<Matrix> J, K;
+};
+/// the builder's J (and K) of D, averaged over the group
+JK averaged(JKBuilder& b, const BasisSymmetry& sym, const std::vector<Matrix>& D, bool exchange) {
+  JK x;
+  b.build(D, &x.J, exchange ? &x.K : nullptr);
+  for (auto* v : {&x.J, &x.K})
+    for (Matrix& m : *v) m = sym.average(m, 0);
+  return x;
+}
+double deviation(const std::vector<Matrix>& a, const std::vector<Matrix>& b) {
+  REQUIRE(a.size() == b.size());
+  double d = 0;
+  for (std::size_t i = 0; i < a.size(); ++i) d = std::max(d, difference(a[i], b[i]));
+  return d;
+}
+
+/// reduced (J only, and with K) against whole builder, both averaged, for invariant densities: the converged HF one
+/// (not of a tilted ECP case) and an averaged random one, restricted and two spin densities; 1/r and erfc(0.3 r)/r
+void ri_builders(const std::string& label, const Sys& s, const bite::Basis* even = nullptr, double tol = 1e-9,
+                 bool converged = true) {
+  INFO(label);
+  const bite::Basis basis = load_basis(s.m, "def2-svp");
+  const bite::Basis aux = even ? *even : load_basis(s.m, "def2-universal-jkfit");
+  const SymmetryGroup g(s.ops, s.m);
+  const BasisSymmetry sym(g, basis);
+  const auto aux_sym = std::make_shared<const BasisSymmetry>(g, aux);
+  std::mt19937 gen(5);
+  std::uniform_real_distribution<double> u(-0.5, 0.5);
+  auto random = [&] {
+    Matrix X(basis.nbf(), basis.nbf());
+    for (std::size_t i = 0; i < X.rows; ++i)
+      for (std::size_t j = 0; j <= i; ++j) X(i, j) = X(j, i) = u(gen);
+    return sym.average(X, 0);
+  };
+  std::vector<std::vector<Matrix>> densities{{random()}, {random(), random()}};
+  if (converged) {
+    SCF scf = make_scf(s.m, options_for(kHfRi));
+    densities.push_back({sym.average(scf.run().wfn.D[0], 0)});
+  }
+  const RISymmetry j_only{aux_sym, false}, with_k{aux_sym, true};
+  for (double omega : {0.0, -0.3})
+    for (const auto& D : densities) {
+      Options o;
+      o.reference = D.size() == 2 ? Reference::Unrestricted : Reference::Restricted;
+      RIBuilder whole(basis, aux, o, omega), whole32(basis, aux, o, omega, true);
+      RIBuilder rj(basis, aux, o, omega, false, &j_only), rk(basis, aux, o, omega, false, &with_k),
+          rk32(basis, aux, o, omega, true, &with_k), rj32(basis, aux, o, omega, true, &j_only);
+      const JK w = averaged(whole, sym, D, true), w32 = averaged(whole32, sym, D, true);
+      const JK a = averaged(rj, sym, D, false), b = averaged(rk, sym, D, true), c = averaged(rk32, sym, D, true),
+               d = averaged(rj32, sym, D, false);
+      const double single = std::max(deviation(w32.J, w.J), deviation(w32.K, w.K));
+      const double dj = deviation(a.J, w.J), djk = deviation(b.J, w.J), dk = deviation(b.K, w.K),
+                   ds = std::max({deviation(c.J, w.J), deviation(c.K, w.K), deviation(d.J, w.J)});
+      CHECK(dj <= tol);
+      CHECK(djk <= tol);
+      CHECK(dk <= tol);
+      CHECK(ds <= std::max(1e-5, single));
+      std::vector<Matrix> K;
+      CHECK_THROWS_AS(rj.build(D, nullptr, &K), std::logic_error);
+      CHECK_THROWS_AS(rk.b(0, 0, 0), std::logic_error);
+      CHECK_FALSE(rk.set_occupied_only(true));
+      const double bytes = double(rk.columns()) / double(aux.nbf());
+      MESSAGE(label << " omega " << omega << " spins " << D.size() << ": columns " << rk.columns() << "/" << aux.nbf()
+                    << " (" << bytes << "), J " << dj << " / " << djk << ", K " << dk << ", single " << ds << " (whole "
+                    << single << "), ndropped " << rk.fit_info().ndropped);
+    }
+}
+}  // namespace
+
+TEST_CASE("symmetry: RI-J and RI-K of the unique auxiliary shells, builders (H2O, NH3, C3)") {
+  ri_builders("H2O", prepared(testing_dusk::water(), 130));
+  Sys n = prepared(nh3(), 131);
+  ri_builders("NH3", n);
+  std::erase_if(n.ops, [](const SymmetryOperation& g) {
+    const auto& W = g.W;
+    return W[0] * (W[4] * W[8] - W[5] * W[7]) - W[1] * (W[3] * W[8] - W[5] * W[6]) + W[2] * (W[3] * W[7] - W[4] * W[6]) < 0;
+  });
+  REQUIRE(n.ops.size() == 3);
+  ri_builders("NH3 C3", n);
+}
+
+TEST_CASE("slow-symmetry: RI-J and RI-K of the unique auxiliary shells, more builders") {
+  ri_builders("benzene", prepared(benzene(), 132));
+  ri_builders("CH4", prepared(ch4(), 133));
+  ri_builders("SF6", prepared(octahedron(), 134));
+  ri_builders("PtCl4 2-", prepared(ptcl4(), 135), nullptr, 1e-9, false);
+  ri_builders("C2H4", prepared(ethylene(), 136));
+}
+
+TEST_CASE("symmetry: RI of the unique shells, the sub-basis integrals, an ill-conditioned metric, threads") {
+  const Sys s = prepared(testing_dusk::water(), 137);
+  const bite::Basis basis = load_basis(s.m, "def2-svp"), aux = load_basis(s.m, "def2-universal-jkfit");
+  const SymmetryGroup g(s.ops, s.m);
+  const auto aux_sym = std::make_shared<const BasisSymmetry>(g, aux);
+  {  // the integrals of a basis made of the unique shells are the columns of the whole ones
+    std::vector<bite::Shell> shells;
+    for (std::size_t u : aux_sym->unique_shells()) shells.push_back(aux.input_shells()[u]);
+    const bite::Basis sub(std::move(shells), aux.angular(), aux.normalization());
+    const auto pairs = bite::coulomb_3c_significant_pairs(basis, aux, {});
+    const std::size_t rows = bite::pair_blocks_size(basis, aux, pairs) / aux.nbf();
+    std::vector<double> full(rows * aux.nbf()), part(rows * sub.nbf());
+    bite::coulomb_3c_pairs(basis, aux, pairs, full.data(), {});
+    bite::coulomb_3c_pairs(basis, sub, pairs, part.data(), {});
+    double worst = 0, largest = 0;
+    std::size_t c = 0;
+    for (std::size_t u : aux_sym->unique_shells())
+      for (int k = 0; k < aux.shell(u).nfunc; ++k, ++c)
+        for (std::size_t r = 0; r < rows; ++r) {
+          const double x = full[r * aux.nbf() + aux.offset(u) + k];
+          worst = std::max(worst, std::abs(x - part[r * sub.nbf() + c])), largest = std::max(largest, std::abs(x));
+        }
+    REQUIRE(c == sub.nbf());
+    CHECK(worst <= 1e-15 * largest);
+    MESSAGE("sub-basis integrals: " << worst << " of " << largest);
+  }
+  {  // an uncontracted even-tempered auxiliary set, s to g: the metric has a condition above 1e12
+    std::vector<bite::Shell> shells;
+    for (std::size_t a = 0; a < s.m.atoms.size(); ++a)
+      for (int l = 0; l <= (s.m.atoms[a].Z == 1 ? 2 : 4); ++l)
+        for (double e = 0.15; e < (s.m.atoms[a].Z == 1 ? 40.0 : 2000.0); e *= 1.45)
+          shells.push_back({l, s.m.atoms[a].position, {e}, {1.0}, 1, static_cast<int>(a)});
+    const bite::Basis even(std::move(shells), bite::Angular::Spherical);
+    Options o;
+    const RIBuilder whole(basis, even, o, 0.0);
+    CHECK(whole.fit_info().condition > 1e12);
+    MESSAGE("even-tempered: condition " << whole.fit_info().condition << ", dropped " << whole.fit_info().ndropped);
+    ri_builders("H2O even-tempered", s, &even, 1e-8, false);
+  }
+  {
+    std::mt19937 gen(6);
+    const BasisSymmetry sym(g, basis);
+    Matrix X(basis.nbf(), basis.nbf());
+    for (std::size_t i = 0; i < X.rows; ++i)
+      for (std::size_t j = 0; j <= i; ++j) X(i, j) = X(j, i) = std::uniform_real_distribution<double>(-0.5, 0.5)(gen);
+    const std::vector<Matrix> D{sym.average(X, 0)};
+    for (bool single : {false, true}) {
+      std::vector<std::vector<Matrix>> J, K;
+      for (int threads : {1, 4, 8}) {
+        Options o;
+        o.threads = threads;
+        const RISymmetry j_only{aux_sym, false}, with_k{aux_sym, true};
+        RIBuilder rj(basis, aux, o, 0.0, single, &j_only), rk(basis, aux, o, 0.0, single, &with_k);
+        std::vector<Matrix> j, k, jk;
+        rj.build(D, &j, nullptr);
+        rk.build(D, &jk, &k);
+        J.push_back(j), K.push_back(k);
+      }
+      for (int i : {1, 2}) {
+        CHECK(J[i][0].a == J[0][0].a);
+        CHECK(difference(K[i][0], K[0][0]) <= 1e-12);
+      }
+    }
+  }
+}
+
+namespace {
+struct WholeRi {  // FockModel::reduced_ri off for a scope
+  explicit WholeRi(bool off) { FockModel::reduced_ri = !off; }
+  ~WholeRi() { FockModel::reduced_ri = true; }
+};
+
+struct RiRun {
+  Result r;
+  Matrix g;
+  bool reduced = false, full = false;  ///< the model's jk(true) is a reduced builder; whole-grid objects after run()
+};
+RiRun ri_run(const Sys& s, const Options& o, bool whole, bool gradient = false,
+             const std::function<void(SCF&)>& setup = {}) {
+  const WholeRi sw(whole);
+  SCF scf = make_scf(s.m, o);
+  scf.set_symmetry(s.ops);
+  if (setup) setup(scf);
+  RiRun x;
+  x.r = scf.run();
+  CHECK(x.r.converged);
+  FockModel& model = response_model(scf, x.r);
+  x.full = model.made_full_objects();
+  if (gradient) x.g = scf.gradient(x.r);
+  if (x.r.symmetry_order > 1) {
+    JKBuilder* b = model.jk(true);
+    if (const auto* cx = dynamic_cast<const CosxBuilder*>(b)) b = cx->j_builder();
+    x.reduced = static_cast<RIBuilder*>(b)->reduced();
+  }
+  return x;
+}
+/// the run with the RI builders of the unique auxiliary shells against the run with the whole ones
+void against_whole(const std::string& label, const Sys& s, const Options& o, bool gradient = false,
+                   const std::function<void(SCF&)>& setup = {}) {
+  INFO(label);
+  const RiRun a = ri_run(s, o, false, gradient, setup), b = ri_run(s, o, true, gradient, setup);
+  if (a.r.symmetry_order > 1) CHECK(a.reduced);
+  CHECK_FALSE(b.reduced);
+  CHECK(a.r.symmetry_order == b.r.symmetry_order);
+  const double de = std::abs(a.r.energy - b.r.energy);
+  CHECK(de <= 1e-9);
+  CHECK(std::abs(a.r.iterations - b.r.iterations) <= 1);
+  double dg = 0;
+  if (gradient) {
+    dg = difference(a.g, b.g);
+    CHECK(dg <= 1e-7);
+  }
+  MESSAGE(label << ": order " << a.r.symmetry_order << ", dE " << de << ", dg " << dg << ", iterations " << a.r.iterations
+                << "/" << b.r.iterations << ", whole objects " << a.full);
+}
+Sys cation_of(Sys s) {
+  s.m.charge = 1, s.m.multiplicity = 2;
+  return s;
+}
+}  // namespace
+
+TEST_CASE("symmetry: SCF with the RI builders of the unique shells against the whole ones") {
+  const Sys s = prepared(ethylene(), 140);
+  against_whole("C2H4 HF", s, options_for(kHfRi), true);
+  against_whole("C2H4 PBE", s, options_for({"pbe", JKMethod::RI}), true);
+  against_whole("C2H4 wB97X-V", s, options_for({"wb97x-v", JKMethod::RI}), true);
+  against_whole("C2H4 B3LYP COSX", s, options_for({"b3lyp", JKMethod::COSX}));
+  against_whole("C2H4+ UHF", cation_of(s), options_for(kHfRi, true), true);
+  Options o = options_for({"b3lyp", JKMethod::COSX});
+  o.cosx_overlap_fit = false;  // the COSX gradient needs it off
+  against_whole("C2H4 B3LYP COSX without the fit", s, o, true);
+}
+
+TEST_CASE("slow-symmetry: SCF with the RI builders of the unique shells, more molecules") {
+  for (const auto& [name, s] : {std::pair<std::string, Sys>{"benzene", prepared(benzene(), 141)},
+                               {"CH4", prepared(ch4(), 142)},
+                               {"SF6", prepared(octahedron(), 143)},
+                               {"PtCl4 2-", prepared(ptcl4(), 144)}}) {
+    against_whole(name + " HF", s, options_for(kHfRi), true);
+    against_whole(name + " B3LYP", s, options_for({"b3lyp", JKMethod::RI}));
+    against_whole(name + " PBE", s, options_for({"pbe", JKMethod::RI}));
+    against_whole(name + " wB97X-V", s, options_for({"wb97x-v", JKMethod::RI}));
+    against_whole(name + " B3LYP COSX", s, options_for({"b3lyp", JKMethod::COSX}));
+  }
+}
+
+TEST_CASE("symmetry: HF with the RI builders of the unique shells against the run without symmetry") {
+  for (const auto& [name, s] : {std::pair<std::string, Sys>{"C2H4", prepared(ethylene(), 145)},
+                               {"benzene", prepared(benzene(), 146)}}) {
+    INFO(name);
+    const RiRun a = ri_run(s, options_for(kHfRi), false, true);
+    CHECK(a.reduced);
+    CHECK_FALSE(a.full);  // no whole builder in an ordinary symmetric run
+    SCF plain = make_scf(s.m, options_for(kHfRi));
+    const Result p = plain.run();
+    const double de = std::abs(a.r.energy - p.energy), dg = difference(a.g, plain.gradient(p));
+    CHECK(de <= 1e-9);
+    CHECK(dg <= 1e-7);
+    // the tensor's bytes follow the columns
+    SCF scf = make_scf(s.m, options_for(kHfRi));
+    scf.set_symmetry(s.ops);
+    const Result r = scf.run();
+    FockModel& model = response_model(scf, r);
+    const auto* red = static_cast<const RIBuilder*>(model.jk(true));
+    const std::size_t red_bytes = red->tensor_bytes(), nu = red->columns();
+    const auto* whole = static_cast<const RIBuilder*>(model.jk());
+    const double ratio = double(red_bytes) / double(whole->tensor_bytes()), aux = double(nu) / double(whole->columns());
+    CHECK(std::abs(ratio - aux) <= 0.01 * aux);
+    MESSAGE(name << ": dE " << de << ", dg " << dg << ", tensor " << ratio << " of the whole, naux_U/naux " << aux);
+  }
+}
+
+TEST_CASE("symmetry: second order, SOSCF, PCM, fields and warm starts with the RI builders of the unique shells") {
+  const Sys s = prepared(ethylene(), 147);
+  Options o = options_for(kHfRi);
+  o.second_order = SecondOrder::On;
+  against_whole("second order", s, o);
+  o.second_order = SecondOrder::Off, o.soscf = true;
+  against_whole("SOSCF", s, o);
+  o.soscf = false, o.stability_check = true;
+  against_whole("stability check", s, o);
+  o = options_for({"pbe", JKMethod::RI});
+  o.solvent.name = "water";
+  against_whole("PCM", s, o);
+  // a field normal to the plane leaves a subgroup (C2v)
+  const auto& a = s.m.atoms;
+  std::array<double, 3> e1, e2, f;
+  for (int k = 0; k < 3; ++k) e1[k] = a[0].position[k] - a[1].position[k], e2[k] = a[2].position[k] - a[0].position[k];
+  for (int k = 0; k < 3; ++k) f[k] = e1[(k + 1) % 3] * e2[(k + 2) % 3] - e1[(k + 2) % 3] * e2[(k + 1) % 3];
+  const double len = std::hypot(f[0], f[1], f[2]);
+  for (double& x : f) x *= 0.002 / len;
+  against_whole("field", s, options_for(kHfRi), false,
+                [&](SCF& x) { x.add_perturbation(electric_field(x, f), 1.0); });
+  against_whole("warm start", s, options_for(kHfRi), false, [](SCF& x) { x.run(); });
+  // a plain run followed by a symmetric one on the same object: the whole builder is there already
+  against_whole("plain then symmetric", s, options_for(kHfRi), false, [&](SCF& x) {
+    x.set_symmetry({});
+    x.run();
+    x.set_symmetry(s.ops);
+  });
+  // a symmetry dropped on the way (the C atom: a partly filled level)
+  const Sys c = prepared(make_mol({{6, {0, 0, 0}}}, 0, 3), 148);
+  Options u = options_for(kHfRi, true);
+  const RiRun x = ri_run(c, u, false), y = ri_run(c, u, true);
+  CHECK(x.r.symmetry_broken == y.r.symmetry_broken);
+  CHECK(std::abs(x.r.energy - y.r.energy) <= 1e-9);
+  CHECK(std::abs(x.r.iterations - y.r.iterations) <= 1);
+}
+
+TEST_CASE("symmetry: RI builders of the unique shells and memory_mb") {
+  const Sys s = prepared(ethylene(), 149);
+  const Result p = ri_run(s, options_for(kHfRi), true).r;
+  for (double mb : {1.0, 12.0}) {
+    Options o = options_for(kHfRi);
+    o.memory_mb = mb;
+    const RiRun a = ri_run(s, o, false);
+    CHECK(std::abs(a.r.energy - p.energy) <= 1e-9);
+    MESSAGE("memory_mb " << mb << ": reduced " << a.reduced << ", dE " << a.r.energy - p.energy);
+    if (mb == 1.0) CHECK_FALSE(a.reduced);  // B of the unique shells does not fit: the whole builder
+  }
+  // both kinds do not fit the J/K share together: one is freed for the other, a full build follows
+  Options o = options_for(kHfRi);
+  SCF scf = make_scf(s.m, o);
+  const std::size_t all = RIBuilder::in_core_bytes(scf.basis(), load_basis(s.m, "def2-universal-jkfit"), o, 0.0);
+  o.memory_mb = 1.1 * double(all) / 0.75 / 1048576.0;
+  SCF tight = make_scf(s.m, o);
+  tight.set_symmetry(s.ops);
+  const Result r = tight.run();
+  FockModel& model = response_model(tight, r);
+  const SymmetryGroup g(s.ops, tight.molecule());
+  model.set_symmetry(std::make_shared<const BasisSymmetry>(g, tight.basis()), std::make_shared<const SymmetryGroup>(g));
+  std::vector<Matrix> F1, F2, F3;
+  const std::vector<Matrix> D{r.wfn.D[0]};
+  const double E1 = model.build(D, false, F1, nullptr, false);
+  model.jk();  // the whole builder: the reduced one goes
+  const double E2 = model.build(D, false, F2, nullptr, false);
+  model.set_symmetry(nullptr);
+  CHECK(std::abs(E1 - E2) <= 1e-10);
+  CHECK(difference(F1[0], F2[0]) <= 1e-9);
+}
+
+TEST_CASE("symmetry: build_response of the RI builder of the unique shells") {
+  const Sys s = prepared(ethylene(), 150);
+  SCF scf = make_scf(s.m, options_for(kHfRi));
+  scf.set_symmetry(s.ops);
+  const Result r = scf.run();
+  const bite::Basis aux = load_basis(scf.molecule(), "def2-universal-jkfit");
+  const SymmetryGroup g(s.ops, scf.molecule());
+  const BasisSymmetry sym(g, scf.basis());
+  const RISymmetry with_k{std::make_shared<const BasisSymmetry>(g, aux), true};
+  Options o;
+  RIBuilder whole(scf.basis(), aux, o, 0.0), red(scf.basis(), aux, o, 0.0, false, &with_k);
+  // an invariant dD = Co Y^T + Y Co^T: Y = (I - ...) from an averaged random Fock-like matrix
+  const std::size_t n = r.wfn.nbf, no = r.wfn.nalpha;
+  Matrix Co(n, no), X(n, n);
+  for (std::size_t m = 0; m < n; ++m)
+    for (std::size_t i = 0; i < no; ++i) Co(m, i) = r.wfn.C[0](m, i);
+  for (std::size_t m = 0; m < n; ++m)
+    for (std::size_t k = 0; k <= m; ++k) X(m, k) = X(k, m) = 0.01 * std::sin(1.0 + m * 7 + k);
+  const Matrix Y = la::gemm(sym.average(X, 0), false, Co, false);
+  Matrix dD = la::gemm(Co, false, Y, true);
+  la::axpy(dD, 1.0, la::gemm(Y, false, Co, true));
+  CHECK(sym.asymmetry(dD, 0) <= 1e-10);
+  std::vector<Matrix> Ja, Ka, Jb, Kb;
+  for (int twice = 0; twice < 2; ++twice) {  // the second call uses the stored B Co
+    red.build_response({Co}, {Y}, {dD}, &Ja, &Ka);
+    whole.build_response({Co}, {Y}, {dD}, &Jb, &Kb);
+    const double dj = difference(sym.average(Ja[0], 0), sym.average(Jb[0], 0)),
+                 dk = difference(sym.average(Ka[0], 0), sym.average(Kb[0], 0));
+    CHECK(dj <= 1e-9);
+    CHECK(dk <= 1e-9);
+    MESSAGE("build_response: J " << dj << ", K " << dk);
   }
 }

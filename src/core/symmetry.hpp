@@ -60,6 +60,11 @@ class BasisSymmetry {
   /// (1/h) sum_g T(g)^T X T(g); the same bits for every thread count, exactly symmetric for symmetric X.
   Matrix average(const Matrix& X, int threads) const;
   double asymmetry(const Matrix& X, int threads) const;  ///< max |X - average(X)|
+  /// An invariant vector over the basis (v_(g s) = D_l(g) v_s, as gamma_P = sum D (mn|P) of an invariant D): the shells
+  /// that are not unique are filled from their unique one
+  void expand(double* v) const;
+  /// The values on the unique shells of the group average of the vector v (in place; the other shells are left as they are)
+  void average_unique(double* v) const;
   Matrix matrix(int g) const;                            ///< dense T(g), for tests
   /// max |T(g)^T X T(g) - X|, one operation alone; NaN for a non-finite element
   double residual(std::size_t g, const Matrix& X) const;

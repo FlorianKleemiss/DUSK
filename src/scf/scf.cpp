@@ -555,7 +555,7 @@ Result SCF::Impl::run() {
       model.coarse_xc = xc_schedule;  // xc_coarse below
       // RI-K costs its rank, and the SAD density (two spins' atomic orbitals, the damping's history) has several times nocc
       std::vector<Matrix> Cg;
-      const bool cheap = opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.jk()->prefers_orbitals() &&
+      const bool cheap = opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.prefers_orbitals() &&
                          (model.exchange_full() != 0 || model.exchange_short() != 0);
       for (int s = 0; cheap && s < ns; ++s) {
         std::vector<double> w;
@@ -1375,7 +1375,7 @@ Result SCF::Impl::run() {
       bool stepped = false;
       for (int s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
       {
-        const LowK low{model, cosx_coarse || (opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.jk()->prefers_orbitals())};  // Options::cosx_grid_schedule: the coarse grid's K
+        const LowK low{model, cosx_coarse || (opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.prefers_orbitals())};  // Options::cosx_grid_schedule: the coarse grid's K
         const SymmetricResponse steps(model);
         stepped = occ_k && !cosx_coarse && model.step_response(D, Dn, Cn, dF, kStepSecant);
         if (!stepped) model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products

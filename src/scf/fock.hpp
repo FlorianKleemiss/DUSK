@@ -93,8 +93,11 @@ class FockModel {
   /// For the nuclear gradient: the XC object (null for HF) and the exact-exchange weights ax K(1/r) +
   /// bx K(erfc(omega r)/r).
   /// xc(), jk() and jk_short() are those of the whole grid; with reduced,
-  /// those of the unique atoms (the XC object and a
-  /// COSX builder differ; every other builder is the same one). Made on first use.
+  /// those of the unique atoms: the XC object, a COSX builder (with an auxiliary basis its RI-J too) and an RI builder
+  /// of the unique auxiliary shells (the whole one when that does not pay or fit; docs/symmetry.md). Every other builder
+  /// is the same one. Made on first use.
+  /// A reduced and a whole RI builder that do not fit the J/K share together: the other kind is freed first, so a
+  /// pointer from jk() / jk_short() holds until the next call of the other kind.
   dft::XC* xc(bool reduced = false);
   bool has_xc() const { return ks_; }
   const dft::Functional& functional() const { return fun_; }  ///< only with has_xc()
@@ -104,6 +107,10 @@ class FockModel {
   /// The builders of J and K(1/r), and of K(erfc(omega r)/r) (null without short-range exchange)
   JKBuilder* jk(bool reduced = false);
   JKBuilder* jk_short(bool reduced = false);
+  /// jk()->prefers_orbitals(), without making an RI builder
+  bool prefers_orbitals() { return ri_ || jk()->prefers_orbitals(); }
+  /// Off (tests only): symmetric runs take the whole RI builders
+  inline static bool reduced_ri = true;
   /// J/K come from the host callback of SCF::set_jk_builder (at most two densities per call, symmetric only)
   bool host_jk() const { return hooked_; }
 
@@ -153,18 +160,31 @@ class FockModel {
   /// shared by all builders of one operator
   JKBuilder* cosx(std::unique_ptr<JKBuilder>& own, bool reduced, double omega, std::shared_ptr<JKBuilder>* j,
                   std::shared_ptr<const bite::PointPotentialPlan>& plan);
+  /// DUSK's RI (ri_): the builder of the unique auxiliary shells pays and fits; decided once per group
+  bool ri_reduced();
+  /// ri_: the whole (reduced false) or reduced RI builder of K(1/r) or (sr) K(erfc), made on first use
+  JKBuilder* ri(bool sr, bool reduced);
+  Options ri_options(bool sr) const;
   bool invariant(const std::vector<Matrix>& D) const;
   bool reduced_step(const std::vector<Matrix>& D, const std::vector<Matrix>& dD) const;
   std::shared_ptr<const BasisSymmetry> sym_;
   std::shared_ptr<const SymmetryGroup> group_;
-  // the reduced objects and the group they belong to; built_red_*: what the last build's J/K and Vxc came from (1
-  // reduced, 0 whole grid, -1 objects since replaced: the next build is a full one whatever it takes)
+  // the reduced objects and the group they belong to. built_red_x_: what the last build's Vxc came from (1 reduced, 0
+  // whole grid, -1 objects since replaced: the next build is a full one whatever it takes); built_jk_, built_sr_: the
+  // builders of the last build (null: none, or freed since), a change of builder forces a full build
   std::shared_ptr<const SymmetryGroup> red_group_;
   std::shared_ptr<const BasisSymmetry> red_sym_;
   std::unique_ptr<dft::XC> xc_red_;
-  std::unique_ptr<JKBuilder> cx_red_, cx_sr_red_;
-  int built_red_k_ = 0, built_red_x_ = 0;
+  std::unique_ptr<JKBuilder> cx_red_, cx_sr_red_, jk_red_, jk_sr_red_;
+  const JKBuilder *built_jk_ = nullptr, *built_sr_ = nullptr;
+  int built_red_x_ = 0;
   std::shared_ptr<JKBuilder> cx_j_;  // COSX: the J builder and the point-potential plans outlive the reduced objects
+  std::shared_ptr<JKBuilder> cx_j_red_;  // COSX with an auxiliary basis: the RI-J of the unique shells, of this group
+  std::shared_ptr<const BasisSymmetry> aux_sym_;  // of this group, on the auxiliary basis
+  bool ri_ = false;           ///< J (and K) of this model are DUSK's RI
+  int ri_red_ = -1;           ///< ri_reduced() of this group: -1 not decided yet
+  bool split_ = false;        ///< a range-separated RI hybrid whose two tensors do not fit the J/K share together
+  std::size_t ri_red_bytes_ = 0;  ///< estimate of the reduced builders
   std::shared_ptr<const bite::PointPotentialPlan> cx_plan_, cx_sr_plan_;
   bool xc_last_red_ = false;
   const Molecule& mol_;

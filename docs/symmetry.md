@@ -12,8 +12,8 @@ grids is computed. Every finite point group is allowed, with axes in any orienta
 |---|---|---|
 | 0 | Operations, atom and shell maps, rotation matrices, detection | done (branch) |
 | 1 | Symmetrised Fock matrix, invariant density | done (branch) |
-| 2 | XC, VV10 and COSX on the grids of the unique atoms | done (branch); J and exact K are still built in full |
-| 3 | RI-J and RI-K with unique auxiliary shells | planned |
+| 2 | XC, VV10 and COSX on the grids of the unique atoms | done (branch); exact J and K are still built in full |
+| 3 | RI-J and RI-K with unique auxiliary shells | done (branch) |
 | 4 | Second-order SCF on the reduced builders | planned |
 | 5 | Direct and stored exact J/K with unique shell quartets (needs BITE) | planned |
 
@@ -89,11 +89,44 @@ have the same orientation, by an amount of the size of the grid error.
 the auxiliary shells, because V^-1/2 commutes with the group. The orbits are the auxiliary shells: one shell of every orbit is
 kept, its columns multiplied by the square root of the orbit size. The usual formulas then give skeletons of J and K.
 **This is wrong with the Cholesky root**, which DUSK uses without symmetry: L^-1 does not commute with the group.
+"RI from the unique auxiliary shells" below.
 
 **Exact J and K.** The orbits are the canonical shell quartets (petite list) [1, 2, 4].
 
 The saving is the ratio of all atoms, shells or quartets to the unique ones. It is at most h, and smaller when atoms lie on
 symmetry elements: benzene has h = 24, but 12 atoms in 2 orbits, a factor of 6.
+
+## RI from the unique auxiliary shells (stage 3)
+
+U: the auxiliary shells of the unique atoms; m_P: the number of atoms in the orbit of P's atom. For an invariant density
+every auxiliary shell of an orbit contributes the same matrix up to the operation that maps it, so the sum over all P is
+the sum over U with the weight m_P, and the group average that `FockModel::build` does anyway gives the whole matrix.
+
+**J without K** (pure functionals, COSX's J). Only (mn|P), P in U, are computed and stored. gamma_P = sum D (mn|P) for P in
+U; the images follow by rotation, gamma_(gP) = D_l(g) gamma_P; c = V^-1 gamma with the whole metric and the usual
+factorisation; J~ = sum_{P in U} m_P (mn|P) c_P. **c is averaged over the group before its unique part is taken**: the
+rounding noise of c along near-null directions of the metric is damped only in a sum over all shells, and the plain
+unique part of c gave J errors of up to 5e-7 (benzene def2-SVP; with the average about 1e-12). In single precision J
+takes the tensor of the next paragraph instead: the metric's inverse amplifies the rounding of raw integrals stored as
+float (H2O: 9e-6).
+
+**With K.** X = V^(-1/2), the symmetric root of the metric averaged over the group; B_U = (mn|P) X[:, U] sqrt(m_Q),
+computed from the integrals over all P, a batch of shell pairs at a time. K~ = sum_{Q in U} B_Q D B_Q and
+J~ = sum_{Q in U} B_Q (B_Q . D). Eigenvalues are dropped as the whole builder does: none where it takes Cholesky, else
+as many as its eigen path dropped, a set of equal ones as a whole. The metric is never reduced or cut in a reduced space
+(Carranza and Koester [10]: up to 1.1e-3 Eh).
+
+**What uses which.** A symmetric Fock build (and second-order step) takes the reduced builder; everything else (response
+products, stability analysis, Hessians, TDDFT, a density that is not invariant) the whole one, made on first use. The
+gradient recomputes the whole tensor in batches and is that of the whole builder. **The reduced builder is not used**, and
+the whole one is, when its columns are more than 0.7 of the auxiliary functions, when its tensor does not fit the J/K
+share of `memory_mb` (there is no integral-direct reduced RI), or when equivalent atoms carry different auxiliary shells.
+Reduced and whole builders that do not fit the share together replace each other (the next build of the other kind is a
+full one, and computes the integrals again). `verbosity` 2 names the builder and its MB. Occupied-orbital K
+(`ri_occ_k_from`) and `step_response` are not used with a reduced builder.
+
+Against the whole builder, both averaged (tests): J and K 1e-10 or better (ill-conditioned metric with 8 dropped
+directions: 2e-10), SCF energies 6e-10 Eh, gradients 6e-12 Eh/bohr, the same iteration counts.
 
 ## Reduced quadratures (stage 2)
 
@@ -188,9 +221,22 @@ in 1e-6 Eh:
 
 ## Cost and use
 
-HF with RI-K or exact J/K gains nothing until the RI and direct parts are done (stages 3 and 5) and is slower by the
-three group averages per iteration: benzene HF RI def2-SVP, 4 threads, time with over time without symmetry 1.07 (95 %
-interval 1.04 to 1.11, n = 40 interleaved pairs; a second sitting 1.06 [1.04, 1.09]).
+HF with exact J/K gains nothing until the direct part is done (stage 5) and is slower by the three group averages per
+iteration. Before stage 3 that held for RI too: benzene HF RI def2-SVP, 4 threads, time with over time without symmetry
+1.07 (95 % interval 1.04 to 1.11, n = 40 interleaved pairs; a second sitting 1.06 [1.04, 1.09]).
+Stage 3 against the whole RI builders, both runs with symmetry (def2-TZVP, def2-universal-jkfit, 8 threads, win-clang-release,
+one sitting, n = 7 interleaved pairs, 95 % intervals). The builders compared are the only difference.
+
+| molecule (group order), nbf, N_U of naux | HF RI, whole / reduced, s | ratio | PBE RI, whole / reduced, s | ratio |
+|---|---|---|---|---|
+| benzene (24), 222, 93 of 558 | 0.555 / 0.359 | 0.65 +- 0.05 | 0.560 / 0.473 | 0.84 +- 0.03 |
+| anti-hexane (4), 270, 297 of 702 | 1.04 / 0.84 | 0.81 +- 0.03 | 1.52 / 1.40 | 0.92 +- 0.02 |
+| adamantane (24), 406, 186 of 1038 | 4.14 / 1.94 | 0.47 +- 0.03 | 3.94 / 3.38 | 0.86 +- 0.02 |
+
+Times are whole SCF runs. No case was slower, so there is no further condition for switching it off. The averaged metric
+and its eigen-decomposition cost 0.034 / 0.072 / 0.082 s against 0.006 / 0.008 / 0.020 s for metric and Cholesky factor,
+once per builder. Planned memory of the in-core builder, buffers included: 375 to 287, 454 to 350 and 941 to 406 MB.
+HF energies of the two differed by 1.4e-9 (benzene) and 5e-10 Eh (adamantane), the same in every repeat.
 
 Whole-grid objects made after a symmetric run (response, Hessian) exist beside the reduced ones and add up to about 80 MB
 (measured, C6H14 UKS TPSS), inside the overhead rule of the user guide ("Memory of the SCF").
