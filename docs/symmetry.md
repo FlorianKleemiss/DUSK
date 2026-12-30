@@ -14,8 +14,8 @@ grids is computed. Every finite point group is allowed, with axes in any orienta
 | 1 | Symmetrised Fock matrix, invariant density | done (branch) |
 | 2 | XC, VV10 and COSX on the grids of the unique atoms | done (branch); exact J and K are still built in full |
 | 3 | RI-J and RI-K with unique auxiliary shells | done (branch) |
-| 4 | Second-order SCF on the reduced builders | planned |
-| 5 | Direct and stored exact J/K with unique shell quartets (needs BITE) | planned |
+| 4 | Second-order SCF on the reduced builders | done (branch) |
+| 5 | Direct and stored exact J/K with unique shell quartets (needs BITE) | BITE part: draft RealUranar/BITE#56; not used here yet |
 
 Not planned here: periodic boundary conditions, irrep labels, occupations per irrep, and savings in gradients, Hessians,
 TDDFT and the correlated methods. Those keep using the full builders and grids.
@@ -249,7 +249,9 @@ one sitting, n = 7 interleaved pairs, 95 % intervals). The builders compared are
 Times are whole SCF runs. No case was slower, so there is no further condition for switching it off. The averaged metric
 and its eigen-decomposition cost 0.034 / 0.072 / 0.082 s against 0.006 / 0.008 / 0.020 s for metric and Cholesky factor,
 once per builder. Planned memory of the in-core builder, buffers included: 375 to 287, 454 to 350 and 941 to 406 MB.
-HF energies of the two differed by 1.4e-9 (benzene) and 5e-10 Eh (adamantane), the same in every repeat.
+These times and sizes were measured before the root of the metric was changed (triangular solve and polar factor, 2026-12-30) and
+are not yet measured again. The HF energies of the two then differed by 1.4e-9 (benzene) and 5e-10 Eh (adamantane); with
+the present root the differences are 7e-10 Eh or smaller (CCl4, Cr(CO)6, four orientations each).
 
 Whole-grid objects made after a symmetric run (response, Hessian) exist beside the reduced ones and add up to about 80 MB
 (measured, C6H14 UKS TPSS), inside the overhead rule of the user guide ("Memory of the SCF").

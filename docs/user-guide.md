@@ -258,7 +258,7 @@ MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section
    up to 3/4 of `memory_mb` of them could sit on top of the XC share.
    A run with a symmetry (`SCF::set_symmetry`) holds the RI tensor of the unique auxiliary shells instead (smaller) and
    makes the whole one only when something needs it; the plan reserves what the whole one would take. If both are needed
-   and do not fit the 3/4 together, one is freed for the other and computed again at its next use (docs/symmetry.md).
+   and do not fit the 3/4 together (with a functional: always, the XC object has the rest), one is freed for the other and computed again at its next use (docs/symmetry.md).
 2. RI-K's B C_occ of the second-order products (section 5) only when it fits the 3/4 next to both builders.
 3. The SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals; an estimate, 8 nbf^2 (nd (2 diis_size + 5) + 10) bytes).
 4. The XC object everything that is left: first its work scratch (`work` in that line: the block scratch of the XC
