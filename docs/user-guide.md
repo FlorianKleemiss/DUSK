@@ -2032,6 +2032,7 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 | `xyz_end` | path | the structure at the other end, with its atoms in the order of `xyz` |
 | `path_workers` (1) | | energies and gradients at the same time; `threads` and `memory_mb` are shared among them |
 | `path_explore` (1), `path_detour` (1.5), `path_seed` (1) | | starting paths; displacement (bohr) and random numbers of those after the first |
+| `path_start` | path (none) | the first starting path: 3 or more structures from `xyz` to `xyz_end` (XYZ, angstrom) |
 | `path_images` (11), `path_error` (1e-3) | | images of a path; hartree, how sure the model has to be of each |
 | `path_relax` | `true` \| `false` (`false`) | minimise every image across the path: computed energies |
 | `path_max_evaluations` (400), `path_max_minima` (8) | | where the search stops |
@@ -2039,6 +2040,15 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 | `path_xyz`, `path_saddles`, `path_points` | paths (none) | the images; the transition states (XYZ, angstrom); every computed point with its gradient (atomic units) |
 
 `opt_convergence` holds for the minima and transition states. JSON: `"reaction_path"`. Exit code 1 when the ends were not connected.
+
+**Transition states from one structure** (docs/reaction-path.md): `task=saddle`, `task=saddle+freq`
+
+| key | values (default) | |
+|---|---|---|
+| `saddle_from` | `guess` \| `minimum` (`guess`) | `xyz` is a guess of the transition state, or a minimum to climb from |
+| `saddle_along` | groups of 2, 3 or 4 atom numbers, `2,7/3,7` (none) | bonds, angles, dihedrals the reaction changes; without them the `path_explore` softest modes |
+
+The `path_` keys for workers, detours, limits and files apply. JSON: `"saddle_search"`, as `"reaction_path"`.
 
 **Relaxed scan** (docs/reaction-path.md): `task=scan`
 
@@ -2048,6 +2058,7 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 | `scan_from`, `scan_to` | numbers | angstrom or degrees |
 | `scan_points` (11), `scan_back` (`false`) | | points with both ends; also back from the end, the lower energy of each point kept |
 | `scan_xyz` | path (none) | the minimised structures |
+| `scan_saddle` | `true` \| `false` (`false`) | on from the highest point to the transition state, as `task=saddle` |
 
 JSON: `"scan"` with `values`, `energies`, `forces` (hartree per bohr or radian) and `geometries`.
 

@@ -12,6 +12,8 @@
 // gradient computed; the paths are relaxed on it, and only the points it asks for are computed: its guess of each
 // transition state and the places where it knows least. Every transition state is confirmed with computed gradients and
 // followed downhill to both sides. Where that ends in another minimum than the two given, the search goes on from there.
+//
+// From one structure alone: dusk::find_saddles, from a guess of the transition state or from a minimum.
 // docs/reaction-path.md describes the algorithm, its limits and the tests.
 #pragma once
 
@@ -25,6 +27,8 @@ namespace dusk {
 
 struct PathOptions {
   int images = 11;           ///< points between the ends of a path, >= 3
+  /// find_path: the first starting path, from structure to structure (a scan, the path of another method); empty: a geodesic
+  std::vector<Molecule> start;
   int workers = 1;           ///< energies and gradients computed at the same time, >= 1
   int explore = 1;           ///< starting paths, >= 1: the shortest one, then detours over random structures
   double detour = 1.5;       ///< RMS displacement of the atoms of those structures, bohr
@@ -94,5 +98,23 @@ PathResult find_path_scf(const Molecule& a, const Molecule& b, const SCFFactory&
 /// find_path_scf with SCF(mol, load_basis(mol, basis), o) and load_ecp(mol, basis), o.threads and o.memory_mb shared by the
 /// workers.
 PathResult find_path(const Molecule& a, const Molecule& b, const std::string& basis, const Options& o, const PathOptions& po = {});
+
+/// Where find_saddles starts and climbs
+struct SaddleStart {
+  /// The structure is (near) a minimum: it is minimised first, then left uphill. Off: it is a guess of a transition state.
+  bool minimum = false;
+  /// Coordinates the reaction changes: 2 atoms (a bond that forms or breaks), 3 (an angle) or 4 (a dihedral), from 0. From a
+  /// minimum every one is followed both ways. Empty: the softest directions, PathOptions::explore of them (at least one); they
+  /// mostly lead to other conformers, reactions need their bonds named.
+  std::vector<std::vector<int>> along;
+};
+
+/// Transition states reached uphill from one structure, each confirmed and followed downhill to both sides as by find_path:
+/// PathResult::saddles with the minima they connect, route and images stay empty. From a minimum, that is minima[0] and barrier
+/// belongs to the lowest saddle leading out of it (connected: there is one). From a guess, connected: a saddle was found.
+PathResult find_saddles(const Molecule& start, const EnergyGradientFunction& f, const SaddleStart& s = {}, const PathOptions& po = {});
+PathResult find_saddles_scf(const Molecule& start, const SCFFactory& make, const SaddleStart& s = {}, const PathOptions& po = {},
+                            const EnergyGradientFunction& add = {});
+PathResult find_saddles(const Molecule& start, const std::string& basis, const Options& o, const SaddleStart& s = {}, const PathOptions& po = {});
 
 }  // namespace dusk

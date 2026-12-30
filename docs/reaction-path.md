@@ -17,7 +17,7 @@ dusk_cli xyz=a.xyz basis=def2-svp method=pbe convergence=tight task=scan scan_at
 - `path_workers`: energies and gradients computed at the same time; `threads` and `memory_mb` are shared among them.
 - `path_explore`: number of starting paths; `path_detour` (bohr) and `path_seed` belong to those after the first.
 - `path_relax=true`: the images of the final path are minimised across it, so that their energies are computed ones.
-- `task=path+freq`: frequencies at the highest transition state. **Do this before trusting it**: the search itself computes the curvature along
+- `task=path+freq`, `task=saddle+freq`: frequencies at the highest transition state of the route, or the lowest found. **Do this before trusting it**: the search itself computes the curvature along
   the reaction only.
 - `scan_atoms`: 2, 3 or 4 atom numbers from 1; `scan_from`, `scan_to` in angstrom or degrees; `scan_back=true` goes back as well and keeps the lower
   energy of each point.
@@ -45,6 +45,27 @@ dusk_cli xyz=a.xyz basis=def2-svp method=pbe convergence=tight task=scan scan_at
    from each end to the closest minimum outside.
 9. **Route.** The connection whose highest point is lowest, then the one with the fewest steps. Its images are relaxed on the model, and more points
    are computed until the model is sure of each to `path_error` (1e-3 hartree).
+
+## From one structure
+
+`dusk::find_saddles`, `task=saddle`: the same model and the same confirmation (curvature, both sides downhill), without a second structure.
+
+```
+dusk_cli xyz=guess.xyz task=saddle ...                                                   # a guess of the transition state
+dusk_cli xyz=min.xyz task=saddle saddle_from=minimum saddle_along=2,7/3,7 ...            # up from a minimum, along two bonds
+dusk_cli xyz=min.xyz task=saddle saddle_from=minimum path_explore=4 ...                  # along its four softest modes
+dusk_cli xyz=min.xyz task=scan scan_atoms=2,1,3 scan_from=122 scan_to=40 scan_saddle=true ...   # on from the top of a scan
+dusk_cli xyz=a.xyz xyz_end=b.xyz task=path path_start=other.xyz ...                      # a path between two structures, from a given one
+```
+
+- **From a guess** the curvatures of the softest directions are computed first (up to three batches). The search follows a negative one if there is
+  one, else the softest direction both ways.
+- **From a minimum** each coordinate of `saddle_along` (2, 3 or 4 atoms) is followed both ways, or the `path_explore` softest modes. A step goes along the
+  coordinate and downhill in everything else, until a negative curvature with an overlap above 0.4 takes over. An atom moves at most 0.8 bohr on the
+  model before a point is computed. A way that rises 0.3 hartree is given up.
+- **What it finds is a selection.** Formaldehyde along O...H gave both the shift to hydroxycarbene and the loss of H2; a run that differed only in
+  the Coulomb fitting gave one of them. 4-Pentenal along the two bonds of the Claisen rearrangement gave a conformer change and a high side
+  channel, not the rearrangement. Where both structures are known, `task=path` is the better search. Soft modes mostly lead to conformers.
 
 ## The kernel
 
@@ -76,4 +97,5 @@ minimisation, `OptOptions::hold_direction` for a direction in space (the images 
 
 `tests/test_path.cpp`, suites `path` and `scan`: the model against a function it learned (values, derivatives, invariance, error estimate); ammonia's
 inversion with one and four workers (planar transition state, the same barrier to 1e-5 hartree); HCN to HNC (one imaginary frequency); relaxed
-images; setting bonds, angles and dihedrals; the torsion of hydrogen peroxide against free minimisations, its force against differences of the energy.
+images; setting bonds, angles and dihedrals; the torsion of hydrogen peroxide against free minimisations, its force against differences of the energy; suite `saddle`: a guess against the path, formaldehyde along a bond with the number of
+imaginary frequencies, the softest mode of ammonia.

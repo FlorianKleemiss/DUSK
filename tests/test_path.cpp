@@ -255,3 +255,31 @@ TEST_CASE("path: relaxed images of the ammonia inversion are computed energies, 
     CHECK(r.images[k].energy < r.minima[0].energy + r.barrier + 1e-6);
   }
 }
+
+TEST_CASE("saddle: from a guess (HNC) and from a minimum along a bond that forms (formaldehyde)") {
+  const std::vector<int> Z = {6, 7, 1};
+  const dusk::Options o = tight("hf");
+  dusk::PathOptions po;
+  po.workers = 4;
+  const dusk::PathResult guess = dusk::find_saddles(molecule(Z, {0, 0, 0, 0, 0, 1.17, 0, 1.2, 0.5}), "def2-svp", o, {}, po);
+  const dusk::PathResult path = dusk::find_path(molecule(Z, {0, 0, 0, 0, 0, 1.15, 0, 0.05, -1.07}), molecule(Z, {0, 0, 0, 0, 0, 1.17, 0, 0.05, 2.16}), "def2-svp", o, po);
+  MESSAGE("guess: ", guess.evaluations, " evaluations, ", guess.message);
+  REQUIRE(guess.connected);
+  REQUIRE(path.connected);
+  CHECK(std::abs(guess.saddles[0].energy - path.saddles[0].energy) < 1e-5);
+  CHECK(guess.minima.size() == 2);
+  dusk::SaddleStart s;
+  s.minimum = true, s.along = {{1, 2}};  // O...H
+  const dusk::Molecule h2co = molecule({6, 8, 1, 1}, {0, 0, 0, 0, 0, 1.2, 0, 0.93, -0.55, 0, -0.93, -0.55});
+  const dusk::PathResult up = dusk::find_saddles(h2co, "def2-svp", o, s, po);
+  MESSAGE("minimum: ", up.evaluations, " evaluations, ", up.saddles.size(), " saddles, barrier ", up.barrier * 627.5095, " kcal/mol, ", up.message);
+  REQUIRE(up.connected);
+  CHECK(up.barrier > 0);
+  for (const dusk::PathSaddle& t : up.saddles) CHECK(negative(t.molecule, dusk::hessian_fd(t.molecule, "def2-svp", o).hessian) == 1);
+  // softest modes of ammonia: its inversion, to the mirror image
+  s.along.clear();
+  const dusk::PathResult soft = dusk::find_saddles(molecule({7, 1, 1, 1}, {0, 0, 0.1, 0, 0.94, -0.27, 0.81, -0.47, -0.27, -0.81, -0.47, -0.27}), "def2-svp", o, s, po);
+  MESSAGE("softest mode of ammonia: ", soft.evaluations, " evaluations, barrier ", soft.barrier * 627.5095, " kcal/mol, ", soft.message);
+  REQUIRE(soft.connected);
+  CHECK(soft.barrier * 627.5095 == doctest::Approx(5.863).epsilon(1e-3));
+}
