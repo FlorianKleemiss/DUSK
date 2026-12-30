@@ -176,8 +176,15 @@ struct Options {
   /// the fitting error). The converged solution is set by the exact gradient, only the path changes. Redundant, and
   /// ignored, when the Fock builds are RI already (jk = RI, or Auto with SCF::set_aux_basis). No effect without
   /// second-order steps or stability_check (SecondOrder::Off). The first-step line search stays exact.
+  /// Dropped (one line at verbosity 1, exact products) when the fitting tensor does not fit what the Fock builders leave
+  /// of the J/K share of memory_mb: recomputed in batches it costs more than the exact products.
   /// Part of what makes the J/K builders (and so the model) rebuild.
   bool hessian_df = false;
+  /// Screening threshold of the same products (all but the first-step line search) where they are exact and
+  /// integral-direct; used when larger than integral_threshold, 0 = integral_threshold. The converged solution is set by
+  /// the gradient, which keeps integral_threshold; far too loose a value (1e-5 in water) costs products. No effect
+  /// with integrals in memory or on disk, or with RI, COSX or a host builder. Part of what makes the model rebuild.
+  double hessian_threshold = 0.0;
 
   bool incremental_fock = true;    ///< build J/K and Vxc from the change since the last full build
   int full_rebuild_every = 8;      ///< iterations between full Fock rebuilds

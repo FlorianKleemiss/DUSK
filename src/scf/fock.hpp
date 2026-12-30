@@ -39,7 +39,8 @@ class FockModel {
   /// dF[s] = first-order change of F[s] at D for the spin-density change dD (symmetric): one J/K build of dD,
   /// the XC kernel, and strength * Perturbation::response of the total density change.
   /// With Options::hessian_df and a Hessian auxiliary basis (and exact main builders) the J/K part comes from the RI
-  /// builders made for it (counted in responses_df), unless exact: Fock builds and energies never use them.
+  /// builders made for it (counted in responses_df), with Options::hessian_threshold and integral-direct main builders
+  /// from direct ones at that threshold, unless exact: Fock builds and energies never use either.
   /// xc_secant > 0: a meta-GGA XC kernel as the secant over D +- xc_secant dD (XC::response); others ignore it.
   /// Co, Y (both or neither): dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T, passed on to JKBuilder::build_response.
   /// Without `terms` the perturbations are left out (term_response adds them).
@@ -79,7 +80,8 @@ class FockModel {
 
   /// How Options::memory_mb is shared in the SCF stage (bytes; the constructor's plan, see docs/user-guide.md "Memory
   /// of the SCF"): the J/K builders within 3/4 of it (jk first, jk_sr from what jk leaves, response = B Co of the
-  /// factored RI-K products if it still fits, reserved = the rest of the 3/4 for the Options::hessian_df builders),
+  /// factored RI-K products if it still fits, reserved = the 3/4 less what these hold between builds, for the
+  /// Options::hessian_df builders; 0 when their tensor does not fit it and the option is dropped),
   /// scf = an estimate of the SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals), xc = what is left for the
   /// XC object (its work scratch, Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below
   /// about 64 MB, and its work scratch is kept whatever the budget).
@@ -137,12 +139,14 @@ class FockModel {
   double exc_ = 0;                          ///< the XC energy of the last build
   double enuc_, ax_ = 1, bx_ = 0;
   std::unique_ptr<JKBuilder> jk_, jk_sr_;
-  // Options::hessian_df: RI builders for response() only, made at the first response (a run without second order never pays)
+  // Options::hessian_df, hessian_threshold: builders for response() only, made at the first response (a run without
+  // second order never pays)
   const Molecule* mol_;
   const bite::Basis* basis_;
   const bite::Basis* haux_;
   Options opt_;
   double omega_ = 0;
+  bool loose_ = false;  ///< Options::hessian_threshold applies (integral-direct builders)
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
   MemoryPlan plan_;
   std::unique_ptr<dft::XC> xc_, xc_coarse_;

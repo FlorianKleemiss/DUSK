@@ -1452,6 +1452,39 @@ TEST_CASE("jk: J/K builders and the XC cache share memory_mb (wB97X RI, small me
   CHECK(std::abs(e0 - e1) < 1e-10);
 }
 
+TEST_CASE("jk: hessian_df's tensor and the buffers of the direct Fock builds share 3/4 of memory_mb") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), haux = load_basis(mol, "def2-universal-jkfit");
+  constexpr double MB = 1048576.0;
+  std::vector<Term> none;
+  for (const char* method : {"b3lyp", "wb97x"}) {
+    int fitted = 0, cut = 0;
+    for (const double mb : {0.2, 2.0, 3.0, 4.0, 6.0, 8.0, 200.0}) {
+      Options o = with(JKMethod::Direct);
+      o.method = method, o.threads = 8, o.hessian_df = true, o.memory_mb = mb;
+      SCF scf(mol, basis, o);
+      FockModel plain(mol, basis, nullptr, o, scf.core_hamiltonian(), none, false);
+      FockModel m(mol, basis, nullptr, o, scf.core_hamiltonian(), none, false, {}, &haux);
+      const FockModel::MemoryPlan& p = m.memory_plan();
+      if (p.reserved == 0) {  // dropped: as without the option
+        CHECK(p.jk == plain.memory_plan().jk);
+        continue;
+      }
+      Options r = o;
+      r.jk = JKMethod::RI, r.memory_mb = p.reserved / 0.75 / MB;
+      double need = double(RIBuilder::in_core_bytes(basis, haux, r, 0.0));
+      if (m.jk_short()) need += double(RIBuilder::in_core_bytes(basis, haux, r, -dft::parse_functional(method).omega));
+      CHECK(need + std::max(p.jk, p.jk_sr) <= 0.75 * p.total);
+      CHECK(p.xc <= 0.25 * p.total);
+      ++fitted, cut += p.jk < plain.memory_plan().jk;
+      MESSAGE(method, " memory_mb ", mb, ": tensor ", need, ", buffers ", p.jk, " (without the option ", plain.memory_plan().jk, ")");
+    }
+    CHECK(fitted > 0);
+    CHECK(fitted < 7);
+    CHECK(cut > 0);
+  }
+}
+
 TEST_CASE("jk: the SCF memory plan counts the XC work scratch and the integral-direct buffers; energies do not change") {
   const Molecule mol = water();
   const bite::Basis basis = load_basis(mol, "def2-svp");
@@ -1992,20 +2025,23 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
   for (const Case& c : {Case{false, "hf"}, Case{false, "b3lyp"}, Case{true, "hf"}, Case{true, "b3lyp"}, Case{false, "wb97x"}}) {
     const Molecule mol = c.uhf ? methyl() : water();
     const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
-    Result r[2];
-    for (int k = 0; k < 2; ++k) {
+    Result r[4];  // 2, 3: with the stability analysis, whose Hessian needs the full K
+    for (int k = 0; k < 4; ++k) {
       Options o = with(JKMethod::RI, c.uhf);
-      o.method = c.method, o.convergence = Convergence::tight(), o.ri_occ_k_from = k;
+      o.method = c.method, o.convergence = Convergence::tight(), o.ri_occ_k_from = k % 2, o.stability_check = k > 1;
       SCF scf(mol, basis, o);
       scf.set_aux_basis(aux);
       r[k] = scf.run();
       REQUIRE(r[k].converged);
-      CHECK((timer_calls("ri_k_occ") > 0) == (k == 1));
+      CHECK((timer_calls("ri_k_occ") > 0) == (k % 2 == 1));
     }
     CAPTURE(c.method);
-    CHECK(std::abs(r[1].energy - r[0].energy) < 1e-9);
-    for (std::size_t s = 0; s < r[0].wfn.eps.size(); ++s)
-      for (std::size_t i = 0; i < r[0].wfn.eps[s].size(); ++i) CHECK(std::abs(r[1].wfn.eps[s][i] - r[0].wfn.eps[s][i]) < 1e-6);
+    for (int k : {1, 3}) {
+      CHECK(std::abs(r[k].energy - r[0].energy) < 1e-9);
+      for (std::size_t s = 0; s < r[0].wfn.eps.size(); ++s)
+        for (std::size_t i = 0; i < r[0].wfn.eps[s].size(); ++i) CHECK(std::abs(r[k].wfn.eps[s][i] - r[0].wfn.eps[s][i]) < 1e-6);
+    }
+    CHECK(std::abs(r[3].lowest_hessian_eigenvalue - r[2].lowest_hessian_eigenvalue) < 1e-5);
   }
   // a run cut off on the corrected coarse grid leaves nothing behind for the next one
   {
