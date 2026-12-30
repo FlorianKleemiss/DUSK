@@ -78,8 +78,10 @@ class MOSource {
 /// One block (pq|rs) for the coefficient columns C1..C4, row-major [p][q][r][s], read in rows of p. In memory (mo_eri)
 /// when it fits `budget_bytes`; otherwise on disk in Options::scratch_dir: bite::mo_eri_half writes the half-transformed
 /// rows [mu][q][r][s] to a scratch file in one integral pass, then the first index is transformed in batches of p that
-/// fit the budget into a second scratch file (the first is removed). Options::spill = Never, or no room on disk: in
-/// memory over the budget, one line at verbosity >= 1. Same integrals to rounding on every route. Not thread-safe.
+/// fit the budget into a second scratch file (the first is removed). C3 and C4 the same matrix (by address): both files
+/// hold r <= s only. Options::spill = Never: in memory over the budget, one line at verbosity >= 1; no room on disk (checked
+/// before the integrals): the same up to twice memory_mb (or 256 MB), else std::runtime_error with what is needed. Same
+/// integrals to rounding on every route. Not thread-safe.
 /// Rows::Third: the rows run over r instead, each row [p][q][s] (MP2's (pq|jb) in rows of j); same integral pass, the
 /// second step writes the rows of r (in memory: bite::mo_eri of (rs|pq), each row reordered in place).
 class MOBlock {
@@ -107,7 +109,7 @@ class MOBlock {
   /// Several blocks (C1[k] C2[k]|C3 C4) sharing C3 and C4, all on disk (the caller checks fits): one bite::mo_eri_half
   /// pass over the C2 columns of all of them side by side (a matrix used by several blocks, by address, once), then the
   /// second step per block, each within budget_bytes. The same rows as the constructor; no room on disk or I/O errors:
-  /// the blocks not yet on disk in memory, one line at verbosity >= 1.
+  /// the blocks not yet on disk in memory or std::runtime_error, as there.
   static std::vector<MOBlock> on_disk(const bite::Basis& basis, const Options& opt, double budget_bytes,
                                       const std::vector<std::array<const Matrix*, 2>>& c12, const Matrix& C3, const Matrix& C4,
                                       Rows rows = Rows::First);
@@ -117,6 +119,7 @@ class MOBlock {
   void fill(const bite::Basis& basis, const Options& opt, const Matrix& C1, const Matrix& C2, const Matrix& C3, const Matrix& C4,
             Rows rows);
   std::size_t rows_ = 0, row_ = 0;
+  std::size_t tri_ = 0;  ///< the number of r (= s) when the file holds r <= s only, else 0
   std::vector<double> mem_, buf_;
   std::unique_ptr<ScratchFile> file_;
 };

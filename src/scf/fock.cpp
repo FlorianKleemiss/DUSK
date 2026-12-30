@@ -92,14 +92,39 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     if (with > plan_.jk && with + plan_.jk_sr <= jk_share) plan_.response = with - plan_.jk;
   }
   jk_->limit_memory((std::size_t)std::max(0.0, jk_share - plan_.jk_sr));
-  if (haux_) plan_.reserved = std::max(0.0, jk_share - plan_.jk - plan_.jk_sr - plan_.response);
+  // The chunk buffers of integral-direct Fock builds are free again when a Hessian product runs, but the fitting tensor
+  // stays allocated during the next Fock build: these buffers get what it leaves, at least a quarter of their window
+  // (one buffer a thread)
+  if (haux_) {
+    double window = 0;
+    for (const JKBuilder* b : {jk_.get(), jk_sr_.get()})
+      if (b) window = std::max(window, (double)b->memory_bytes() - (double)b->held_bytes());
+    plan_.reserved = std::max(0.0, jk_share - (double)jk_->held_bytes() - (jk_sr_ ? (double)jk_sr_->held_bytes() : 0.0) - plan_.response);
+    const Options o = with_jk_share(opt_, plan_.reserved);
+    double need = (double)RIBuilder::in_core_bytes(basis, *haux_, o, 0.0);
+    if (jk_sr_) need += (double)RIBuilder::in_core_bytes(basis, *haux_, o, omega_);
+    if (need + window / 4 > plan_.reserved) {  // batches would recompute the tensor several times per product
+      if (opt.verbosity >= 1)
+        std::printf("     hessian_df needs %.0f MB, memory_mb leaves %.0f: exact Hessian products\n", need / kMB, plan_.reserved / kMB);
+      haux_ = nullptr;
+      plan_.reserved = 0;
+    } else {
+      for (JKBuilder* b : {jk_.get(), jk_sr_.get()})
+        if (b && b->memory_bytes() > b->held_bytes()) b->limit_memory((std::size_t)((double)b->held_bytes() + plan_.reserved - need));
+      plan_.jk = (double)jk_->memory_bytes(), plan_.jk_sr = jk_sr_ ? (double)jk_sr_->memory_bytes() : 0.0;
+    }
+  }
+  // only integral-direct builders have working memory but hold none of it
+  loose_ = opt.hessian_threshold > opt.integral_threshold && jk_->memory_bytes() > 0 && jk_->held_bytes() == 0;
   // DIIS pairs, the accumulated J, K, K(erfc), Vxc and the built density, orbitals, overlap and orthogonaliser (estimate)
   const double n = (double)basis.nbf(), nd = unrestricted ? 2.0 : 1.0;
   plan_.scf = 8.0 * n * n * (nd * (2.0 * std::max(opt.diis_size, 0) + 5.0) + 10.0);
   if (ks) {
-    plan_.xc = std::max(0.0, plan_.total - plan_.jk - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf);
+    // with the hessian_df tensor the J/K part is the whole share: `reserved` counts the Fock builds' buffers as free
+    const double jk_all = haux_ ? jk_share : plan_.jk + plan_.jk_sr + plan_.response;
+    plan_.xc = std::max(0.0, plan_.total - jk_all - plan_.scf);
     Timer tm("xc_setup");  // grid_build is timed inside
-    xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, (opt.xc_coarse_level > 0 ? 0.75 : 1.0) * plan_.xc / kMB,
+    xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, (opt.xc_coarse_level > 0 && opt.xc_coarse_level < opt.grid_level ? 0.75 : 1.0) * plan_.xc / kMB,
                                        opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted,
                                        opt.grid_pruning);
   }
@@ -152,7 +177,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   // reuse_built: D is the density of the last build, whose J/K were a full double-precision build: keep them (and its
   // Vxc if that was a full evaluation)
   const bool mixed = std::exchange(mixed_, false);
-  bool same = (std::exchange(reuse_built, false) && jk_full_ || mixed) && Dbuilt_.size() == D.size();
+  bool same = ((std::exchange(reuse_built, false) && jk_full_) || mixed) && Dbuilt_.size() == D.size();
   for (int s = 0; same && s < ns; ++s) same = D[s].a == Dbuilt_[s].a;
   const bool low = !same && low_precision_k && ax_ != 0 && jk_->set_low_precision(true);
   struct LowOff {  // the builder back in double after this build, also when it throws
@@ -293,20 +318,25 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   const int ns = (int)D.size();
   // dD is symmetric (C_o kappa C_v^T + transpose), so the symmetric-density K of the JK builders applies
   std::vector<Matrix> J, K, KS, dV;
-  const bool df = haux_ && !exact;
-  if (df && !hjk_) {
+  const bool df = haux_ && !exact, own = !exact && (haux_ || loose_);
+  if (own && !hjk_) {
     Timer tm("jk_setup");
-    // within what the Fock builders left of the J/K share (MemoryPlan::reserved)
-    hjk_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved));
-    if (jk_sr_) hjk_sr_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes()), omega_);
+    Options o = opt_;
+    if (df) o = with_jk_share(opt_, plan_.reserved);  // within what the Fock builders left of the J/K share
+    else o.jk = JKMethod::Direct, o.integral_threshold = opt_.hessian_threshold;
+    hjk_ = make_jk(*basis_, haux_, o);
+    if (jk_sr_) {
+      if (df) o = with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes());
+      hjk_sr_ = make_jk(*basis_, haux_, o, omega_);
+    }
   }
   {
     Timer tm("jk_build");
     // Hessian products need a self-adjoint K (JKBuilder::set_response_mode); an exact step change keeps the Fock build's K
-    const ResponseModeScope rm{exact ? nullptr : (df ? hjk_ : jk_).get(), exact ? nullptr : (df ? hjk_sr_ : jk_sr_).get()};
-    if (Co && Y) (df ? hjk_ : jk_)->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
-    else (df ? hjk_ : jk_)->build(dD, &J, ax_ != 0 ? &K : nullptr);
-    if (jk_sr_) (df ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);
+    const ResponseModeScope rm{exact ? nullptr : (own ? hjk_ : jk_).get(), exact ? nullptr : (own ? hjk_sr_ : jk_sr_).get()};
+    if (Co && Y) (own ? hjk_ : jk_)->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
+    else (own ? hjk_ : jk_)->build(dD, &J, ax_ != 0 ? &K : nullptr);
+    if (jk_sr_) (own ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);
   }
   if (df) ++responses_df;
   if (xc_) {
@@ -371,7 +401,8 @@ bool FockModel::step_response(const std::vector<Matrix>& D, const std::vector<Ma
   for (std::size_t s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
   {
     Timer tm("jk_build");
-    const bool low = kacc_low_ && ax_ != 0 && jk_->set_low_precision(true);
+    // the precision of Kacc_, also when the caller has switched the builder to single: mix_step adds the two
+    const bool low = ax_ != 0 && jk_->set_low_precision(kacc_low_);
     build_spins(*jk_, orb ? &Co : nullptr, orb ? Dn : step, &dJ_, ax_ != 0 ? &dK_ : nullptr);
     if (low) jk_->set_low_precision(false);
     if (jk_sr_) build_spins(*jk_sr_, orb ? &Co : nullptr, orb ? Dn : step, nullptr, &dKS_);
