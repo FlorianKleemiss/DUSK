@@ -536,6 +536,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
     refuse("an unrestricted reference without electrons of one spin is not covered (hessian_fd)");
   // J and K as the builders of the run computed them (as SCF::gradient): four-index integrals, or density fitting
   RIBuilder* ri = dynamic_cast<RIBuilder*>(model.jk());
+  if (ri && ri->short_range() != 0) refuse("Options::ri_rsh_one_tensor is not implemented (set it to false, or hessian_fd)");
   // a range-separated hybrid with jk = RI: the short-range exchange fitted in the erfc metric (its own builder and fitter)
   RIBuilder* ri_sr = model.exchange_short() != 0 ? dynamic_cast<RIBuilder*>(model.jk_short()) : nullptr;
   const bool k_fitted = ri && model.exchange_full() != 0;

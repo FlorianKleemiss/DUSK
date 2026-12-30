@@ -44,7 +44,7 @@ class XC {
   /// cache_mb: AO values and gradients on the grid are kept across evaluate/response calls, for as many grid blocks
   /// as fit this many MB after the Vxc accumulation buffers (buffer_bytes; 0: recomputed in every call). Results do not depend on it, nor on the thread count.
   /// nl_grid_level: grid of the VV10 double integral (only built for a VV10 functional), 1..5, or 0 for
-  /// nl_grid_default(grid_level). incremental: keep the state evaluate(..., true) needs (the potential at every grid
+  /// nl_grid_default(grid_level); -1: without the VV10 part (functional().vv10_b is then 0). incremental: keep the state evaluate(..., true) needs (the potential at every grid
   /// point and the last Vxc; its size comes out of cache_mb); false: evaluate is always a full pass. Also out of
   /// cache_mb, first: work_bytes(), sized for spin-polarised densities when `polarized` (UKS). grid_pruning: make_grid's
   /// angular pruning of the XC grid (Options::grid_pruning; the VV10 grid stays pruned as for On).
@@ -66,9 +66,22 @@ class XC {
   /// whose rigorous bound is negligible is left out (a block where every function is negligible is skipped). E_xc,
   /// the density and the potential at the points are computed in full either way, so E_xc does not change; the
   /// left-out parts change no element of Vxc by more than incremental_bound() (floating-point rounding not counted).
+  /// VV10: the potential of an earlier density is kept while no element of D has moved by more than 3e-5 since then, E_nl then
+  /// to first order in the change.
   /// Falls back to a full pass when the XC was made without incremental, after a pass with other spins, or once that
   /// bound has grown past 1e-9.
-  double evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool incremental = false);
+  /// single: for iterations far from convergence. The matrix products of Vxc (not with the laplacian) and the VV10
+  /// pairs in single precision, and parts of Vxc below 1e-8 left out; not the density: E_xc keeps no noise but VV10's. The next
+  /// evaluate without it starts afresh.
+  /// blend: D[s] = (1 - mix) C[s] C[s]^T + mix last[s]. If `last` is the density of the last evaluate (not a trial), rho and its
+  /// kin at the points are mixed likewise and only the orbitals' are computed; else ignored. trial: not kept for the next one.
+  struct Blend {
+    const std::vector<Matrix>*C, *last;
+    double mix;
+    bool trial;
+  };
+  double evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool incremental = false, bool single = false,
+                  const Blend* blend = nullptr);
   /// Bound on max |Vxc - full-pass Vxc| over the elements after the last evaluate, rounding not counted (0 after a
   /// full pass).
   double incremental_bound() const;
@@ -89,8 +102,12 @@ class XC {
   /// Co, Y (both or neither, analytic meta-GGA kernel only; ignored otherwise): dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T with
   /// Co[s], Y[s] nbf x no_s; the density change on the grid then comes from these factors where 2 no_s is below the
   /// functions of a grid block (fewer flops, same values up to rounding).
+  /// Cn: dD[s] = Cn[s] Cn[s]^T - D[s] with D the density of the last evaluate (used by the secant).
+  /// forward (with the secant): the difference between D + secant dD and D, for a dD towards another density of orbitals:
+  /// D - secant dD is none.
   void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dVxc, double secant = 0,
-                const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr);
+                const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr, const std::vector<Matrix>* Cn = nullptr,
+                bool forward = false);
   /// response(..., secant = 0) uses libxc's second derivatives: every component has them (libxc built with fxc) and
   /// no component needs the laplacian.
   bool analytic_kernel() const;

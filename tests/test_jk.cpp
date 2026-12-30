@@ -788,6 +788,72 @@ TEST_CASE("jk: range-separated RI-K (erfc and erf) against integral-direct K") {
   CHECK(max_diff(k1, k2) < 1e-10);
 }
 
+// Options::ri_rsh_one_tensor: K(1/r) + sr K(erfc) and J from one tensor. J is the one of the plain tensor; K the same
+// in core, integral-direct and (to its rounding) with a float B; its fitting error in water is twice that of two fits, from 14
+// atoms on the two are equal (docs/CHANGES.md)
+TEST_CASE("jk: J and K of a range-separated hybrid from one fitted tensor") {
+  const Molecule mol = water();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  const Matrix D = SCF(mol, basis, with(JKMethod::Direct)).run().wfn.D[0];
+  const double sr = -0.85, om = -0.3;
+  auto k_of = [&](std::unique_ptr<JKBuilder> b, std::vector<Matrix>* J = nullptr) {
+    std::vector<Matrix> K;
+    b->build({D}, J, &K);
+    return K;
+  };
+  auto sum = [&](std::vector<Matrix> k, const std::vector<Matrix>& s) { return la::axpy(k[0], sr, s[0]), k; };
+  const auto exact = sum(k_of(make_jk(basis, nullptr, with(JKMethod::Direct))), k_of(make_jk(basis, nullptr, with(JKMethod::Direct), om)));
+  std::vector<Matrix> J2, J1, Jd, Jf;
+  const auto two = sum(k_of(make_jk(basis, &aux, with(JKMethod::RI)), &J2), k_of(make_jk(basis, &aux, with(JKMethod::RI), om)));
+  Options small = with(JKMethod::RI);
+  small.memory_mb = 0.01;
+  const auto one = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, false, sr, om), &J1);
+  const auto direct = k_of(std::make_unique<RIBuilder>(basis, aux, small, 0.0, false, sr, om), &Jd);
+  const auto single = k_of(std::make_unique<RIBuilder>(basis, aux, with(JKMethod::RI), 0.0, true, sr, om), &Jf);
+  const double e2 = la::dot(D, two[0]) - la::dot(D, exact[0]), e1 = la::dot(D, one[0]) - la::dot(D, exact[0]);
+  MESSAGE("exchange energy error: two fits ", -e2, ", one tensor ", -e1, "; max|K1 - K2| = ", max_diff(one, two));
+  CHECK(std::abs(e2) < 2e-5);
+  CHECK(std::abs(e1) < 4e-5);
+  CHECK(max_diff(J1, J2) < 1e-10);
+  CHECK(max_diff(Jd, J2) < 1e-10);
+  CHECK(max_diff(direct, one) < 1e-10);
+  CHECK(max_diff(Jf, J2) < 1e-5);
+  CHECK(max_diff(single, one) < 1e-5);
+  // the SCF: one builder, near the energy of two; with and without the shortcuts of the 1/r builder
+  double e[3];
+  for (int k = 0; k < 3; ++k) {
+    Options o = with(JKMethod::RI);
+    o.method = "wb97x", o.convergence = Convergence::tight(), o.ri_rsh_one_tensor = k > 0;
+    if (k == 2) o.ri_mixed_precision = true, o.ri_occ_k_from = 1;
+    SCF scf(mol, basis, o);
+    scf.set_aux_basis(aux);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    e[k] = r.energy;
+  }
+  MESSAGE("water wB97X: E(one tensor) - E(two) = ", e[1] - e[0]);
+  CHECK(e[1] != e[0]);
+  CHECK(std::abs(e[1] - e[0]) < 5e-5);
+  CHECK(std::abs(e[2] - e[1]) < 1e-9);
+  // the known limit: a chloride ion is fitted ten times worse than by two fits (Options::ri_rsh_one_tensor)
+  Molecule cl;
+  cl.atoms.push_back({17, {0, 0, 0}});
+  cl.charge = -1;
+  const bite::Basis b_cl = load_basis(cl, "def2-tzvp"), x_cl = load_basis(cl, "def2-universal-jkfit");
+  for (int k = 0; k < 3; ++k) {
+    Options o = with(k ? JKMethod::RI : JKMethod::Direct);
+    o.method = "wb97x", o.convergence = Convergence::tight(), o.ri_rsh_one_tensor = k > 1;
+    SCF scf(cl, b_cl, o);
+    if (k) scf.set_aux_basis(x_cl);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    e[k] = r.energy;
+  }
+  MESSAGE("Cl- wB97X/def2-TZVP: error of two fits ", e[1] - e[0], ", of one tensor ", e[2] - e[0]);
+  CHECK(std::abs(e[1] - e[0]) < 1e-4);
+  CHECK(std::abs(e[2] - e[0]) < 6e-4);
+}
+
 // RI-K per-thread accumulation: slices of the density factors go to threads by a fixed rule and the private K are folded in thread
 // order, so for one thread count the result does not depend on how the threads happen to be scheduled.
 TEST_CASE("jk: RI-K is bit-reproducible run to run for a fixed thread count, 1 and 8 threads agree to 1e-10") {
@@ -1997,7 +2063,7 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
   }
 }
 
-// FockModel::damped: J and K of a damped density mixed from the last build's and those of the new orbitals (methyl UHF)
+// FockModel::build, mix > 0: J and K of a damped density mixed from the last build's and those of the new orbitals (methyl UHF)
 TEST_CASE("jk: a Fock build from a damped density mixes J and K of its parts (RI)") {
   const Molecule mol = methyl();
   const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
@@ -2022,9 +2088,7 @@ TEST_CASE("jk: a Fock build from a damped density mixes J and K of its parts (RI
   }
   const double eref = plain.build(Dm, true, Fref);
   mixed.build(D0, true, F);
-  mixed.damped = w;
-  const double e = mixed.build(Dm, true, F, nullptr, true, &Co);
-  CHECK(mixed.damped == 0);
+  const double e = mixed.build(Dm, true, F, nullptr, true, &Co, w);
   CHECK(std::abs(e - eref) < 1e-10);
   for (int s = 0; s < 2; ++s) {
     la::axpy(F[s], -1.0, Fref[s]);
@@ -2037,14 +2101,15 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
     bool uhf;
     const char* method;
   };
-  for (const Case& c : {Case{false, "pbe"}, Case{false, "b3lyp"}, Case{true, "pbe"}, Case{true, "b3lyp"}, Case{false, "r2scan"}}) {
+  for (const Case& c : {Case{false, "pbe"}, Case{false, "b3lyp"}, Case{true, "pbe"}, Case{true, "b3lyp"}, Case{false, "r2scan"},
+                        Case{false, "wb97m-v"}, Case{true, "wb97m-v"}}) {
     const Molecule mol = c.uhf ? methyl() : water();
     const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
-    double e[3];
-    for (int k = 0; k < 3; ++k) {
+    double e[4];
+    for (int k = 0; k < 4; ++k) {  // 3: default thresholds, the last iterations on the coarse grid and its correction
       Options o = with(JKMethod::RI, c.uhf);
       o.method = c.method;
-      o.convergence = Convergence::tight();
+      if (k < 3) o.convergence = Convergence::tight();
       if (k == 0) o.guess_rank_cut = 0;
       else o.xc_coarse_level = 1, o.xc_grid_final = k == 1 ? 0 : 1e-5;
       SCF scf(mol, basis, o);
@@ -2056,6 +2121,28 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
     CAPTURE(c.method);
     CHECK(std::abs(e[1] - e[0]) < 1e-9);
     CHECK(std::abs(e[2] - e[0]) < 1e-9);
+    CHECK(std::abs(e[3] - e[0]) < 1e-8);
+  }
+  // damped densities: J and K from the orbitals and the last J, K, never from a factor of the density; RKS and UKS, single
+  // precision first
+  for (const Case& c : {Case{false, "b3lyp"}, Case{true, "b3lyp"}, Case{false, "wb97x"}}) {
+    const Molecule mol = c.uhf ? methyl() : water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    double e[2];
+    for (int k = 0; k < 2; ++k) {
+      Options o = with(JKMethod::RI, c.uhf);
+      o.method = c.method, o.convergence = Convergence::tight(), o.second_order = SecondOrder::Off;
+      if (k) o.damping = 0.3, o.damping_eases = false, o.ri_mixed_precision = true;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      // the one factor: the first double-precision build, which cannot go on from single-precision matrices
+      CHECK(timer_calls("ri_k_factor") <= (c.method[0] == 'w' ? 2 : 1));
+      e[k] = r.energy;
+    }
+    CAPTURE(c.method);
+    CHECK(std::abs(e[1] - e[0]) < 1e-9);
   }
   // default thresholds end on the corrected coarse grid (its energy and Fock matrix are the final grid's to first order)
   {

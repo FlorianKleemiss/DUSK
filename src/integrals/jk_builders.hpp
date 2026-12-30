@@ -112,8 +112,11 @@ class SpilledJK final : public JKBuilder {
 class RIBuilder final : public JKBuilder {
  public:
   /// single: B stored as float (K and J still accumulate in double).
+  /// sr: K of 1/r + sr erfc(omega_sr r)/r in place of K(1/r) (Options::ri_rsh_one_tensor; omega 0, sr > -1), J unchanged. With
+  /// the Coulomb fit (mu nu| ~ V M^-1 (P|, K = V M^-1 W M^-1 V^T, W = M + sr (P|erfc|Q). X X^T = M^-1 as before,
+  /// X^T W X = U U^T (eigenvalues between 1 + sr and 1, U upper triangular): B = V X U, K = B B^T, J = B (U^T U)^-1 B^T.
   RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
-            bool single = false);
+            bool single = false, double sr = 0, double omega_sr = 0);
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
   void build_occ(const std::vector<Matrix>& C, const std::vector<Matrix>& D, std::vector<Matrix>* J,
@@ -159,6 +162,10 @@ class RIBuilder final : public JKBuilder {
   // For the nuclear gradient (src/scf/gradient.cpp)
   /// The fitter: metric, its factorisation and the operator (options().exec.omega) the builder was made for.
   const bite::DensityFitter& fitter() const { return fitter_; }
+  /// The short-range part of K's operator (0: none), its omega and U^-1 (naux^2, row-major, upper triangular)
+  double short_range() const { return sr_; }
+  double short_range_omega() const { return omega_sr_; }
+  const std::vector<double>& short_range_root() const { return uinv_; }
   /// The significant shell pairs, the ones B has rows for (every other pair is an exact zero of the fitted integrals).
   std::vector<bite::ShellPair> pairs() const;
   /// b[(i r + j) naux + Q] = sum_{mu nu} W(mu, i) W(nu, j) B[mu nu][Q] for the r columns of W (nbf x r), from the tensor
@@ -186,6 +193,7 @@ class RIBuilder final : public JKBuilder {
   /// B_ holds the raw (mu nu|P) until something other than J needs it: this multiplies it by M^-1/2, once. A pure
   /// functional never does; its J puts M^-1 on the naux-vector instead
   void fit_tensor();
+  void short_range_metric(const Options& opt);  ///< xu_, uinv_
   /// K = V M^-1 V^T per segment, V = K W, M = W^T V; false when M is not positive definite (K is then not touched)
   template <class R>
   bool exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K, std::vector<R>& z,
@@ -222,6 +230,8 @@ class RIBuilder final : public JKBuilder {
   std::vector<float, NoInit<float>> B32_;
   std::vector<double> z_, buf_, kpriv_;  ///< kept between builds
   std::vector<double> xroot_;            ///< DUSK_BITE_NO_BLAS: the inverse root of the metric (ri_jk.cpp)
+  double sr_ = 0, omega_sr_ = 0;
+  std::vector<double> xu_, uinv_;        ///< short range: X U (until B is made if that stays in core) and U^-1
   std::vector<double> zo_;               ///< build_response: B Co, Q blocks of zo_nq_ as z_, for the factors zo_w_
   Matrix zo_w_;
   std::size_t zo_nq_ = 0;

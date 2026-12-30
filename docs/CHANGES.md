@@ -42,6 +42,24 @@ covers it. Commits and branches in brackets.
 - `ri_occ_k_from` acts on the guess only in runs that end with these quasi-Newton steps. [area-hf]
 - J and K of damped densities and of the first step from the parts already built, J of unrestricted RI runs once from the total
   density. [area-hf]
+- `Options::ri_rsh_one_tensor` (default off): J and the exchange of a range-separated hybrid from one RI tensor, the Coulomb fit
+  with the hybrid's operator between the auxiliary functions. Error against exact integrals, a fit per operator / one tensor, in
+  1e-6 Eh: wB97X/def2-SVP water 14 / 51, alanine 61 / 62, glycine tripeptide 91 / 92, ferrocene 106 / 105; CAM-B3LYP 11 / 31,
+  49 / 51, 65 / 70, 92 / 92. Free small ions and H2 are much worse, also next to a molecule (wB97X/def2-TZVP): Cl- 47 / 492,
+  Br- 151 / 781, H2 23 / 190, alanine + Cl- 152 / 328. Tests: test_jk "J and K of a range-separated hybrid from one fitted tensor", test_gradient
+  "a range-separated hybrid with J and K from one tensor ...". [area-rsh]
+- VV10: with `xc_coarse_level` the pairs are summed only when the final grid is evaluated, each pair once with one division,
+  in single precision between far tiles and before the last switch of grids, and the potential is kept while the density moves by less
+  than 3e-5. A run has 2 to 4 passes over the pairs instead of 16 to 18; the converged energy is the same to 3e-10 Eh. [area-rsh]
+- Vxc assembled in pieces of 64 rows that stay in the cache, in single precision on the coarse grid; the RI tensor
+  multiplied in blocks of up to 512 rows. Results change by rounding. [area-rsh]
+- Closed shells without perturbations: DIIS no longer damps a swinging density below a commutator of 1e-3, and with
+  `xc_grid_final` the last iterations stay on the coarse XC grid with its correction (commutator thresholds from 1e-6 on).
+  Converged energies to 2e-9 Eh; a molecule of light atoms takes about as many iterations, a metal complex up to 6 more (each cheaper). [area-rsh]
+- `Options::ri_mixed_precision`: single-precision K down to a commutator of 3e-5 instead of 1e-4, not in runs with a
+  perturbation. [area-rsh]
+- Meta-GGA: the first step's length takes the curvature from D forward. TPSS could stand still for four iterations
+  (sucrose/def2-TZVP: 16 iterations, now 12). [area-rsh]
 
 ## 2026-12-28
 

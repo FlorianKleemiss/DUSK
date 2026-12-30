@@ -312,7 +312,10 @@ Options dh_conv(const std::string& method, bool uks) {
   o.convergence = {1e-13, 1e-10, 1e-10, 1e-11, 1e-10};
   // UKS (OH): GCC + OpenBLAS stalls at commutator 1.2e-10 (second-order steps, grid 2); 1e-9 leaves an energy error
   // of order 1e-18 Eh, far below what the field difference resolves
+  // the pi hole of OH turns about the axis almost freely: at 1e-11 / 1e-10 for the density second order stands still at 2e-11 in 3 to
+  // 10 % of slightly changed geometries (61 each, old and new code)
   if (uks) o.convergence.commutator = o.convergence.gradient = 1e-9;
+  if (uks) o.convergence.density_rms = 1e-10, o.convergence.density_max = 1e-9;
   return o;
 }
 

@@ -39,6 +39,8 @@ const bite::DensityFitter& fitter_of(const RIBuilder& ri) {
 // (ij|P) M^-1/2 comes from the tensor the energy was built with (RIBuilder::fitted_pairs). Gamma is formed one shell pair
 // at a time from Y[i][nu][P] = sum_j W_nu,j c^ij_P and contracted with the derivative blocks of bite's DerivEngine;
 // the pairs are the significant ones of the energy. Memory: nocc nbf naux doubles for Y, 3 naux^2 for d(P|Q).
+// Options::ri_rsh_one_tensor: Tr(D K[D]) = sum_ij c^ij W c^ij, W = M + sr (P|erfc|Q): with g^ij = M^-1 W c^ij,
+//   d = 2 sum Gamma d(mu nu|P) - sum_PQ (2 c_P g_Q - c_P c_Q) d(P|Q) + sr sum_PQ c_P c_Q d(P|erfc|Q),  Gamma from g^ij.
 void ri_exchange_gradient(const bite::Basis& basis, RIBuilder& ri, const std::vector<Matrix>& D, double f, int threads, Matrix& g) {
   const bite::DensityFitter& fit = fitter_of(ri);
   // B not in core: fitted_pairs streams its batches (disk or recomputed); Y below is nocc nbf naux doubles either way
@@ -71,18 +73,33 @@ void ri_exchange_gradient(const bite::Basis& basis, RIBuilder& ri, const std::ve
     if (threads > 0) blas::set_num_threads_local(mkl_old);
     return;
   }
-  Matrix Wall(n, rtot), G(na, na);
+  Matrix Wall(n, rtot), G(na, na), Gs;
   std::vector<double> Y(rtot * n * na), b, c;
   const std::span<const double> X = fit.inverse_root();  // X X^T = M^-1
+  const bool one = ri.short_range() != 0;
+  std::vector<double> Xc(one ? X.begin() : X.end(), X.end()), Xg = Xc, cg;  // c = b (X U^-T)^T, g = b (X U)^T
+  if (one) {
+    Gs = Matrix(na, na);
+    const double* Ui = ri.short_range_root().data();
+    cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasTrans, CblasNonUnit, (int)na, (int)na, 1.0, Ui, (int)na, Xc.data(), (int)na);
+    cblas_dtrsm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, (int)na, (int)na, 1.0, Ui, (int)na, Xg.data(), (int)na);
+  }
   for (std::size_t s = 0, r0 = 0; s < W.size(); r0 += W[s].cols, ++s) {
     const std::size_t r = W[s].cols;
     if (r == 0) continue;
     for (std::size_t m = 0; m < n; ++m) std::copy_n(&W[s].a[m * r], r, &Wall(m, r0));
     ri.fitted_pairs(W[s], b);  // (ij|P) X, r^2 x naux
     c.resize(r * r * na);
-    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)(r * r), (int)na, (int)na, 1.0, b.data(), (int)na, X.data(), (int)na,
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)(r * r), (int)na, (int)na, 1.0, b.data(), (int)na, one ? Xg.data() : X.data(), (int)na,
                 0.0, c.data(), (int)na);
-    cblas_dsyrk(CblasRowMajor, CblasUpper, CblasTrans, (int)na, (int)(r * r), 1.0, c.data(), (int)na, 1.0, G.data(), (int)na);
+    if (one) {
+      cg.resize(r * r * na);
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)(r * r), (int)na, (int)na, 1.0, b.data(), (int)na, Xc.data(), (int)na,
+                  0.0, cg.data(), (int)na);
+      cblas_dsyr2k(CblasRowMajor, CblasUpper, CblasTrans, (int)na, (int)(r * r), 1.0, cg.data(), (int)na, c.data(), (int)na, 1.0, G.data(), (int)na);
+      cblas_dsyrk(CblasRowMajor, CblasUpper, CblasTrans, (int)na, (int)(r * r), 1.0, cg.data(), (int)na, 1.0, Gs.data(), (int)na);
+    } else
+      cblas_dsyrk(CblasRowMajor, CblasUpper, CblasTrans, (int)na, (int)(r * r), 1.0, c.data(), (int)na, 1.0, G.data(), (int)na);
     for (std::size_t i = 0; i < r; ++i)
       cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)n, (int)na, (int)r, 1.0, W[s].data(), (int)r,
                   c.data() + i * r * na, (int)na, 0.0, Y.data() + (r0 + i) * n * na, (int)na);
@@ -145,17 +162,26 @@ void ri_exchange_gradient(const bite::Basis& basis, RIBuilder& ri, const std::ve
 
   // metric part: d(P|Q)/dR_A = dM[x][P][Q] for P on A plus dM[x][Q][P] for Q on A (bite: derivative w.r.t. the centre of
   // the first index); G is symmetric, so both give the same sum
-  const std::vector<double> dM = bite::coulomb_2c_deriv(aux, ef);
-  for (std::size_t p = 0; p < aux.nshell(); ++p) {
-    const bite::ShellView sp = aux.shell(p);
-    for (std::size_t P = sp.offset; P < sp.offset + sp.nfunc; ++P)
-      for (int x = 0; x < 3; ++x) {
-        const double* dx = dM.data() + ((std::size_t)x * na + P) * na;
-        double sum = 0;
-        for (std::size_t Q = 0; Q < na; ++Q) sum += (P <= Q ? G(P, Q) : G(Q, P)) * dx[Q];
-        g(sp.atom, x) -= 2.0 * f * sum;
-      }
+  const auto metric = [&](const Matrix& G, const bite::ExecOptions& ex, double f) {
+    const std::vector<double> dM = bite::coulomb_2c_deriv(aux, ex);
+    for (std::size_t p = 0; p < aux.nshell(); ++p) {
+      const bite::ShellView sp = aux.shell(p);
+      for (std::size_t P = sp.offset; P < sp.offset + sp.nfunc; ++P)
+        for (int x = 0; x < 3; ++x) {
+          const double* dx = dM.data() + ((std::size_t)x * na + P) * na;
+          double sum = 0;
+          for (std::size_t Q = 0; Q < na; ++Q) sum += (P <= Q ? G(P, Q) : G(Q, P)) * dx[Q];
+          g(sp.atom, x) -= 2.0 * f * sum;
+        }
+    }
+  };
+  if (one) {
+    la::axpy(G, -1.0, Gs);
+    bite::ExecOptions es = ef;
+    es.omega = ri.short_range_omega();
+    metric(Gs, es, -f * ri.short_range());
   }
+  metric(G, ef, f);
 }
 
 }  // namespace

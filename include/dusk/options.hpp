@@ -241,7 +241,7 @@ struct Options {
   /// DUSK_RI_SINGLE (any value) switches it on as well and overrides a false here. Off by default.
   bool ri_single_precision = false;
   /// JKMethod::RI with B in core: K in single precision (float half-transform and syrk, about 2x faster) in the DIIS
-  /// iterations whose previous commutator is above max(1e-4, 100 x convergence.commutator), and in the first iteration of
+  /// iterations whose previous commutator is above max(3e-5, 30 x convergence.commutator), and in the first iteration of
   /// a run without start orbitals. Later iterations are double precision from a full build and a single-precision
   /// iteration never ends the run, so the converged energy is that of the double path (to its convergence).
   /// Off by default: the single-precision Fock matrices stay in the DIIS subspace and hold the commutator at ~5e-7
@@ -257,6 +257,13 @@ struct Options {
   /// SOSCF, and in the guess only where the run ends with quasi-Newton steps (SecondOrder::Auto without perturbations).
   /// From this many basis functions on (small molecules lose it again in extra iterations); 0: never.
   int ri_occ_k_from = 0;
+  /// JKMethod::RI: J and the exchange of a range-separated hybrid (a K(1/r) + b K(erfc(omega r)/r), a > 0, a + b > 0) from one
+  /// fitted tensor: the Coulomb fit, with the hybrid's operator between the auxiliary functions. Half the K work and
+  /// memory, no erfc three-index integrals. Error of the energy against exact integrals, a fit
+  /// per operator / one tensor, wB97X in 1e-6 Eh: water def2-SVP 14 / 51, alanine 61 / 62, glycine tripeptide 91 / 92,
+  /// ferrocene 106 / 105. Free small ions and H2 are much worse, also next to a molecule (def2-TZVP): Cl- 47 / 492, Br- 151 / 781,
+  /// H2 23 / 190, alanine + Cl- 152 / 328; H- (def2-SVPD) 113 / 1261. No analytic Hessian. False, or a functional without 1/r exchange: two tensors.
+  bool ri_rsh_one_tensor = false;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;
@@ -275,7 +282,7 @@ struct Options {
   /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids
   /// at the density of the switch (the energy corrected to first order in the density change), and grid_level takes over
   /// below this one: evaluated once, then again as a difference to the coarse grid if Convergence::commutator is 1e-6 or
-  /// looser (energy within 1e-8 Eh), else in every iteration. 0: straight to grid_level.
+  /// looser (energy within 1e-8 Eh; closed shells), else in every iteration. 0: straight to grid_level.
   double xc_grid_final = 0;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
