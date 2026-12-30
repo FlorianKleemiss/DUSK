@@ -224,8 +224,9 @@ gaining: [performance.md](performance.md), "Small-molecule fixed costs and threa
 **The rules in short.**
 (a) `memory_mb` is a budget for the SCF's J/K builders, XC cache and matrices; it is planned, not enforced: the peak resident
 memory is about `memory_mb` + what the XC object's work and buffers exceed their share (the `verbosity` 2 line) + 0.1 GB + 20 MB
-a thread (the documented overhead rule; every run of the tables below meets it). Host builders, COSX, the SAD guess and
-MKL's allocator cache are outside the plan.
+a thread (the documented overhead rule; every run of the tables below meets it). Host builders, the SAD guess and
+MKL's allocator cache are outside the plan. COSX is counted only where it takes memory that is left over: the potentials of its
+coarse grid (docs/cosx.md).
 (b) Post-HF methods (MP2, closed-shell CCSD and (T), UHF CC) plan within `memory_mb` by spilling to `scratch_dir` and by batching
 (section 8; local and DF correlation are not yet bounded) and do not refuse for memory, except as in (c)
 and when integrals that need more than twice `memory_mb` find no room in `scratch_dir` either: the run stops before computing

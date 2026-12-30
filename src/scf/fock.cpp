@@ -147,14 +147,20 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
                                        opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted,
                                        opt.grid_pruning);
   }
+  if (auto* cx = dynamic_cast<CosxBuilder*>(jk_.get()); cx && cx->coarse() && ax_ != 0) {
+    // the potentials of COSX's coarse grid: what is left of memory_mb (the coarse XC grid is built later, coarse_grid())
+    const double xc = xc_ ? (double)(xc_->ao_cache_bytes() + xc_->buffer_bytes() + xc_->work_bytes()) + 0.25 * plan_.xc : 0.0;
+    plan_.store = std::max(0.0, plan_.total - (double)cx->base_bytes() - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf - plan_.model - xc);
+    cx->set_store((std::size_t)plan_.store);
+  }
   if (opt.verbosity >= 2)
     std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, model Hessian %.0f, XC %.0f (AO cache %.0f, "
-                "buffers %.0f, work %.0f)\n",
+                "buffers %.0f, work %.0f), up to %.0f for the COSX potentials\n",
                 opt.memory_mb, plan_.jk / kMB,
                 jk_sr_ ? (" + K(erfc) " + std::to_string((long long)(plan_.jk_sr / kMB)) + " MB").c_str() : "",
                 plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.model / kMB, plan_.xc / kMB,
                 xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0,
-                xc_ ? (double)xc_->work_bytes() / kMB : 0.0);
+                xc_ ? (double)xc_->work_bytes() / kMB : 0.0, plan_.store / kMB);
 }
 
 dft::XC* FockModel::active_xc() {

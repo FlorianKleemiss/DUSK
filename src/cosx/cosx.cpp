@@ -324,7 +324,16 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
       {
         Timer tm("cosx_potential");
         // G[g][v] = sum_t A_g[v][t] F[g][t]
-        bite::contract_point_potential(*plan_, nb, pts, F.data(), G.data(), exec_);
+        bite::ExecOptions ex = exec_;
+        if (store_bytes_) {
+          const std::size_t k = p0 / batch_;
+          if (store_.size() <= k) store_.resize(k + 1);
+          if (!store_[k]) store_[k] = std::make_unique<bite::PointPotentialStore>((std::size_t)((double)store_bytes_ * nb / np));
+          // the first build has the guess density: it only sets the scale, the second one stores
+          if (builds_ > 0) store_[k]->begin();
+          ex.pp_store = store_[k].get();
+        }
+        bite::contract_point_potential(*plan_, nb, pts, F.data(), G.data(), ex);
       }
       Timer tm("cosx_dgemm");
       // K~ += X^T G
@@ -332,6 +341,7 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
       else add_xt_g<double>(win, G.data(), n, Kt[s].data(), threads_);
     }
   }
+  ++builds_;
 }
 
 void CosxBuilder::j_build(const std::vector<Matrix>& D, std::vector<Matrix>* J, bool nonsymmetric) {

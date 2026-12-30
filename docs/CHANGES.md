@@ -5,6 +5,9 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-30
 
+- COSX: the potentials of the coarse grid are kept between builds in the memory that `memory_mb` leaves (docs/cosx.md, "Grid
+  schedule"; test_cosx). A larger `memory_mb` makes COSX runs faster up to about 35 GB for 100 atoms def2-SVP, 120 GB for
+  def2-TZVP.
 - COSX exchange of large molecules two to three times faster. [xc-grid-schedule]
   - Matrix products and the overlap fit only over the functions that reach a window of 128 points (7 % of 4720 functions at
     476 atoms), in single precision on the coarse grid.

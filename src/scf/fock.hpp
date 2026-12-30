@@ -102,7 +102,7 @@ class FockModel {
   /// XC object (its work scratch, Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below
   /// about 64 MB, and its work scratch is kept whatever the budget).
   struct MemoryPlan {
-    double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, model = 0, xc = 0;
+    double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, model = 0, xc = 0, store = 0;
   };
   const MemoryPlan& memory_plan() const { return plan_; }
 
