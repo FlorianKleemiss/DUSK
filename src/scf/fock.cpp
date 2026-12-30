@@ -271,6 +271,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     }
     for (int s = 0; s < ns; ++s) la::axpy(F[s], t.strength, Fp);
   }
+  if (project) project(F);
   const double ec = 0.5 * la::dot(Dt, Jt);
   double E = enuc_ + e1 + ec + ex + exc + epert;
   if (solvent) E += esolv;
@@ -322,6 +323,7 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   }
   ++responses;
   if (terms) term_response(D, dD, dF);
+  if (project) project(dF);
 }
 
 bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,

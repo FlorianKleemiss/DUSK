@@ -210,6 +210,13 @@ class SCF {
   /// as B3LYP work: K is requested and DUSK applies the exchange fraction. Not routed through it: the SAD and
   /// SmallBasis initial-guess densities (atomic / small-basis DUSK calculations) and the correlated methods (MP2, CC).
   void set_jk_builder(JKCallback jk);
+  /// Called with the spin Fock matrices (one restricted, two unrestricted) after every build and with those of every
+  /// Hessian product, perturbations included, and with the spin densities a cold start begins from. The host replaces
+  /// them in place by a linear projection, such as the average over the operations of a symmetry group. The orbitals then
+  /// have that symmetry to the convergence thresholds and the run ends at the best solution that has it. A partly filled
+  /// degenerate level gives a density without it, whose energy is then not that of the projected Fock matrix: the host
+  /// checks. stability_check sees the projected Hessian only. An empty function removes it; takes effect at the next run().
+  void set_fock_projector(std::function<void(std::vector<Matrix>&)> project);
   /// Called after every Fock build of run(), before the convergence test; an empty function removes it.
   void set_iteration_callback(std::function<void(const IterationInfo&)> f);
 

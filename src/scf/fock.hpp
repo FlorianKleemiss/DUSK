@@ -95,6 +95,8 @@ class FockModel {
   bool low_precision_k = false, last_low = false;
   /// Asks the K(1/r) builder for Options::ri_occ_k_from in the next build() from occupied orbitals; last_occ: it was used
   bool occ_only_k = false, last_occ = false;
+  /// SCF::set_fock_projector
+  std::function<void(std::vector<Matrix>&)> project;
   /// Vxc and its response from the grid of Options::xc_coarse_level while set; the first build without it drops that grid
   bool coarse_xc = false;
   /// The XC kernel of Hessian products (response() without exact) from that grid as well, whatever grid the Fock builds use:

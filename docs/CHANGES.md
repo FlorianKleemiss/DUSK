@@ -3,6 +3,12 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-30
+
+- `SCF::set_fock_projector`: the host projects the spin Fock matrices, the Hessian products and the starting densities, for
+  orbitals that keep a symmetry it knows, also one that exchanges the spins. C++ only. Test: test_solver "solver:
+  set_fock_projector keeps the symmetry it projects onto". [fock-projector]
+
 ## 2026-12-28
 
 - RI-J without exact exchange (LDA, GGA, meta-GGA) keeps the raw three-index integrals and puts the inverse metric on the
