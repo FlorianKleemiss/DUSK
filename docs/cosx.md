@@ -94,7 +94,7 @@ coarse one, so they belong to the converged energy. An overlap fit that the fina
 ORCA's idea: the early SCF iterations do not need the final grid. With `cosx_grid_schedule` (default on) and a cold
 start (no start orbitals), the SCF takes K from a coarse grid through `JKBuilder::set_low_precision` (the hint the RI
 builder uses for single-precision K): the guess Fock matrix, the step length of the first iteration and the DIIS
-iterations until the commutator falls below 3e-5, or below 1e-4 once it no longer halves, or has stopped falling below 1e-2
+iterations until the commutator falls below 5e-5, or below 1e-4 once it stays above 0.4 of the last one, or has stopped falling below 1e-2
 (or the run leaves DIIS for SOSCF / second order).
 
 Then K is built once in full on the final grid, K_f[D_f], and the stored DIIS matrices are shifted by the difference of
