@@ -89,6 +89,8 @@ struct PathResult {
   std::vector<PathImage> images;      ///< along the route
   /// find_saddles from a minimum: the saddles that lead out of it, the lowest first, below PathOptions::max_barrier, each kind once
   std::vector<int> selection;
+  /// find_saddles from a minimum: minima behind the top of a scan uphill to which no transition state was found from the start. There is one
+  std::vector<int> unconnected;
   int trivial = 0;                    ///< transition states left out of it as trivial (SaddleStart::trivial)
   double barrier = 0;                 ///< highest saddle of the route above minimum 0, hartree
   int evaluations = 0;                ///< energies and gradients computed, minimisations included

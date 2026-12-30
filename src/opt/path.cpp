@@ -11,11 +11,13 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <random>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -42,7 +44,7 @@ constexpr double kSameEnergy = 1e-3;  // hartree, for two minima
 constexpr double kSameAtoms = 0.4, kSameAtom = 0.8;
 constexpr double kPull = 0.02;        // of a starting path towards the middle of its neighbours in space, 1/bohr^2
 constexpr int kTries = 3;             // starting paths for two minima that are not connected
-constexpr int kRounds = 40, kWayRounds = 60;  // for one band, for one way uphill
+constexpr int kRounds = 40, kWayRounds = 30;  // for one band, for one way uphill
 constexpr double kNudge = 0.05;        // bohr, random and the same in every run, on every third point of such a scan
 constexpr double kOver = 0.005;        // hartree below its highest point: a scan is over the top
 constexpr int kScan = 24;              // points of a relaxed scan uphill
@@ -362,41 +364,71 @@ class Search {
     }
     return out;
   }
-  /// y is x with equivalent atoms exchanged (or its mirror image): every atom of one has a partner in the other that sees the same
-  bool exchanged(const Vec& x, const Vec& y) const {
+  /// y is x with equivalent atoms exchanged; mirror: or the mirror image of that. Atoms are assigned one by one, each to one with the
+  /// same distances to those before; a complete assignment counts when the two structures then lie on each other
+  bool exchanged(const Vec& x, const Vec& y, bool mirror) const {
     const std::vector<int> Z = charges(mol_);
-    const auto seen = [&](const Vec& at) {
-      std::vector<std::vector<std::pair<int, double>>> all(geo_.n);
-      for (std::size_t i = 0; i < geo_.n; ++i) {
-        for (std::size_t j = 0; j < geo_.n; ++j) {
-          const Vec u{at[3 * i] - at[3 * j], at[3 * i + 1] - at[3 * j + 1], at[3 * i + 2] - at[3 * j + 2]};
-          all[i].emplace_back(Z[j], normv(u));
-        }
-        std::sort(all[i].begin(), all[i].end());
-      }
-      return all;
+    const auto r = [](const Vec& a, std::size_t i, std::size_t j) {
+      return std::hypot(a[3 * i] - a[3 * j], a[3 * i + 1] - a[3 * j + 1], a[3 * i + 2] - a[3 * j + 2]);
     };
-    const auto p = seen(x), q = seen(y);
+    std::vector<std::size_t> to(geo_.n);
     std::vector<char> taken(geo_.n, 0);
-    for (std::size_t i = 0; i < geo_.n; ++i) {
-      bool found = false;
-      for (std::size_t j = 0; j < geo_.n && !found; ++j) {
-        if (taken[j] || Z[i] != Z[j]) continue;
-        double off = 0;
-        for (std::size_t m = 0; m < geo_.n; ++m) off = std::max(off, std::abs(p[i][m].second - q[j][m].second));
-        if (off < 0.15) taken[j] = 1, found = true;
+    int tries = 0;
+    const std::function<bool(std::size_t)> assign = [&](std::size_t i) {
+      if (++tries > 200000) return false;
+      if (i == geo_.n) {
+        if (mirror) return true;
+        Vec z(x.size());
+        for (std::size_t a = 0; a < geo_.n; ++a)
+          for (std::size_t c = 0; c < 3; ++c) z[3 * a + c] = y[3 * to[a] + c];
+        return per_atom(moved(opt::superimpose(x, z), -1, x)).second < 0.3;
       }
-      if (!found) return false;
+      for (std::size_t j = 0; j < geo_.n; ++j) {
+        if (taken[j] || Z[i] != Z[j]) continue;
+        bool fits = true;
+        for (std::size_t a = 0; a < i && fits; ++a) fits = std::abs(r(x, i, a) - r(y, j, to[a])) < 0.15;
+        if (!fits) continue;
+        taken[j] = 1, to[i] = j;
+        if (assign(i + 1)) return true;
+        taken[j] = 0;
+      }
+      return false;
+    };
+    return assign(0);
+  }
+  /// The start, or the start with equivalent atoms exchanged or mirrored, which a rotation on the way may have done
+  bool home(int m) const {
+    return m == 0 || (m > 0 && std::abs(res_.minima[(std::size_t)m].energy - res_.minima[0].energy) < 5e-5 && exchanged(at(0), at(m), true));
+  }
+  /// Per product of a way uphill: is it connected to the start by what was found?
+  std::vector<char> reached() const {
+    const std::vector<int> c = parts();
+    std::set<int> from;
+    for (int m = 0; m < (int)c.size(); ++m)
+      if (home(m)) from.insert(c[(std::size_t)m]);
+    std::vector<char> r;
+    for (int k : products_) r.push_back(from.count(c[(std::size_t)k]) > 0);
+    return r;
+  }
+  /// Another path, by a detour, to products without a transition state on the way there from the start. False: none left to try
+  bool again() {
+    const std::vector<char> r = reached();
+    bool any = false;
+    for (std::size_t i = 0; i < r.size(); ++i) {
+      int& tried = tried_[{0, products_[i]}];
+      if (r[i] || tried >= kTries) continue;
+      const Vec a = at(0), b = at(products_[i]);
+      const std::vector<Vec> way = geo_.path(a, b, po_.images);
+      std::mt19937 rng(po_.seed + (unsigned)bands_.size());
+      add_band(0, products_[i], tried++ == 1 ? way : detoured(a, way[way.size() / 2], b, rng));
+      say("path: new band %d from the start to minimum %d\n", (int)bands_.size() - 1, products_[i]);
+      any = true;
     }
-    return true;
+    return any;
   }
   /// PathResult::selection
   void select(bool trivial) {
     const auto product = [&](const PathSaddle& t) { return res_.minima[(std::size_t)t.to].energy; };
-    // the start, or the start with equivalent atoms exchanged, which a rotation on the way may have done
-    const auto home = [&](int m) {
-      return m == 0 || (m > 0 && std::abs(res_.minima[(std::size_t)m].energy - res_.minima[0].energy) < 5e-5 && exchanged(at(0), at(m)));
-    };
     std::vector<int> all;
     for (std::size_t k = 0; k < res_.saddles.size(); ++k) {
       PathSaddle& t = res_.saddles[k];
@@ -415,7 +447,7 @@ class Search {
         return std::abs(u.energy - t.energy) < 2e-5 && std::abs(product(u) - product(t)) < 5e-5 && u.formed.size() == t.formed.size();
       });
       if (twice || t.energy - res_.minima[0].energy > po_.max_barrier) continue;
-      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - res_.minima[0].energy < kTrivial && exchanged(at(0), at(t.to))) ++res_.trivial;
+      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - res_.minima[0].energy < kTrivial && exchanged(at(0), at(t.to), false)) ++res_.trivial;
       else res_.selection.push_back(k);
     }
   }
@@ -427,8 +459,8 @@ class Search {
     if (s.minimum) {
       const OptResult o = minimise({x}).front();
       if (!o.converged) throw std::runtime_error("find_saddles: the minimisation of the structure did not converge");
-      res_.minima.push_back({o.molecule, o.energy});
-      x = at(0), E = o.energy;
+      minimum(o);
+      x = at(0), E = res_.minima[0].energy;
       say("path: minimised, E %.6f, %d evaluations\n", E, res_.evaluations);
     } else {
       E = compute({x}).front().energy;
@@ -439,15 +471,30 @@ class Search {
       b.along = ic, b.direction = std::move(d), b.sign = sign, b.start_energy = E, b.saddle = x, b.value = ic ? opt::ic_value(*ic, x) : 0.0, b.mode = b.direction, b.over = over;
       bands_.push_back(std::move(b));
     };
+    std::vector<std::pair<double, Vec>> soft;
+    bool over = false;  // a guess near the top: along the negative curvature that has most of the coordinate
+    if (!s.minimum) {
+      soft = softest(x, computed(x));
+      for (const auto& atoms : s.along) {
+        Vec t(x.size(), 0.0);
+        opt::ic_derivative(opt::coordinate(atoms, x), x, t.data());
+        const Vec* best = nullptr;
+        double most = 0.1;
+        for (const auto& [c, m] : soft)
+          if (const double o = std::abs(dotv(m, t)) / normv(t); c < -5e-4 && o > most) most = o, best = &m;
+        if (best) add({}, *best, 1.0, true), over = true;
+      }
+    }
     for (const auto& atoms : s.along)
-      for (const double sign : {1.0, -1.0}) add(opt::coordinate(atoms, x), Vec(), sign, false, atoms);
+      for (const double sign : {1.0, -1.0})
+        if (!over) add(opt::coordinate(atoms, x), Vec(), sign, false, atoms);
     if (s.minimum && s.directions > 0) {
       for (const auto& atoms : rotors(x, s.trivial))
         for (const double sign : {1.0, -1.0}) add(opt::coordinate(atoms, x), Vec(), sign, false, atoms);
       for (const auto& atoms : contacts(x, s.directions)) add(opt::coordinate(atoms, x), Vec(), -1.0, false, atoms);
     }
     if (s.along.empty() || s.directions > 0) {
-      const auto soft = softest(x, computed(x));
+      if (s.minimum) soft = softest(x, computed(x), po_.explore);
       const std::size_t n = std::min<std::size_t>(soft.size(), s.minimum ? (std::size_t)po_.explore : 1);
       for (std::size_t k = 0; k < n; ++k) {
         const bool over = soft[k].first < -5e-4;
@@ -455,15 +502,26 @@ class Search {
           if (!over || sign > 0) add({}, soft[k].second, sign, over);
       }
     }
-    scan_ways();
-    while (!full() && std::any_of(bands_.begin(), bands_.end(), [](const Band& b) { return !b.done; })) round();
-    if (s.minimum) select(s.trivial || s.directions == 0);
+    try {
+      scan_ways();
+      while (!full() && (std::any_of(bands_.begin(), bands_.end(), [](const Band& b) { return !b.done; }) || again())) round();
+    } catch (const std::runtime_error& e) {  // an SCF that does not converge: what was found before is worth keeping
+      if (res_.saddles.empty()) throw;
+      note_ = std::string("; ended early: ") + e.what();
+    }
+    if (s.minimum) {
+      select(s.trivial || s.directions == 0);
+      const std::vector<char> r = reached();
+      for (std::size_t k = 0; k < r.size(); ++k)
+        if (!r[k]) res_.unconnected.push_back(products_[k]);
+    }
     double low = res_.selection.empty() ? std::numeric_limits<double>::infinity() : res_.saddles[(std::size_t)res_.selection[0]].energy;
     for (const PathSaddle& t : res_.saddles)
-      if (!s.minimum || (t.from == 0 && t.to != 0)) low = std::min(low, t.energy);
+      if (!s.minimum || (s.directions == 0 && t.from == 0 && t.to != 0)) low = std::min(low, t.energy);
     res_.connected = std::isfinite(low);
     if (res_.connected && s.minimum) res_.barrier = low - res_.minima[0].energy;
     res_.message = full() ? "limit of evaluations or minima reached" : res_.connected ? "transition state found" : "no transition state found";
+    res_.message += note_;
     return res_;
   }
 
@@ -572,6 +630,7 @@ class Search {
     };
     std::vector<std::vector<Learnt>> learnt(ways.size());
     std::vector<int> evaluations(ways.size(), 0);
+    std::atomic<int> total{res_.evaluations};
     std::vector<std::string> why(ways.size());
     std::vector<std::vector<Vec>> path(ways.size());  // up to the highest point
     std::vector<Vec> beyond(ways.size());
@@ -588,6 +647,10 @@ class Search {
       int halved = 0;
       for (int k = 0; k < kScan && why[(std::size_t)i].empty(); ++k) {
         const double v = value + stride;
+        if (total >= po_.max_evaluations) {
+          why[(std::size_t)i] = "limit of evaluations";
+          break;
+        }
         if ((bond && v < 0.9) || (angle && !(v > 0.1 && v < 3.0)) || (!bond && !angle && std::abs(v - b.value) > 3.5)) {
           why[(std::size_t)i] = "the coordinate ends";
           break;
@@ -611,11 +674,16 @@ class Search {
           now = s;
           if (s.step > 0 && steepest > 2e-3 && s.energy < top - kOver) throw Reached{0};
         };
+        bool called = false;
         try {
-          o = optimize(at_positions(mol_, opt::with_value(ic, v, Z, from)), [&](const Molecule& m) { return checked(m, i); }, oo);
+          o = optimize(at_positions(mol_, opt::with_value(ic, v, Z, from)), [&](const Molecule& m) { return called = true, ++total, checked(m, i); }, oo);
         } catch (const Reached&) {
           o.molecule = now.molecule, o.energy = now.energy, o.gradient = now.gradient, o.evaluations = now.step + 1;
-        } catch (const std::exception& e) {
+        } catch (const std::invalid_argument& e) {  // the coordinate is not defined here (a dihedral of three atoms in line)
+          if (called) throw;
+          why[(std::size_t)i] = e.what();
+          break;
+        } catch (const std::runtime_error& e) {  // no SCF solution here
           why[(std::size_t)i] = e.what();
           break;
         }
@@ -675,6 +743,7 @@ class Search {
         bands_[ways[over[m]]].done = true;
         continue;
       }
+      if (std::find(products_.begin(), products_.end(), k) == products_.end() && !home(k)) products_.push_back(k), tried_[{0, k}] = 1;
       std::vector<Vec>& x = path[over[m]];
       x.push_back(beyond[over[m]]), x.push_back(at(k));
       for (std::size_t j = 1; j < x.size(); ++j) x[j] = opt::superimpose(x[j - 1], x[j]);
@@ -1277,7 +1346,7 @@ class Search {
   }
   /// Curvatures at x (gradient g) and their directions, the lowest first: the softest modes of the model are computed. Those it
   /// knows nothing about are soft for it, so that they come first. Ends with the first negative one
-  std::vector<std::pair<double, Vec>> softest(const Vec& x, const Vec& g) {
+  std::vector<std::pair<double, Vec>> softest(const Vec& x, const Vec& g, int least = 2) {
     std::vector<std::pair<double, Vec>> found;
     std::vector<Vec> seen;
     for (int turn = 0; turn < 3; ++turn) {
@@ -1285,7 +1354,7 @@ class Search {
       Vec w;
       const Matrix V = la::eigh(hessian(x), w);
       std::vector<Vec> v, y;
-      for (std::size_t k = 0; k < V.cols && (int)v.size() < std::max(po_.workers, 2); ++k) {
+      for (std::size_t k = 0; k < V.cols && (int)v.size() < std::max({po_.workers, 2, least}); ++k) {
         Vec m(V.rows);
         for (std::size_t i = 0; i < V.rows; ++i) m[i] = V(i, k);
         double known = 0;
@@ -1421,30 +1490,38 @@ class Search {
     return e.saddle >= 0 ? res_.saddles[(std::size_t)e.saddle].energy
                          : std::max(res_.minima[(std::size_t)e.from].energy, res_.minima[(std::size_t)e.to].energy);
   }
-  /// The way from minimum 0 to 1 whose highest point is lowest, of those the one with the fewest steps
+  /// The way from minimum 0 to 1 with every part of it as low as possible: the one in the tree that takes the lowest edges first
   void route() {
-    const std::size_t n = res_.minima.size();
-    const double inf = std::numeric_limits<double>::infinity();
-    std::vector<std::pair<double, int>> cost(n, {inf, 0});
-    std::vector<int> by(n, -1);
-    cost[0] = {-inf, 0};
-    const auto pass = [&](int u, int v, std::size_t e) {
-      const auto& from = cost[(std::size_t)u];
-      if (from.first == inf) return;
-      const std::pair<double, int> c{std::max(from.first, height(edges_[e])), from.second + 1};
-      if (c < cost[(std::size_t)v]) cost[(std::size_t)v] = c, by[(std::size_t)v] = (int)e;
-    };
-    for (std::size_t it = 0; it < n; ++it)
-      for (std::size_t e = 0; e < edges_.size(); ++e) pass(edges_[e].from, edges_[e].to, e), pass(edges_[e].to, edges_[e].from, e);
-    res_.connected = cost[1].first < inf;
-    if (!res_.connected) return;
-    for (int v = 1; v != 0;) {
-      const PathStep& e = edges_[(std::size_t)by[(std::size_t)v]];
-      const int u = e.from == v ? e.to : e.from;
-      res_.route.insert(res_.route.begin(), PathStep{u, v, e.saddle});
-      v = u;
+    std::vector<std::size_t> order(edges_.size());
+    for (std::size_t e = 0; e < order.size(); ++e) order[e] = e;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return height(edges_[a]) < height(edges_[b]); });
+    std::vector<int> part(res_.minima.size());
+    for (std::size_t i = 0; i < part.size(); ++i) part[i] = (int)i;
+    std::vector<PathStep> tree;
+    for (std::size_t e : order) {
+      const int u = part[(std::size_t)edges_[e].from], v = part[(std::size_t)edges_[e].to];
+      if (u == v) continue;
+      for (int& p : part)
+        if (p == v) p = u;
+      tree.push_back(edges_[e]);
     }
-    res_.barrier = cost[1].first - res_.minima[0].energy;
+    res_.connected = part[0] == part[1];
+    if (!res_.connected) return;
+    const std::function<bool(int, int)> walk = [&](int at, int before) {
+      if (at == 1) return true;
+      for (const PathStep& e : tree) {
+        const int next = e.from == at ? e.to : e.to == at ? e.from : -1;
+        if (next < 0 || next == before) continue;
+        res_.route.push_back({at, next, e.saddle});
+        if (walk(next, at)) return true;
+        res_.route.pop_back();
+      }
+      return false;
+    };
+    walk(0, -1);
+    double top = -std::numeric_limits<double>::infinity();
+    for (const PathStep& s : res_.route) top = std::max(top, height(s));
+    res_.barrier = top - res_.minima[0].energy;
   }
 
   /// The images along the route: bands between its minima and saddles, more points computed where the model is not sure
@@ -1537,6 +1614,7 @@ class Search {
   Geodesic geo_;
   std::vector<Band> bands_;
   std::vector<PathStep> edges_;
+  std::vector<int> products_;  // minima behind the top of a scan uphill
   std::map<std::pair<int, int>, int> tried_;  // paths started between two minima
   PathResult res_;
   std::string note_;

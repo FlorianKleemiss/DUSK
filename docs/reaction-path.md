@@ -85,6 +85,9 @@ dusk_cli xyz=min.xyz basis=def2-svp method=pbe jk=ri aux_basis=def2-universal-jk
   frequencies of the lowest.
 - **Trivial transitions** are left out: no bond changes, the product is the start with equivalent atoms exchanged, and the barrier is below 10 kcal/mol. Groups like CH3 and
   CF3 are not turned at all. `ts_trivial=true` shows them.
+- A product that is a mirror image of the start counts as another structure (hydrogen peroxide).
+- **Reached but not connected:** minima behind the top of a walk to which no transition state was found in three paths are listed below the table, and in
+  JSON as `unconnected`. There is one on the way.
 - **Not all there are**, and not always the same ones: see Limits.
 
 HF/def2-SVP, barriers in kcal/mol: formamide 16.4 and 18.7 (the C-N rotation), 61.8 (hydrogen from N to O), 990 evaluations; formaldehyde 100.7 (to
@@ -111,10 +114,11 @@ exponential of the same length was several times worse.
 - Structures are the same when their inverse distances agree to 0.06 and, superimposed, their atoms to 0.4 bohr RMS and 0.8 bohr at most. Two minima closer
   than that are taken as one.
 - With several workers the results are the same from run to run, whichever ends first, as long as each SCF runs with one thread. More threads round the last
-  digits differently, and a long search can then take another turn: barriers agree, the list of `task=ts` may not. The results also depend on the number of
+  digits differently (those of the model, `threads=`, too), and a long search can then take another turn: barriers agree, the list of `task=ts` may not. The results also depend on the number of
   workers, which decides how many points a round computes.
 - No external field, point charges or other terms fixed in space.
-- The model takes 4000 rows (energies and gradient components), but at least 40 points: above about 100 atoms its own cost grows to that of a gradient.
+- The model takes 4000 rows (energies and gradient components), but at least 40 points and 10 more than the images of the paths it works on (at most one
+  path per worker): above about 100 atoms its own cost grows to that of a gradient.
 - With OpenBLAS the workers share one thread count for BLAS; with MKL each has its own. The search was tested with MKL only.
 
 ## Relaxed scans

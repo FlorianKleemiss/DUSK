@@ -343,9 +343,36 @@ TEST_CASE("saddle: the reactions of formaldehyde without naming a bond; the meth
   po.max_barrier = 20 / 627.5095, s.directions = 1;
   const dusk::PathResult none = dusk::find_saddles(ethane, "def2-svp", o, s, po);
   CHECK(none.selection.empty());
+  CHECK(none.trivial > 0);
+  CHECK(!none.connected);
   s.trivial = true;
   const dusk::PathResult turn = dusk::find_saddles(ethane, "def2-svp", o, s, po);
   MESSAGE("ethane: ", none.evaluations, " and ", turn.evaluations, " evaluations");
   REQUIRE(turn.selection.size() == 1);
   CHECK(627.5095 * (turn.saddles[(std::size_t)turn.selection[0]].energy - turn.minima[0].energy) == doctest::Approx(3.2).epsilon(0.1));
+}
+
+TEST_CASE("saddle: from a guess along a coordinate; mirror images are products; the limit of evaluations holds in the scans") {
+  const dusk::Options o = tight("hf");
+  dusk::PathOptions po;
+  po.workers = 4;
+  // near the top of the way to hydroxycarbene
+  dusk::SaddleStart s;
+  s.along = {{1, 2}};
+  const dusk::PathResult g = dusk::find_saddles(molecule({6, 8, 1, 1}, {0, 0, 0, 0, 0, 1.3, 0, 1.05, 0.62, 0, -0.95, -0.55}), "def2-svp", o, s, po);
+  MESSAGE("guess along O...H: ", g.evaluations, " evaluations, ", g.message);
+  REQUIRE(g.connected);
+  CHECK(negative(g.saddles[0].molecule, dusk::hessian_fd(g.saddles[0].molecule, "def2-svp", o).hessian) == 1);
+  // hydrogen peroxide: both barriers lead to the mirror image
+  const dusk::Molecule h2o2 = molecule({8, 8, 1, 1}, {0, 0.7, 0, 0, -0.7, 0, 0.8, 0.87, 0.5, -0.8, -0.87, 0.5});
+  s.along.clear(), s.minimum = true, s.directions = 4;
+  po.explore = 1, po.max_barrier = 20 / 627.5095;
+  const dusk::PathResult r = dusk::find_saddles(h2o2, "def2-svp", o, s, po);
+  MESSAGE("hydrogen peroxide: ", r.evaluations, " evaluations, ", r.selection.size(), " selected, ", r.message);
+  REQUIRE(r.selection.size() == 2);
+  CHECK(r.trivial == 0);
+  CHECK(627.5095 * (r.saddles[(std::size_t)r.selection[0]].energy - r.minima[0].energy) == doctest::Approx(0.75).epsilon(0.05));
+  CHECK(r.barrier == doctest::Approx(r.saddles[(std::size_t)r.selection[0]].energy - r.minima[0].energy));
+  po.max_evaluations = 40;
+  CHECK(dusk::find_saddles(h2o2, "def2-svp", o, s, po).evaluations < 40 + 4 * 25);
 }
