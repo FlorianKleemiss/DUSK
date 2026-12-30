@@ -522,6 +522,7 @@ class Search {
     if (res_.connected && s.minimum) res_.barrier = low - res_.minima[0].energy;
     res_.message = full() ? "limit of evaluations or minima reached" : res_.connected ? "transition state found" : "no transition state found";
     res_.message += note_;
+    say("path: %.1f s, %.1f of them for %d energies and gradients\n", omp_get_wtime() - begun_, energies_, res_.evaluations);
     return res_;
   }
 
@@ -543,6 +544,7 @@ class Search {
     for (const PathStep& s : res_.route)
       if (s.saddle < 0) note_ += "; no transition state found between minima " + std::to_string(s.from) + " and " + std::to_string(s.to);
     res_.message += note_;
+    say("path: %.1f s, %.1f of them for %d energies and gradients\n", omp_get_wtime() - begun_, energies_, res_.evaluations);
     return res_;
   }
 
@@ -559,6 +561,13 @@ class Search {
     if (po_.verbosity > 0) std::printf(fmt, a...), std::fflush(stdout);
   }
 
+  /// Time spent on energies and gradients, for the last line of the output
+  template <class F>
+  void busy(const F& f) {
+    const double t = omp_get_wtime();
+    f();
+    energies_ += omp_get_wtime() - t;
+  }
   EnergyGradient checked(const Molecule& m, int w) const {
     EnergyGradient e = engine_.f(m, w);
     bool ok = std::isfinite(e.energy) && e.gradient.rows == m.atoms.size() && e.gradient.cols == 3;
@@ -569,7 +578,7 @@ class Search {
   std::vector<EnergyGradient> compute(const std::vector<Vec>& x) {
     std::vector<EnergyGradient> r(x.size());
     if (engine_.begin) engine_.begin((int)x.size());
-    parallel((int)x.size(), po_.workers, [&](int i) { r[(std::size_t)i] = checked(at_positions(mol_, x[(std::size_t)i]), i); });
+    busy([&] { parallel((int)x.size(), po_.workers, [&](int i) { r[(std::size_t)i] = checked(at_positions(mol_, x[(std::size_t)i]), i); }); });
     if (engine_.commit) engine_.commit();
     res_.evaluations += (int)x.size();
     for (std::size_t i = 0; i < x.size(); ++i) {
@@ -582,7 +591,7 @@ class Search {
   std::vector<OptResult> minimise(const std::vector<Vec>& start, const std::vector<Matrix>& curvature = {}, int steps = 100) {
     std::vector<OptResult> r(start.size());
     if (engine_.begin) engine_.begin((int)start.size());
-    parallel((int)start.size(), po_.workers, [&](int i) {
+    busy([&] { parallel((int)start.size(), po_.workers, [&](int i) {
       OptResult& o = r[(std::size_t)i];
       OptOptions oo;
       oo.convergence = po_.convergence, oo.max_steps = steps;
@@ -599,7 +608,7 @@ class Search {
         o.converged = true, o.gradient = o.trajectory.back().gradient, o.molecule = m.molecule, o.energy = m.energy;
         o.evaluations = (int)o.trajectory.size();
       }
-    });
+    }); });
     if (engine_.commit) engine_.commit();
     for (const OptResult& o : r) {
       res_.evaluations += o.evaluations;
@@ -635,7 +644,7 @@ class Search {
     std::vector<std::vector<Vec>> path(ways.size());  // up to the highest point
     std::vector<Vec> beyond(ways.size());
     if (engine_.begin) engine_.begin((int)ways.size());
-    parallel((int)ways.size(), po_.workers, [&](int i) {
+    busy([&] { parallel((int)ways.size(), po_.workers, [&](int i) {
       Band& b = bands_[ways[(std::size_t)i]];
       const opt::Ic& ic = *b.along;
       const bool bond = ic.type == opt::IcType::Bond, angle = ic.type == opt::IcType::Angle;
@@ -715,7 +724,7 @@ class Search {
       for (double& c : t) c /= n;
       b.saddle = b.best = x, b.mode = b.best_mode = t, b.over = true;
       b.best_gradient = std::numeric_limits<double>::infinity();
-    });
+    }); });
     if (engine_.commit) engine_.commit();
     for (std::size_t i = 0; i < ways.size(); ++i) {
       res_.evaluations += evaluations[i];
@@ -1576,13 +1585,13 @@ class Search {
     for (std::size_t k : of) curvature.push_back(positive(x[k]));
     std::vector<OptResult> r(of.size());
     if (engine_.begin) engine_.begin((int)of.size());
-    parallel((int)of.size(), po_.workers, [&](int i) {
+    busy([&] { parallel((int)of.size(), po_.workers, [&](int i) {
       const std::size_t k = of[(std::size_t)i];
       OptOptions oo;
       oo.convergence = po_.convergence, oo.hessian = curvature[(std::size_t)i], oo.max_steps = 40;
       oo.hold_direction = moved(x[k + 1], -1, x[k - 1]);
       r[(std::size_t)i] = optimize(at_positions(mol_, x[k]), [&](const Molecule& m) { return checked(m, i); }, oo);
-    });
+    }); });
     if (engine_.commit) engine_.commit();
     int left = 0;
     for (std::size_t i = 0; i < of.size(); ++i) {
@@ -1617,6 +1626,7 @@ class Search {
   std::vector<int> products_;  // minima behind the top of a scan uphill
   std::map<std::pair<int, int>, int> tried_;  // paths started between two minima
   PathResult res_;
+  double energies_ = 0, begun_ = omp_get_wtime();
   std::string note_;
 };
 
