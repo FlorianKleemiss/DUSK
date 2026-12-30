@@ -85,6 +85,9 @@ cosx_overlap_fit = false"); `hessian_fd` and `hessian_analytic` with `jk = COSX`
 methods that refuse an RI reference (mp2, cc, df_correlation, local_correlation) refuse a COSX reference the same way
 (their exact integrals do not match a COSX Fock operator).
 
+With a symmetry (`SCF::set_symmetry`) both grids hold the points of the symmetry-unique atoms only (docs/symmetry.md,
+"Reduced quadratures").
+
 ## Grid schedule (2026-12-19)
 
 Gradients use the points of the final builder (`CosxBuilder::gradient` of the `cosx_grid_level` grid), never the

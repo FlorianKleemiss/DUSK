@@ -17,7 +17,11 @@ namespace dusk {
 /// W = sum_s D_s F_s D_s the energy-weighted density. Every integral derivative comes from bite (derivatives.hpp,
 /// ecp.hpp). The caller has checked that the method is covered (no perturbation, no ROHF). Throws
 /// std::invalid_argument for a fit with dropped metric directions and for fitted exchange whose tensor is not in core.
+/// symmetric: from the quadratures of the unique atoms of the run's symmetry (FockModel::reduced_run); the result is
+/// then to be projected on the invariant gradients.
 Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options& opt,
-                    const std::vector<bite::EcpCenter>& ecp, FockModel& model, const Wavefunction& wf, bool grid_response);
+                    const std::vector<bite::EcpCenter>& ecp, FockModel& model, const Wavefunction& wf,
+                        bool grid_response,
+                    bool symmetric = false);
 
 }  // namespace dusk

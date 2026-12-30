@@ -161,7 +161,9 @@ void ri_exchange_gradient(const bite::Basis& basis, RIBuilder& ri, const std::ve
 }  // namespace
 
 Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options& opt,
-                    const std::vector<bite::EcpCenter>& ecp, FockModel& model, const Wavefunction& wf, bool grid_response) {
+                    const std::vector<bite::EcpCenter>& ecp, FockModel& model, const Wavefunction& wf,
+                        bool grid_response,
+                    bool symmetric) {
   const std::size_t n = basis.nbf(), na = mol.atoms.size(), nn = n * n;
   const int nat = (int)na, ns = wf.unrestricted ? 2 : 1;
   const double occ = wf.unrestricted ? 1.0 : 2.0;  // restricted: D[0] is the alpha density
@@ -218,10 +220,12 @@ Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options
     // grid; J from the COSX builder's J builder, RI-J or four-index).
     Timer tm("gradient_two_electron");
     const double ax = model.exchange_full(), bx = model.exchange_short();
-    const CosxBuilder* cx = dynamic_cast<const CosxBuilder*>(model.jk());
-    const CosxBuilder* cx_sr = bx != 0 ? dynamic_cast<const CosxBuilder*>(model.jk_short()) : nullptr;
-    RIBuilder* ri = dynamic_cast<RIBuilder*>(cx ? cx->j_builder() : model.jk());
-    RIBuilder* ri_sr = bx != 0 ? dynamic_cast<RIBuilder*>(model.jk_short()) : nullptr;
+    JKBuilder* jk = model.jk(symmetric);
+    JKBuilder* jk_sr = bx != 0 ? model.jk_short(symmetric) : nullptr;
+    const CosxBuilder* cx = dynamic_cast<const CosxBuilder*>(jk);
+    const CosxBuilder* cx_sr = dynamic_cast<const CosxBuilder*>(jk_sr);
+    RIBuilder* ri = dynamic_cast<RIBuilder*>(cx ? cx->j_builder() : jk);
+    RIBuilder* ri_sr = dynamic_cast<RIBuilder*>(jk_sr);
     const std::vector<Matrix> Ds(wf.D.begin(), wf.D.begin() + ns);
     std::vector<double> d(Dt.a), cj{0.5}, ck{-0.25 * ax}, cs{-0.25 * bx};
     if (wf.unrestricted) {
@@ -264,7 +268,7 @@ Matrix scf_gradient(const Molecule& mol, const bite::Basis& basis, const Options
       add(1.0);
     }
   }
-  if (dft::XC* xc = model.xc()) {
+  if (dft::XC* xc = model.xc(symmetric)) {
     Timer tm("gradient_xc");
     std::vector<Matrix> D(ns);
     for (int s = 0; s < ns; ++s) D[s] = wf.D[s];

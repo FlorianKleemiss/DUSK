@@ -231,7 +231,8 @@ std::vector<double> lebedev(int n) {
   throw std::invalid_argument("lebedev: no rule with " + std::to_string(n) + " points");
 }
 
-Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, GridPruning pruning) {
+Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, GridPruning pruning,
+               const std::vector<double>& multiplicity) {
   if (level < 1 || level > 5) throw std::invalid_argument("grid_level must be 1..5");
   if (radial_points < 0) throw std::invalid_argument("grid_radial_points must be >= 0");
   // radial points per level for H-He, Li-Ne, Na-Ar, K-Kr, Rb-Xe, Cs-Rn, Fr-Og. Rb-Xe and Cs-Rn have more than K-Kr:
@@ -254,6 +255,8 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, G
   if (pruning == GridPruning::Core) region_rule[0] = region_rule[1] = k - 1;
 
   const std::size_t na = mol.atoms.size();
+  if (!multiplicity.empty() && multiplicity.size() != na)
+    throw std::invalid_argument("make_grid: one multiplicity per atom expected");
   std::vector<double> R, aij, rinv;
   partition(mol, R, aij, rinv);
 
@@ -263,6 +266,7 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, G
   std::vector<double> cxyz, cw;
   std::vector<std::size_t> catom;
   for (std::size_t A = 0; A < na; ++A) {
+    if (!multiplicity.empty() && multiplicity[A] == 0) continue;
     const int Z = mol.atoms[A].Z, row = Z <= 2 ? 0 : Z <= 10 ? 1 : Z <= 18 ? 2 : Z <= 36 ? 3 : Z <= 54 ? 4 : Z <= 86 ? 5 : 6;
     const bool s_block = Z == 3 || Z == 4 || Z == 11 || Z == 12 || Z == 19 || Z == 20 || Z == 37 || Z == 38 ||
                          Z == 55 || Z == 56 || Z == 87 || Z == 88;
@@ -331,10 +335,13 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, G
     const double z = mol.atoms[catom[k]].Z;
     if (wt[k] < (z > 10 ? 1e-15 / (z * z * z) : 1e-15)) continue;
     xyz.insert(xyz.end(), &cxyz[3 * k], &cxyz[3 * k] + 3);
-    w.push_back(wt[k]);
+    w.push_back(multiplicity.empty() ? wt[k] : multiplicity[catom[k]] * wt[k]);
     owner.push_back((int)catom[k]);
   }
+  return block_grid(xyz, w, owner);
+}
 
+Grid block_grid(const std::vector<double>& xyz, const std::vector<double>& w, const std::vector<int>& owner) {
   Grid G;
   std::vector<std::size_t> idx(w.size()), ends;
   for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = i;

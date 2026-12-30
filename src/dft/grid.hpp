@@ -23,12 +23,22 @@ struct Grid {
 /// pruning (Options::grid_pruning; levels 1-4, level 5 is never pruned): On the pruned rules, Off the level's
 /// largest Lebedev rule on every radial shell, Core the pruned rules with the two innermost regions (r below 0.5 Bragg
 /// radii, 0.4 from Na on) raised from 50 / 110 points to the rule of the third region.
-Grid make_grid(const Molecule& mol, int level, int threads = 0, int radial_points = 0, GridPruning pruning = GridPruning::On);
+/// multiplicity (empty, or one per atom): atom A gets no points if 0, else its points
+/// carry its weights times that factor
+/// (the unique atoms of a symmetry with their orbit sizes). Points are dropped by the weight before the factor, and the
+/// Becke partition runs over all atoms either way.
+Grid make_grid(const Molecule& mol, int level, int threads = 0, int radial_points = 0,
+    GridPruning pruning = GridPruning::On,
+               const std::vector<double>& multiplicity = {});
+
+/// The points (3 per point), weights and atom of each, reordered into blocks: what make_grid returns for its points.
+Grid block_grid(const std::vector<double>& xyz, const std::vector<double>& w, const std::vector<int>& atom);
 
 /// out[3 B + x] += sum_g f[g] dw_g/dR_{B,x} for the grid `G` = make_grid(mol, ...): the derivative of the Becke weights
 /// with respect to the atom positions, every point moving rigidly with its own atom (Grid::atom). f: one value per grid
 /// point (e.g. the XC energy density), out: 3 * natom. The radial x angular weights do not depend on the geometry; the
-/// points make_grid dropped (weight below 1e-15, 1e-15 / Z^3 beyond Ne) are taken as absent.
+/// points make_grid dropped (weight below 1e-15, 1e-15 / Z^3 beyond Ne) are taken as absent. The derivative is that of
+/// G.w as it stands, so also of the weights scaled by make_grid's multiplicity.
 /// screen: the cell products of atoms other than the point's own are formed nearest atom first and dropped from the
 /// derivative once below screen (as make_grid; the default 1e-30 changes the result by < 1e-12, test "gradient: screened
 /// Becke weight gradient ..."); 0 = every cell in full, O(natom^2) per point with f != 0. Throws for screen < 0.

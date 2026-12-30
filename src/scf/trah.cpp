@@ -315,7 +315,7 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine, Vec* H0x) {
   Vec d(r.size()), x(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), x[i] = r[i] / d[i];
   // model_terms_ is known after the first model product at a reference (set_reference assumes terms)
-  const bool memory_only = !model_terms_ && (Q_.empty() || model_.xc());
+  const bool memory_only = !model_terms_ && (Q_.empty() || model_.has_xc());
   if (!refine || refine_steps_ == 0 || memory_only) return x;
   Timer tm("trah_precondition");
   const std::size_t m = Q_.size();
@@ -324,7 +324,7 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine, Vec* H0x) {
     for (std::size_t l = 0; l <= k; ++l) QW(k, l) = QW(l, k) = 0.5 * (dot(Q_[k], W_[l]) + dot(Q_[l], W_[k]));
   Vec h, Ax = model_product(x, QW, h);
   // no response and no memory (or, with XC, a stale one): the diagonal, as above
-  if (!model_terms_ && (Q_.empty() || model_.xc())) return x;
+  if (!model_terms_ && (Q_.empty() || model_.has_xc())) return x;
   if (H0x) *H0x = h;
   Vec res(r.size()), z(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) res[i] = r[i] - (Ax[i] - shift * x[i]), z[i] = res[i] / d[i];

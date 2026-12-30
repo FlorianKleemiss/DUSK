@@ -7,8 +7,11 @@ covers it. Commits and branches in brackets.
 
 - `SCF::set_symmetry` (C++): the Fock matrices are averaged over a point group given as `dusk/symmetry.hpp` operations,
   so that the densities are exactly invariant; `Result::symmetry_order`, `symmetry_broken`; `SCF::gradient` is projected.
-  Perturbations reduce the group, a spin density without the symmetry ends it (warning). Nothing is skipped yet. Runs
-  without operations are unchanged. Tests: test_symmetry "symmetry: ...", "slow-symmetry: ...". [symmetry-scf]
+  Perturbations reduce the group, a spin density without the symmetry ends it (warning). Runs without operations are
+  unchanged. Tests: test_symmetry "symmetry: ...", "slow-symmetry: ...". [symmetry-scf]
+- Such a run computes XC, VV10 and COSX exchange on the grids of the symmetry-unique atoms only, and `SCF::gradient`
+  differentiates those quadratures. Its energy differs from the run without symmetry by the orientation error of the grid
+  (up to 7e-5 Eh with COSX's level-1 grid; docs/symmetry.md, "Reduced quadratures"). [symmetry-scf]
 
 ## 2026-12-28
 

@@ -26,6 +26,12 @@ class SymmetryGroup {
   const std::vector<std::size_t>& unique_atoms() const { return unique_; }
   const std::vector<std::size_t>& orbit_sizes() const { return sizes_; }
   const std::vector<std::array<double, 3>>& positions() const { return pos_; }
+  /// per atom the size of its orbit if it is the unique one, else 0 (dft::make_grid's multiplicity)
+  std::vector<double> atom_weights() const {
+    std::vector<double> m(pos_.size(), 0.0);
+    for (std::size_t i = 0; i < unique_.size(); ++i) m[unique_[i]] = static_cast<double>(sizes_[i]);
+    return m;
+  }
   /// natom x 3 gradient projected onto the invariant ones: g_a = (1/h) sum_g W_g^T g_(g a)
   Matrix project_gradient(const Matrix& g) const;
 

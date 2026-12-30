@@ -17,6 +17,7 @@
 namespace dusk {
 
 class BasisSymmetry;
+class SymmetryGroup;
 /// Largest |D - average(D)| of a spin density that still counts as invariant under the symmetry group
 inline constexpr double kDensityAsymmetry = 1e-6;
 
@@ -28,9 +29,11 @@ struct Term {
 
 class FockModel {
  public:
+  /// symmetric: the runs will have a symmetry, so the XC object and the COSX builders are made on first use (an
+  /// ordinary symmetric run then never makes the ones of the whole grid).
   FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
             const Matrix& H, const std::vector<Term>& terms, bool unrestricted, JKCallback external_jk = {},
-            const bite::Basis* hessian_aux = nullptr);
+            const bite::Basis* hessian_aux = nullptr, bool symmetric = false);
 
   /// Fock matrices and total energy (nuclear repulsion included) at D. J/K from D minus the density of the
   /// previous build unless `full`. Without `with_terms` the perturbations are left out (initial guesses).
@@ -40,8 +43,17 @@ class FockModel {
                std::map<std::string, double>* parts = nullptr, bool with_terms = true,
                const std::vector<Matrix>* Cocc = nullptr);
   /// Symmetry of the Fock matrices (null: off): build() replaces every F[s] by its group average when every D[s] is
-  /// invariant to kDensityAsymmetry, and leaves all of them plain otherwise. The object must outlive the pointer.
-  void set_symmetry(const BasisSymmetry* s) { sym_ = s, averaged = false; }
+  /// invariant to kDensityAsymmetry, and leaves all of them plain otherwise. With the group `g` of `s`, build() takes
+  /// XC and COSX K of such densities from the unique atoms' grids, and so does response() while symmetric_response is
+  /// on and every dD is invariant too. Those reduced objects are kept until another group is set.
+  void set_symmetry(std::shared_ptr<const BasisSymmetry> s, std::shared_ptr<const SymmetryGroup> g = nullptr);
+  /// Whether the Fock builds of a run with the group `run` (null: none) used the reduced quadratures: the argument of
+  /// jk(), jk_short() and xc() for that run's gradient.
+  /// Throws std::logic_error if the reduced objects are another group's.
+  bool reduced_run(const SymmetryGroup* run) const;
+  /// An XC object or COSX builder of the whole grid has been made (tests)
+  bool made_full_objects() const;
+  static inline bool reduced_quadratures = true;  ///< false: every build from the whole grid (tests)
   bool averaged = false;  ///< the last build() was averaged
   /// response() and term_response() average dF too (only with a symmetry): for steps within the invariant densities.
   /// Off for searches of the full space.
@@ -67,14 +79,20 @@ class FockModel {
   void save_terms();
   void restore_terms();
 
-  /// For the nuclear gradient: the XC object (null for HF) and the exact-exchange weights ax K(1/r) + bx K(erfc(omega r)/r)
-  dft::XC* xc() { return xc_.get(); }
+  /// For the nuclear gradient: the XC object (null for HF) and the exact-exchange weights ax K(1/r) +
+  /// bx K(erfc(omega r)/r).
+  /// xc(), jk() and jk_short() are those of the whole grid; with reduced,
+  /// those of the unique atoms (the XC object and a
+  /// COSX builder differ; every other builder is the same one). Made on first use.
+  dft::XC* xc(bool reduced = false);
+  bool has_xc() const { return ks_; }
+  const dft::Functional& functional() const { return fun_; }  ///< only with has_xc()
   double exchange_full() const { return ax_; }
   double exchange_short() const { return bx_; }
-  double exchange_omega() const { return xc_ ? xc_->functional().omega : 0.0; }
+  double exchange_omega() const { return ks_ ? fun_.omega : 0.0; }
   /// The builders of J and K(1/r), and of K(erfc(omega r)/r) (null without short-range exchange)
-  JKBuilder* jk() { return jk_.get(); }
-  JKBuilder* jk_short() { return jk_sr_.get(); }
+  JKBuilder* jk(bool reduced = false);
+  JKBuilder* jk_short(bool reduced = false);
   /// J/K come from the host callback of SCF::set_jk_builder (at most two densities per call, symmetric only)
   bool host_jk() const { return hooked_; }
 
@@ -104,7 +122,21 @@ class FockModel {
 
  private:
   void symmetrise_matrices(std::vector<Matrix>& F) const;
-  const BasisSymmetry* sym_ = nullptr;
+  bool invariant(const std::vector<Matrix>& D) const;
+  std::shared_ptr<const BasisSymmetry> sym_;
+  std::shared_ptr<const SymmetryGroup> group_;
+  // the reduced objects and the group they belong to; built_red_*: what the last build's J/K and Vxc came from (1
+  // reduced, 0 whole grid, -1 objects since replaced: the next build is a full one whatever it takes)
+  std::shared_ptr<const SymmetryGroup> red_group_;
+  std::shared_ptr<const BasisSymmetry> red_sym_;
+  std::unique_ptr<dft::XC> xc_red_;
+  std::unique_ptr<JKBuilder> cx_red_, cx_sr_red_;
+  int built_red_k_ = 0, built_red_x_ = 0;
+  bool xc_last_red_ = false;
+  const Molecule& mol_;
+  const bite::Basis* aux_;
+  bool ks_ = false, cosx_ = false;
+  dft::Functional fun_;
   const Matrix& H_;
   const std::vector<Term>& terms_;
   bool uhf_, hooked_ = false;
@@ -119,6 +151,7 @@ class FockModel {
   Options opt_;
   double omega_ = 0;
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
+  Options cosx_options() const;
   MemoryPlan plan_;
   std::unique_ptr<dft::XC> xc_;
   std::vector<Matrix> Jacc_, Kacc_, KSacc_, Vxc_, Dbuilt_;

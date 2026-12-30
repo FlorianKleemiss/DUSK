@@ -11,8 +11,8 @@ grids is computed. Every finite point group is allowed, with axes in any orienta
 | Stage | Content | State |
 |---|---|---|
 | 0 | Operations, atom and shell maps, rotation matrices, detection | done (branch) |
-| 1 | Symmetrised Fock matrix, invariant density | done (branch); nothing is skipped yet, so no speed-up |
-| 2 | XC, VV10 and COSX on the grids of the unique atoms | planned |
+| 1 | Symmetrised Fock matrix, invariant density | done (branch) |
+| 2 | XC, VV10 and COSX on the grids of the unique atoms | done (branch); J and exact K are still built in full |
 | 3 | RI-J and RI-K with unique auxiliary shells | planned |
 | 4 | Second-order SCF on the reduced builders | planned |
 | 5 | Direct and stored exact J/K with unique shell quartets (needs BITE) | planned |
@@ -82,6 +82,53 @@ kept, its columns multiplied by the square root of the orbit size. The usual for
 
 The saving is the ratio of all atoms, shells or quartets to the unique ones. It is at most h, and smaller when atoms lie on
 symmetry elements: benzene has h = 24, but 12 atoms in 2 orbits, a factor of 6.
+
+## Reduced quadratures (stage 2)
+
+h is the order of the group, U the unique atoms, m_A the size of the orbit of A. For an invariant density the group average
+of the quadrature over all atoms' grids, each rotated by every operation, equals the quadrature over the points of U with
+the weights m_A w. The energy and the electron number come out complete; the matrix from these points is a skeleton,
+(1/h) sum_g T^T V T of it is the matrix of the averaged quadrature. The Becke partition runs over all atoms, and
+`make_grid` drops points by the weight before the factor m_A. The test builds the averaged quadrature explicitly (all
+images g r of the points, weight m_A w / h) and evaluates it with the ordinary code.
+
+**XC.** E_xc, the electrons and the skeleton Vxc from the reduced grid.
+
+**VV10.** A reduced outer loop over the plain whole inner grid would not do: energy and potential would not belong
+together. With w including m_A,
+
+    E_nl = sum_{i in U} w_i rho_i beta + 1/2 sum_{i,j in U} sum_g (w_i w_j / h) rho_i rho_j Phi(|r_i - g r_j|)
+
+|r_i - g r_j| = |g^-1 r_i - r_j|, so the double sum is symmetric in i and j, and the potential, dE/dw and the derivative
+with respect to the unique points keep their form with the inner sum over all images (rho and |grad rho| of an image are
+those of its point). The gradient follows from the latter and the projection. The pair cost is h / r^2 of the whole grid's,
+r = points of the whole grid / points of U; where r^2 <= h (NH3, CH4, CH3I, SF6) VV10 keeps the whole grid, whose matrix is
+averaged with the rest.
+
+**COSX.** Both grids (fine and coarse) of the unique atoms. The grid overlap S_n is averaged over the group before the
+overlap fit is solved and its conditioning checked; K~ is a skeleton. J stays in full.
+
+**What uses which.** A Fock build takes the reduced XC and COSX objects when every spin density is invariant to 1e-6, a
+response product when in addition `symmetric_response` is on and every dD is invariant to 1e-6 of its largest element (the
+second-order steps and the first step's length). Everything else takes the objects of the whole grid, made on first use:
+response products, stability analysis (its line search included), the eigenvalue check after a cold second-order run,
+Hessians, TDDFT, properties. `SCF::gradient` of a symmetric run differentiates the reduced quadratures of that run and
+projects. Only one XC object holds an AO cache at a time; J builder and point-potential plan are shared.
+
+The energy differs from that of a run without symmetry by a grid error, because the lab grid's atomic grids all have one
+orientation while the reduced quadrature stands for grids that follow the symmetry. Error against grid 5 / COSX grid 5 at the
+default grids, root mean square (largest) over 16 random orientations of the molecule, in 1e-6 Eh, def2-SVP:
+
+| | PBE, plain | PBE, reduced | HF COSX, plain | HF COSX, reduced |
+|---|---|---|---|---|
+| NH3 | 0.5 (1.1) | 0.6 (1.2) | 19 (33) | 21 (43) |
+| CH4 | 0.4 (0.8) | 0.4 (0.8) | 98 (221) | 124 (247) |
+| CH3I | 1.5 (3.0) | 1.5 (3.0) | 28 (58) | 49 (92) |
+| benzene | 3.5 (8.7) | 5.1 (10) | 91 (262) | 131 (232) |
+| SF6 | 56 (146) | 57 (151) | 789 (1680) | 778 (1390) |
+
+The reduced quadrature samples fewer orientations of the atomic grids, so its error scatters 1.0 to 1.7 times as much; no bias
+is visible in the means. On the finest grids the two agree to 1e-6 Eh (tests).
 
 ## When the symmetry does not hold
 

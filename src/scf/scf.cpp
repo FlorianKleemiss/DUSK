@@ -84,15 +84,11 @@ constexpr double kMixedComm = 1e-4, kMixedFactor = 100, kMixedEnergy = 5e-5, kMi
 // iteration use the coarse grid too. Below 1e-4 the coarse-grid iterations stop helping: the first final-grid
 // iteration starts at a commutator of 4e-5 (sucrose, alanine def2-SVP) to 3e-4 (water aug-cc-pVTZ) whatever came before
 constexpr double kCosxSwitch = 1e-4;
-// JKBuilder::set_low_precision for a scope (null: nothing)
+// FockModel::low_precision_k for a scope
 struct LowK {
-  JKBuilder* jk;
-  explicit LowK(JKBuilder* j) : jk(j) {
-    if (jk) jk->set_low_precision(true);
-  }
-  ~LowK() {
-    if (jk) jk->set_low_precision(false);
-  }
+  FockModel& m;
+  LowK(FockModel& model, bool on) : m(model) { m.low_precision_k = on; }
+  ~LowK() { m.low_precision_k = false; }
   LowK(const LowK&) = delete;
   LowK& operator=(const LowK&) = delete;
 };
@@ -376,7 +372,8 @@ Result SCF::Impl::run() {
   if (!fock || fock_key != model_key()) {
     fock.reset();  // free the old integrals before the new ones are made
     fock = std::make_unique<FockModel>(mol, basis, aux ? &*aux : nullptr, opt, H, model_terms, uhf, jk_hook,
-                                       hessian_aux ? &*hessian_aux : nullptr);
+                                       hessian_aux ? &*hessian_aux : nullptr,
+                                       group && !jk_hook && opt.broken_symmetry == 0);
     fock_key = model_key();
   }
   FockModel& model = *fock;
@@ -396,7 +393,7 @@ Result SCF::Impl::run() {
     if (!(s <= 1e-10)) throw std::invalid_argument("the overlap matrix" + what + text(s));
     if (!(h <= 1e-8)) throw std::invalid_argument("the core Hamiltonian" + what + text(h));
   }
-  model.set_symmetry(sym.get());
+  model.set_symmetry(sym, run_ops);
   model.symmetric_response = false;
   struct Unset {  // the model outlives this run, the group of the run does not
     FockModel& m;
@@ -598,7 +595,7 @@ Result SCF::Impl::run() {
       } catch (const std::invalid_argument& e) {  // the survivors are not a group
         if (opt.verbosity >= 1) std::printf("     symmetry ignored: %s\n", e.what());
       }
-      model.set_symmetry(sym.get());
+      model.set_symmetry(sym, run_ops);
     }
   }
   if (sym && run_ops->order() == 1) sym.reset(), model.set_symmetry(nullptr);
@@ -785,7 +782,7 @@ Result SCF::Impl::run() {
       } else if (!invariant) {
         drop_symmetry(a);
         if (std::isfinite(a)) {  // no restart for a NaN: the run without a symmetry has none
-          bestE = patience_comm = min_comm = handoff_E = handoff_g = inf, patience_it = it, stalled = 0;
+          bestE = patience_comm = min_comm = handoff_E = handoff_g = floor_worst = inf, patience_it = it, stalled = 0;
           bestC.clear(), bestD.clear(), diis.clear(), trah.reset(), qn.reset();
         }
       }
@@ -922,11 +919,12 @@ Result SCF::Impl::run() {
         const std::vector<Matrix> C0 = C;
         model.exact_terms = true;
         std::vector<Matrix> Fsym;
-        if (sym) {  // the line search leaves the invariant densities: the baseline without symmetry
-          Fsym = F;
+        std::map<std::string, double> comp_sym;
+        const double Esym = E;
+        if (sym) {  // the line search leaves the invariant densities: the whole of it without symmetry, its grids too
+          Fsym = F, comp_sym = r.components;
           model.set_symmetry(nullptr);
           E = r.energy = model.build(D, true, F, &r.components);
-          model.set_symmetry(sym.get());
         }
         model.save_terms();
         double best = E, s_best = 0;
@@ -945,15 +943,18 @@ Result SCF::Impl::run() {
             best = Es, s_best = sign * step;
             Cb = std::move(Cs), Db = std::move(Ds), Fb = std::move(Fs), comp_b = std::move(comp);
           }
+        if (sym) model.set_symmetry(sym, run_ops);
         if (s_best == 0) {
           model.restore_terms();
-          if (sym) F = std::move(Fsym);
+          if (sym) F = std::move(Fsym), r.components = std::move(comp_sym), E = r.energy = Esym;
           if (opt.verbosity >= 1) std::printf("     no lower point along the eigenvector: the run ends here\n");
         } else {
           ++r.stability_follows;
           if (opt.verbosity >= 1)
             std::printf("     saddle point: on from the orbitals %.1f along its eigenvector, %.3e Eh lower\n", s_best, E - best);
           C = std::move(Cb), F = std::move(Fb), r.components = std::move(comp_b);
+          // a point that stays invariant goes on with the symmetric quadrature's energy and averaged F
+          if (sym && asymmetry(Db) <= kDensityAsymmetry) best = model.build(Db, true, F, &r.components);
           r.energy = Eprev = best;
           r.lowest_hessian_eigenvalue = std::numeric_limits<double>::quiet_NaN();
           r.hessian_eigenvalue_converged = true;  // no value, nothing to flag
@@ -1204,7 +1205,7 @@ Result SCF::Impl::run() {
       std::vector<Matrix> step = Dn, dF;
       for (int s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
       {
-        const LowK low{cosx_coarse ? model.jk() : nullptr};  // Options::cosx_grid_schedule: the coarse grid's K
+        const LowK low{model, cosx_coarse};  // Options::cosx_grid_schedule: the coarse grid's K
         const SymmetricResponse steps(model);
         model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
       }
@@ -1281,7 +1282,10 @@ Result SCF::Impl::run() {
   // a run that ends without converging can end on a density the loop has not tested
   if (sym) {
     const double a = asymmetry(D);
-    if (!(a <= kDensityAsymmetry)) drop_symmetry(a);
+    if (!(a <= kDensityAsymmetry)) {
+      drop_symmetry(a);
+      r.energy = model.build(D, true, F, &r.components);  // of the whole grid, as the gradient of this run will be
+    }
   }
   if (sym) r.symmetry_order = static_cast<int>(run_ops->order()), run_group = run_ops;
   trah_memory = trah.memory();
@@ -1446,7 +1450,7 @@ void SCF::Impl::check_derivative(const Result& r, const std::string& who) {
                 std::string(hess ? " or hessian_fd" : ""));
   // shortcut: no double-hybrid gradient (it needs the relaxed MP2 density on the KS reference with the XC kernel in the
   // Z-vector); implement that before lifting this
-  if (I.fock->xc() && I.fock->xc()->functional().double_hybrid())
+  if (I.fock->has_xc() && I.fock->functional().double_hybrid())
     unsupported("double hybrids (" + I.opt.method + ") have no " + deriv + ": the MP2 part is not differentiated");
   // the gradient differentiates DUSK's exact integrals, not what the host's builder computed
   if (I.jk_hook) unsupported("a run with set_jk_builder has no " + deriv + " (the host's J/K are not differentiated)");
@@ -1456,10 +1460,13 @@ void SCF::Impl::check_derivative(const Result& r, const std::string& who) {
   // COSX gradient: K of the final grid is differentiated without the overlap fit only (the fitted K is not
   // self-adjoint, so the energy is not stationary in the orbitals: that gradient needs a Z-vector term, not implemented)
   if (I.opt.jk == JKMethod::COSX && I.fock)
-    for (JKBuilder* b : {I.fock->jk(), I.fock->jk_short()})
+  {
+    const bool red = I.fock->reduced_run(I.run_group.get());  // the builders the gradient will differentiate
+    for (JKBuilder* b : {I.fock->jk(red), I.fock->jk_short(red)})
       if (const auto* cx = dynamic_cast<const CosxBuilder*>(b); cx && cx->fitted())
         unsupported("COSX with the overlap fit (cosx_overlap_fit, the default) has no gradient: the fitted K is not "
                     "self-adjoint, so the energy is not stationary in the orbitals; set cosx_overlap_fit = false");
+  }
   if (!r.converged) throw std::runtime_error(who + ": the SCF did not converge; the " + std::string(hess ? "Hessian" : "gradient") + " formula needs a stationary energy");
   if (wf.nmo != n)
     unsupported("linear dependencies were projected out (nmo < nbf); the " + std::string(hess ? "Hessian" : "gradient") +
@@ -1484,7 +1491,8 @@ Matrix SCF::gradient(const Result& r, bool grid_response) {
                   "electric_field and point_charges are differentiated, set the strength of the others to 0");
     la::axpy(gp, t.strength, gt);
   }
-  Matrix g = scf_gradient(I.mol, I.basis, I.opt, I.ecp, *I.fock, wf, grid_response);
+  Matrix g = scf_gradient(I.mol, I.basis, I.opt, I.ecp, *I.fock, wf, grid_response,
+      I.fock->reduced_run(I.run_group.get()));
   la::axpy(g, 1.0, gp);
   if (I.run_group) g = I.run_group->project_gradient(g);
   return g;
@@ -1522,7 +1530,7 @@ FockModel& response_model(SCF& scf, const Result& r) {
   if (wf.nbf != n || wf.unrestricted != (I.opt.reference != Reference::Restricted)) refuse("the Result does not belong to this SCF object");
   if (wf.restricted_open) refuse("Reference::RestrictedOpen is not covered; use Reference::Unrestricted");
   // shortcut: the products would be those of the SCF part alone, without the MP2 response; add it with DH gradients
-  if (I.fock->xc() && I.fock->xc()->functional().double_hybrid() && !ScfPartResponse::active())
+  if (I.fock->has_xc() && I.fock->functional().double_hybrid() && !ScfPartResponse::active())
     refuse("double hybrids (" + I.opt.method + ") are not covered: the MP2 part has no response here");
   return *I.fock;
 }

@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <map>
 #include <limits>
 #include <random>
 
@@ -13,8 +15,14 @@
 #include "common.hpp"
 #include "core/linalg.hpp"
 #include "core/symmetry.hpp"
+#include "cosx/cosx.hpp"
+#include "dft/xc.hpp"
 #include "dusk/ecp.hpp"
+#include "dusk/hessian.hpp"
 #include "dusk/perturbation.hpp"
+#include "dusk/response.hpp"
+#include "dusk/tddft.hpp"
+#include "scf/fock.hpp"
 #include "x2c/x2c.hpp"
 
 using namespace dusk;
@@ -475,19 +483,20 @@ void check_symmetric_run(const std::string& label, const Sys& s, const Method& x
   const Result p = plain.run();
   CHECK(p.converged);
   const double dE = std::abs(r.energy - p.energy);
-  double allowed = 1e-9;
-  if (std::string(x.name) != "hf" || x.jk == JKMethod::COSX) {  // COSX K is a grid quadrature as Vxc is
-    Method y = x;
-    y.grid = 4;
-    const double e4 = make_scf(s.m, options_for(y, uhf), basis).run().energy;
-    y.grid = 5;
-    const double e5 = make_scf(s.m, options_for(y, uhf), basis).run().energy;
-    allowed = std::max(std::abs(e4 - e5), 1e-6);
+  double fine = dE;
+  const bool quadrature = std::string(x.name) != "hf" || x.jk == JKMethod::COSX;  // COSX K is a grid quadrature as Vxc is
+  if (quadrature) {
+    // the two quadratures orient the atoms' grids differently, so they agree only where the grid error is below the limit
+    Options o = options_for(x, uhf);
+    o.grid_level = o.cosx_grid_level = 5;
+    SCF a = make_scf(s.m, o, basis), b = make_scf(s.m, o, basis);
+    a.set_symmetry(s.ops);
+    fine = std::abs(a.run().energy - b.run().energy);
   }
-  CHECK(dE <= allowed);
+  CHECK(fine <= (quadrature ? 1e-6 : 1e-9));
   MESSAGE(label << ": order " << r.symmetry_order << ", D " << dD << ", F " << dF << ", rho " << rho << " (without: "
-                << density_asymmetry(plain, s.ops, p) << "), |dE| " << dE << " (allowed " << allowed << "), iterations "
-                << r.iterations << "/" << p.iterations);
+                << density_asymmetry(plain, s.ops, p) << "), |dE| " << dE << ", on the finest grids " << fine
+                << ", iterations " << r.iterations << "/" << p.iterations);
 }
 
 const Method kHf{"hf"}, kHfSo{"hf", JKMethod::Direct, SecondOrder::On}, kHfRi{"hf", JKMethod::RI};
@@ -716,4 +725,453 @@ TEST_CASE("symmetry: set_symmetry refuses what does not fit, set_ecp checks agai
   CHECK(std::isnan(BasisSymmetry(group, scf.basis()).residual(1, bad)));
   scf.set_symmetry({});
   CHECK(scf.run().symmetry_order == 1);
+}
+
+// ---- reduced quadratures (XC, VV10, COSX over the unique atoms) -----------------------------------------------------
+
+namespace {
+
+/// every image g(r) of the points of a reduced grid with weight w / h: the quadrature that the group average of the
+/// reduced one stands for, evaluated through the ordinary code
+dft::Grid images(const std::vector<double>& xyz, const std::vector<double>& w, const SymmetryGroup& g) {
+  std::vector<double> p, q;
+  for (const auto& op : g.ops())
+    for (std::size_t i = 0; i < w.size(); ++i) {
+      for (int c = 0; c < 3; ++c)
+        p.push_back(op.W[3 * c] * xyz[3 * i] + op.W[3 * c + 1] * xyz[3 * i + 1] + op.W[3 * c + 2] * xyz[3 * i + 2] +
+                    op.t[c]);
+      q.push_back(w[i] / static_cast<double>(g.order()));
+    }
+  return dft::block_grid(p, q, std::vector<int>(q.size(), 0));
+}
+
+Sys water_dimer(unsigned seed) {  // Ci: the second water is the inversion image of the first
+  Atoms a;
+  for (const auto& [Z, p] : Atoms{{8, {0, 0, 0.12}}, {1, {0, 0.76, -0.47}}, {1, {0, -0.76, -0.47}}}) {
+    const std::array<double, 3> q{p[0] + 1.3, p[1] + 0.6, p[2] + 0.8};
+    a.push_back({Z, q}), a.push_back({Z, {-q[0], -q[1], -q[2]}});
+  }
+  return prepared(make_mol(a), seed);
+}
+
+/// two different invariant densities (alpha, beta)
+std::vector<Matrix> invariant_densities(const Sys& s, const BasisSymmetry& sym) {
+  std::vector<Matrix> D;
+  for (const char* method : {"pbe", "hf"}) {
+    Options o;
+    o.method = method, o.jk = JKMethod::RI, o.verbosity = 0;
+    D.push_back(sym.average(make_scf(s.m, o).run().wfn.D[0], 0));
+  }
+  return D;
+}
+
+double difference(Matrix a, const Matrix& b) {
+  la::axpy(a, -1.0, b);
+  return la::maxabs(a);
+}
+
+/// points per element: whole grid over reduced grid against atoms over unique atoms
+double count_ratio_error(const Molecule& m, const SymmetryGroup& g, const dft::Grid& full, const dft::Grid& red) {
+  std::map<int, std::array<double, 4>> z;
+  for (int a : full.atom) z[m.atoms[a].Z][0] += 1;
+  for (int a : red.atom) z[m.atoms[a].Z][1] += 1;
+  for (const auto& a : m.atoms) z[a.Z][2] += 1;
+  for (std::size_t u : g.unique_atoms()) z[m.atoms[u].Z][3] += 1;
+  double worst = 0;
+  for (const auto& [Z, c] : z) worst = std::max(worst, std::abs(c[0] / c[1] / (c[2] / c[3]) - 1));
+  return worst;
+}
+
+/// E_xc, the electrons and the averaged Vxc of the reduced grid against the explicit images
+void xc_against_images(const std::string& label, const Sys& s, const std::vector<const char*>& methods,
+                       const char* basisname = "def2-svp") {
+  const SymmetryGroup g(s.ops, s.m);
+  const bite::Basis basis = load_basis(s.m, basisname);
+  const BasisSymmetry sym(g, basis);
+  const std::vector<Matrix> D = invariant_densities(s, sym);
+  for (const char* method : methods)
+    for (bool uhf : {false, true}) {
+      if (uhf && std::string(method) != "pbe") continue;
+      INFO(label << " " << std::string(method) << (uhf ? " UKS" : ""));
+      auto make = [&](const dft::GridChoice& c) {
+        return std::make_unique<dft::XC>(s.m, basis, method, 3, 0, 500.0, 0, 0, false, uhf, GridPruning::On, c);
+      };
+      const auto red = make({&g});
+      const dft::Grid full = images(red->grid().xyz, red->grid().w, g);
+      const bool vv10 = red->nl_grid().size() > 0;
+      dft::Grid fullnl;
+      bool reduced_nl = false;
+      if (vv10) {
+        const auto whole = make({});
+        const std::size_t nall = whole->nl_grid().size(), nred = red->nl_grid().size();
+        reduced_nl = nred < nall;
+        const double r = static_cast<double>(nall) / nred;
+        MESSAGE(label << " " << std::string(method) << ": VV10 " << nall << " -> " << nred
+            << " points, r " << r << ", h " << g.order());
+        if (!reduced_nl) continue;  // the whole grid is used: nothing to compare with
+        CHECK(r * r > g.order());
+        fullnl = images(red->nl_grid().xyz, red->nl_grid().w, g);
+      }
+      const auto ref = make({nullptr, &full, vv10 ? &fullnl : nullptr});
+      const std::vector<Matrix> Ds(D.begin(), D.begin() + (uhf ? 2 : 1));
+      std::vector<Matrix> V, W;
+      const double E = red->evaluate(Ds, V), Er = ref->evaluate(Ds, W);
+      double dv = 0;
+      for (std::size_t i = 0; i < V.size(); ++i) dv = std::max(dv, difference(sym.average(V[i], 0), W[i]));
+      CHECK(std::abs(E - Er) <= 1e-10);
+      CHECK(std::abs(red->electrons() - ref->electrons()) <= 1e-10);
+      CHECK(dv <= 1e-10);
+      MESSAGE(label << " " << std::string(method) << (uhf ? " UKS" : "") << ": |dE| " << std::abs(E - Er) << ", |dN| "
+                    << std::abs(red->electrons() - ref->electrons()) << ", |dV| " << dv
+                    << (vv10 ? ", |dE_nl| " + std::to_string(std::abs(red->nl_energy() - ref->nl_energy())) : ""));
+      const auto whole = make({});
+      const double r = static_cast<double>(whole->grid().size()) / red->grid().size();
+      const double ce = count_ratio_error(s.m, g, whole->grid(), red->grid());
+      CHECK(ce <= 0.02);
+      MESSAGE(label << ": XC points " << whole->grid().size() << " -> " << red->grid().size() << ", r " << r
+                    << ", per element off by " << ce);
+    }
+}
+
+/// COSX K of the reduced grids (fine and coarse, with and without overlap fit) against the explicit images
+void cosx_against_images(const std::string& label, const Sys& s, const char* basisname = "def2-svp") {
+  const SymmetryGroup g(s.ops, s.m);
+  const bite::Basis basis = load_basis(s.m, basisname), aux = load_basis(s.m, "def2-universal-jkfit");
+  const BasisSymmetry sym(g, basis);
+  const std::vector<Matrix> D = invariant_densities(s, sym);
+  for (bool fit : {true, false}) {
+    Options o = testing_dusk::tight();
+    o.jk = JKMethod::COSX, o.cosx_overlap_fit = fit;
+    // bite screens |A| |F| per point, and F carries the weights: the images' h times smaller ones screen more. At the
+    // tests' usual 1e-14 the coarse grid's K differed by 2e-8 for that reason alone
+    o.integral_threshold = 1e-17;
+    const auto red = make_cosx(s.m, basis, &aux, o, 0.0, &g, &sym);
+    auto* cx = static_cast<CosxBuilder*>(red.get());
+    for (bool coarse : {false, true}) {
+      const CosxBuilder* c = coarse ? cx->coarse() : cx;
+      REQUIRE(c);
+      const dft::Grid full = images(c->points(), c->weights(), g);
+      CosxBuilder ref(basis, full.xyz, full.w, o, 0.0, nullptr);
+      ref.set_k_threshold((coarse ? 1000 : 10) * o.integral_threshold);
+      std::vector<Matrix> K, Kr;
+      cx->set_low_precision(coarse);
+      red->build({D[0]}, nullptr, &K);
+      ref.build({D[0]}, nullptr, &Kr);
+      const double d = difference(sym.average(K[0], 0), Kr[0]);
+      INFO(label << " fit " << fit << " coarse " << coarse);
+      CHECK(d <= 1e-9);
+      MESSAGE(label << ": COSX " << std::string(fit ? "with" : "without") << " fit, "
+          << std::string(coarse ? "coarse" : "fine") << " grid, "
+                    << c->points().size() / 3 << " points, |dK| " << d);
+    }
+  }
+}
+
+/// Vxc against the central difference of E_xc along an invariant density change, on the reduced grid
+void directional(const std::string& label, const Sys& s, const char* method) {
+  const SymmetryGroup g(s.ops, s.m);
+  const bite::Basis basis = load_basis(s.m, "def2-svp");
+  const BasisSymmetry sym(g, basis);
+  const std::vector<Matrix> D = invariant_densities(s, sym);
+  Matrix dD = D[1];
+  la::axpy(dD, -0.7, D[0]);
+  dft::XC xc(s.m, basis, method, 3, 0, 500.0, 0, 0, false, false, GridPruning::On, {&g});
+  std::vector<Matrix> V, W;
+  const double h = 1e-4;
+  Matrix Dp = D[0], Dm = D[0];
+  la::axpy(Dp, h, dD), la::axpy(Dm, -h, dD);
+  const double fd = (xc.evaluate({Dp}, W) - xc.evaluate({Dm}, W)) / (2 * h);
+  xc.evaluate({D[0]}, V);
+  const double an = 2 * la::dot(sym.average(V[0], 0), dD);
+  INFO(label << " " << std::string(method));
+  CHECK(std::abs(an - fd) <= 1e-7 * std::abs(an));
+  MESSAGE(label << " " << std::string(method) << ": dE_xc " << an
+      << ", relative difference " << std::abs(an - fd) / std::abs(an));
+}
+
+using Displacement = std::function<void(Molecule&, double)>;
+/// gradient with grid response of the symmetric energy against central differences along symmetric displacements
+void gradient_against_differences(const std::string& label, const Sys& s, const Method& x, bool uhf,
+                                  const std::vector<std::pair<const char*, Displacement>>& moves) {
+  Options o = options_for(x, uhf);
+  if (x.jk == JKMethod::COSX) o.cosx_overlap_fit = false;
+  SCF scf = make_scf(s.m, o);
+  scf.set_symmetry(s.ops);
+  const Matrix g = scf.gradient(scf.run(), true);
+  for (const auto& [name, move] : moves) {
+    double along = 0;
+    Molecule d = s.m;
+    move(d, 1.0);
+    for (std::size_t a = 0; a < s.m.atoms.size(); ++a)
+      for (int k = 0; k < 3; ++k) along += g(a, k) * (d.atoms[a].position[k] - s.m.atoms[a].position[k]);
+    auto energy = [&, &move = move](double step) {
+      Sys t = s;
+      move(t.m, step);
+      symmetrise(t.m, t.ops);
+      SCF y = make_scf(t.m, o);
+      y.set_symmetry(t.ops);
+      const Result r = y.run();
+      CHECK(r.converged);
+      CHECK(r.symmetry_order == static_cast<int>(s.ops.size()));
+      return r.energy;
+    };
+    // 2e-3 leaves 7e-6 of difference-formula error on the N-H stretch
+    const double h = 2.5e-4, fd = (energy(h) - energy(-h)) / (2 * h);
+    INFO(label << " " << std::string(name));
+    CHECK(std::abs(along - fd) <= 1e-5);
+    MESSAGE(label << " " << std::string(name) << ": analytic " << along << ", difference " << fd
+        << ", |diff| " << std::abs(along - fd));
+  }
+}
+
+std::array<double, 3> centroid(const Molecule& m, int Z = 0) {
+  std::array<double, 3> c{};
+  double n = 0;
+  for (const auto& a : m.atoms)
+    if (!Z || a.Z == Z) {
+      for (int k = 0; k < 3; ++k) c[k] += a.position[k];
+      n += 1;
+    }
+  for (double& v : c) v /= n;
+  return c;
+}
+/// the atoms of element Z (0: all) along their unit vector from the centroid
+Displacement radial(int Z) {
+  return [Z](Molecule& m, double step) {
+    const auto c = centroid(m);
+    for (auto& a : m.atoms) {
+      if (Z && a.Z != Z) continue;
+      std::array<double, 3> u;
+      for (int k = 0; k < 3; ++k) u[k] = a.position[k] - c[k];
+      const double len = std::hypot(u[0], u[1], u[2]);
+      for (int k = 0; k < 3; ++k) a.position[k] += step * u[k] / len;
+    }
+  };
+}
+/// NH3: the hydrogens along the C3 axis, relative to N
+void umbrella(Molecule& m, double step) {
+  const auto h = centroid(m, 1), n = centroid(m, 7);
+  std::array<double, 3> u;
+  for (int k = 0; k < 3; ++k) u[k] = h[k] - n[k];
+  const double len = std::hypot(u[0], u[1], u[2]);
+  for (auto& a : m.atoms)
+    if (a.Z == 1)
+      for (int k = 0; k < 3; ++k) a.position[k] += step * u[k] / len;
+}
+
+struct Switch {  // FockModel::reduced_quadratures for a scope
+  explicit Switch(bool on) { FockModel::reduced_quadratures = on; }
+  ~Switch() { FockModel::reduced_quadratures = true; }
+};
+
+}  // namespace
+
+TEST_CASE("symmetry: reduced quadratures equal the explicit images (NH3)") {
+  const Sys s = prepared(nh3(), 81);
+  xc_against_images("NH3", s, {"pbe"});
+  cosx_against_images("NH3", s);
+}
+
+TEST_CASE("slow-symmetry: reduced quadratures equal the explicit images") {
+  const Sys nh = prepared(nh3(), 82), bz = prepared(benzene(), 83), mi = prepared(ch3i(), 84),
+            sf = prepared(octahedron(), 85), wd = water_dimer(86);
+  xc_against_images("NH3", nh, {"lda", "r2scan", "r2scan-l", "wb97x-v"});
+  xc_against_images("benzene", bz, {"pbe", "r2scan", "wb97x-v"});
+  xc_against_images("CH3I ECP", mi, {"pbe", "r2scan"});
+  xc_against_images("SF6", sf, {"pbe", "wb97x-v"});
+  xc_against_images("water dimer Ci", wd, {"lda", "pbe", "wb97x-v"});
+  cosx_against_images("benzene", bz);
+  cosx_against_images("CH3I ECP", mi);
+  cosx_against_images("SF6", sf);
+  cosx_against_images("water dimer Ci", wd);
+}
+
+TEST_CASE("symmetry: Vxc of the reduced grid is the derivative of its E_xc") {
+  directional("NH3", prepared(nh3(), 87), "pbe");
+  directional("water dimer Ci", water_dimer(88), "wb97x-v");
+}
+
+TEST_CASE("slow-symmetry: reduced-grid derivative, more functionals") {
+  const Sys bz = prepared(benzene(), 89);
+  directional("benzene", bz, "r2scan");
+  directional("benzene", bz, "wb97x-v");
+}
+
+TEST_CASE("slow-symmetry: energies of reduced quadratures against the run without symmetry") {
+  const Sys nh = prepared(nh3(), 91), bz = prepared(benzene(), 92), wd = water_dimer(93);
+  check_symmetric_run("NH3 r2SCAN", nh, {"r2scan", JKMethod::RI});
+  check_symmetric_run("NH3 wB97X-V", nh, {"wb97x-v", JKMethod::RI});
+  check_symmetric_run("water dimer wB97X-V", wd, {"wb97x-v", JKMethod::RI});
+  check_symmetric_run("water dimer wB97X-V COSX", wd, {"wb97x-v", JKMethod::COSX});
+  check_symmetric_run("benzene r2SCAN", bz, {"r2scan", JKMethod::RI});
+  check_symmetric_run("benzene wB97X-V", bz, {"wb97x-v", JKMethod::RI});
+}
+
+TEST_CASE("slow-symmetry: gradient of the reduced quadratures (NH3)") {
+  const Sys s = prepared(nh3(), 94);
+  const std::vector<std::pair<const char*, Displacement>> moves{{"breathing", radial(0)}, {"umbrella", umbrella}};
+  gradient_against_differences("NH3 PBE", s, {"pbe"}, false, moves);
+  gradient_against_differences("NH3 HF COSX", s, {"hf", JKMethod::COSX}, false, moves);
+  gradient_against_differences("NH3 B3LYP COSX", s, {"b3lyp", JKMethod::COSX}, false, moves);
+  gradient_against_differences("NH3 r2SCAN", s, {"r2scan", JKMethod::RI}, false, moves);
+  gradient_against_differences("NH3 wB97X-V", s, {"wb97x-v", JKMethod::RI}, false, moves);
+  Sys cation = prepared(nh3(), 95);
+  cation.m.charge = 1, cation.m.multiplicity = 2;
+  gradient_against_differences("NH3+ UKS PBE", cation, {"pbe", JKMethod::RI}, true, moves);
+}
+
+TEST_CASE("slow-symmetry: gradient of the reduced quadratures (benzene, VV10 on the unique atoms)") {
+  const Sys s = prepared(benzene(), 96);
+  const std::vector<std::pair<const char*, Displacement>> moves{{"ring", radial(6)}, {"C-H", radial(1)}};
+  gradient_against_differences("benzene PBE", s, {"pbe", JKMethod::RI}, false, moves);
+  gradient_against_differences("benzene wB97X-V", s, {"wb97x-v", JKMethod::RI}, false, moves);
+}
+
+TEST_CASE("slow-symmetry: response, Hessian and TDDFT after a symmetric run take the whole grids") {
+  const Sys s = prepared(nh3(), 97);
+  struct Out {
+    std::vector<Matrix> J, K, fxc;
+    Matrix H;
+    std::vector<double> w;
+  };
+  auto run = [&](bool reduced) {
+    const Switch sw(reduced);
+    Options o = options_for({"pbe", JKMethod::RI});
+    // the two SCF solutions differ by the orientation error of the grid (level 3: TDDFT by 1.5e-6 Eh)
+    o.grid_level = 5;
+    SCF scf = make_scf(s.m, o);
+    scf.set_symmetry(s.ops);
+    const Result r = scf.run();
+    // a symmetric AO trial density without the molecule's symmetry
+    Matrix X(r.wfn.nbf, r.wfn.nbf);
+    for (std::size_t m = 0; m < X.rows; ++m)
+      for (std::size_t n = 0; n < X.cols; ++n) X(m, n) = 0.01 * std::sin(1.0 + m + n);
+    const std::vector<Matrix> trial{X};
+    const ResponseProducts p = response_products(scf, r, trial, ResponseSpin::Singlet);
+    TDOptions td;
+    td.nroots = 4;
+    const TDResult t = tddft(scf, r, td);
+    Out out{p.J, p.K, p.fxc, hessian_analytic(scf, r).hessian, {}};
+    for (const auto& x : t.states) out.w.push_back(x.energy);
+    return out;
+  };
+  const Out a = run(true), b = run(false);
+  const double dj = difference(a.J[0], b.J[0]), df = difference(a.fxc[0], b.fxc[0]), dh = difference(a.H, b.H);
+  double dw = 0;
+  REQUIRE(a.w.size() == b.w.size());
+  for (std::size_t i = 0; i < a.w.size(); ++i) dw = std::max(dw, std::abs(a.w[i] - b.w[i]));
+  CHECK(dj <= 1e-8);
+  CHECK(df <= 1e-8);
+  CHECK(dh <= 1e-8);
+  CHECK(dw <= 1e-8);
+  MESSAGE("against reduced quadratures off: J " << dj << ", fxc " << df << ", Hessian " << dh << ", TDDFT " << dw);
+}
+
+TEST_CASE("symmetry: an asymmetric density is built exactly as without a symmetry") {
+  const Sys s = prepared(nh3(), 98);
+  for (const Method& x : {Method{"pbe", JKMethod::RI}, Method{"b3lyp", JKMethod::COSX}}) {
+    SCF scf = make_scf(s.m, options_for(x)), plain = make_scf(s.m, options_for(x));
+    scf.set_symmetry(s.ops);
+    const Result r = scf.run(), p = plain.run();
+    FockModel& a = response_model(scf, r);
+    FockModel& b = response_model(plain, p);
+    CHECK_FALSE(a.made_full_objects());
+    Matrix D = p.wfn.D[0];
+    const std::size_t last = D.rows - 1;  // a hydrogen function: one of an orbit
+    D(0, last) += 1e-3, D(last, 0) += 1e-3;
+    const SymmetryGroup g(s.ops, scf.molecule());
+    a.set_symmetry(std::make_shared<const BasisSymmetry>(g, scf.basis()), std::make_shared<const SymmetryGroup>(g));
+    std::vector<Matrix> Fa, Fb;
+    const double Ea = a.build({D}, true, Fa, nullptr, false), Eb = b.build({D}, true, Fb, nullptr, false);
+    a.set_symmetry(nullptr);
+    INFO(std::string(x.name));
+    CHECK_FALSE(a.averaged);
+    CHECK(Ea == Eb);
+    CHECK(Fa[0].a == Fb[0].a);
+    CHECK(a.made_full_objects());
+  }
+}
+
+TEST_CASE("symmetry: second order, SOSCF and the stability check with the reduced quadratures") {
+  const Sys s = prepared(nh3(), 99);
+  for (const Method& x : {Method{"pbe", JKMethod::RI}, Method{"b3lyp", JKMethod::COSX}}) {
+    auto energy = [&](SecondOrder so, bool soscf, bool stability, const char* what) {
+      Options o = options_for(x);
+      o.second_order = so, o.soscf = soscf, o.stability_check = stability;
+      SCF scf = make_scf(s.m, o);
+      scf.set_symmetry(s.ops);
+      const Result r = scf.run();
+      const bool full = response_model(scf, r).made_full_objects();
+      CHECK(r.converged);
+      CHECK(r.symmetry_order == 6);
+      MESSAGE(std::string(x.name) << " " << std::string(what) << ": " << r.iterations
+          << " iterations, whole-grid objects " << full);
+      return std::pair{r.energy, full};
+    };
+    const auto diis = energy(SecondOrder::Off, false, false, "DIIS");
+    const auto qn = energy(SecondOrder::Off, true, false, "SOSCF");
+    const auto on = energy(SecondOrder::On, false, false, "second order");
+    const auto automatic = energy(SecondOrder::Auto, false, false, "auto");
+    const auto stab = energy(SecondOrder::Auto, false, true, "stability check");
+    INFO(std::string(x.name));
+    for (const auto& e : {qn, on, automatic, stab}) CHECK(std::abs(e.first - diis.first) <= 1e-9);
+    CHECK_FALSE(diis.second);
+    CHECK_FALSE(qn.second);
+  }
+}
+
+TEST_CASE("slow-symmetry: a dropped symmetry and a field that leaves a subgroup") {
+  auto fine = [](const Method& x, bool uhf) {  // see check_symmetric_run
+    Options o = options_for(x, uhf);
+    o.grid_level = 5;
+    return o;
+  };
+  {
+    const Sys c = prepared(make_mol({{6, {0, 0, 0}}}, 0, 3), 101);
+    SCF scf = make_scf(c.m, fine({"pbe"}, true));
+    scf.set_symmetry(c.ops);
+    const Result r = scf.run(), p = make_scf(c.m, fine({"pbe"}, true)).run();
+    CHECK(r.converged);
+    CHECK(r.symmetry_order == 1);
+    CHECK(r.energy - p.energy <= 1e-6);
+    MESSAGE("C atom PBE: broken " << r.symmetry_broken << ", E - E(no symmetry) " << r.energy - p.energy);
+  }
+  const Sys s = prepared(benzene(), 102);
+  const auto c = centroid(s.m);
+  std::array<double, 3> u, v, n;
+  for (int k = 0; k < 3; ++k) u[k] = s.m.atoms[0].position[k] - c[k], v[k] = s.m.atoms[2].position[k] - c[k];
+  for (int k = 0; k < 3; ++k) n[k] = u[(k + 1) % 3] * v[(k + 2) % 3] - u[(k + 2) % 3] * v[(k + 1) % 3];
+  const double len = std::hypot(n[0], n[1], n[2]), field = 0.002;
+  const Method x{"pbe", JKMethod::RI};
+  SCF scf = make_scf(s.m, fine(x, false)), plain = make_scf(s.m, fine(x, false));
+  for (SCF* y : {&scf, &plain})
+    y->add_perturbation(electric_field(*y, {field * n[0] / len, field * n[1] / len, field * n[2] / len}), 1.0);
+  scf.set_symmetry(s.ops);
+  for (int order : {12, 24}) {
+    const Result r = scf.run(), p = plain.run();
+    CHECK(r.converged);
+    CHECK(r.symmetry_order == order);
+    CHECK(std::abs(r.energy - p.energy) <= 1e-6);
+    MESSAGE("benzene PBE, order " << r.symmetry_order << ": |dE| " << std::abs(r.energy - p.energy));
+    for (SCF* y : {&scf, &plain}) y->set_strength(0, 0.0);
+  }
+}
+
+TEST_CASE("symmetry: results do not depend on the thread count more than without symmetry") {
+  const Sys s = prepared(nh3(), 103);
+  for (const Method& x : {Method{"pbe", JKMethod::RI}, Method{"wb97x-v", JKMethod::COSX}}) {
+    auto run = [&](int threads, bool symmetry) {
+      Options o = options_for(x);
+      o.threads = threads;
+      SCF scf = make_scf(s.m, o);
+      if (symmetry) scf.set_symmetry(s.ops);
+      return scf.run();
+    };
+    const Result a = run(1, true), b = run(8, true), c = run(1, false), d = run(8, false);
+    const double de = std::abs(a.energy - b.energy), plain = std::abs(c.energy - d.energy);
+    INFO(std::string(x.name));
+    CHECK(de <= std::max(plain, 1e-10));
+    MESSAGE(std::string(x.name) << ": |E(1) - E(8)| " << de << " with symmetry, " << plain << " without; D "
+                   << difference(a.wfn.D[0], b.wfn.D[0]) << " / " << difference(c.wfn.D[0], d.wfn.D[0]));
+  }
 }
