@@ -96,8 +96,8 @@ class FockModel {
   /// those of the unique atoms: the XC object, a COSX builder (with an auxiliary basis its RI-J too) and an RI builder
   /// of the unique auxiliary shells (the whole one when that does not pay or fit; docs/symmetry.md). Every other builder
   /// is the same one. Made on first use.
-  /// A reduced and a whole RI builder that do not fit the J/K share together: the other kind is freed first, so a
-  /// pointer from jk() / jk_short() holds until the next call of the other kind.
+  /// A reduced and a whole RI builder that do not fit the memory plan together (Kohn-Sham: always, COSX's J too): the
+  /// other kind is freed first, so a pointer from jk() / jk_short() holds until the next call of the other kind.
   dft::XC* xc(bool reduced = false);
   bool has_xc() const { return ks_; }
   const dft::Functional& functional() const { return fun_; }  ///< only with has_xc()
@@ -125,6 +125,7 @@ class FockModel {
     double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, xc = 0;
   };
   const MemoryPlan& memory_plan() const { return plan_; }
+  double reduced_jk_bytes() const;  ///< held by reduced RI builders, not in the plan
 
   int builds = 0, responses = 0;  ///< Fock builds of densities and of trial density changes
   int responses_df = 0;           ///< of responses, those with the density-fitting builders of Options::hessian_df

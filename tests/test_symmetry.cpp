@@ -2273,6 +2273,24 @@ TEST_CASE("symmetry: RI builders of the unique shells and memory_mb") {
   model.set_symmetry(nullptr);
   CHECK(std::abs(E1 - E2) <= 1e-10);
   CHECK(difference(F1[0], F2[0]) <= 1e-9);
+  // with room for both: HF keeps the reduced builder, with a functional the XC object has the rest of memory_mb
+  for (const char* method : {"hf", "pbe", "b3lyp"}) {
+    SCF x = make_scf(s.m, options_for({method, JKMethod::RI}));
+    x.set_symmetry(s.ops);
+    FockModel& m = response_model(x, x.run());
+    INFO(std::string(method));
+    m.jk(true);
+    CHECK(m.reduced_jk_bytes() > 0);
+    m.jk();
+    CHECK((m.reduced_jk_bytes() > 0) == (std::string(method) == "hf"));
+  }
+  // COSX: one J tensor
+  SCF c = make_scf(s.m, options_for({"hf", JKMethod::COSX}));
+  c.set_symmetry(s.ops);
+  FockModel& m = response_model(c, c.run());
+  const JKBuilder* j = static_cast<CosxBuilder*>(m.jk())->j_builder();
+  CHECK_FALSE(static_cast<const RIBuilder*>(j)->reduced());
+  CHECK(static_cast<CosxBuilder*>(m.jk(true))->j_builder() == j);
 }
 
 TEST_CASE("symmetry: build_response of the RI builder of the unique shells") {

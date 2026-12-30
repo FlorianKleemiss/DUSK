@@ -215,7 +215,9 @@ int FockModel::reduced_level(int level, bool cosx, const char* what) const {
 JKBuilder* FockModel::jk(bool reduced) {
   if (cosx_) {
     std::shared_ptr<JKBuilder>* j = &cx_j_;
-    if (ri_ && reduced && !cx_red_ && reduced_ri && ri_reduced()) {  // the RI-J of the unique shells for the reduced COSX
+    // one RI-J tensor at a time: the whole one, once made, serves the reduced COSX as well
+    if (!reduced && !jk_ && cx_j_red_) cx_red_.reset(), cx_j_red_.reset(), built_jk_ = built_sr_ = nullptr;
+    if (ri_ && reduced && !cx_red_ && !jk_ && reduced_ri && ri_reduced()) {  // the RI-J of the unique shells for the reduced COSX
       Timer tm("jk_setup");
       const RISymmetry sym{aux_sym_, false};
       if (!cx_j_red_) cx_j_red_ = std::make_shared<RIBuilder>(*basis_, *aux_, opt_, 0.0, ri_single(opt_), &sym);
@@ -265,14 +267,21 @@ bool FockModel::ri_reduced() {
   return true;
 }
 
+double FockModel::reduced_jk_bytes() const {
+  return (jk_red_ ? (double)jk_red_->held_bytes() : 0.0) + (jk_sr_red_ ? (double)jk_sr_red_->held_bytes() : 0.0);
+}
+
 JKBuilder* FockModel::ri(bool sr, bool reduced) {
   std::unique_ptr<JKBuilder>& own = reduced ? (sr ? jk_sr_red_ : jk_red_) : (sr ? jk_sr_ : jk_);
   if (own) return own.get();
-  // the other kind goes first when both do not fit the J/K share together; its next use makes it again
+  // the other kind goes first when both do not fit the J/K share together, or (Kohn-Sham) what the plan of the XC object
+  // leaves, which is one kind only; its next use makes it again
+  // shortcut: that plan is a limit, a small molecule fills little of it; test the XC object's bytes when the repeated
+  // tensors of runs that alternate cost too much
   std::unique_ptr<JKBuilder>&other = reduced ? jk_ : jk_red_, &other_sr = reduced ? jk_sr_ : jk_sr_red_;
   const double held = (other ? (double)other->held_bytes() : 0.0) + (other_sr ? (double)other_sr->held_bytes() : 0.0);
   const double mine = reduced ? (double)ri_red_bytes_ : plan_.jk + plan_.jk_sr;
-  if (held > 0 && held + mine > 0.75 * plan_.total) other.reset(), other_sr.reset(), built_jk_ = built_sr_ = nullptr;
+  if (held > 0 && held + mine > (ks_ ? plan_.total - plan_.scf - plan_.xc : 0.75 * plan_.total)) other.reset(), other_sr.reset(), built_jk_ = built_sr_ = nullptr;
   Timer tm("jk_setup");
   const Options o = ri_options(sr);
   const double omega = sr ? omega_ : 0.0;
@@ -296,9 +305,9 @@ JKBuilder* FockModel::cosx(std::unique_ptr<JKBuilder>& own, bool reduced, double
   if (!own) {
     Timer tm("jk_setup");
     // the builder the constructor made for the whole grid (a model without a symmetry) has them already
-    if (const auto* whole = static_cast<const CosxBuilder*>((omega == 0 ? jk_ : jk_sr_).get()); whole && !plan) {
-      plan = whole->plan();
-      if (j == &cx_j_) *j = whole->shared_j();
+    if (const auto* whole = static_cast<const CosxBuilder*>((omega == 0 ? jk_ : jk_sr_).get()); whole) {
+      if (!plan) plan = whole->plan();
+      if (j == &cx_j_ && !*j) *j = whole->shared_j();
     }
     Options o = cosx_options();
     if (reduced) {

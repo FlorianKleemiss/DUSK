@@ -128,7 +128,8 @@ gradient recomputes the whole tensor in batches and is that of the whole builder
 the whole one is, when its columns are more than 0.7 of the auxiliary functions, when its tensor does not fit the J/K
 share of `memory_mb` (there is no integral-direct reduced RI), or when equivalent atoms carry different auxiliary shells.
 Reduced and whole builders that do not fit the share together replace each other (the next build of the other kind is a
-full one, and computes the integrals again). `verbosity` 2 names the builder and its MB. Occupied-orbital K
+full one, and computes the integrals again). With a functional they always do, because the XC object has the rest of
+`memory_mb`. COSX holds one RI-J tensor: once the whole one exists, the reduced COSX uses it too. `verbosity` 2 names the builder and its MB. Occupied-orbital K
 (`ri_occ_k_from`) and `step_response` are not used with a reduced builder.
 
 Against the whole builder, both averaged (tests): J and K 1e-10 or better (ill-conditioned metric with 8 dropped
