@@ -1018,6 +1018,49 @@ TEST_CASE("solver: set_fock_projector keeps the symmetry it projects onto") {
   CHECK(std::abs(same.s_squared) < 1e-6);
 }
 
+// Three He atoms in a tilted equilateral triangle, s functions only, so that the rotation about the axis just permutes the
+// atoms. The grids do not have it: the Fock matrix's change at the switch to the final grid has to be projected too
+TEST_CASE("solver: set_fock_projector also projects the change to the final COSX and XC grids") {
+  Molecule mol;
+  const double u[3] = {0.8, 0.6 * std::cos(0.4), 0.6 * std::sin(0.4)}, v[3] = {-0.6, 0.8 * std::cos(0.4), 0.8 * std::sin(0.4)};
+  std::vector<bite::Shell> shells;
+  for (int a = 0; a < 3; ++a) {
+    const double t = 0.3 + a * 2 * 3.14159265358979323846 / 3;
+    std::array<double, 3> p;
+    for (int k = 0; k < 3; ++k) p[k] = 1.3 * (std::cos(t) * u[k] + std::sin(t) * v[k]);
+    mol.atoms.push_back({2, p});
+    for (double e : {20.0, 4.0, 1.0, 0.3}) shells.push_back({0, p, {e}, {1.0}, 1, a});
+  }
+  const bite::Basis basis(std::move(shells), bite::Angular::Spherical);
+  const auto rotation = [](std::vector<Matrix>& F) {
+    for (Matrix& f : F) {
+      const Matrix A = f;
+      for (int i = 0; i < 12; ++i)
+        for (int j = 0; j < 12; ++j) f(i, j) = (A(i, j) + A((i + 4) % 12, (j + 4) % 12) + A((i + 8) % 12, (j + 8) % 12)) / 3;
+    }
+  };
+  for (bool cosx : {true, false}) {
+    Options o;
+    o.verbosity = 0, o.guess = Guess::Core;
+    if (cosx) o.jk = JKMethod::COSX;
+    else o.method = "pbe", o.xc_coarse_level = 1, o.xc_grid_final = 1e-5;
+    double off[2];
+    for (bool project : {false, true}) {
+      SCF scf(mol, basis, o);
+      if (project) scf.set_fock_projector(rotation);
+      const Result r = scf.run();
+      REQUIRE(r.converged);
+      std::vector<Matrix> P{r.wfn.D[0]};
+      rotation(P);
+      la::axpy(P[0], -1.0, r.wfn.D[0]);
+      off[project] = la::maxabs(P[0]);
+    }
+    MESSAGE(std::string(cosx ? "COSX" : "PBE"), ": asymmetry of the density ", off[0], ", projected ", off[1]);
+    CHECK(off[0] > 1e-7);
+    CHECK(off[1] < 1e-10);
+  }
+}
+
 TEST_CASE("solver: hessian_df B3LYP water reaches the exact energy with fitted Hessian products") {
   Options o = tight();
   o.method = "b3lyp";
