@@ -13,6 +13,7 @@
 #include "core/linalg.hpp"
 #include "core/symmetry.hpp"
 #include "dusk/ecp.hpp"
+#include "x2c/x2c.hpp"
 
 using namespace dusk;
 using testing_dusk::make_mol;
@@ -136,6 +137,12 @@ Matrix square(std::size_t n, std::vector<double> a) {
   return M;
 }
 
+Molecule ch3br() {
+  Molecule m = ch3i();
+  for (auto& a : m.atoms)
+    if (a.Z == 53) a.Z = 35;
+  return m;
+}
 }  // namespace
 
 TEST_CASE("symmetry: rotation blocks are an orthogonal representation") {
@@ -227,6 +234,7 @@ TEST_CASE("symmetry: overlap and core Hamiltonian are invariant") {
                                 {"NH3 g", nh3(), "cc-pvqz", true, false},
                                 {"benzene aux", benzene(), "def2-universal-jkfit", false, false},
                                 {"CH3I aux", ch3i(), "def2-universal-jkfit", false, false},
+                                {"CH3Br", ch3br(), "def2-svp", true, false},
                                 {"CH3I ECP", ch3i(), "def2-svp", true, true}};
   double es = 0, eh = 0, ea = 0;
   unsigned seed = 20;
@@ -260,6 +268,11 @@ TEST_CASE("symmetry: overlap and core Hamiltonian are invariant") {
     const double h = invariance(sym, g.order(), H);
     MESSAGE(c.name << ": H " << h);
     eh = std::max(eh, h);
+    if (!c.ecp && n < 200) {
+      const double x = invariance(sym, g.order(), x2c_core_hamiltonian(basis, nuclei, Options{}));
+      MESSAGE(c.name << ": X2C H " << x);
+      eh = std::max(eh, x);
+    }
   }
   MESSAGE("d: S " << es << " H " << eh << " average(S)-S " << ea);
   CHECK(es <= 1e-10);
