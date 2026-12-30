@@ -39,6 +39,7 @@
 #include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 #include "dusk/solvent.hpp"
+#include "dusk/symmetry.hpp"
 #include "dusk/tddft.hpp"
 #include "dusk/version.hpp"
 
@@ -347,6 +348,12 @@ int run(Keys& K) {
   o.xc_grid_switch = K.d("xc_grid_switch", o.xc_grid_switch);
   o.xc_grid_final = K.d("xc_grid_final", o.xc_grid_final);
 
+  // point-group symmetry (dusk/symmetry.hpp): auto moves the atoms to symmetric positions before the basis is made
+  const bool want_symmetry = K.choice("symmetry", "off", {"off", "auto"}) == "auto";
+  const double symmetry_tolerance = K.d("symmetry_tolerance", 1e-3);
+  if (!(symmetry_tolerance > 0)) fail("symmetry_tolerance must be > 0");
+  if (K.kv.count("symmetry_tolerance") && !want_symmetry) fail("'symmetry_tolerance' needs symmetry=auto");
+
   const std::string dispersion = K.choice("dispersion", "none", {"none", "d4", "d3bj", "d3zero"});
   const std::string d4_name = K.s("d4_functional", o.method);
   const std::string d3_name = K.s("d3_functional", o.method);
@@ -572,6 +579,14 @@ int run(Keys& K) {
       pcs.push_back({q, {x * to_bohr, y * to_bohr, z * to_bohr}});
     }
   }
+  std::vector<dusk::SymmetryOperation> symmetry_ops;
+  if (want_symmetry && (optimise || (want_freq && !freq_analytic))) {  // atoms move: the SCFs run without symmetry
+    std::fprintf(stderr, "dusk_cli: symmetry=auto ignored: task=opt and finite-difference frequencies move the atoms\n");
+  } else if (want_symmetry) {
+    double shift = 0;
+    symmetry_ops = dusk::find_symmetry(mol, symmetry_tolerance, &shift);
+    std::fprintf(stderr, "dusk_cli: symmetry: group of order %zu, largest atom shift %.2e bohr\n", symmetry_ops.size(), shift);
+  }
   // the SCF of a geometry: basis, ECP, auxiliary basis and the external terms on these atoms
   std::size_t pc_term = 0;
   auto build = [&](const dusk::Molecule& at) {
@@ -581,6 +596,7 @@ int run(Keys& K) {
     if (lower(aux_name) != "none") s.set_aux_basis(aux_by_name(at, b, aux_name));
     if (!field.empty()) s.add_perturbation(dusk::electric_field(s, {field[0], field[1], field[2]}), 1.0);
     if (!pcs.empty()) pc_term = s.add_perturbation(dusk::point_charges(s, pcs), 1.0);
+    s.set_symmetry(symmetry_ops);
     return s;
   };
 
@@ -633,6 +649,11 @@ int run(Keys& K) {
   // ---- SCF ----
   const dusk::Result r = scf.run();
   const dusk::Molecule& m = scf.molecule();  // with the ECP cores
+  if (!symmetry_ops.empty()) {
+    std::fprintf(stderr, "dusk_cli: symmetry: order %d used in the SCF\n", r.symmetry_order);
+    if (r.symmetry_broken)
+      std::fprintf(stderr, "dusk_cli: warning: symmetry dropped during the SCF (a spin density does not have it)\n");
+  }
   const Props P(scf);
   DensityDump dump;
   dump.spins = r.wfn.unrestricted;
@@ -665,6 +686,8 @@ int run(Keys& K) {
                  {"orbital_energies", obj(eps)},
                  {"dipole", arr3(P.dipole(D))},
                  {"mulliken_charges", arr(P.mulliken(D))}};
+  if (!symmetry_ops.empty())
+    scf_out.insert(scf_out.end(), {{"symmetry_order", num(r.symmetry_order)}, {"symmetry_broken", boolean(r.symmetry_broken)}});
   std::vector<int> z, zeff;
   for (std::size_t a = 0; a < m.atoms.size(); ++a) z.push_back(m.atoms[a].Z), zeff.push_back(static_cast<int>(m.z_eff(a)));
   Obj res = {{"program", str(std::string("dusk ") + dusk::version_string())},

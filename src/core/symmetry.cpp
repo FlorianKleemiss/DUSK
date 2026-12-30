@@ -352,6 +352,22 @@ double symmetrise(Molecule& m, std::vector<SymmetryOperation>& ops) {
   return moved;
 }
 
+std::vector<SymmetryOperation> find_symmetry(Molecule& m, double tolerance, double* shift) {
+  if (shift) *shift = 0;
+  for (double factor : {1.0, 2.0, 4.0, 8.0}) {
+    auto ops = detect_symmetry(m, factor * tolerance);
+    if (ops.size() == 1) break;  // a larger tolerance is for a set that is no group, not for finding more
+    Molecule moved = m;
+    try {
+      const double d = symmetrise(moved, ops);
+      m = std::move(moved);
+      if (shift) *shift = d;
+      return ops;
+    } catch (const std::invalid_argument&) {}  // no group at this tolerance
+  }
+  return {{kUnit, {0, 0, 0}}};
+}
+
 SymmetryGroup::SymmetryGroup(std::vector<SymmetryOperation> ops, const Molecule& mol)
     : ops_(std::move(ops)), pos_(positions_of(mol)) {
   const std::size_t h = ops_.size(), n = pos_.size();

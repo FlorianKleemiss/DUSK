@@ -16,6 +16,7 @@ grids is computed. Every finite point group is allowed, with axes in any orienta
 | 3 | RI-J and RI-K with unique auxiliary shells | done (branch) |
 | 4 | Second-order SCF on the reduced builders | done (branch) |
 | 5 | Direct and stored exact J/K with unique shell quartets (needs BITE) | done (branch); BITE part: draft RealUranar/BITE#56 |
+| 6 | interfaces: `find_symmetry`, `dusk_cli symmetry=auto`, C API, python ctypes (user guide) | done (branch) |
 
 Not planned here: periodic boundary conditions, irrep labels, occupations per irrep, and savings in gradients, Hessians,
 TDDFT and the correlated methods. Those keep using the full builders and grids.
@@ -41,7 +42,13 @@ solution can be a saddle point of the energy. A run without symmetry often leave
 Closed-shell example: TiO singlet ends 9.6e-3 Eh too high with symmetry, and a restricted DIIS run gives no message.
 
 The Fock matrices of the SCF are averaged over the group, and `SCF::gradient` of such a run is projected (the gradients
-of the user's perturbations are added unprojected). There is no input-file, command-line or C interface for it yet.
+of the user's perturbations are added unprojected). `ri_single_precision` with the reduced RI builders is about 4 times less accurate in J than without symmetry (benzene
+def2-SVP: 2e-6 against 6e-7 Eh; the single-precision one-centre rows of equal atoms round the same way). Not fixed.
+Interfaces: `dusk_cli symmetry=auto`, `dusk_find_symmetry` and
+`dusk_set_symmetry` in C, the python wrappers (user guide, "Point-group symmetry").
+With an implicit solvent the surface points are only approximately symmetric and their Fock term is averaged with the
+rest: the energy stays (5e-10 Eh, benzene and NH3 in water), but the density is stationary in the symmetric space only,
+and gradient and dipole differ from the run without symmetry by about 1e-5 atomic units.
 Ignored with `set_jk_builder`, `Options::broken_symmetry` and `Reference::RestrictedOpen`.
 
 A factory of `optimize_scf` or `hessian_fd_scf` must return an SCF with exactly the atoms it was given (1e-8 bohr, else
@@ -170,6 +177,14 @@ reduced tensors leave of `memory_mb`.
 
 A degenerate open shell (benzene cation, CH4 cation) has several SCF solutions; runs with reduced and with whole builders
 may end in different ones, also in a saddle point if the stability check is off. That is the SCF, not the integrals.
+
+**The density is averaged before it goes into a skeleton.** A skeleton is right for an invariant density only, and its
+error is linear in what is not invariant. The density of an averaged F is invariant to 1e-11 only (rounding, more with
+small overlap eigenvalues), which gave 5e-9 Eh for benzene def2-TZVP and 2e-8 Eh for def2-SVPD 300 A from the origin.
+`FockModel::build` therefore averages D over the group for the reduced builders, the reduced grids and the energy
+(with that: 1.2e-11 Eh or better in 13 such cases; test "slow-symmetry: exact builders with a diffuse basis far from
+the origin"). `FockModel::response` still passes a step whose asymmetry is below the limit as it is: that changes
+steps, not the converged energy.
 
 Against the whole builders, both averaged (tests): J and K 1.2e-11 or better, SCF energies 8e-11 Eh, gradients 2e-12 Eh/bohr,
 the same iteration counts. Stored bytes, def2-SVP: H2O 0.69, NH3 0.46, C2H4 0.37, CO2 0.58, benzene and SF6 0.12 of the

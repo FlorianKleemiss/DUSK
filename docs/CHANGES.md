@@ -5,6 +5,13 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-30
 
+- Symmetric runs: `FockModel::build` averages the density over the group before the reduced builders, grids and the
+  energy use it. What rounding left of its asymmetry (1e-11) gave up to 2e-8 Eh with exact J/K in diffuse or large
+  basis sets. Test: test_symmetry "slow-symmetry: exact builders with a diffuse basis far from the origin". [symmetry-scf]
+- The point-group symmetry reaches the interfaces: `dusk::find_symmetry` (detect and symmetrise), `dusk_cli
+  symmetry=off|auto` (default off; `symmetry_tolerance`), C API `dusk_find_symmetry`, `dusk_set_symmetry`, appended
+  `dusk_result.symmetry_order` / `symmetry_broken`, and the python ctypes wrappers. Tests: test_symmetry "symmetry:
+  find_symmetry ...", test_capi "capi: symmetry ...", test_cli "cli: symmetry=auto ...". [symmetry-scf]
 - A symmetric run with DUSK's exact J and K (direct or stored) computes the symmetry-unique shell quartets only (needs
   BITE's `ShellSymmetry`), as does the exact J of COSX without an auxiliary basis; energies and gradients are those of the
   whole builders (8e-11 Eh). The whole stored tensor is made only when something needs it. Not with a J/K callback,

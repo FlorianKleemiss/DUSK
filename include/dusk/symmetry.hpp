@@ -25,4 +25,10 @@ std::vector<SymmetryOperation> detect_symmetry(const Molecule& m, double toleran
 /// form a group or do not permute the atoms.
 double symmetrise(Molecule& m, std::vector<SymmetryOperation>& ops);
 
+/// detect_symmetry and symmetrise in one call, for the interfaces: where the set detected at `tolerance` is no group, the
+/// tolerance is doubled, up to 8 times the given one. Returns the operations and moves the atoms (`shift`: the largest
+/// displacement, bohr). Order 1 (identity only; none found): m is untouched, shift 0. Throws only for what
+/// detect_symmetry refuses. Call before the basis is made.
+std::vector<SymmetryOperation> find_symmetry(Molecule& m, double tolerance, double* shift = nullptr);
+
 }  // namespace dusk

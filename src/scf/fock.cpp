@@ -534,6 +534,13 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   }
   // the accumulated J/K and the incremental Vxc belong to one object: a switch between them forces a full pass
   const bool red = inv && group_ && reduced_quadratures;
+  // skeletons are linear in what is left of D's asymmetry, and energies and averages inherit it (5e-9 Eh from 1e-11)
+  std::vector<Matrix> Dinv;
+  if (red) {
+    Timer tm("symmetry");
+    Dinv = D, symmetrise_matrices(Dinv);
+  }
+  const std::vector<Matrix>& Ds = red ? Dinv : D;
   if (red) adopt_group();  // before built_red_* is read: another group's objects force a full build
   const bool x_switched = ks_ && int(red) != built_red_x_;
   built_red_x_ = red && ks_;
@@ -559,13 +566,14 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     ~OccOff() { if (jk) jk->set_occupied_only(false); }
   } occ_off{part ? jk : nullptr};
   full = full || occ || last_occ || (kacc_low_ && !low);  // a double K after single-precision ones: not on top of them
-  std::vector<Matrix> dd = same ? std::vector<Matrix>() : D, J, K, KS;
+  std::vector<Matrix> dd = same ? std::vector<Matrix>() : full ? Ds : D, J, K, KS;
   if (!full && !same)
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
+  if (!full && !same && red) symmetrise_matrices(dd);
   if (!same) {
     Timer tm("jk_build");
-    build_spins(*jk, occ ? Cocc : nullptr, occ ? D : dd, &J, ax_ != 0 ? &K : nullptr);
-    if (jk_sr) build_spins(*jk_sr, occ ? Cocc : nullptr, occ ? D : dd, nullptr, &KS);
+    build_spins(*jk, occ ? Cocc : nullptr, occ ? Ds : dd, &J, ax_ != 0 ? &K : nullptr);
+    if (jk_sr) build_spins(*jk_sr, occ ? Cocc : nullptr, occ ? Ds : dd, nullptr, &KS);
   }
   last_low = same && mixed ? kacc_low_ : low;
   if (!same) last_occ = part;
@@ -585,7 +593,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   if (ks_ && !(same && xc_full_ && !mixed && !x_switched)) {
     dft::XC* xc = active_xc(red);
     Timer tm("xc");
-    exc_ = xc->evaluate(D, Vxc_, xc_incremental);
+    exc_ = xc->evaluate(Ds, Vxc_, xc_incremental);
     if (coarse_xc && !red) {
       std::vector<Matrix> Vc = Vxc_;
       const double ec = exc_;
@@ -621,9 +629,9 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   la::axpy(Dt, 1.0, D[uhf_ ? 1 : 0]);
   double e1 = 0, ex = 0;
   for (int s = 0; s < ns; ++s) {
-    e1 += w * la::dot(D[s], H_);
-    if (ax_ != 0) ex -= 0.5 * w * ax_ * la::dot(D[s], Kacc_[s]);
-    if (bx_ != 0) ex -= 0.5 * w * bx_ * la::dot(D[s], KSacc_[s]);
+    e1 += w * la::dot(Ds[s], H_);
+    if (ax_ != 0) ex -= 0.5 * w * ax_ * la::dot(Ds[s], Kacc_[s]);
+    if (bx_ != 0) ex -= 0.5 * w * bx_ * la::dot(Ds[s], KSacc_[s]);
   }
   double epert = 0, esolv = 0;
   bool solvent = false;
@@ -648,7 +656,8 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     Timer tm("symmetry");
     symmetrise_matrices(F), averaged = true;
   }
-  const double ec = 0.5 * la::dot(Dt, Jt);
+  double ec = red ? 0 : 0.5 * la::dot(Dt, Jt);  // without symmetry as before, bit for bit
+  for (int s = 0; red && s < 2; ++s) ec += 0.5 * la::dot(Ds[uhf_ ? s : 0], Jt);
   double E = enuc_ + e1 + ec + ex + exc + epert;
   if (solvent) E += esolv;
   if (parts) {

@@ -24,6 +24,7 @@
 #include "dusk/opt.hpp"
 #include "dusk/perturbation.hpp"
 #include "dusk/response.hpp"
+#include "dusk/symmetry.hpp"
 #include "dusk/tddft.hpp"
 #include "integrals/jk_builders.hpp"
 #include "scf/fock.hpp"
@@ -233,6 +234,32 @@ TEST_CASE("symmetry: detected group orders and exact symmetrisation") {
   const SymmetryGroup g = exact_group(b);
   CHECK(g.unique_atoms() == std::vector<std::size_t>{0, 1});
   CHECK(g.orbit_sizes() == std::vector<std::size_t>{6, 6});
+}
+
+TEST_CASE("symmetry: find_symmetry on rounded coordinates and without symmetry") {
+  struct Case {
+    Molecule m;
+    std::size_t order;
+  };
+  for (const Case& c : {Case{rounded(benzene()), 24}, Case{rounded(tilted(nh3(), 5)), 6},
+                        Case{rounded(testing_dusk::water()), 4}}) {
+    CAPTURE(c.order);
+    Molecule m = c.m;
+    double shift = -1;
+    const auto ops = find_symmetry(m, 1e-3, &shift);
+    REQUIRE(ops.size() == c.order);
+    CHECK(shift >= 0);
+    CHECK(shift <= 2e-4);
+    MESSAGE("order " << c.order << " shift " << shift);
+    CHECK_NOTHROW(SymmetryGroup(ops, m));  // the atoms on their images within 1e-10 bohr
+  }
+  Molecule m = make_mol({{6, {0, 0, 0}}, {1, {0.3, 0.2, 1.0}}, {9, {1.3, 0, -0.4}}, {17, {-0.8, 1.4, -0.5}},
+                         {35, {-0.7, -1.6, -0.6}}});
+  const Molecule before = m;
+  double shift = -1;
+  CHECK(find_symmetry(m, 1e-3, &shift).size() == 1);
+  CHECK(shift == 0);
+  for (std::size_t i = 0; i < m.atoms.size(); ++i) CHECK(m.atoms[i].position == before.atoms[i].position);
 }
 
 TEST_CASE("symmetry: overlap and core Hamiltonian are invariant") {
@@ -2651,6 +2678,26 @@ TEST_CASE("slow-symmetry: SCF with the exact builders of the unique shell quarte
   exact_hf_against_plain("CH4", prepared(ch4(), 195));
   exact_hf_against_plain("SF6", prepared(octahedron(), 196));
   exact_hf_against_plain("PtCl4 2-", prepared(ptcl4(), 197));
+}
+
+TEST_CASE("slow-symmetry: exact builders with a diffuse basis far from the origin (rounding asymmetry of D)") {
+  // a density that is invariant to 1e-11 only gave -2e-8 Eh here before FockModel::build averaged it for the skeletons
+  Molecule far = benzene();
+  for (auto& a : far.atoms)
+    for (double& x : a.position) x += 567.0;
+  const Sys s = prepared(far, 199);
+  const Options o = options_for({"hf", JKMethod::Direct});
+  double e[2];
+  for (int sym = 0; sym < 2; ++sym) {
+    SCF scf = make_scf(s.m, o, "def2-svpd");
+    if (sym) scf.set_symmetry(s.ops);
+    const Result r = scf.run();
+    CHECK(r.converged);
+    CHECK(r.symmetry_order == (sym ? 24 : 1));
+    e[sym] = r.energy;
+  }
+  MESSAGE("benzene def2-SVPD at 300 A: with - without symmetry " << e[1] - e[0]);
+  CHECK(std::abs(e[1] - e[0]) <= 1e-9);
 }
 
 TEST_CASE("symmetry: exact builders of the unique shell quartets and memory_mb") {
