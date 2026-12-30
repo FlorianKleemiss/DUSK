@@ -346,6 +346,7 @@ int run(Keys& K) {
   o.xc_coarse_level = K.i("xc_coarse_level", o.xc_coarse_level);
   o.xc_grid_switch = K.d("xc_grid_switch", o.xc_grid_switch);
   o.xc_grid_final = K.d("xc_grid_final", o.xc_grid_final);
+  const bool nosym = K.b("nosym", false);
 
   const std::string dispersion = K.choice("dispersion", "none", {"none", "d4", "d3bj", "d3zero"});
   const std::string d4_name = K.s("d4_functional", o.method);
@@ -525,6 +526,9 @@ int run(Keys& K) {
     if (dispersion == "d4" && bare == "dsdpbep86" && !K.has("d4_functional"))
       fail(o.method + ": give d4_functional= (dftd4's dsdpbep86 set may belong to another DSD-PBEP86 parametrisation)");
   }
+  // the symmetry of the molecule in closed-shell runs that end with the SCF: what follows it needs builders for any density,
+  // and an open shell may have a lower state without the symmetry
+  o.symmetry = !nosym && o.reference == dusk::Reference::Restricted && !optimise && !want_freq && !want_gradient && post.empty() && td == "none" && !dusk::is_double_hybrid(o.method);
   if (optimise && dispersion == "d4") fail("task=opt: D4 has no gradient here (dispersion=d3bj or d3zero)");
   // COSX (docs/cosx.md "Gradient", "Frequencies"): a gradient, and frequencies by its differences, without the overlap
   // fit only; no analytic Hessian. Refused here, before the SCF, so that no SCF runs and no output file (molden,

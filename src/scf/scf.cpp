@@ -235,7 +235,7 @@ struct SCF::Impl {
   // Kept across run(): the J/K builders and XC grid (in the FockModel), rebuilt when the options they were made for
   // change; S and H, recomputed when the integral threshold changes. set_aux_basis and set_ecp drop the model.
   using ModelKey = std::tuple<std::string, Reference, JKMethod, double, double, std::string, int, int, int, bool, bool, int,
-                              std::string, Spill, int, bool, bool, GridPruning, int>;
+                              std::string, Spill, int, bool, bool, GridPruning, int, bool>;
   std::unique_ptr<FockModel> fock;
   ModelKey fock_key;
   double h_threshold = 0;
@@ -251,14 +251,33 @@ struct SCF::Impl {
   ModelKey model_key() const {
     return {opt.method, opt.reference, opt.jk, opt.integral_threshold, opt.memory_mb, opt.eri_file, opt.grid_level, opt.grid_radial_points,
             opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill,
-            opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule, opt.grid_pruning, opt.xc_coarse_level};
+            opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule, opt.grid_pruning, opt.xc_coarse_level,
+            opt.symmetry && !opt.stability_check && opt.broken_symmetry == 0};
   }
 
-  Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { init(); }
+  Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { exact_symmetry(), init(); }
 
   /// The checks SCF::gradient and hessian_analytic share; `who` starts every message
   void check_derivative(const Result& r, const std::string& who);
 
+  // Options::symmetry: the atoms, and everything on them, on exactly symmetric positions
+  bool exact_symmetry() {
+    if (!opt.symmetry || opt.stability_check || opt.broken_symmetry != 0 || !terms.empty() || opt.solvent.active() || jk_hook || !symmetrise(mol)) return false;
+    on_atoms(basis);
+    return true;
+  }
+  // the shells of b where the atoms are (Options::symmetry moves those by < 1e-5 bohr)
+  void on_atoms(bite::Basis& b) const {
+    std::vector<bite::Shell> sh(b.input_shells().begin(), b.input_shells().end());
+    bool moved = false;
+    for (bite::Shell& s : sh) {
+      if (s.atom < 0 || s.atom >= (int)mol.atoms.size()) continue;
+      const auto& p = mol.atoms[(std::size_t)s.atom].position;
+      if (s.center == p || std::hypot(s.center[0] - p[0], s.center[1] - p[1], s.center[2] - p[2]) > 1e-4) continue;
+      s.center = p, moved = true;
+    }
+    if (moved) b = bite::Basis(std::move(sh), b.angular(), b.normalization());
+  }
   void set_ecp(std::vector<bite::EcpCenter> centers) {
     if (centers.empty()) return;  // nothing changes, not even the bits of H
     if (opt.relativity != Relativity::None) throw std::invalid_argument(kX2CEcp);
@@ -272,6 +291,8 @@ struct SCF::Impl {
     }
     mol.ncore = std::move(nc);
     ecp = std::move(centers);
+    if (opt.symmetry)
+      for (auto& c : ecp) c.position = mol.atoms[(std::size_t)c.atom].position;
     init();
   }
 
@@ -322,7 +343,12 @@ Result SCF::Impl::run() {
   const TimerScope scope(timers);
   run_stamp = 0;  // a run() that throws leaves no Result that SCF::gradient accepts
   validate(opt);
-  if (h_stale()) init();
+  if (exact_symmetry() || h_stale()) init();
+  if (opt.symmetry) {
+    if (aux) on_atoms(*aux);
+    if (hessian_aux) on_atoms(*hessian_aux);
+    if (guess_basis) on_atoms(*guess_basis);
+  }
   if (opt.hessian_df && !hessian_aux) throw std::invalid_argument("Options::hessian_df needs an auxiliary basis: call SCF::set_hessian_aux_basis");
   // ROHF: WARNING - HIGHLY EXPERIMENTAL, DO NOT USE YET; read the warning at the top of src/scf/rohf.hpp before
   // touching any rohf branch. Held as an unrestricted wavefunction whose spin blocks carry the same orbitals.
@@ -720,6 +746,7 @@ Result SCF::Impl::run() {
     model.occ_only_k = occ_k && !second && !soscf_on && it > 1;  // the first step needs all of K(D)
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
     model.low_precision_k = model.occ_only_k = false;
+    if (model.symmetry_error > FockModel::kSymmetryLost) return r;  // SCF::run() starts again without Options::symmetry
     bool built_low = model.last_low;
 
     auto shift_diis = [&](const std::vector<Matrix>& dF) {  // the stored Fock matrices and their commutators as the final grid would have given them
@@ -1318,6 +1345,16 @@ Result SCF::run() {
   Result r;
   try {
     r = impl_->run();
+    if (impl_->fock && impl_->fock->symmetric()) {
+      const bool lost = impl_->fock->symmetry_error > FockModel::kSymmetryLost;
+      impl_->fock.reset(), impl_->run_stamp = 0;  // its builders take symmetric densities only
+      if (lost) {
+        if (impl_->opt.verbosity >= 1) std::printf("     the density is not symmetric: starting again without Options::symmetry\n");
+        const bool on = std::exchange(impl_->opt.symmetry, false);
+        r = impl_->run();
+        impl_->opt.symmetry = on;
+      }
+    }
   } catch (...) {
     if (!impl_->opt.eri_file.empty()) {
       try {

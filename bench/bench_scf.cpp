@@ -84,6 +84,8 @@ int main(int argc, char** argv) {
           if (k == "guess") o.guess = v == "core" ? Guess::Core : v == "small" ? Guess::SmallBasis : Guess::SAD;
           if (k == "adiis") o.adiis = v != "0";
           if (k == "soscf") o.soscf = v != "0";
+          if (k == "sym") o.symmetry = v != "0";
+          if (k == "thr") o.integral_threshold = std::atof(v.c_str());
           if (k == "mixed") o.ri_mixed_precision = v != "0";
           if (k == "uhf") o.reference = v != "0" ? Reference::Unrestricted : Reference::Restricted;
           if (k == "mult") mult = std::atoi(v.c_str());

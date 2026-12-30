@@ -16,6 +16,10 @@ covers it. Commits and branches in brackets.
 - Becke weights over all atoms at once and without atoms that cannot change a weight: 26 -> 7.6 s for 476 atoms at level 3.
 - The `dusk` target takes the compile options of the BITE submodule (instruction set, contraction), and `win-clang-release`
   builds with /Ob2: CMake's default for RelWithDebInfo is /Ob1, which inlines nothing that is not marked inline.
+- `Options::symmetry` (default off): the point-group symmetry of the molecule in the grids of Vxc and COSX and in RI-J from
+  integrals (user guide, "Symmetry"). `dusk_cli` uses it in closed-shell runs that end with the SCF, `nosym=true` switches it off. 476
+  atoms with D2 symmetry, def2-SVP, COSX, 16 threads, together with the COSX work of #49: HF 1270 -> 503 s, B3LYP
+  1447 -> 621 s. Tests: suite `symmetry`. [point-group]
 
 ## 2026-12-28
 

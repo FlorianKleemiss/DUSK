@@ -10,6 +10,7 @@
 #include <bite/drivers.hpp>
 #include <bite/point_potential.hpp>
 
+#include "core/symmetry.hpp"
 #include "dusk/scf.hpp"
 #include "integrals/jk.hpp"
 
@@ -23,10 +24,12 @@ class CosxBuilder final : public JKBuilder {
   /// requested (then a build asking for J throws std::logic_error). omega: the operator as in bite::ExecOptions.
   /// Throws std::invalid_argument for sizes that do not match, std::runtime_error if the grid overlap S_n is singular
   /// or ill-conditioned (smallest eigenvalue relative to S below 1e-2; overlap fit only). plan: the point-potential
-  /// plan of another builder of the same basis (null: a new one).
+  /// plan of another builder of the same basis (null: a new one). symmetry: the points are those of one atom per orbit
+  /// (Molecule::symmetry), S_n and K are averaged over the group; symmetric densities only.
   CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights, const Options& opt,
               double omega, std::unique_ptr<JKBuilder> j,
-              std::shared_ptr<const bite::PointPotentialPlan> plan = nullptr);
+              std::shared_ptr<const bite::PointPotentialPlan> plan = nullptr,
+              std::shared_ptr<const SymmetryMap> symmetry = nullptr);
   ~CosxBuilder() override;
 
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
@@ -107,6 +110,7 @@ class CosxBuilder final : public JKBuilder {
   double fit_eig_[2] = {0, 0};
   Matrix P_;
   std::shared_ptr<const bite::PointPotentialPlan> plan_;
+  std::shared_ptr<const SymmetryMap> sym_;
   std::unique_ptr<JKBuilder> j_;
   std::unique_ptr<CosxBuilder> coarse_;
   std::size_t plan_budget_;

@@ -264,6 +264,14 @@ struct Options {
   /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids
   /// at the density of the switch, and grid_level alone takes over below this one. 0: straight to grid_level.
   double xc_grid_final = 0;
+  /// Uses the symmetry of the molecule (every rotation, reflection, rotoinversion that maps it onto itself within 1e-5 bohr and
+  /// the coordinate axes onto each other, so the grids too; not for linear molecules): the Vxc and COSX grids and RI-J from integrals take one atom or shell pair per orbit and the
+  /// matrices are averaged over the group. The state found has the full symmetry; when the density loses it (degenerate
+  /// frontier orbitals), the run starts again without. The atoms are put on exactly symmetric positions first
+  /// (SCF::molecule() has them). Energy and orbitals only: SCF::gradient and everything else that
+  /// needs the SCF's integrals after run() want a run without it. Left out silently with stability_check, broken_symmetry, a perturbation, a solvent, a
+  /// host J/K builder, VV10 or Cartesian functions.
+  bool symmetry = false;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings
 };

@@ -1,5 +1,7 @@
 #include "dft/grid.hpp"
 
+#include "core/symmetry.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -263,6 +265,8 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, G
   std::vector<double> cxyz, cw;
   std::vector<std::size_t> catom;
   for (std::size_t A = 0; A < na; ++A) {
+    const int orbit = mol.symmetry ? mol.symmetry->orbit[A] : 1;  // one atom stands for its orbit
+    if (!orbit) continue;
     const int Z = mol.atoms[A].Z, row = Z <= 2 ? 0 : Z <= 10 ? 1 : Z <= 18 ? 2 : Z <= 36 ? 3 : Z <= 54 ? 4 : Z <= 86 ? 5 : 6;
     const bool s_block = Z == 3 || Z == 4 || Z == 11 || Z == 12 || Z == 19 || Z == 20 || Z == 37 || Z == 38 ||
                          Z == 55 || Z == 56 || Z == 87 || Z == 88;
@@ -277,7 +281,7 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, G
       const auto& L = rules[kLadder[prune ? region_rule[reg] : k]];
       for (std::size_t g = 0; g < L.size(); g += 4) {
         cxyz.insert(cxyz.end(), {c[0] + r * L[g], c[1] + r * L[g + 1], c[2] + r * L[g + 2]});
-        cw.push_back(wr * L[g + 3]);
+        cw.push_back(orbit * wr * L[g + 3]);
         catom.push_back(A);
       }
     }
