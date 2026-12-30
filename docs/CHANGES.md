@@ -3,6 +3,13 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-30
+
+- Reaction paths: `dusk::find_path` (`dusk/path.hpp`, `dusk_cli task=path`), minima, transition states and the lowest route between two structures, on a
+  Gaussian process trained as the search goes, several energies and gradients at a time. docs/reaction-path.md, suite `path`.
+- Relaxed scans of a bond, an angle or a dihedral: `dusk::relaxed_scan` (`dusk/scan.hpp`, `task=scan`), `OptOptions::hold`, `hold_direction`. Suite `scan`.
+- Optimiser: a DFT grid's small net torque no longer sends larger molecules to Cartesian coordinates (glycine trimer PBE/def2-SVP 62 -> 30 steps).
+
 ## 2026-12-28
 
 - RI-J without exact exchange (LDA, GGA, meta-GGA) keeps the raw three-index integrals and puts the inverse metric on the

@@ -2025,6 +2025,32 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into the optimised energy; `dispersion=d4`
 (no gradient) and double hybrids are refused; `grid_response` and `verbosity` (one line per step) apply.
 
+**Reaction path** (docs/reaction-path.md): `task=path`, or `task=path+freq` for the frequencies at the highest transition state
+
+| key | values (default) | |
+|---|---|---|
+| `xyz_end` | path | the structure at the other end, with its atoms in the order of `xyz` |
+| `path_workers` (1) | | energies and gradients at the same time; `threads` and `memory_mb` are shared among them |
+| `path_explore` (1), `path_detour` (1.5), `path_seed` (1) | | starting paths; displacement (bohr) and random numbers of those after the first |
+| `path_images` (11), `path_error` (1e-3) | | images of a path; hartree, how sure the model has to be of each |
+| `path_relax` | `true` \| `false` (`false`) | minimise every image across the path: computed energies |
+| `path_max_evaluations` (400), `path_max_minima` (8) | | where the search stops |
+| `path_optimize_ends` | `true` \| `false` (`true`) | minimise the two structures first |
+| `path_xyz`, `path_saddles`, `path_points` | paths (none) | the images; the transition states (XYZ, angstrom); every computed point with its gradient (atomic units) |
+
+`opt_convergence` holds for the minima and transition states. JSON: `"reaction_path"`. Exit code 1 when the ends were not connected.
+
+**Relaxed scan** (docs/reaction-path.md): `task=scan`
+
+| key | values (default) | |
+|---|---|---|
+| `scan_atoms` | 2, 3 or 4 numbers from 1 | a bond, an angle (vertex in the middle), a dihedral |
+| `scan_from`, `scan_to` | numbers | angstrom or degrees |
+| `scan_points` (11), `scan_back` (`false`) | | points with both ends; also back from the end, the lower energy of each point kept |
+| `scan_xyz` | path (none) | the minimised structures |
+
+JSON: `"scan"` with `values`, `energies`, `forces` (hartree per bohr or radian) and `geometries`.
+
 **Frequencies** (section 12, "Hessian, frequencies, thermochemistry"; docs/hessian.md)
 
 | key | values (default) | |

@@ -3,7 +3,8 @@
 Minimisation of the energy with respect to the nuclear positions on DUSK's analytic gradients (`SCF::gradient`), or on
 any other energy-and-gradient function. Quasi-Newton (BFGS update) with rational-function (RFO) steps inside a trust
 radius, in redundant internal coordinates with a Lindh model Hessian, and in Cartesian coordinates when the internals
-fail or are asked for. Minima only (no transition states, constraints or scans).
+fail or are asked for. One bond, angle, dihedral or direction can be held (`OptOptions::hold`, `hold_direction`). Relaxed scans and
+transition states: [reaction-path.md](reaction-path.md).
 
 ## API
 
@@ -124,9 +125,10 @@ an `Options` (`Input::options`); a second one would have to override it, so the 
    > 0.75 with a step of at least 0.9 trust: trust = min(2 trust, trust_max). An energy rise larger than half the
    predicted decrease (dE > 0, ratio < -0.5) with trust above trust_min rejects the step: back to the previous geometry
    and its gradient, trust = |step| / 4, new step. Below trust_min rises are accepted (the energy's own noise).
-6. **Invariance checks.** If the gradient carries a net force or torque about the centroid above 1e-4 Eh/bohr (an
-   external field, point charges), the internals cannot follow overall translations and rotations: the optimiser
-   switches to Cartesian coordinates. The threshold is above the force sum of a DFT gradient without grid response.
+6. **Invariance checks.** The internals cannot follow overall translations and rotations. If the part of the gradient that belongs to them
+   (an external field, point charges) is above 1e-4 Eh/bohr at any atom, the optimiser switches to Cartesian coordinates. Until 2026-12-30 the
+   net force and torque themselves were compared with 1e-4: the torque that a DFT grid leaves grows with the molecule, and glycine trimer,
+   sucrose and larger molecules went to Cartesian coordinates and needed twice the steps (glycine trimer PBE/def2-SVP 62 instead of 30).
    An angle of the set that opens beyond 175 degrees rebuilds the internals (model Hessian again), or switches to
    Cartesian coordinates when the new set does not span the molecule.
 7. **Convergence.** After every accepted step, all five criteria of `OptConvergence` (measured per atom as geomeTRIC
@@ -139,7 +141,7 @@ an `Options` (`Input::options`); a second one would have to override it, so the 
    go to `set_guess`; the SCF options are the caller's (use `Convergence::tight()`: the gradient is exact to the
    orbital gradient left by the SCF).
 
-Not done (by design or for later): transition states, constraints, scans, linear-bend coordinates (a linear chain
+Not done (by design or for later): more than one constraint, linear-bend coordinates (a linear chain
 takes the Cartesian path), a Hessian guess from a frequency calculation, GDIIS, line searches. Alanine in the test set
 of the backlog was left out: `tests/ref/geom/alanine.xyz` is the zwitterion, which has no gas-phase minimum (a proton
 moves to the carboxylate), so it is no test of the optimiser.
