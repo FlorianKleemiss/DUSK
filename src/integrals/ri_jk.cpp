@@ -728,7 +728,7 @@ bool RIBuilder::exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::
                 0.0, M.data(), (int)r);
     for (std::size_t i = 0; i < r; ++i)
       for (std::size_t j = 0; j < i; ++j) M(i, j) = M(j, i) = 0.5 * (M(i, j) + M(j, i));
-    lapack_int rr = (lapack_int)r, info = 0;
+    int rr = (int)r, info = 0;
     DUSK_LAPACK(dpotrf)("U", &rr, M.data(), &rr, &info);  // column-major U^T U = row-major L L^T
     if (info != 0) return false;
     cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, (int)n, (int)r, 1.0, M.data(), (int)r, V[k].data(), (int)r);

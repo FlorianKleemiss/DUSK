@@ -8,6 +8,7 @@
 #include <new>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include <bite/drivers.hpp>
@@ -199,6 +200,32 @@ MOIntegrals mo_integrals(const bite::Basis& basis, const Wavefunction& wfn, cons
   return m;
 }
 
+namespace {
+// n x n symmetric matrices <-> their triangles r <= s
+constexpr std::size_t tri(std::size_t n) { return n * (n + 1) / 2; }
+constexpr std::size_t kPackDoubles = std::size_t{1} << 23;  // 64 MB of triangles at a time
+std::size_t pack_batch(std::size_t n) { return std::max<std::size_t>(1, kPackDoubles / std::max<std::size_t>(1, tri(n))); }
+
+void pack(const double* full, std::size_t count, std::size_t n, double* out) {
+#pragma omp parallel for schedule(static)
+  for (std::ptrdiff_t k = 0; k < static_cast<std::ptrdiff_t>(count); ++k) {
+    const double* x = full + static_cast<std::size_t>(k) * n * n;
+    double* t = out + static_cast<std::size_t>(k) * tri(n);
+    for (std::size_t r = 0; r < n; t += n - r, ++r) std::copy_n(x + r * n + r, n - r, t);
+  }
+}
+
+void unpack(const double* in, std::size_t count, std::size_t n, double* full) {
+#pragma omp parallel for schedule(static)
+  for (std::ptrdiff_t k = 0; k < static_cast<std::ptrdiff_t>(count); ++k) {
+    const double* t = in + static_cast<std::size_t>(k) * tri(n);
+    double* x = full + static_cast<std::size_t>(k) * n * n;
+    for (std::size_t r = 0; r < n; ++r)
+      for (std::size_t c = r; c < n; ++c) x[r * n + c] = x[c * n + r] = *t++;
+  }
+}
+}  // namespace
+
 bool MOBlock::fits(double bytes, double budget_bytes, const Options& opt) {
   // bite::mo_eri's symmetric pass holds row buffers of up to max(out / 2, 2^22 doubles) on top of the output
   // shortcut: counts that bound even when mo_eri takes the AO route (smaller), upgrade if blocks near the budget spill needlessly
@@ -250,8 +277,8 @@ MOBlock::MOBlock(const bite::Basis& basis, const Options& opt, double budget_byt
 std::vector<MOBlock> MOBlock::on_disk(const bite::Basis& basis, const Options& opt, double budget_bytes,
                                       const std::vector<std::array<const Matrix*, 2>>& c12, const Matrix& C3, const Matrix& C4,
                                       Rows rows) {
-  const bool third = rows == Rows::Third;
-  const std::size_t nbf = basis.nbf(), nr = C3.cols, ns = C4.cols;
+  const bool third = rows == Rows::Third, sym = !third && &C3 == &C4;
+  const std::size_t nbf = basis.nbf(), nr = C3.cols, ns = C4.cols, nrs = sym ? tri(nr) : nr * ns;
   std::vector<MOBlock> out;
   // the distinct C2 (by address) side by side: the integral pass transforms each once; q0[k] = block k's first column
   std::vector<const Matrix*> c2s;
@@ -260,6 +287,7 @@ std::vector<MOBlock> MOBlock::on_disk(const bite::Basis& basis, const Options& o
   for (const auto& c : c12) {
     const std::size_t np = c[0]->cols, nq = c[1]->cols;
     out.push_back(MOBlock(third ? nr : np, third ? np * nq * ns : nq * nr * ns));
+    if (sym) out.back().tri_ = nr;
     std::size_t at = 0, k = 0;
     for (; k < c2s.size() && c2s[k] != c[1]; ++k) at += c2s[k]->cols;
     if (k == c2s.size()) c2s.push_back(c[1]), nq_all += nq;
@@ -271,24 +299,41 @@ std::vector<MOBlock> MOBlock::on_disk(const bite::Basis& basis, const Options& o
       std::copy_n(M->a.data() + r * M->cols, M->cols, C2.a.data() + r * nq_all + at);
       at += M->cols;
     }
-  const std::size_t hrow = nq_all * nr * ns;  // doubles per AO row of the half-transformed blocks
+  const std::size_t hrow = nq_all * nrs;  // doubles per AO row of the half-transformed blocks
+  double scratch = 8.0 * static_cast<double>(nbf) * static_cast<double>(hrow);  // both steps' files at once
+  for (const auto& c : c12) scratch += 8.0 * static_cast<double>(c[0]->cols) * static_cast<double>(c[1]->cols) * static_cast<double>(nrs);
   std::size_t done = 0;  // blocks complete on disk
   try {
     Timer tm("post_mo_block_disk");
+    require_free_space(opt.scratch_dir, static_cast<std::size_t>(scratch));  // before the integrals, not after them
     // pass 1: one integral pass for all blocks, the half-transformed rows [mu][q][r][s] to disk in AO order
     ScratchFile half(opt.scratch_dir, nbf * hrow * sizeof(double));
     auto mo = [](const Matrix& C) { return bite::MOCoefficients{C.cols, C.a}; };
     bite::ExecOptions e;  // the screening of ao_eri / mo_eri, so every route agrees
     e.nthreads = opt.threads;
     bite::mo_eri_half(basis, mo(C2), mo(C3), mo(C4),
-                      [&](std::size_t, std::size_t, std::span<const double> blk) { half.append(blk.data(), blk.size()); }, e);
+                      [&](std::size_t, std::size_t, std::span<const double> blk) {
+                        if (!sym) {
+                          half.append(blk.data(), blk.size());
+                          return;
+                        }
+                        std::vector<double> t;
+                        const std::size_t n2 = nr * nr, all = n2 ? blk.size() / n2 : 0, step = pack_batch(nr);
+                        for (std::size_t k = 0; k < all; k += step) {
+                          const std::size_t nk = std::min(step, all - k);
+                          t.resize(nk * nrs);
+                          pack(blk.data() + k * n2, nk, nr, t.data());
+                          half.append(t.data(), t.size());
+                        }
+                      }, e);
     // pass 2 per block: out[p][x] = sum_mu C1[mu][p] half[mu][x] over its columns q, batches of p (half the budget)
     // against chunks of mu (the other half); Rows::Third writes each batch as its part [p0, p0 + np) of every row r
     for (std::size_t k = 0; k < c12.size(); ++k) {
       MOBlock& B = out[k];
       const Matrix& C1 = *c12[k][0];
-      const std::size_t np_all = C1.cols, nq = c12[k][1]->cols, brow = nq * nr * ns, off = q0[k] * nr * ns;
-      B.file_ = std::make_unique<ScratchFile>(opt.scratch_dir, B.rows_ * B.row_ * sizeof(double));
+      const std::size_t np_all = C1.cols, nq = c12[k][1]->cols, brow = nq * nrs, off = q0[k] * nrs;
+      const std::size_t file_bytes = np_all * brow * sizeof(double);
+      B.file_ = std::make_unique<ScratchFile>(opt.scratch_dir, file_bytes);
       const double row_bytes = static_cast<double>(std::max<std::size_t>(brow, 1)) * sizeof(double);
       const std::size_t bp = std::clamp<std::size_t>(static_cast<std::size_t>(budget_bytes / 2 / row_bytes), 1, std::max<std::size_t>(np_all, 1));
       const std::size_t bm = std::clamp<std::size_t>(static_cast<std::size_t>(budget_bytes / 2 / row_bytes), 1, std::max<std::size_t>(nbf, 1));
@@ -318,11 +363,23 @@ std::vector<MOBlock> MOBlock::on_disk(const bite::Basis& basis, const Options& o
         }
       }
       if (opt.verbosity >= 1)
-        std::printf("     post-HF: an MO block of %.0f MB on disk (%s)\n", static_cast<double>(B.rows_) * B.row_ * sizeof(double) / kMB,
+        std::printf("     post-HF: an MO block of %.0f MB on disk (%s)\n", static_cast<double>(file_bytes) / kMB,
                     B.file_->path().string().c_str());
       ++done;
     }
-  } catch (const std::runtime_error& err) {  // no room or I/O: in memory over the budget, never an error
+  } catch (const std::runtime_error& err) {  // no room or I/O: in memory over the budget if that is not far over it
+    double held = 0, largest = 0;
+    for (std::size_t k = done; k < c12.size(); ++k) {
+      const double b = 8.0 * static_cast<double>(out[k].rows_) * static_cast<double>(out[k].row_);
+      held += b, largest = std::max(largest, b);
+    }
+    held += largest / 2;  // bite::mo_eri's buffers
+    if (held > std::max(2 * opt.memory_mb, 256.0) * kMB) {
+      char need[320];
+      std::snprintf(need, sizeof need, "post-HF: the MO integrals fit neither the disk nor the memory: %.0f MB of scratch space needed at once, or %.0f MB of "
+                    "memory (memory_mb is %g). Set scratch_dir to a larger disk or raise memory_mb. ", scratch / kMB, held / kMB, opt.memory_mb);
+      throw std::runtime_error(need + std::string("(") + err.what() + ")");
+    }
     if (opt.verbosity >= 1) std::printf("     post-HF: MO block not on disk (%s): held in memory\n", err.what());
     for (std::size_t k = done; k < c12.size(); ++k) {
       out[k].file_.reset();
@@ -365,7 +422,18 @@ MOBlock& MOBlock::operator=(MOBlock&&) noexcept = default;
 const double* MOBlock::rows_at(std::size_t p0, std::size_t np) {
   if (!file_) return mem_.data() + p0 * row_;
   buf_.resize(np * row_);
-  file_->read(p0 * row_, buf_.data(), buf_.size());
+  if (!tri_) {
+    file_->read(p0 * row_, buf_.data(), buf_.size());
+    return buf_.data();
+  }
+  const std::size_t n2 = tri_ * tri_, t = tri(tri_), per = row_ / n2, all = np * per, step = pack_batch(tri_);
+  std::vector<double> part;
+  for (std::size_t k = 0; k < all; k += step) {
+    const std::size_t nk = std::min(step, all - k);
+    part.resize(nk * t);
+    file_->read((p0 * per + k) * t, part.data(), part.size());
+    unpack(part.data(), nk, tri_, buf_.data() + k * n2);
+  }
   return buf_.data();
 }
 

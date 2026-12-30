@@ -334,6 +334,29 @@ TEST_CASE("mp2: integral blocks on disk equal the ones in memory, same MP2 energ
     }
     MESSAGE("MOBlock (nn|ov) water: max |disk - memory| = ", dev);
     CHECK(dev < 1e-12);
+    // (vv|nn), (ov|nn): the last pair symmetric, half of it on disk; two blocks from one pass
+    std::vector<MOBlock> half = MOBlock::on_disk(scf.basis(), scf.options(), 4e4, {{&Cv, &Cv}, {&Co, &Cv}}, C, C);
+    for (int k = 0; k < 2; ++k) {
+      MOBlock full(scf.basis(), scf.options(), 1e12, k ? Co : Cv, Cv, C, C);
+      REQUIRE(half[k].on_disk());
+      REQUIRE(half[k].row_size() == full.row_size());
+      dev = 0;
+      for (std::size_t p = 0; p < full.rows(); p += 3) {
+        const std::size_t np = std::min<std::size_t>(3, full.rows() - p);
+        const double *x = half[k].rows_at(p, np), *y = full.rows_at(p, np);
+        for (std::size_t i = 0; i < np * full.row_size(); ++i) dev = std::max(dev, std::abs(x[i] - y[i]));
+      }
+      CHECK(dev < 1e-12);
+    }
+    // more than any disk has: refused before the integrals, not held in memory
+    const Matrix huge(nbf, 5000);
+    std::string what;
+    try {
+      MOBlock::on_disk(scf.basis(), scf.options(), 1e6, {{&huge, &huge}}, huge, huge);
+    } catch (const std::runtime_error& e) {
+      what = e.what();
+    }
+    CHECK(what.find("scratch space needed") != std::string::npos);
   }
   for (const bool uhf : {false, true}) {
     const Molecule mol = uhf ? oh() : from_file("water.xyz");
