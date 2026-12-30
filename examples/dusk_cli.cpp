@@ -736,6 +736,7 @@ int run(Keys& K) {
   Obj path_out;
   if (search_now) {  // the rest runs at the highest transition state of the route, or the lowest one found
     const dusk::Options all = o;
+    if (all.threads > 0) omp_set_num_threads(all.threads);  // the model's own work too
     if (po.workers > 1) o.threads = std::max(1, (all.threads > 0 ? all.threads : omp_get_max_threads()) / po.workers), o.memory_mb /= po.workers;
     o.verbosity = std::max(0, o.verbosity - 1);
     std::ofstream points;
@@ -819,14 +820,22 @@ int run(Keys& K) {
         std::string what = t.formed.empty() && t.broken.empty() ? "conformer change" : "";
         if (!t.formed.empty()) what += "forms " + pairs(t.formed, true);
         if (!t.broken.empty()) what += (what.empty() ? "" : "; ") + std::string("breaks ") + pairs(t.broken, true);
-        std::fprintf(to, "  %2d  %7.1f  %8.1f  %-10s %s\n", (int)k + 1, up, dn, time, what.c_str());
+        std::fprintf(to, "  %2d  %7.1f  %8.1f  %-10s %s\n", (int)k + 1, up, dn, time, (what + (r.minima[t.to].converged ? "" : " (product not converged)")).c_str());
       }
       if (r.trivial > 0) std::fprintf(to, "%d trivial left out (equivalent atoms change places, below 10 kcal/mol): ts_trivial=true shows them.\n", r.trivial);
+      if (!r.unconnected.empty()) {
+        std::fprintf(to, "Reached uphill, but no transition state found on the way (reaction energy, kcal/mol):");
+        for (int k : r.unconnected) std::fprintf(to, " %.1f%s", kcal * (r.minima[k].energy - r.minima[0].energy), r.minima[k].converged ? "" : " (not converged)");
+        std::fprintf(to, "\n");
+      }
+      if (r.message != "transition state found") std::fprintf(to, "%s\n", r.message.c_str());
       std::fprintf(to, "A selection, not all there are: ts_directions and path_explore look further.\n\n");
     }
     for (int k : r.selection) chosen.push_back(num(k));
+    std::vector<std::string> open;
+    for (int k : r.unconnected) open.push_back(num(k));
     std::string frames, tops;
-    for (const auto& m : r.minima) minima.push_back(obj({{"energy", num(m.energy)}, {"geometry", geometry(m.molecule)}}));
+    for (const auto& m : r.minima) minima.push_back(obj({{"energy", num(m.energy)}, {"converged", boolean(m.converged)}, {"geometry", geometry(m.molecule)}}));
     for (const auto& t : r.saddles) {
       saddles.push_back(obj({{"energy", num(t.energy)}, {"curvature", num(t.curvature)}, {"from", num(t.from)}, {"to", num(t.to)}, {"formed", pairs(t.formed, false)}, {"broken", pairs(t.broken, false)}, {"geometry", geometry(t.molecule)}}));
       if (!want_ts) tops += xyz_text(t.molecule, "transition state between minima " + std::to_string(t.from) + " and " + std::to_string(t.to) + ", E = " + num(t.energy));
@@ -848,10 +857,11 @@ int run(Keys& K) {
         if (!(f << text)) fail("cannot write '" + name + "'");
       }
     path_out = {{"connected", boolean(r.connected)}, {"message", str(r.message)}, {"barrier", num(r.barrier)}, {"evaluations", num(r.evaluations)},
-                {"rounds", num(r.rounds)}, {"minima", list(minima)}, {"transition_states", list(saddles)}, {"route", list(route)}, {"selection", list(chosen)}, {"trivial_left_out", num(r.trivial)},
+                {"rounds", num(r.rounds)}, {"minima", list(minima)}, {"transition_states", list(saddles)}, {"route", list(route)}, {"selection", list(chosen)}, {"trivial_left_out", num(r.trivial)}, {"unconnected", list(open)},
                 {"path_length", arr(at)}, {"path_energies", arr(e)}, {"path_errors", arr(d)}};
     double top = -1e300, low = 1e300;
-    if (!want_path)
+    if (want_ts && !r.selection.empty()) mol = r.saddles[r.selection[0]].molecule, saddle_there = true;
+    if (!want_path && !want_ts)
       for (const auto& t : r.saddles)
         if ((!ss.minimum || (t.from == 0 && t.to != 0)) && t.energy < low) low = t.energy, mol = t.molecule, saddle_there = true;
     for (const auto& t : r.route)
