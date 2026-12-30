@@ -21,7 +21,7 @@ namespace {
 
 using Vec = std::vector<double>;
 constexpr double kLinearRebuild = 175.0 * 3.14159265358979323846 / 180.0;
-constexpr double kInvariance = 1e-4;  // rigid_gradient (Eh/bohr) above which the internals cannot be used
+constexpr double kInvariance = 1e-4;  // rigid_gradient (Eh/bohr) above which the internals are not used; the threshold for gmax if lower
 constexpr double kRigidCurvature = 0.01;  // model curvature of overall translations and rotations (Eh/bohr^2)
 
 double dotv(const Vec& a, const Vec& b) {
@@ -161,8 +161,13 @@ struct Coordinates {
     for (double& v : t) v /= n;
     return t;
   }
-  /// The gradient without its part along that direction
+  /// The gradient without its part along that direction, for the convergence criteria
   Vec free(const Vec& x, Vec g) const {
+    if (!cartesian)  // nor without what an internal step cannot remove: the rest of a torque below `invariance`
+      for (const Vec& v : opt::rigid_motions(x)) {
+        const double p = dotv(v, g);
+        for (std::size_t i = 0; i < g.size(); ++i) g[i] -= p * v[i];
+      }
     if (!holds()) return g;
     const Vec t = along(x);
     const double p = dotv(t, g);
@@ -341,6 +346,7 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
       throw std::invalid_argument("optimize: hold_direction needs 3N finite components, not all 0, and no `hold`");
     for (double v : oo.hold_direction) C.direction.push_back(v / n);
   }
+  const double invariance = std::min(kInvariance, conv.gmax);
   std::vector<opt::Ic> spanning = spanning_internals(Z, x);
   if (C.held && !spanning.empty()) spanning.push_back(*C.held);
   Matrix H;
@@ -356,7 +362,7 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     res.cartesian = true;
     if (!why.empty()) note(why);
   };
-  if (oo.coordinates == OptCoordinates::Redundant && C.direction.empty() && !spanning.empty() && rigid_gradient(x, g) <= kInvariance) {
+  if (oo.coordinates == OptCoordinates::Redundant && C.direction.empty() && !spanning.empty() && rigid_gradient(x, g) <= invariance) {
     C.cartesian = false;
     C.ics = spanning;
     H = model_internal(C.ics, Z, x);
@@ -451,7 +457,7 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     res.converged = std::abs(dE) <= conv.energy && last.grms <= conv.grms && last.gmax <= conv.gmax &&
                     last.drms <= conv.drms && last.dmax <= conv.dmax;
     if (res.converged) break;
-    if (!C.cartesian && rigid_gradient(x, g) > kInvariance) {
+    if (!C.cartesian && rigid_gradient(x, g) > invariance) {
       go_cartesian("net force or torque: Cartesian coordinates");
       fr = C.frame(x, g);
     } else if (!C.cartesian && opt::largest_angle(C.ics, x) > kLinearRebuild) {  // an angle went (nearly) linear

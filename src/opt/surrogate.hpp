@@ -20,7 +20,8 @@ class Surrogate {
   void add(const Vec& x, double energy, const Vec& g);
   std::size_t size() const { return x_.size(); }
   const Vec& point(std::size_t a) const { return x_[a]; }
-  /// The weights, from the points closest to those of `focus` where there are more than the model can take (all: empty). Throws std::runtime_error when the
+  /// The weights, from the points closest to those of `focus` where there are more than the model can take (all: empty; never
+  /// fewer than those of focus and 10). Throws std::runtime_error when the
   /// covariance is not positive definite.
   void fit(const std::vector<Vec>& focus = {});
   /// Energy at x; its gradient if g is given; its standard deviation if sd is given (hartree).

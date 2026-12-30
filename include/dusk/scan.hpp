@@ -40,7 +40,7 @@ struct RelaxedScan {
 };
 
 /// From the minimum of `start` at `from` on, every point from the structure of the one before. Throws what dusk::optimize
-/// throws, and std::invalid_argument for points < 2, from == to, a bond length <= 0 and an angle not between 0 and 175 degrees.
+/// throws, and std::invalid_argument for points < 2, from == to, a bond length <= 0 and an angle not between 5 and 175 degrees.
 RelaxedScan relaxed_scan(const Molecule& start, const EnergyGradientFunction& f, const RelaxedScanOptions& so);
 /// The SCF energy, as dusk::optimize_scf.
 RelaxedScan relaxed_scan_scf(const Molecule& start, const SCFFactory& make, const RelaxedScanOptions& so, const EnergyGradientFunction& add = {});

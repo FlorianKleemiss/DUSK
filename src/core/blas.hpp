@@ -24,6 +24,7 @@ inline void set_num_threads(int) {}
 #else
 #include <cblas.h>
 #include <lapack.h>
+#include <mutex>
 #define DUSK_LAPACK(name) LAPACK_##name  // lapack.h's macros append the hidden string lengths
 #include <omp.h>
 #if defined(DUSK_OPENBLAS_THREADS)  // configure check: openblas_get_num_threads links (any OpenBLAS)
@@ -33,6 +34,8 @@ namespace dusk::blas {
 // anyway (both builds check omp_in_parallel): a no-op there, and for the 0 such a call returned.
 inline int set_num_threads_local(int n) {
   if (n <= 0 || omp_in_parallel()) return 0;
+  static std::mutex one;  // several SCFs in one process, each on a thread of its own (dusk/path.hpp)
+  const std::lock_guard<std::mutex> lock(one);
   const int old = openblas_get_num_threads();
   if (old != n) openblas_set_num_threads(n);
   return old;

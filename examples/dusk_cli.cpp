@@ -420,7 +420,7 @@ int run(Keys& K) {
   tdo.relaxed = td_dens == "relaxed" || td_dens == "both";
 
   // geometry optimisation (dusk/opt.hpp, docs/geomopt.md)
-  const std::string task = K.choice("task", "energy", {"energy", "opt", "freq", "opt+freq", "path", "path+freq", "scan", "saddle", "saddle+freq"});
+  const std::string task = K.choice("task", "energy", {"energy", "opt", "freq", "opt+freq", "path", "path+freq", "scan", "saddle", "saddle+freq", "ts", "ts+freq"});
   const bool optimise = task == "opt" || task == "opt+freq";
   dusk::OptOptions oo;
   const std::string opt_conv = K.choice("opt_convergence", "normal", {"normal", "tight", "loose"});
@@ -443,7 +443,7 @@ int run(Keys& K) {
   // reaction path between xyz= and xyz_end= (dusk/path.hpp, docs/reaction-path.md)
   const bool want_path = task == "path" || task == "path+freq", want_scan = task == "scan";
   const bool scan_saddle = K.b("scan_saddle", false);  // on from the highest point of the scan to the transition state
-  const bool want_saddle = task == "saddle" || task == "saddle+freq", searches = want_path || want_saddle || scan_saddle;
+  const bool want_ts = task == "ts" || task == "ts+freq", want_saddle = want_ts || task == "saddle" || task == "saddle+freq", searches = want_path || want_saddle || scan_saddle;
   const bool moves = optimise || want_path || want_scan || want_saddle;
   const std::string xyz_end = K.s("xyz_end"), path_xyz = K.s("path_xyz"), path_saddles = K.s("path_saddles"), path_points = K.s("path_points"), path_start = K.s("path_start");
   dusk::PathOptions po;
@@ -468,16 +468,31 @@ int run(Keys& K) {
     }
   }
 
+  // task=ts: from a minimum along directions the program chooses, the transition states with reasonable barriers as a table
+  constexpr double kcal = 627.5094740631;
+  const double ts_max_barrier = K.d("ts_max_barrier", 60);
+  if (want_ts) {
+    ss.minimum = true, ss.directions = K.i("ts_directions", 16), ss.trivial = K.b("ts_trivial", false);
+    if (!K.has("path_explore")) po.explore = 2;
+    if (!K.has("path_max_evaluations")) po.max_evaluations = 4000;
+    if (!K.has("path_max_minima")) po.max_minima = 40;
+    po.max_barrier = ts_max_barrier / kcal;
+    if (!(ts_max_barrier > 0) || ss.directions < 1) fail("ts_max_barrier (kcal/mol) and ts_directions must be positive");
+  }
+
   // relaxed scan along a bond, an angle or a dihedral (dusk/scan.hpp); atoms from 1, angstrom and degrees as in the files
   dusk::RelaxedScanOptions sc;
-  for (double a : K.list("scan_atoms")) sc.atoms.push_back((int)a - 1);
+  for (double a : K.list("scan_atoms")) {
+    if (a != std::floor(a)) fail("scan_atoms=" + K.kv["scan_atoms"] + ": whole numbers, from 1");
+    sc.atoms.push_back((int)a - 1);
+  }
   const double scan_unit = sc.atoms.size() == 2 ? bite::bohr_per_angstrom : 3.14159265358979323846 / 180;
   sc.from = K.d("scan_from", 0) * scan_unit, sc.to = K.d("scan_to", 0) * scan_unit;
   sc.points = K.i("scan_points", sc.points), sc.back = K.b("scan_back", sc.back), sc.optimization = oo;
   const std::string scan_xyz = K.s("scan_xyz");
 
   // harmonic frequencies and thermochemistry (dusk/hessian.hpp, docs/hessian.md)
-  const bool want_freq = task == "freq" || task == "opt+freq" || task == "path+freq" || task == "saddle+freq";
+  const bool want_freq = task == "freq" || task == "opt+freq" || task == "path+freq" || task == "saddle+freq" || task == "ts+freq";
   dusk::HessianOptions ho;
   ho.step = K.d("freq_step", ho.step);
   ho.grid_response = grid_response;
@@ -535,8 +550,12 @@ int run(Keys& K) {
   for (const auto& [k, v] : K.kv)
     if (((k == "xyz_end" || k == "path_start" || k == "path_relax" || k == "path_xyz") && !want_path) || (k.rfind("path_", 0) == 0 && !searches))
       fail("'" + k + "' needs task=path");
+  for (const char* k : {"path_images", "path_error", "path_optimize_ends", "path_detour", "path_seed"})
+    if (!want_path && K.has(k)) fail(std::string("'") + k + "' needs task=path");
   for (const auto& [k, v] : K.kv)
     if (k.rfind("saddle_", 0) == 0 && !want_saddle) fail("'" + k + "' needs task=saddle or task=saddle+freq");
+    else if (k.rfind("ts_", 0) == 0 && !want_ts) fail("'" + k + "' needs task=ts or task=ts+freq");
+  if (want_ts && K.has("saddle_from")) fail("task=ts always starts from a minimum (saddle_from is for task=saddle)");
   for (const auto& [k, v] : K.kv)
     if (k.rfind("scan_", 0) == 0 && !want_scan) fail("'" + k + "' needs task=scan");
   if (want_scan && (!K.has("scan_atoms") || !K.has("scan_from") || !K.has("scan_to")))
@@ -680,6 +699,7 @@ int run(Keys& K) {
     }
   }
   Obj scan_out;
+  bool search_now = searches, saddle_there = !searches;
   if (want_scan) {  // the rest runs at the last point
     const dusk::RelaxedScan r = dusk::relaxed_scan_scf(mol, build, sc, add);
     opt_converged = r.converged;
@@ -704,12 +724,16 @@ int run(Keys& K) {
       std::size_t k = 0;
       for (std::size_t i = 1; i < r.points.size(); ++i)
         if (r.points[i].energy > r.points[k].energy) k = i;
-      if (k == 0 || k + 1 == r.points.size()) fail("scan_saddle=true: the highest point of the scan is one of its ends");
-      mol = r.points[k].molecule, ss.minimum = false, ss.along = {sc.atoms};
+      if (k == 0 || k + 1 == r.points.size()) {
+        std::fprintf(stderr, "dusk_cli: scan_saddle=true: the highest point of the scan is one of its ends, no search from there\n");
+        search_now = false;
+      } else {
+        mol = r.points[k].molecule, ss.minimum = false, ss.along = {sc.atoms};
+      }
     }
   }
   Obj path_out;
-  if (searches) {  // the rest runs at the highest transition state of the route, or the lowest one found
+  if (search_now) {  // the rest runs at the highest transition state of the route, or the lowest one found
     const dusk::Options all = o;
     if (po.workers > 1) o.threads = std::max(1, (all.threads > 0 ? all.threads : omp_get_max_threads()) / po.workers), o.memory_mb /= po.workers;
     o.verbosity = std::max(0, o.verbosity - 1);
@@ -743,6 +767,7 @@ int run(Keys& K) {
         for (auto& a : m.atoms) {
           std::string el;
           if (!(f >> el >> a.position[0] >> a.position[1] >> a.position[2])) fail(path_start + ": expected element x y z");
+          if (bite::atomic_number(el) != a.Z) fail(path_start + ": the atoms are not in the order of xyz=");
           for (double& x : a.position) x *= bite::bohr_per_angstrom;
           std::getline(f, dummy);
         }
@@ -752,7 +777,7 @@ int run(Keys& K) {
     }
     const dusk::PathResult r = want_path ? dusk::find_path_scf(mol, mol_end, build, po, add) : dusk::find_saddles_scf(mol, build, ss, po, add);
     o = all;
-    opt_converged = r.connected;
+    opt_converged = opt_converged && r.connected;
     const auto geometry = [&](const dusk::Molecule& m) {
       std::string g = "[";
       for (const auto& a : m.atoms)
@@ -764,13 +789,52 @@ int run(Keys& K) {
       for (const std::string& x : v) t += (t.size() > 1 ? ", " : "") + x;
       return t + "]";
     };
-    std::vector<std::string> minima, saddles, route;
+    std::vector<std::string> minima, saddles, route, chosen;
+    const auto pairs = [&](const std::vector<std::pair<int, int>>& v, bool names) {
+      std::string t = names ? "" : "[";
+      for (const auto& [i, j] : v) {
+        const auto one = [&](int a) { return std::string(bite::element_symbol(mol.atoms[a].Z)) + std::to_string(a + 1); };
+        t += names ? (t.empty() ? "" : ", ") + one(i) + "-" + one(j) : (t.size() > 1 ? ", [" : "[") + std::to_string(i + 1) + ", " + std::to_string(j + 1) + "]";
+      }
+      return names ? t : t + "]";
+    };
+    if (want_ts) {
+      // stdout belongs to the JSON unless it goes to a file
+      std::FILE* to = out.empty() ? stderr : stdout;
+      std::fprintf(to, "\nTransition states out of this minimum below %.0f kcal/mol: %d (electronic energies; half-life at 298 K from the barrier alone)\n",
+                   ts_max_barrier, (int)r.selection.size());
+      if (!r.selection.empty()) std::fprintf(to, "  no  barrier  reaction  half-life  what happens (kcal/mol)\n");
+      for (std::size_t k = 0; k < r.selection.size(); ++k) {
+        const auto& t = r.saddles[r.selection[k]];
+        const double up = kcal * (t.energy - r.minima[0].energy), dn = kcal * (r.minima[t.to].energy - r.minima[0].energy);
+        const double half = std::log(2.0) / (6.2124e12 * std::exp(-up / 0.592484));  // Eyring, kT/h and RT at 298.15 K
+        char time[32];
+        const std::pair<double, const char*> units[] = {{3.156e7, "years"}, {86400, "days"}, {3600, "h"}, {60, "min"}, {1, "s"}, {1e-3, "ms"}, {1e-6, "us"}, {0, "< 1 us"}};
+        for (const auto& [size, name] : units)
+          if (half >= size) {
+            size > 0 ? std::snprintf(time, sizeof time, half / size > 9999 ? "%.0e %s" : "%.3g %s", half / size, name) : std::snprintf(time, sizeof time, "%s", name);
+            break;
+          }
+        std::string what = t.formed.empty() && t.broken.empty() ? "conformer change" : "";
+        if (!t.formed.empty()) what += "forms " + pairs(t.formed, true);
+        if (!t.broken.empty()) what += (what.empty() ? "" : "; ") + std::string("breaks ") + pairs(t.broken, true);
+        std::fprintf(to, "  %2d  %7.1f  %8.1f  %-10s %s\n", (int)k + 1, up, dn, time, what.c_str());
+      }
+      if (r.trivial > 0) std::fprintf(to, "%d trivial left out (equivalent atoms change places, below 10 kcal/mol): ts_trivial=true shows them.\n", r.trivial);
+      std::fprintf(to, "A selection, not all there are: ts_directions and path_explore look further.\n\n");
+    }
+    for (int k : r.selection) chosen.push_back(num(k));
     std::string frames, tops;
     for (const auto& m : r.minima) minima.push_back(obj({{"energy", num(m.energy)}, {"geometry", geometry(m.molecule)}}));
     for (const auto& t : r.saddles) {
-      saddles.push_back(obj({{"energy", num(t.energy)}, {"curvature", num(t.curvature)}, {"from", num(t.from)}, {"to", num(t.to)}, {"geometry", geometry(t.molecule)}}));
-      tops += xyz_text(t.molecule, "transition state between minima " + std::to_string(t.from) + " and " + std::to_string(t.to) + ", E = " + num(t.energy));
+      saddles.push_back(obj({{"energy", num(t.energy)}, {"curvature", num(t.curvature)}, {"from", num(t.from)}, {"to", num(t.to)}, {"formed", pairs(t.formed, false)}, {"broken", pairs(t.broken, false)}, {"geometry", geometry(t.molecule)}}));
+      if (!want_ts) tops += xyz_text(t.molecule, "transition state between minima " + std::to_string(t.from) + " and " + std::to_string(t.to) + ", E = " + num(t.energy));
     }
+    for (int k : r.selection)
+      if (want_ts) {
+        const auto& t = r.saddles[k];
+        tops += xyz_text(t.molecule, "barrier " + num(kcal * (t.energy - r.minima[0].energy)) + " kcal/mol, forms " + pairs(t.formed, true) + ", breaks " + pairs(t.broken, true));
+      }
     for (const auto& t : r.route) route.push_back(obj({{"from", num(t.from)}, {"to", num(t.to)}, {"saddle", num(t.saddle)}}));
     std::vector<double> e, d, at;
     for (const auto& i : r.images) {
@@ -783,14 +847,14 @@ int run(Keys& K) {
         if (!(f << text)) fail("cannot write '" + name + "'");
       }
     path_out = {{"connected", boolean(r.connected)}, {"message", str(r.message)}, {"barrier", num(r.barrier)}, {"evaluations", num(r.evaluations)},
-                {"rounds", num(r.rounds)}, {"minima", list(minima)}, {"transition_states", list(saddles)}, {"route", list(route)},
+                {"rounds", num(r.rounds)}, {"minima", list(minima)}, {"transition_states", list(saddles)}, {"route", list(route)}, {"selection", list(chosen)}, {"trivial_left_out", num(r.trivial)},
                 {"path_length", arr(at)}, {"path_energies", arr(e)}, {"path_errors", arr(d)}};
     double top = -1e300, low = 1e300;
     if (!want_path)
       for (const auto& t : r.saddles)
-        if ((!ss.minimum || t.from == 0) && t.energy < low) low = t.energy, mol = t.molecule;
+        if ((!ss.minimum || (t.from == 0 && t.to != 0)) && t.energy < low) low = t.energy, mol = t.molecule, saddle_there = true;
     for (const auto& t : r.route)
-      if (t.saddle >= 0 && r.saddles[t.saddle].energy > top) top = r.saddles[t.saddle].energy, mol = r.saddles[t.saddle].molecule;
+      if (t.saddle >= 0 && r.saddles[t.saddle].energy > top) top = r.saddles[t.saddle].energy, mol = r.saddles[t.saddle].molecule, saddle_there = true;
   }
   const bite::Basis basis = dusk::load_basis(mol, basis_name);
   dusk::SCF scf = build(mol);
@@ -847,9 +911,10 @@ int run(Keys& K) {
              {"nmo", num(r.wfn.nmo)},
              {"scf", obj(scf_out)}};
   if (optimise) res.push_back({"optimization", obj(opt_out)});
-  if (searches) res.push_back({want_path ? "reaction_path" : "saddle_search", obj(path_out)});
+  if (search_now) res.push_back({want_path ? "reaction_path" : "saddle_search", obj(path_out)});
   if (want_scan) res.push_back({"scan", obj(scan_out)});
-  if (want_freq) {  // at the final geometry; the reference SCF starts from the orbitals of the SCF above
+  if (want_freq && !saddle_there) std::fprintf(stderr, "dusk_cli: no transition state found, no frequencies\n");
+  if (want_freq && saddle_there) {  // at the final geometry; the reference SCF starts from the orbitals of the SCF above
     bool first = true;
     const auto freq_t0 = std::chrono::steady_clock::now();
     dusk::HessianResult h;

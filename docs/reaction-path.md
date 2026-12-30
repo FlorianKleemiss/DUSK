@@ -39,11 +39,12 @@ dusk_cli xyz=a.xyz basis=def2-svp method=pbe convergence=tight task=scan scan_at
    is taken off their uncertainty, so that two workers do not compute the same thing.
 6. **Transition state.** When the computed gradient there meets the criteria of `opt_convergence`, two more gradients give the curvature along the
    reaction. It has to be negative.
-7. **Both sides** are minimised from there. A run that comes to a known minimum stops. A new minimum is probed along its softest modes; if the energy
+7. **Both sides** are minimised from there. A run that comes to a known minimum stops; one that does not converge gets a
+   second run, or, where the molecules drift apart, is assigned to the known minimum with the same bonds. A new minimum is probed along its softest modes; if the energy
    falls along one, the run goes on (the boat of cyclohexene keeps its symmetry on the way down and is a transition state itself).
 8. **Graph.** Minima are the nodes, transition states the edges. As long as the two ends are not connected, a new path is started from what is reached
-   from each end to the closest minimum outside.
-9. **Route.** The connection whose highest point is lowest, then the one with the fewest steps. Its images are relaxed on the model, and more points
+   from each end to the closest minimum outside. Two minima whose path ended at a transition state beside them get up to three, the later ones by a detour.
+9. **Route.** The connection whose highest point is lowest, with every part of it as low as possible. Its images are relaxed on the model, and more points
    are computed until the model is sure of each to `path_error` (1e-3 hartree).
 
 ## From one structure
@@ -60,12 +61,36 @@ dusk_cli xyz=a.xyz xyz_end=b.xyz task=path path_start=other.xyz ...             
 
 - **From a guess** the curvatures of the softest directions are computed first (up to three batches). The search follows a negative one if there is
   one, else the softest direction both ways.
-- **From a minimum** each coordinate of `saddle_along` (2, 3 or 4 atoms) is followed both ways, or the `path_explore` softest modes. A step goes along the
-  coordinate and downhill in everything else, until a negative curvature with an overlap above 0.4 takes over. An atom moves at most 0.8 bohr on the
-  model before a point is computed. A way that rises 0.3 hartree is given up.
+- **From a minimum** each coordinate of `saddle_along` (2, 3 or 4 atoms) is followed both ways by a relaxed scan with computed forces, until the force
+  along it changes its sign; then halfway back, twice. What lies behind the top is minimised. A new minimum is connected by a path that starts as the scan;
+  otherwise the search for the transition state goes on from the highest point, with a trust radius. Every point of a scan is moved by a random 0.05 bohr
+  (the same in every run), because the gradient of a symmetric structure keeps its symmetry: H2 would leave H2CO along the symmetric, much higher way.
+  The `path_explore` softest modes are followed on the model instead: a step along the mode and downhill in everything else, until a negative curvature
+  takes over. A way more than 0.05 hartree above the highest barrier asked for (0.3 hartree with `task=saddle`) is given up.
 - **What it finds is a selection.** Formaldehyde along O...H gave both the shift to hydroxycarbene and the loss of H2; a run that differed only in
   the Coulomb fitting gave one of them. 4-Pentenal along the two bonds of the Claisen rearrangement gave a conformer change and a high side
   channel, not the rearrangement. Where both structures are known, `task=path` is the better search. Soft modes mostly lead to conformers.
+
+## A selection of transition states
+
+`task=ts`: uphill from the minimum in every direction that suggests itself, and a table of what was found below `ts_max_barrier` (60 kcal/mol).
+
+```
+dusk_cli xyz=min.xyz basis=def2-svp method=pbe jk=ri aux_basis=def2-universal-jkfit task=ts path_workers=4 ts_max_barrier=80 path_saddles=ts.xyz
+```
+
+- **Directions:** every bond that parts of the molecule can turn about, both ways; the `ts_directions` (16) closest pairs of atoms that are not bonded, pushed
+  together, equivalent ones once; the `path_explore` (2) softest modes.
+- **The table:** barrier, reaction energy, half-life at 298 K from the barrier alone, bonds formed and broken. Barriers are electronic energies; `task=ts+freq` adds the
+  frequencies of the lowest.
+- **Trivial transitions** are left out: no bond changes, the product is the start with equivalent atoms exchanged, and the barrier is below 10 kcal/mol. Groups like CH3 and
+  CF3 are not turned at all. `ts_trivial=true` shows them.
+- **Not all there are**, and not always the same ones: see Limits.
+
+HF/def2-SVP, barriers in kcal/mol: formamide 16.4 and 18.7 (the C-N rotation), 61.8 (hydrogen from N to O), 990 evaluations; formaldehyde 100.7 (to
+hydroxycarbene) and 103.5 (to H2 + CO), 350 evaluations; vinyl alcohol 4.8 (O-H rotation) and 74.1 (to acetaldehyde), 1700 evaluations. These came in each of three runs
+with 4 threads per SCF; the ways to carbenes at 75.8 and 77.0 in one and two of them. A
+C=C bond that turns in RHF (68.7 for vinyl alcohol) breaks into two open shells, which RHF cannot describe: such an entry comes and goes and is no real barrier.
 
 ## The kernel
 
@@ -81,10 +106,16 @@ exponential of the same length was several times worse.
 - Not an intrinsic reaction coordinate: the images follow the gradient of the model without masses.
 - The number of negative curvatures of a transition state is that of the model; only the one along the reaction is computed. `task=path+freq` checks all.
 - The electronic state is the one the SCF finds at each geometry. Bonds that break into open shells need `reference=uhf` and care.
-- Separated molecules are flat minima. A minimisation that does not converge there is assigned to the known minimum with the same bonds.
+- A step of the route without a transition state means that the model sees no barrier, sure to half of `path_error`. `message` says so. Between two
+  true minima there is one, however low.
+- Structures are the same when their inverse distances agree to 0.06 and, superimposed, their atoms to 0.4 bohr RMS and 0.8 bohr at most. Two minima closer
+  than that are taken as one.
+- With several workers the results are the same from run to run, whichever ends first, as long as each SCF runs with one thread. More threads round the last
+  digits differently, and a long search can then take another turn: barriers agree, the list of `task=ts` may not. The results also depend on the number of
+  workers, which decides how many points a round computes.
 - No external field, point charges or other terms fixed in space.
 - The model takes 4000 rows (energies and gradient components), but at least 40 points: above about 100 atoms its own cost grows to that of a gradient.
-- With OpenBLAS the workers share one thread count for BLAS (`blas::ThreadScope`); with MKL each has its own.
+- With OpenBLAS the workers share one thread count for BLAS; with MKL each has its own. The search was tested with MKL only.
 
 ## Relaxed scans
 
@@ -98,4 +129,4 @@ minimisation, `OptOptions::hold_direction` for a direction in space (the images 
 `tests/test_path.cpp`, suites `path` and `scan`: the model against a function it learned (values, derivatives, invariance, error estimate); ammonia's
 inversion with one and four workers (planar transition state, the same barrier to 1e-5 hartree); HCN to HNC (one imaginary frequency); relaxed
 images; setting bonds, angles and dihedrals; the torsion of hydrogen peroxide against free minimisations, its force against differences of the energy; suite `saddle`: a guess against the path, formaldehyde along a bond with the number of
-imaginary frequencies, the softest mode of ammonia.
+imaginary frequencies, the softest mode of ammonia; both reactions of formaldehyde without naming a bond, and the methyl rotation of ethane as trivial.

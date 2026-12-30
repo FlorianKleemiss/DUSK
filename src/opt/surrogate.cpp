@@ -132,7 +132,7 @@ void Surrogate::fit(const std::vector<Vec>& focus) {
   if (x_.empty()) throw std::logic_error("Surrogate::fit: no data");
   use_.resize(x_.size());
   for (std::size_t a = 0; a < x_.size(); ++a) use_[a] = a;
-  const std::size_t most = std::max(kRows / (1 + n3_), kPoints);
+  const std::size_t most = std::max({kRows / (1 + n3_), kPoints, focus.size() + 10});
   if (x_.size() > most && !focus.empty()) {
     Vec far(x_.size(), std::numeric_limits<double>::infinity());
     for (const Vec& f : focus) {

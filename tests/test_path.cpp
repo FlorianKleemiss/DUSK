@@ -256,6 +256,46 @@ TEST_CASE("path: relaxed images of the ammonia inversion are computed energies, 
   }
 }
 
+TEST_CASE("path: a run repeats bit for bit with four workers; thresholds below the noise end; the inversion of one group") {
+  const std::vector<int> Z = {7, 1, 1, 1};
+  const dusk::Molecule a = molecule(Z, {0, 0, 0.1, 0, 0.94, -0.27, 0.81, -0.47, -0.27, -0.81, -0.47, -0.27}),
+                       b = molecule(Z, {0, 0, -0.1, 0, 0.94, 0.27, 0.81, -0.47, 0.27, -0.81, -0.47, 0.27});
+  dusk::Options o = tight("hf");
+  o.threads = 4;  // one for each worker: the SCF itself repeats
+  dusk::PathOptions po;
+  po.workers = 4, po.relax_images = true;
+  const dusk::PathResult r = dusk::find_path(a, b, "sto-3g", o, po), s = dusk::find_path(a, b, "sto-3g", o, po);
+  REQUIRE(r.connected);
+  CHECK(r.evaluations == s.evaluations);
+  CHECK(r.barrier == s.barrier);
+  REQUIRE(r.images.size() == s.images.size());
+  for (std::size_t k = 0; k < r.images.size(); ++k) CHECK(r.images[k].energy == s.images[k].energy);
+  po.relax_images = false, po.convergence.gmax = 1e-9;
+  po.convergence.grms = 1e-9;
+  po.optimize_ends = false, po.max_evaluations = 150;
+  const dusk::PathResult hard = dusk::find_path(r.minima[0].molecule, r.minima[1].molecule, "sto-3g", o, po);
+  CHECK(hard.saddles.empty());
+  CHECK(hard.evaluations < 150);
+  // N-methylaniline-like: the amine of a molecule of 26 atoms inverts, the rest stays; the minima are not the same
+  std::vector<int> big = {7, 1, 1};
+  std::vector<double> x = {0, 0, 0, 1.6, 0.9, 0.7, -1.6, 0.9, 0.7}, y = {0, 0, 0, 1.6, 0.9, -0.7, -1.6, 0.9, -0.7};
+  for (int k = 0; k < 23; ++k)
+    for (std::vector<double>* v : {&x, &y}) {
+      if (v == &x) big.push_back(6);
+      v->insert(v->end(), {2.6 * (k % 5) - 5.2, -2.6 - 2.6 * (k / 5), 0.0});
+    }
+  const auto at = [&](const std::vector<double>& c) {
+    dusk::Molecule m;
+    for (std::size_t i = 0; i < big.size(); ++i) m.atoms.push_back({big[i], {c[3 * i], c[3 * i + 1], c[3 * i + 2]}});
+    m.charge = 0;
+    return m;
+  };
+  dusk::PathOptions flat;
+  flat.optimize_ends = false, flat.max_evaluations = 2;
+  const dusk::PathResult n = dusk::find_path(at(x), at(y), [](const dusk::Molecule& m) { return dusk::EnergyGradient{0.0, dusk::Matrix(m.atoms.size(), 3)}; }, flat);
+  CHECK(n.message.find("same minimum") == std::string::npos);
+}
+
 TEST_CASE("saddle: from a guess (HNC) and from a minimum along a bond that forms (formaldehyde)") {
   const std::vector<int> Z = {6, 7, 1};
   const dusk::Options o = tight("hf");
@@ -282,4 +322,30 @@ TEST_CASE("saddle: from a guess (HNC) and from a minimum along a bond that forms
   MESSAGE("softest mode of ammonia: ", soft.evaluations, " evaluations, barrier ", soft.barrier * 627.5095, " kcal/mol, ", soft.message);
   REQUIRE(soft.connected);
   CHECK(soft.barrier * 627.5095 == doctest::Approx(5.863).epsilon(1e-3));
+}
+
+TEST_CASE("saddle: the reactions of formaldehyde without naming a bond; the methyl rotation of ethane is trivial") {
+  const dusk::Options o = tight("hf");
+  dusk::PathOptions po;
+  po.workers = 4, po.explore = 1, po.max_barrier = 110 / 627.5095, po.max_evaluations = 1500;
+  dusk::SaddleStart s;
+  s.minimum = true, s.directions = 4;
+  const dusk::PathResult r = dusk::find_saddles(molecule({6, 8, 1, 1}, {0, 0, 0, 0, 0, 1.2, 0, 0.93, -0.55, 0, -0.93, -0.55}), "def2-svp", o, s, po);
+  MESSAGE("formaldehyde: ", r.evaluations, " evaluations, ", r.selection.size(), " selected, ", r.message);
+  REQUIRE(r.selection.size() == 2);
+  const auto barrier = [&](int k) { return 627.5095 * (r.saddles[(std::size_t)r.selection[(std::size_t)k]].energy - r.minima[0].energy); };
+  CHECK(barrier(0) == doctest::Approx(100.7).epsilon(2e-3));  // to hydroxycarbene
+  CHECK(barrier(1) == doctest::Approx(103.5).epsilon(2e-3));  // to H2 + CO
+  CHECK(r.saddles[(std::size_t)r.selection[1]].broken.size() == 2);
+  // ethane: only its methyl groups can turn
+  const dusk::Molecule ethane = molecule({6, 6, 1, 1, 1, 1, 1, 1}, {0, 0, 0.765, 0, 0, -0.765, 1.02, 0, 1.16, -0.51, 0.883, 1.16, -0.51, -0.883, 1.16,
+                                                                  -1.02, 0, -1.16, 0.51, 0.883, -1.16, 0.51, -0.883, -1.16});
+  po.max_barrier = 20 / 627.5095, s.directions = 1;
+  const dusk::PathResult none = dusk::find_saddles(ethane, "def2-svp", o, s, po);
+  CHECK(none.selection.empty());
+  s.trivial = true;
+  const dusk::PathResult turn = dusk::find_saddles(ethane, "def2-svp", o, s, po);
+  MESSAGE("ethane: ", none.evaluations, " and ", turn.evaluations, " evaluations");
+  REQUIRE(turn.selection.size() == 1);
+  CHECK(627.5095 * (turn.saddles[(std::size_t)turn.selection[0]].energy - turn.minima[0].energy) == doctest::Approx(3.2).epsilon(0.1));
 }

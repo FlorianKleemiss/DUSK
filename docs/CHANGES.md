@@ -8,6 +8,7 @@ covers it. Commits and branches in brackets.
 - Reaction paths: `dusk::find_path` (`dusk/path.hpp`, `dusk_cli task=path`), minima, transition states and the lowest route between two structures, on a
   Gaussian process trained as the search goes, several energies and gradients at a time. docs/reaction-path.md, suite `path`.
 - Transition states from one structure, a guess or a minimum: `dusk::find_saddles`, `task=saddle`; from the top of a scan: `scan_saddle=true`. Suite `saddle`.
+- A selection of transition states out of a minimum below a given barrier, without methyl rotations and the like: `task=ts`.
 - Relaxed scans of a bond, an angle or a dihedral: `dusk::relaxed_scan` (`dusk/scan.hpp`, `task=scan`), `OptOptions::hold`, `hold_direction`. Suite `scan`.
 - Optimiser: a DFT grid's small net torque no longer sends larger molecules to Cartesian coordinates (glycine trimer PBE/def2-SVP 62 -> 30 steps).
 

@@ -19,6 +19,7 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "dusk/opt.hpp"
@@ -34,12 +35,14 @@ struct PathOptions {
   double detour = 1.5;       ///< RMS displacement of the atoms of those structures, bohr
   unsigned seed = 1;         ///< of the detours
   int max_evaluations = 400; ///< energies and gradients in all; the search stops within a round of it
-  int max_minima = 8;        ///< the search stops when it has found this many minima
+  int max_minima = 8;        ///< the search stops when it has found more than this
   bool optimize_ends = true; ///< minimise the two structures first; off: they are taken as minima
   double path_error = 1e-3;  ///< hartree: points of the route are computed until the model is this sure of every image
   /// Minimise every image of the route across the path (no step along it): computed energies instead of the model's. The images
   /// do not depend on each other and are shared among the workers.
   bool relax_images = false;
+  /// find_saddles: hartree above the start. A way uphill that goes further is given up, a higher transition state left out
+  double max_barrier = 0.3;
   OptConvergence convergence;  ///< of the minima; its grms and gmax also hold for the transition states
   bool grid_response = true;   ///< SCF overloads: SCF::gradient(r, grid_response)
   int verbosity = 0;           ///< 1: the course of the search on stdout, 2: also every climb on the model
@@ -50,6 +53,7 @@ struct PathOptions {
 struct PathMinimum {
   Molecule molecule;
   double energy = 0;
+  bool converged = true;      ///< false: its minimisation ran out of steps
 };
 
 struct PathSaddle {
@@ -59,12 +63,15 @@ struct PathSaddle {
   std::vector<double> mode;   ///< direction of the reaction, 3N, normalised
   double curvature = 0;       ///< along `mode`, from two computed gradients, hartree/bohr^2 (negative)
   int from = -1, to = -1;     ///< PathResult::minima reached downhill on the two sides
+  /// Bonds (pairs of atoms from 0, by covalent radii) of `to` that `from` does not have, and the other way round; both empty: another
+  /// conformer
+  std::vector<std::pair<int, int>> formed, broken;
 };
 
 /// One step of the route: from one minimum to the next
 struct PathStep {
   int from = -1, to = -1;     ///< PathResult::minima
-  int saddle = -1;            ///< PathResult::saddles
+  int saddle = -1;            ///< PathResult::saddles; -1: none found, the model sees no barrier (PathResult::message says so)
 };
 
 struct PathImage {
@@ -78,8 +85,11 @@ struct PathResult {
   bool connected = false;             ///< the route leads from the first structure to the second
   std::vector<PathMinimum> minima;    ///< 0 and 1: the two structures
   std::vector<PathSaddle> saddles;    ///< in the order they were found, also those not on the route
-  std::vector<PathStep> route;        ///< the one with the lowest highest point
+  std::vector<PathStep> route;        ///< the one whose highest point is lowest, every part of it as low as possible
   std::vector<PathImage> images;      ///< along the route
+  /// find_saddles from a minimum: the saddles that lead out of it, the lowest first, below PathOptions::max_barrier, each kind once
+  std::vector<int> selection;
+  int trivial = 0;                    ///< transition states left out of it as trivial (SaddleStart::trivial)
   double barrier = 0;                 ///< highest saddle of the route above minimum 0, hartree
   int evaluations = 0;                ///< energies and gradients computed, minimisations included
   int rounds = 0;                     ///< batches of them outside the minimisations
@@ -107,6 +117,13 @@ struct SaddleStart {
   /// minimum every one is followed both ways. Empty: the softest directions, PathOptions::explore of them (at least one); they
   /// mostly lead to other conformers, reactions need their bonds named.
   std::vector<std::vector<int>> along;
+  /// From a minimum, > 0: directions chosen by the program besides `along`. Every bond that parts of the molecule can turn about and the
+  /// PathOptions::explore softest modes, both ways, and so many pairs of atoms that are not bonded and move together, the closest
+  /// (relative to their radii) first and equivalent ones once
+  int directions = 0;
+  /// With `directions`: also trivial transitions, that is no bond changes, the product is the start with equivalent atoms exchanged and
+  /// the barrier is below 10 kcal/mol. Off: groups like CH3 and CF3 are not turned, and what is found is left out of the selection
+  bool trivial = false;
 };
 
 /// Transition states reached uphill from one structure, each confirmed and followed downhill to both sides as by find_path:
