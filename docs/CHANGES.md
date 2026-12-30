@@ -30,6 +30,11 @@ covers it. Commits and branches in brackets.
   grid level, the converged energy that of `grid_level`. Test: test_jk "the cheap guess K, the coarse XC grid and J from
   raw integrals end at the energy of the plain run". [xc-grid-schedule]
 
+- CCSD(T) on disk: (ac|bd), (ia|bc) and their half-transformed file hold the symmetric last index pair once, (ac|bd) is
+  applied in its symmetric and antisymmetric parts: half the scratch space and half the reading per iteration (39 occupied,
+  441 virtual orbitals: 708 -> about 355 GB at the peak). The space is checked before the integrals; without room, integrals
+  above twice `memory_mb` now stop the run with a message instead of being held in memory (four runs ended in `bad_alloc` or
+  were killed after hours). Test: test_mp2 "integral blocks on disk equal ...". [#53, first part of #54]
 - `stability_check` with `ri_occ_k_from`: the full K is built before the analysis. Without it the lowest eigenvalue was
   wrong (NO/def2-SVP HF 0.79 instead of 0); the energies were not affected. Test: test_jk "the cheap guess K, ...".
 - `hessian_df` with integral-direct Fock builds: the fitting tensor and the buffers of these builds share the J/K part of

@@ -226,7 +226,9 @@ memory is about `memory_mb` + what the XC object's work and buffers exceed their
 a thread (the documented overhead rule; every run of the tables below meets it). Host builders, COSX, the SAD guess and
 MKL's allocator cache are outside the plan.
 (b) Post-HF methods (MP2, closed-shell CCSD and (T), UHF CC) plan within `memory_mb` by spilling to `scratch_dir` and by batching
-(section 8; local and DF correlation are not yet bounded) and do not refuse for memory, except as in (c).
+(section 8; local and DF correlation are not yet bounded) and do not refuse for memory, except as in (c)
+and when integrals that need more than twice `memory_mb` find no room in `scratch_dir` either: the run stops before computing
+them and the message names the disk space and the memory that would do.
 (c) The relaxed coupled-cluster density (`relaxed_density`) is the exception, refused only when its estimated
 need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices); between one and two times it runs and may overrun
 `memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`). Since 2026-12-20 relaxed CCSD on an RHF
