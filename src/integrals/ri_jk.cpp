@@ -506,7 +506,7 @@ void RIBuilder::short_range_metric(const Options& opt) {
   for (std::size_t i = 0; i < n; ++i) U[i * n + i] += 1.0;
   // the lower factor of H with its rows and columns in reverse order, turned back, is U
   std::reverse(U.begin(), U.end());
-  lapack_int nn = (lapack_int)n, info = 0;
+  int nn = ni, info = 0;
   DUSK_LAPACK(dpotrf)("U", &nn, U.data(), &nn, &info);  // column-major upper = row-major lower
   if (info != 0) throw std::runtime_error("RI-K of a range-separated hybrid: its operator is not positive in the auxiliary basis (ri_rsh_one_tensor)");
   std::reverse(U.begin(), U.end());
