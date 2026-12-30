@@ -107,7 +107,8 @@ point (lowest Hessian eigenvalue -0.026); `stability_check` follows it 2.6e-4 Eh
     (exact J/K builds = `fock_builds + response_builds - response_builds_df`). Pure DFT: RI-J only. Redundant and ignored when the Fock builds
     are RI already; no effect with `second_order = Off` unless `stability_check` is on; `hessian_df` without the basis throws at `run()`.
     The stability eigenvalue is that of the fitted Hessian. The option is part of the model key (the C API has no setter yet).
-    Dropped, with exact products, when the fitting tensor does not fit in core beside what the Fock builders hold.
+    Dropped, with exact products, when the fitting tensor does not fit in core beside what the Fock builders hold and a quarter of an
+    integral-direct builder's buffer window; that window shrinks to what the tensor leaves of the J/K share.
   - `hessian_threshold` (0 = `integral_threshold`): screening of the same products where they are exact and integral-direct. The
     gradient keeps `integral_threshold`, so the solution does not move; from about 1e-5 the solver may need three times the products. Part of the model key; no C API setter.
   - `stability_check`: after convergence, Davidson for the lowest orbital Hessian eigenvalue (3 seeded starts, at most 40 response

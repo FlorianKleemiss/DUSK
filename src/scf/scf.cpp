@@ -531,6 +531,7 @@ Result SCF::Impl::run() {
   model.coarse_xc = xc_coarse;  // Options::xc_coarse_level
   const bool coarse_h = model.xc() && opt.xc_coarse_level > 0 && opt.xc_coarse_level < opt.grid_level;
   bool xc_corrected = false;
+  bool full_k = false;  // Options::ri_occ_k_from: the stability analysis has built the full K, the virtual orbitals are not of it
   bool cosx_first_fine = false;                                                       // its first final-grid iteration
   int it_full0 = 1;  // the periodic full Fock rebuilds count from here (the COSX grid switch rebuilds in full)
   int soscf_entries = 0, stalled = 0;
@@ -810,10 +811,15 @@ Result SCF::Impl::run() {
       // NoSpherA2's stability_analysis: the lowest eigenpair of the orbital Hessian; a saddle point is followed
       // along its eigenvector to the lowest point found there, and the run goes on from it
       std::optional<Timer> tso(std::in_place, "second_order");
-      if (!terms.empty() && !model.exact_terms) {
-        // the line search below compares exact evaluations: the baseline must be one too
-        model.exact_terms = true;
-        E = r.energy = model.build(D, true, F, &r.components);
+      const bool inexact_terms = !terms.empty() && !model.exact_terms;
+      if (inexact_terms || model.last_occ) {
+        // the line search below compares exact evaluations: the baseline must be one too; the Hessian needs the virtual
+        // block of F, which Options::ri_occ_k_from leaves approximate
+        if (inexact_terms) model.exact_terms = true;
+        full_k = full_k || model.last_occ;
+        std::vector<Matrix> Co;
+        for (int s = 0; s < ns && d_from_c; ++s) Co.push_back(occupied(C[s], nocc[s]));
+        E = r.energy = model.build(D, true, F, &r.components, true, d_from_c ? &Co : nullptr);
       }
       trah.set_reference(C, Deval.empty() ? D : Deval, F);
       model.coarse_response = false;
@@ -1162,7 +1168,7 @@ Result SCF::Impl::run() {
     for (int s = 0; s < ns && d_from_c; ++s) Co.push_back(occupied(C[s], nocc[s]));
     model.build(D, true, F, &r.components, true, d_from_c ? &Co : nullptr);
     semicanonical();
-  } else if (rohf || ((second || soscf_on) && !canonical)) semicanonical();
+  } else if (rohf || full_k || ((second || soscf_on) && !canonical)) semicanonical();
   // stability of a second-order solution within its own parametrisation (RHF->RHF, UHF->UHF): a negative lowest
   // eigenvalue marks a saddle point (Options::stability_check has done this already)
   model.coarse_response = false;

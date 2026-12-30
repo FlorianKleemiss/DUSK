@@ -49,14 +49,14 @@ class JKBuilder {
   virtual bool prefers_orbitals() const { return false; }
   /// True if J alone is cheaper from a density difference (its integrals are recomputed and screened by the density).
   virtual bool incremental_coulomb() const { return false; }
-  /// A hint of the SCF for its early iterations: K of the following build() / build_occ() calls may be computed in single
-  /// precision (relative error about 1e-6). Returns whether this builder does so; the default ignores it. Response,
-  /// non-symmetric and gradient work stay in double. The caller switches it off again after the build.
   /// build_occ gives a K that is exact only where one index is occupied (Options::ri_occ_k_from). False: not supported.
   virtual bool set_occupied_only(bool on) {
     (void)on;
     return false;
   }
+  /// A hint of the SCF for its early iterations: K of the following build() / build_occ() calls may be computed in single
+  /// precision (relative error about 1e-6). Returns whether this builder does so; the default ignores it. Response,
+  /// non-symmetric and gradient work stay in double. The caller switches it off again after the build.
   virtual bool set_low_precision(bool on) {
     (void)on;
     return false;
