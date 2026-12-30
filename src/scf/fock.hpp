@@ -20,6 +20,7 @@ namespace dusk {
 
 class BasisSymmetry;
 class SymmetryGroup;
+class RIBuilder;
 /// Largest |D - average(D)| of a spin density that still counts as invariant under the symmetry group
 inline constexpr double kDensityAsymmetry = 1e-6;
 
@@ -111,6 +112,8 @@ class FockModel {
   bool prefers_orbitals() { return ri_ || jk()->prefers_orbitals(); }
   /// Off (tests only): symmetric runs take the whole RI builders
   inline static bool reduced_ri = true;
+  /// Off (tests only): RI-J that is not in core takes all shell pairs for invariant densities too
+  inline static bool direct_ri_j = true;
   /// J/K come from the host callback of SCF::set_jk_builder (at most two densities per call, symmetric only)
   bool host_jk() const { return hooked_; }
 
@@ -167,6 +170,9 @@ class FockModel {
   JKBuilder* ri(bool sr, bool reduced);
   Options ri_options(bool sr) const;
   bool invariant(const std::vector<Matrix>& D) const;
+  /// The RI-J builder behind jk (COSX: its J builder) if it is a whole one, not in core, of a build of invariant
+  /// densities (red): given the group, so that it can make J from one shell pair per orbit. Else null.
+  RIBuilder* pair_orbit_j(JKBuilder* jk, bool red);
   bool reduced_step(const std::vector<Matrix>& D, const std::vector<Matrix>& dD) const;
   std::shared_ptr<const BasisSymmetry> sym_;
   std::shared_ptr<const SymmetryGroup> group_;
@@ -179,6 +185,7 @@ class FockModel {
   std::unique_ptr<JKBuilder> cx_red_, cx_sr_red_, jk_red_, jk_sr_red_;
   const JKBuilder *built_jk_ = nullptr, *built_sr_ = nullptr;
   int built_red_x_ = 0;
+  bool built_skel_ = false;  ///< the last build's J was a skeleton of pair_orbit_j()
   std::shared_ptr<JKBuilder> cx_j_;  // COSX: the J builder and the point-potential plans outlive the reduced objects
   std::shared_ptr<JKBuilder> cx_j_red_;  // COSX with an auxiliary basis: the RI-J of the unique shells, of this group
   std::shared_ptr<const BasisSymmetry> aux_sym_;  // of this group, on the auxiliary basis

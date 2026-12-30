@@ -2326,3 +2326,143 @@ TEST_CASE("symmetry: build_response of the RI builder of the unique shells") {
     MESSAGE("build_response: J " << dj << ", K " << dk);
   }
 }
+
+namespace {
+Molecule butane() {  // all-anti, C2h
+  Atoms at{{6, {0.420, 0.637, 0}}, {6, {-0.420, -0.637, 0}}, {6, {-0.420, 1.906, 0}}, {6, {0.420, -1.906, 0}}};
+  for (double z : {0.877, -0.877}) at.push_back({1, {1.069, 0.633, z}}), at.push_back({1, {-1.069, -0.633, z}});
+  at.push_back({1, {0.198, 2.804, 0}}), at.push_back({1, {-0.198, -2.804, 0}});
+  for (double z : {0.882, -0.882}) at.push_back({1, {-1.067, 1.944, z}}), at.push_back({1, {1.067, -1.944, z}});
+  return make_mol(at);
+}
+Molecule feco5() {  // D3h
+  Atoms at{{26, {0, 0, 0}}, {6, {0, 0, 1.81}}, {8, {0, 0, 2.96}}, {6, {0, 0, -1.81}}, {8, {0, 0, -2.96}}};
+  for (double a : {0.0, 120.0, 240.0}) at.push_back({6, cyl(1.83, a, 0)}), at.push_back({8, cyl(2.97, a, 0)});
+  return make_mol(at);
+}
+/// J of the whole RI builder that is not in core: from one shell pair per orbit (averaged) against all pairs
+void pair_orbit_j_against_whole(const std::string& label, const Sys& s, bool proper_only = false) {
+  Sys sub = s;
+  if (proper_only)  // NH3: C3 alone
+    std::erase_if(sub.ops, [](const SymmetryOperation& op) {
+      const auto& W = op.W;
+      return W[0] * (W[4] * W[8] - W[5] * W[7]) - W[1] * (W[3] * W[8] - W[5] * W[6]) + W[2] * (W[3] * W[7] - W[4] * W[6]) < 0;
+    });
+  const bite::Basis basis = load_basis(s.m, "def2-svp"), aux = load_basis(s.m, "def2-universal-jkfit");
+  const SymmetryGroup g(sub.ops, s.m);
+  const auto sym = std::make_shared<const BasisSymmetry>(g, basis);
+  Options o;
+  o.memory_mb = 0.1, o.verbosity = 0;  // water: 1 MB holds B
+  const std::vector<Matrix> D = invariant_densities(sub, *sym);
+  for (const std::size_t nd : {1u, 2u}) {
+    const std::vector<Matrix> Ds(D.begin(), D.begin() + nd);
+    RIBuilder ri(basis, aux, o, 0.0);
+    REQUIRE_FALSE(ri.in_core());
+    std::vector<Matrix> J, Js, again;
+    ri.build(Ds, &J, nullptr);
+    CHECK_FALSE(ri.set_invariant_density(true));  // no group given yet
+    ri.set_symmetry(sym, std::make_shared<const BasisSymmetry>(g, aux));
+    REQUIRE(ri.set_invariant_density(true));
+    ri.build(Ds, &Js, nullptr);
+    ri.set_invariant_density(false);
+    ri.build(Ds, &again, nullptr);
+    double dj = 0, skeleton = 0;
+    for (std::size_t i = 0; i < nd; ++i) {
+      CHECK(again[i].a == J[i].a);
+      skeleton = std::max(skeleton, difference(Js[i], J[i]));
+      dj = std::max(dj, difference(sym->average(Js[i], 0), J[i]));
+    }
+    INFO(label);
+    CHECK(dj <= 1e-10);
+    CHECK(skeleton > 1e-6);  // it was the other path
+    MESSAGE(label << ": order " << g.order() << ", densities " << nd << ", J " << dj);
+  }
+}
+
+struct DirectJ {  // FockModel::direct_ri_j for a scope
+  explicit DirectJ(bool on) { FockModel::direct_ri_j = on; }
+  ~DirectJ() { FockModel::direct_ri_j = true; }
+};
+/// the run with J from one shell pair per orbit against the same run with that path off; nothing in core
+// mb > 1: the larger molecules, where K at 1 MB takes hours; their reduced tensor would fit, so it is switched off
+void pair_orbits_against_off(const std::string& label, const Sys& s, Options o, bool gradient = false, double mb = 1) {
+  o.memory_mb = mb;
+  auto run = [&](bool on) {
+    const DirectJ sw(on);
+    const WholeRi whole(mb > 1);
+    SCF scf = make_scf(s.m, o);
+    scf.set_symmetry(s.ops);
+    RiRun x;
+    x.r = scf.run();
+    CHECK(x.r.converged);
+    FockModel& model = response_model(scf, x.r);
+    JKBuilder* b = model.jk(true);
+    if (const auto* cx = dynamic_cast<const CosxBuilder*>(b)) b = cx->j_builder();
+    auto* ri = static_cast<RIBuilder*>(b);
+    CHECK_FALSE(ri->reduced());
+    CHECK_FALSE(ri->in_core());
+    CHECK(ri->set_invariant_density(true) == on);  // the run gave the builder its group
+    ri->set_invariant_density(false);
+    if (gradient) x.g = scf.gradient(x.r);
+    return x;
+  };
+  INFO(label);
+  const RiRun a = run(true), b = run(false);
+  CHECK(a.r.symmetry_order == static_cast<int>(s.ops.size()));
+  CHECK(a.r.symmetry_order == b.r.symmetry_order);
+  const double de = std::abs(a.r.energy - b.r.energy);
+  CHECK(de <= 1e-9);
+  CHECK(std::abs(a.r.iterations - b.r.iterations) <= 1);
+  double dg = 0;
+  if (gradient) {
+    dg = difference(a.g, b.g);
+    CHECK(dg <= 1e-7);
+  }
+  MESSAGE(label << ": order " << a.r.symmetry_order << ", dE " << de << ", dg " << dg << ", iterations " << a.r.iterations
+                << "/" << b.r.iterations);
+}
+void direct_j_methods(const std::string& name, const Sys& s, bool gradient, double mb = 1) {
+  for (const SecondOrder so : {SecondOrder::On, SecondOrder::Off}) {
+    const std::string how = so == SecondOrder::On ? " second order" : " DIIS";
+    pair_orbits_against_off(name + " HF" + how, s, options_for({"hf", JKMethod::RI, so}), gradient, mb);
+    pair_orbits_against_off(name + " PBE" + how, s, options_for({"pbe", JKMethod::RI, so}), gradient, mb);
+    pair_orbits_against_off(name + " B3LYP" + how, s, options_for({"b3lyp", JKMethod::RI, so}), false, mb);
+    pair_orbits_against_off(name + " B3LYP COSX" + how, s, options_for({"b3lyp", JKMethod::COSX, so}), false, mb);
+  }
+}
+}  // namespace
+
+TEST_CASE("symmetry: J not in core from the unique shell pairs equals J from all") {
+  pair_orbit_j_against_whole("H2O", prepared(testing_dusk::water(), 160));
+  pair_orbit_j_against_whole("NH3", prepared(nh3(), 161));
+  pair_orbit_j_against_whole("NH3 C3", prepared(nh3(), 162), true);
+}
+
+TEST_CASE("slow-symmetry: J not in core from the unique shell pairs, more molecules") {
+  pair_orbit_j_against_whole("C2H4", prepared(ethylene(), 163));
+  pair_orbit_j_against_whole("butane", prepared(butane(), 164));
+  pair_orbit_j_against_whole("benzene", prepared(benzene(), 165));
+  pair_orbit_j_against_whole("PtCl4 2-", prepared(ptcl4(), 166));
+  pair_orbit_j_against_whole("Fe(CO)5", prepared(feco5(), 167));
+}
+
+TEST_CASE("symmetry: SCF with J from the unique shell pairs against all pairs") {
+  const Sys s = prepared(ethylene(), 170);
+  direct_j_methods("C2H4", s, true);
+  pair_orbits_against_off("C2H4+ UHF", cation_of(s), options_for(kHfRi, true), true);
+  pair_orbits_against_off("C2H4+ UHF second order", cation_of(s), options_for({"hf", JKMethod::RI, SecondOrder::On}, true));
+  pair_orbits_against_off("C2H4 wB97X-V", s, options_for({"wb97x-v", JKMethod::RI}), true);
+  Options o = options_for({"b3lyp", JKMethod::COSX});
+  o.cosx_overlap_fit = false;  // the COSX gradient needs it off
+  pair_orbits_against_off("C2H4 B3LYP COSX without the fit", s, o, true);
+}
+
+TEST_CASE("slow-symmetry: SCF with J from the unique shell pairs, more molecules") {
+  direct_j_methods("butane", prepared(butane(), 171), false, 12);
+  direct_j_methods("benzene", prepared(benzene(), 172), false, 12);
+  pair_orbits_against_off("butane PBE gradient", prepared(butane(), 171), options_for({"pbe", JKMethod::RI}), true, 12);
+  pair_orbits_against_off("PtCl4 2- HF", prepared(ptcl4(), 173), options_for(kHfRi), true, 12);
+  pair_orbits_against_off("PtCl4 2- B3LYP COSX", prepared(ptcl4(), 173), options_for({"b3lyp", JKMethod::COSX}), false, 12);
+  pair_orbits_against_off("Fe(CO)5 PBE", prepared(feco5(), 174), options_for({"pbe", JKMethod::RI}), true, 12);
+  pair_orbits_against_off("Fe(CO)5 B3LYP", prepared(feco5(), 174), options_for({"b3lyp", JKMethod::RI}), false, 12);
+}

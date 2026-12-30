@@ -496,6 +496,22 @@ BasisSymmetry::BasisSymmetry(const SymmetryGroup& group, const bite::Basis& basi
   }
 }
 
+std::vector<std::size_t> BasisSymmetry::pair_orbits() const {
+  const std::size_t ns = shells_.size();
+  const auto at = [](std::size_t i, std::size_t j) { return i >= j ? i * (i + 1) / 2 + j : j * (j + 1) / 2 + i; };
+  std::vector<std::size_t> w(ns * (ns + 1) / 2, 0);
+  std::vector<bool> done(w.size(), false);
+  for (std::size_t i = 0; i < ns; ++i)
+    for (std::size_t j = 0; j <= i; ++j) {
+      if (done[at(i, j)]) continue;
+      for (const auto& g : image_) {
+        const std::size_t p = at(g[i], g[j]);
+        if (!done[p]) done[p] = true, ++w[at(i, j)];
+      }
+    }
+  return w;
+}
+
 Matrix BasisSymmetry::average(const Matrix& X, int threads) const {
   if (X.rows != nbf_ || X.cols != nbf_) throw std::invalid_argument("symmetry: matrix does not fit the basis");
   bool symmetric = true;

@@ -143,6 +143,12 @@ class RIBuilder final : public JKBuilder {
   // not for a reduced builder: K = V M^-1 V^T needs the averaged K W
   bool set_occupied_only(bool on) override { return occ_only_ = on && in_core() && !sym_; }
   bool reduced() const { return sym_ != nullptr; }
+  /// The group acting on the orbital and auxiliary bases, for set_invariant_density(); only a whole builder that is not
+  /// in core takes them.
+  void set_symmetry(std::shared_ptr<const BasisSymmetry> orbital, std::shared_ptr<const BasisSymmetry> aux);
+  /// J of the following builds, of invariant densities only, from one shell pair per orbit: a skeleton, whose average
+  /// over the group is J (docs/symmetry.md). True if that is in effect (set_symmetry() given and B not in core).
+  bool set_invariant_density(bool on) { return skeleton_ = on && orb_sym_ && !in_core(); }
   std::size_t columns() const { return ncol_; }  ///< of B: naux, or the functions of the unique auxiliary shells
   std::size_t tensor_bytes() const { return B_.size() * sizeof(double) + B32_.size() * sizeof(float); }  ///< of B; tests
   bool in_core() const { return !B_.empty() || !B32_.empty(); }
@@ -216,6 +222,11 @@ class RIBuilder final : public JKBuilder {
   void reduced_tensor(const bite::Basis& aux, const std::vector<bite::ShellPair>& pairs, bool exchange);
   std::shared_ptr<const BasisSymmetry> sym_;  ///< of the auxiliary basis; null: the whole builder
   std::vector<std::size_t> cols_;             ///< reduced: the auxiliary function of each column of B
+  std::shared_ptr<const BasisSymmetry> orb_sym_, aux_sym_;  ///< set_symmetry
+  std::vector<std::size_t> pair_orbit_;       ///< orb_sym_->pair_orbits()
+  bool skeleton_ = false;                     ///< set_invariant_density
+  /// J not in core of skeleton_: d, j are the nd densities and Coulomb matrices, d is overwritten
+  void skeleton_coulomb(std::size_t nd, std::vector<double>& d, std::vector<double>& j);
   std::vector<double> mult_;                  ///< reduced: its orbit size
   std::size_t ncol_ = 0, q0_ = 0;             ///< columns of B, and the leading zero ones (dropped by the fitter)
 

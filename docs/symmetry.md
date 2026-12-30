@@ -135,6 +135,15 @@ full one, and computes the integrals again). With a functional they always do, b
 Against the whole builder, both averaged (tests): J and K 1e-10 or better (ill-conditioned metric with 8 dropped
 directions: 2e-10), SCF energies 6e-10 Eh, gradients 6e-12 Eh/bohr, the same iteration counts.
 
+**J of a whole builder that is not in core** (from PR 52 by Florian Kleemiss). The orbits are the orbital shell pairs.
+D on one pair per orbit times the orbit size (zero on the others) is contracted to gamma, gamma is averaged over the group
+with the map of the auxiliary basis, c = V^-1 gamma with the usual factorisation, and J is computed for the same pairs
+only (BITE's `pair_mask`) and multiplied by their orbit sizes: a skeleton, which the average of the Fock matrix completes.
+This works with the Cholesky factor, because the whole metric is solved and only vectors and matrices are averaged. Used
+only in builds and second-order steps of invariant densities, also by COSX's RI-J. A change between it and the J of all
+pairs forces a full build. K of the direct builder is computed as before. As above, the atoms have to sit on their images:
+J of one pair stands for all of its orbit.
+
 ## Reduced quadratures (stage 2)
 
 h is the order of the group, U the unique atoms, m_A the size of the orbit of A. For an invariant density the group average

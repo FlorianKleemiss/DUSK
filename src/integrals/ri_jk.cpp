@@ -596,6 +596,43 @@ void RIBuilder::fitted_pairs(const Matrix& W, std::vector<double>& b) {
   }
 }
 
+void RIBuilder::set_symmetry(std::shared_ptr<const BasisSymmetry> orbital, std::shared_ptr<const BasisSymmetry> aux) {
+  if (in_core() || sym_ || orbital == orb_sym_) return;
+  orb_sym_ = std::move(orbital), aux_sym_ = std::move(aux);
+  pair_orbit_ = orb_sym_->pair_orbits();
+}
+
+// From PR 52 (Florian Kleemiss): D on one shell pair per orbit times the orbit size (the others zero, so screened),
+// gamma averaged over the group, the usual solve with the whole metric, J of the same pairs times the orbit size
+void RIBuilder::skeleton_coulomb(std::size_t nd, std::vector<double>& d, std::vector<double>& j) {
+  const std::size_t n = basis_.nbf(), na = fitter_.naux();
+  std::vector<unsigned char> mask(pair_orbit_.size());
+  for (std::size_t p = 0; p < mask.size(); ++p) mask[p] = pair_orbit_[p] != 0;
+  const auto weigh = [&](std::vector<double>& m) {
+    for (std::size_t i = 0, p = 0; i < basis_.nshell(); ++i)
+      for (std::size_t k = 0; k <= i; ++k, ++p) {
+        if (pair_orbit_[p] == 1) continue;
+        const double w = static_cast<double>(pair_orbit_[p]);
+        const auto a = basis_.shell(i), b = basis_.shell(k);
+        for (std::size_t s = 0; s < nd; ++s)
+          for (std::size_t x = a.offset; x < a.offset + static_cast<std::size_t>(a.nfunc); ++x)
+            for (std::size_t y = b.offset; y < b.offset + static_cast<std::size_t>(b.nfunc); ++y) {
+              m[(s * n + x) * n + y] *= w;
+              if (i != k) m[(s * n + y) * n + x] *= w;
+            }
+      }
+  };
+  weigh(d);
+  std::vector<double> g(nd * na), c(nd * na);
+  bite::ExecOptions e = fitter_.options().exec;
+  bite::contract_3c_density(basis_, fitter_.aux(), bite::FitMetric::Coulomb, nd, d.data(), g.data(), e);
+  for (std::size_t s = 0; s < nd; ++s) aux_sym_->average_unique(g.data() + s * na), aux_sym_->expand(g.data() + s * na);
+  fitter_.solve(nd, g.data(), c.data());
+  e.pair_mask = mask;
+  bite::contract_3c_coefficients(basis_, fitter_.aux(), bite::FitMetric::Coulomb, nd, c.data(), j.data(), e);
+  weigh(j);
+}
+
 void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
   const std::size_t n = basis_.nbf(), nd = D.size(), na = ncol_;
   J.assign(nd, Matrix(n, n));
@@ -603,7 +640,8 @@ void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
     std::vector<double> d(nd * n * n), j(nd * n * n);
     for (std::size_t s = 0; s < nd; ++s) std::copy(D[s].a.begin(), D[s].a.end(), d.begin() + s * n * n);
     Timer tm("ri_fit_coulomb");  // B not in core: J by the fitter
-    fitter_.coulomb_matrix(basis_, nd, d.data(), j.data());
+    if (skeleton_) skeleton_coulomb(nd, d, j);
+    else fitter_.coulomb_matrix(basis_, nd, d.data(), j.data());
     for (std::size_t s = 0; s < nd; ++s) std::copy(j.begin() + s * n * n, j.begin() + (s + 1) * n * n, J[s].a.begin());
     return;
   }

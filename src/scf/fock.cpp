@@ -32,6 +32,13 @@ struct LowOff {
   JKBuilder* jk;
   ~LowOff() { if (jk) jk->set_low_precision(false); }
 };
+// RIBuilder::set_invariant_density for a scope (null: nothing)
+struct SkeletonJ {
+  RIBuilder* ri;
+  const bool on;
+  explicit SkeletonJ(RIBuilder* b) : ri(b), on(b && b->set_invariant_density(true)) {}
+  ~SkeletonJ() { if (ri) ri->set_invariant_density(false); }
+};
 // as make_jk
 bool ri_single(const Options& opt) { return opt.ri_single_precision || std::getenv("DUSK_RI_SINGLE") != nullptr; }
 // a reduced RI builder pays below this share of the auxiliary functions
@@ -267,6 +274,22 @@ bool FockModel::ri_reduced() {
   return true;
 }
 
+RIBuilder* FockModel::pair_orbit_j(JKBuilder* jk, bool red) {
+  if (!red || !direct_ri_j || !aux_) return nullptr;
+  if (const auto* cx = dynamic_cast<const CosxBuilder*>(jk)) jk = cx->j_builder();
+  auto* ri = dynamic_cast<RIBuilder*>(jk);
+  if (!ri || ri->in_core() || ri->reduced()) return nullptr;
+  if (!aux_sym_) {
+    try {
+      aux_sym_ = std::make_shared<const BasisSymmetry>(*red_group_, *aux_);
+    } catch (const std::invalid_argument&) {  // equivalent atoms with different auxiliary functions
+      return nullptr;
+    }
+  }
+  ri->set_symmetry(red_sym_, aux_sym_);
+  return ri;
+}
+
 double FockModel::reduced_jk_bytes() const {
   return (jk_red_ ? (double)jk_red_->held_bytes() : 0.0) + (jk_sr_red_ ? (double)jk_sr_red_->held_bytes() : 0.0);
 }
@@ -416,8 +439,10 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   built_red_x_ = red && ks_;
   JKBuilder* const jk = this->jk(red);
   JKBuilder* const jk_sr = bx_ != 0 ? jk_short(red) : nullptr;
-  const bool k_switched = jk != built_jk_ || jk_sr != built_sr_;
-  built_jk_ = jk, built_sr_ = jk_sr;
+  const SkeletonJ skel(pair_orbit_j(jk, red));  // J of jk_sr is never asked for
+  // a skeleton J and a whole one do not add up either
+  const bool k_switched = jk != built_jk_ || jk_sr != built_sr_ || skel.on != built_skel_;
+  built_jk_ = jk, built_sr_ = jk_sr, built_skel_ = skel.on;
   full = full || k_switched;
   const bool occ = Cocc && (ax_ != 0 || jk_sr || !jk->incremental_coulomb()) && jk->prefers_orbitals() && (!jk_sr || jk_sr->prefers_orbitals());
   const bool xc_incremental = !full && !x_switched;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
@@ -570,6 +595,7 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
     const ResponseModeScope rm{exact ? nullptr : b, exact ? nullptr : bs};
     // a step length (exact) may ask for the K of the Fock builds' coarse grid
     const LowOff low_off{exact && low_precision_k && b->set_low_precision(true) ? b : nullptr};
+    const SkeletonJ skel(own ? nullptr : pair_orbit_j(b, red));  // dF is averaged below
     if (Co && Y) b->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
     else b->build(dD, &J, ax_ != 0 ? &K : nullptr);
     if (bs) bs->build(dD, nullptr, &KS);
@@ -641,17 +667,21 @@ bool FockModel::step_response(const std::vector<Matrix>& D, const std::vector<Ma
   const std::size_t ns = D.size();
   for (std::size_t s = 0; s < ns; ++s)
     if (D[s].a != Dbuilt_[s].a) return false;
+  std::vector<Matrix> step = Dn, dV;
+  for (std::size_t s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
+  // after a skeleton J in Jacc_ the step's J has to be one too (mix_step adds them)
+  if (built_skel_ && !reduced_step(D, step)) return false;
   {
     Timer tm("jk_build");
+    const SkeletonJ skel(built_skel_ ? pair_orbit_j(jk_.get(), true) : nullptr);
     // the precision of Kacc_, also when the caller has switched the builder to single: mix_step adds the two
     const bool low = ax_ != 0 && jk_->set_low_precision(kacc_low_);
     build_spins(*jk_, &Co, Dn, &dJ_, ax_ != 0 ? &dK_ : nullptr);
     if (low) jk_->set_low_precision(false);
     if (jk_sr_) build_spins(*jk_sr_, &Co, Dn, nullptr, &dKS_);
   }
-  std::vector<Matrix> step = Dn, dV;
   for (std::size_t s = 0; s < ns; ++s) {
-    la::axpy(step[s], -1.0, D[s]), la::axpy(dJ_[s], -1.0, Jacc_[s]);
+    la::axpy(dJ_[s], -1.0, Jacc_[s]);
     if (ax_ != 0) la::axpy(dK_[s], -1.0, Kacc_[s]);
     if (jk_sr_) la::axpy(dKS_[s], -1.0, KSacc_[s]);
   }

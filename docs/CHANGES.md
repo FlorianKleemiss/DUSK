@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-30
 
+- A symmetric run whose RI tensors do not fit `memory_mb` computes RI-J from one shell pair per orbit (from PR 52 by
+  Florian Kleemiss; needs BITE's `ExecOptions::pair_mask`). K of the direct builder and runs without a symmetry are
+  unchanged. Tests: test_symmetry "symmetry: J not in core from the unique shell pairs ...", "symmetry: SCF with J from
+  the unique shell pairs ...". [symmetry-scf]
 - `optimize_scf` and `hessian_fd_scf` throw `std::invalid_argument` when the factory's SCF does not have the requested
   atoms (1e-8 bohr); before, a factory that moved them gave wrong gradients silently. Test: test_symmetry "symmetry: a
   factory that moves the atoms is refused". [symmetry-scf]

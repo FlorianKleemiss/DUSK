@@ -57,6 +57,8 @@ class BasisSymmetry {
   const std::vector<std::vector<std::size_t>>& shell_image() const { return image_; }  ///< [g][shell]
   const std::vector<std::size_t>& unique_shells() const { return unique_; }
   const std::vector<std::size_t>& orbit_sizes() const { return sizes_; }
+  /// Per shell pair i >= j (index i (i + 1) / 2 + j): the size of its orbit for the pair that stands for it, else 0
+  std::vector<std::size_t> pair_orbits() const;
   /// (1/h) sum_g T(g)^T X T(g); the same bits for every thread count, exactly symmetric for symmetric X.
   Matrix average(const Matrix& X, int threads) const;
   double asymmetry(const Matrix& X, int threads) const;  ///< max |X - average(X)|
