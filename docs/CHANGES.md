@@ -6,7 +6,7 @@ covers it. Commits and branches in brackets.
 ## 2026-12-30
 
 - `Options::symmetry` (default off): the point-group symmetry of the molecule in the grids of Vxc and COSX and in RI-J from
-  integrals (user guide, "Symmetry"). `dusk_cli` uses it in every run that ends with the SCF, `nosym=true` switches it off. 476
+  integrals (user guide, "Symmetry"). `dusk_cli` uses it in closed-shell runs that end with the SCF, `nosym=true` switches it off. 476
   atoms with D2 symmetry, def2-SVP, COSX, 16 threads, together with the COSX work of #49: HF 1270 -> 503 s, B3LYP
   1447 -> 621 s. Tests: suite `symmetry`. [point-group]
 

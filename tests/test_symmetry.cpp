@@ -105,6 +105,36 @@ TEST_SUITE("symmetry") {
     CHECK(std::abs(a.energy - b.energy) < 1e-7);
   }
 
+  // the averaged Fock matrix leads a spin-broken start to a symmetric state 0.010 Eh higher, without a word
+  TEST_CASE("symmetry: a start that breaks the spin symmetry is not averaged away") {
+    const Molecule m = make_mol({{8, {0, 0, 0}}, {1, {0, 1.6, 1.2}}, {1, {0, -1.6, 1.2}}});  // water, OH 2 A
+    REQUIRE(find_symmetry(m));
+    const bite::Basis b = load_basis(m, "def2-svp"), aux = load_basis(m, "def2-universal-jkfit");
+    const auto run = [&](bool symmetry, bool read) {
+      Options o;
+      o.reference = Reference::Unrestricted, o.jk = JKMethod::COSX, o.symmetry = symmetry, o.convergence = Convergence::tight();
+      if (!read) o.broken_symmetry = 45;
+      SCF scf(m, b, o);
+      scf.set_aux_basis(aux);
+      if (read) {
+        Options p = o;
+        p.symmetry = false, p.broken_symmetry = 45;
+        SCF start(m, b, p);
+        start.set_aux_basis(aux);
+        scf.set_guess(start.run().wfn);
+      }
+      return scf.run().energy;
+    };
+    const double e = run(false, false);
+    Options h;
+    h.jk = JKMethod::COSX;
+    SCF restricted(m, b, h);
+    restricted.set_aux_basis(aux);
+    CHECK(e < restricted.run().energy - 0.1);  // the broken state, not the restricted one
+    CHECK(std::abs(run(true, false) - e) < 1e-7);
+    CHECK(std::abs(run(true, true) - e) < 1e-7);
+  }
+
   TEST_CASE("symmetry: no derivatives from the symmetric builders") {
     Options o;
     o.method = "pbe", o.symmetry = true;

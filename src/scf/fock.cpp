@@ -48,7 +48,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
                                   "' has range-separated exact exchange, which needs a long-range K the external builder cannot give");
   }
   const Molecule* m = &mol;  // for the grids and builders: with Molecule::symmetry when it is used
-  if (opt.symmetry && !opt.stability_check && !hooked && terms.empty() && fun.vv10_b == 0 && basis.angular() == bite::Angular::Spherical) {
+  if (opt.symmetry && !opt.stability_check && opt.broken_symmetry == 0 && !hooked && terms.empty() && fun.vv10_b == 0 && basis.angular() == bite::Angular::Spherical) {
     Timer tm("symmetry");
     if (auto s = find_symmetry(mol)) {
       sym_ = std::make_shared<const SymmetryMap>(basis, s);
@@ -143,7 +143,6 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   if (sym_ && !same) {
     std::vector<Matrix> Da = D;
     average(Da);
-    symmetry_error = 0;
     for (int s = 0; s < ns; ++s)
       for (std::size_t k = 0; k < Da[s].a.size(); ++k) symmetry_error = std::max(symmetry_error, std::abs(Da[s].a[k] - D[s].a[k]));
   }

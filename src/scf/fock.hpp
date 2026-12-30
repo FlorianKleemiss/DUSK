@@ -79,7 +79,7 @@ class FockModel {
   };
   const MemoryPlan& memory_plan() const { return plan_; }
 
-  /// Options::symmetry is in use. symmetry_error: the largest element of D - its average over the group found by a build();
+  /// Options::symmetry is in use. symmetry_error: the largest element of D - its average over the group in any build();
   /// past kSymmetryLost the matrices are not those of D (the run then starts again without)
   bool symmetric() const { return sym_ != nullptr; }
   static constexpr double kSymmetryLost = 1e-5;

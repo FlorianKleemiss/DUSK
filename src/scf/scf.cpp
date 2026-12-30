@@ -238,7 +238,7 @@ struct SCF::Impl {
     return {opt.method, opt.reference, opt.jk, opt.integral_threshold, opt.memory_mb, opt.eri_file, opt.grid_level, opt.grid_radial_points,
             opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill,
             opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule, opt.grid_pruning,
-            opt.symmetry && !opt.stability_check};
+            opt.symmetry && !opt.stability_check && opt.broken_symmetry == 0};
   }
 
   Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { exact_symmetry(), init(); }
@@ -248,7 +248,7 @@ struct SCF::Impl {
 
   // Options::symmetry: the atoms, and everything on them, on exactly symmetric positions
   bool exact_symmetry() {
-    if (!opt.symmetry || opt.stability_check || !terms.empty() || opt.solvent.active() || jk_hook || !symmetrise(mol)) return false;
+    if (!opt.symmetry || opt.stability_check || opt.broken_symmetry != 0 || !terms.empty() || opt.solvent.active() || jk_hook || !symmetrise(mol)) return false;
     on_atoms(basis);
     return true;
   }
@@ -673,6 +673,7 @@ Result SCF::Impl::run() {
     if (cosx_coarse) model.low_precision_k = true;
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
     model.low_precision_k = false;
+    if (model.symmetry_error > FockModel::kSymmetryLost) return r;  // SCF::run() starts again without Options::symmetry
     const bool built_low = model.last_low;
 
     std::vector<double> fvec, dvec, evec;

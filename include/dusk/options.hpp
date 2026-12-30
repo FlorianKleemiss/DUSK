@@ -252,7 +252,7 @@ struct Options {
   /// matrices are averaged over the group. The state found has the full symmetry; when the density loses it (degenerate
   /// frontier orbitals), the run starts again without. The atoms are put on exactly symmetric positions first
   /// (SCF::molecule() has them). Energy and orbitals only: SCF::gradient and everything else that
-  /// needs the SCF's integrals after run() want a run without it. Left out silently with stability_check, a perturbation, a solvent, a
+  /// needs the SCF's integrals after run() want a run without it. Left out silently with stability_check, broken_symmetry, a perturbation, a solvent, a
   /// host J/K builder, VV10 or Cartesian functions.
   bool symmetry = false;
   int threads = 0;                 ///< 0 = OpenMP default
