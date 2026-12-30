@@ -43,7 +43,15 @@ constexpr double kNearDependence = 1e-6;  // smallest kept overlap eigenvalue be
 // threshold 1e-6) the AO measure still stalled at 8e-6 rms with E and the commutator converged. Of the fast tests only
 // "input: per-atom shells" (water, 1.2e-5) lies between 1e-6 and 1e-4: same energy and iteration count with either measure
 constexpr double kOrthonormalDensity = 1e-4;
+// Options::xc_coarse_level: Hessian products take the coarse grid's kernel above this commutator only (below it the steps
+// stalled at 3e-6 for a near-degenerate Fe(II) aqua ion); the coarse Fock matrices end after kCoarsePatience iterations
+// that did not halve the commutator
+constexpr double kCoarseHessian = 1e-3;
+constexpr int kCoarsePatience = 4;
 constexpr int kPatience = 10;
+// a cold start is not lost by kLostRise before iteration kLostFrom: ferrocene, Ni(CO)4 and MnO4- PBE overshoot once at
+// iteration 3 and DIIS brings them back (24 s with the hand-over, 7 s without, ferrocene def2-TZVP)
+constexpr int kLostFrom = 8;
 constexpr double kLostRise = 1.0, kQuadraticRise = 1e-4, kQuadraticRegion = 1e-2;
 // dynamic damping starts on an energy rise of more than this, or on a density change that reverses without shrinking
 constexpr double kDampRise = 1e-4;
@@ -181,6 +189,7 @@ void validate(const Options& o) {
   if (o.threads < 0) bad("threads must be >= 0 (0 = OpenMP default)");
   if (!(o.memory_mb > 0)) bad("memory_mb must be > 0");
   if (!(o.integral_threshold > 0)) bad("integral_threshold must be > 0");
+  if (!(o.hessian_threshold >= 0)) bad("hessian_threshold must be >= 0 (0 = integral_threshold)");
   if (!(o.linear_dependence >= 0)) bad("linear_dependence must be >= 0");
   if (o.method.empty()) bad("method is empty");
   if (!(o.soscf_start > 0)) bad("soscf_start must be > 0");
@@ -246,7 +255,7 @@ struct SCF::Impl {
   // Kept across run(): the J/K builders and XC grid (in the FockModel), rebuilt when the options they were made for
   // change; S and H, recomputed when the integral threshold changes. set_aux_basis and set_ecp drop the model.
   using ModelKey = std::tuple<std::string, Reference, JKMethod, double, double, std::string, int, int, int, bool, bool, int,
-                              std::string, Spill, int, bool, bool, GridPruning>;
+                              std::string, Spill, int, bool, bool, GridPruning, int, double>;
   std::unique_ptr<FockModel> fock;
   ModelKey fock_key;
   double h_threshold = 0;
@@ -262,7 +271,7 @@ struct SCF::Impl {
   ModelKey model_key() const {
     return {opt.method, opt.reference, opt.jk, opt.integral_threshold, opt.memory_mb, opt.eri_file, opt.grid_level, opt.grid_radial_points,
             opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill,
-            opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule, opt.grid_pruning};
+            opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule, opt.grid_pruning, opt.xc_coarse_level, opt.hessian_threshold};
   }
 
   Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { init(); }
@@ -431,6 +440,10 @@ Result SCF::Impl::run() {
     model.set_symmetry(nullptr);
     sym.reset();
   };
+  // Options::xc_coarse_level; not with a symmetry: the unique atoms' grid is small already, and the fixed correction
+  // between the two grids is made for whole ones
+  const bool xc_schedule = model.has_xc() && opt.xc_coarse_level > 0 && opt.xc_coarse_level < opt.grid_level && !symmetry_set;
+  const bool occ_k = opt.ri_occ_k_from > 0 && (int)basis.nbf() >= opt.ri_occ_k_from;
   const int builds0 = model.builds, responses0 = model.responses, responses_df0 = model.responses_df;
   for (const Term& t : model_terms) t.p->strength_changed(t.strength);
 
@@ -537,7 +550,28 @@ Result SCF::Impl::run() {
     if (opt.guess == Guess::Core) F.assign(ns, H);
     else {
       model.low_precision_k = opt.jk == JKMethod::COSX && opt.cosx_grid_schedule;  // the coarse grid (cosx_coarse below)
-      model.build(D, true, F, nullptr, false);
+      model.release_response();  // no grid correction of a run that ended before its final grid
+      model.coarse_xc = xc_schedule;  // xc_coarse below
+      // RI-K costs its rank, and the SAD density (two spins' atomic orbitals, the damping's history) has several times nocc
+      std::vector<Matrix> Cg;
+      const bool cheap = opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.jk()->prefers_orbitals() &&
+                         (model.exchange_full() != 0 || model.exchange_short() != 0);
+      for (int s = 0; cheap && s < ns; ++s) {
+        std::vector<double> w;
+        const Matrix V = la::eigh(D[s], w);
+        const double cut = opt.guess_rank_cut * *std::max_element(w.begin(), w.end());
+        std::vector<std::size_t> keep;
+        for (std::size_t i = 0; i < w.size(); ++i)
+          if (w[i] > cut) keep.push_back(i);
+        Matrix Cs(n, keep.size());
+        for (std::size_t m = 0; m < n; ++m)
+          for (std::size_t i = 0; i < keep.size(); ++i) Cs(m, i) = V(m, keep[i]) * std::sqrt(w[keep[i]]);
+        if (opt.verbosity >= 2) std::printf("     guess: K from %zu of %zu eigenvectors (%d occupied)\n", keep.size(), n, nocc[s]);
+        Cg.push_back(std::move(Cs));
+      }
+      if (cheap) model.low_precision_k = true;
+      model.occ_only_k = cheap && occ_k;
+      model.build(D, true, F, nullptr, false, cheap ? &Cg : nullptr);
       model.low_precision_k = false;
     }
     const std::vector<Matrix> Fg = F;
@@ -632,6 +666,10 @@ Result SCF::Impl::run() {
   // canonical: C diagonalises F (after a confirmation iteration)
   bool soscf_on = false, cold = !started, canonical = false, checked = false;
   bool cosx_coarse = opt.jk == JKMethod::COSX && opt.cosx_grid_schedule && !started;  // Options::cosx_grid_schedule
+  bool xc_coarse = xc_schedule && !started;
+  model.coarse_xc = xc_coarse;  // Options::xc_coarse_level
+  bool xc_corrected = false;
+  bool full_k = false;  // Options::ri_occ_k_from: the stability analysis has built the full K, the virtual orbitals are not of it
   bool cosx_first_fine = false;                                                       // its first final-grid iteration
   int it_full0 = 1;  // the periodic full Fock rebuilds count from here (the COSX grid switch rebuilds in full)
   int soscf_entries = 0, stalled = 0;
@@ -751,6 +789,7 @@ Result SCF::Impl::run() {
   };
   // |H v - FD| / |FD| for a random direction v, FD the central difference of the gradient along C exp(+-h v)
   auto hessian_check = [&]() {
+    model.coarse_response = false;
     trah.set_reference(C, D, F);
     std::vector<double> v = trah.gradient(C, F);
     if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
@@ -840,17 +879,56 @@ Result SCF::Impl::run() {
       if (opt.verbosity >= 1) std::printf("     COSX: final grid from here on\n");
     }
     if (cosx_coarse) model.low_precision_k = true;
+    // Options::xc_grid_final: this iteration evaluates both grids (shifted); the coarse one goes on with the difference as a
+    // fixed correction, or ends here (last_coarse)
+    const bool xc_shifts = opt.xc_grid_final > 0 && !rohf && !second && !soscf_on;
+    bool shifted = false, last_coarse = false;
+    const bool stale = it - patience_it >= kCoarsePatience;
+    if (xc_coarse && xc_shifts && it > 1 && (stale || comm_last <= (xc_corrected ? opt.xc_grid_final : opt.xc_grid_switch))) {
+      last_coarse = stale || xc_corrected || comm_last <= opt.xc_grid_final;
+      model.correct_xc = shifted = xc_corrected = true;
+      bestE = patience_comm = min_comm = inf, patience_it = it;
+      if (opt.verbosity >= 1) std::printf("     XC: %s\n", last_coarse ? "final grid from here on" : "coarse grid corrected to the final one");
+    } else if (xc_coarse && (second || soscf_on || (!xc_shifts && it > 1 && comm_last <= opt.xc_grid_switch))) {
+      xc_coarse = model.coarse_xc = false;
+      bestE = patience_comm = min_comm = inf, patience_it = it;
+      cosx_first_fine = true;
+      if (opt.verbosity >= 1) std::printf("     XC: final grid from here on\n");
+    }
+    model.occ_only_k = occ_k && !second && !soscf_on && it > 1;  // the first step needs all of K(D)
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
-    model.low_precision_k = false;
+    model.low_precision_k = model.occ_only_k = false;
     const bool built_low = model.last_low;
 
+    if (shifted) {  // the stored Fock matrices and their commutators as the final grid would have given them
+      std::vector<double> df;
+      for (const Matrix& v : model.xc_shift) df.insert(df.end(), v.a.begin(), v.a.end());
+      diis.shift(df, [&](const std::vector<double>& d, std::vector<double>& e) {
+        std::size_t at = 0;
+        for (int s = 0; s < ns; ++s) {
+          Matrix Ds(n, n);
+          std::copy(d.begin() + s * n * n, d.begin() + (s + 1) * n * n, Ds.a.begin());
+          const Matrix V = la::gemm(la::gemm(model.xc_shift[s], false, Ds, false), false, S, false);
+          Matrix err = V;
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) err(i, j) -= V(j, i);
+          err = la::gemm(la::gemm(X, true, err, false), false, X, false);
+          for (double v : err.a) e[at++] += v;
+        }
+      });
+      if (last_coarse) xc_coarse = model.coarse_xc = false;
+    }
     std::vector<double> fvec, dvec, evec;
     double comm = 0, grad = 0;
     measure(&evec, comm, grad);
     // Options::cosx_grid_schedule: the coarse-grid Fock matrices leave the DIIS subspace when the first final-grid
     // iteration did not lower the commutator by a fifth (the grids differ by more than the commutator left: water
     // aug-cc-pVTZ, kept, held it at 3e-4 for three iterations; alanine def2-SVP, dropped, cost one iteration)
-    if (std::exchange(cosx_first_fine, false) && comm > 0.8 * comm_last) diis.clear();
+    const bool first_fine = std::exchange(cosx_first_fine, false);
+    if (first_fine && comm > 0.8 * comm_last) {
+      diis.clear();
+      if (opt.verbosity >= 1) std::printf("     final grid: DIIS subspace cleared\n");
+    }
     const Matrix Fe = rohf ? effective_fock() : Matrix();  // ROHF (experimental): DIIS extrapolates Fe in both blocks
     for (int s = 0; s < ns; ++s) {
       const Matrix& Fs = rohf ? Fe : F[s];
@@ -859,6 +937,7 @@ Result SCF::Impl::run() {
     }
     const double comm_prev = comm_last;
     comm_last = comm;
+    model.coarse_response = xc_schedule && comm > kCoarseHessian;
     // density change: under DIIS and SOSCF from the previous iteration, under second order the step still to come
     // (NoSpherA2: the last rotation says nothing about how far the density is from converged)
     std::vector<Matrix> dD(ns);
@@ -874,7 +953,7 @@ Result SCF::Impl::run() {
     if (on_iteration) on_iteration({it, E, dE, comm, second, model.term_energies, grad, soscf_on, false, built_low});
 
     r.criteria = {std::abs(dE), comm, grad, drms, dmax};
-    bool converged = it > 1 && !built_low && !averaged_D && passes(r.criteria, E);
+    bool converged = it > 1 && !built_low && !averaged_D && !xc_coarse && passes(r.criteria, E);
     r.noise_floor_limited = false;
     // the noise floor: under second order, steps predicted to gain less than the noise of a Fock build, the worst
     // criterion near its threshold and neither halved nor doubled in kFloorIterations iterations, and the energy rising
@@ -976,12 +1055,18 @@ Result SCF::Impl::run() {
       // NoSpherA2's stability_analysis: the lowest eigenpair of the orbital Hessian; a saddle point is followed
       // along its eigenvector to the lowest point found there, and the run goes on from it
       std::optional<Timer> tso(std::in_place, "second_order");
-      if (!terms.empty() && !model.exact_terms) {
-        // the line search below compares exact evaluations: the baseline must be one too
-        model.exact_terms = true;
-        E = r.energy = model.build(D, true, F, &r.components);
+      const bool inexact_terms = !terms.empty() && !model.exact_terms;
+      if (inexact_terms || model.last_occ) {
+        // the line search below compares exact evaluations: the baseline must be one too; the Hessian needs the virtual
+        // block of F, which Options::ri_occ_k_from leaves approximate
+        if (inexact_terms) model.exact_terms = true;
+        full_k = full_k || model.last_occ;
+        std::vector<Matrix> Co;
+        for (int s = 0; s < ns && d_from_c; ++s) Co.push_back(occupied(C[s], nocc[s]));
+        E = r.energy = model.build(D, true, F, &r.components, true, d_from_c ? &Co : nullptr);
       }
       trah.set_reference(C, Deval.empty() ? D : Deval, F);
+      model.coarse_response = false;
       // With a symmetry set the products of the checks stay out of the memory the next run of a scan starts from: those
       // of the noisy start vectors are not invariant and would take that run's steps out of the symmetry
       Trah::Memory before;
@@ -1183,7 +1268,7 @@ Result SCF::Impl::run() {
       // a single-precision K energy (Options::ri_mixed_precision) is off by up to ~3e-5 Eh (FeCl4-): kMixedEnergy more
       // rise for each of E and bestE that is one
       const double rise = kQuadraticRise + kMixedEnergy * (int(built_low) + int(best_low));
-      const bool lost = E > bestE + kLostRise || (min_comm < kQuadraticRegion && E > bestE + rise);
+      const bool lost = (E > bestE + kLostRise && (!cold || it >= kLostFrom)) || (min_comm < kQuadraticRegion && E > bestE + rise);
       const bool can_qn = opt.soscf && soscf_entries < kSoscfEntries && !std::exchange(qn_gave_up, false);
       const double so_start = std::max(opt.second_order_start, opt.check_hessian ? kCheckHessianStart : 0.0);
       // the ladder DIIS < SOSCF < TRAH: stuck or lost goes to second order (SOSCF without it); otherwise SOSCF once the
@@ -1212,7 +1297,7 @@ Result SCF::Impl::run() {
         // from take their first step now; otherwise the next iteration builds it at them. NoSpherA2 asks for a full
         // build; a difference build is exact to ~1e-11 Eh here (alanine HF), far below the 1e-8 the steps are judged by,
         // but model terms evaluated incrementally in this DIIS iteration (exact_evaluation(false)) are not
-        bool fresh = !worse && (terms.empty() || model.exact_terms);
+        bool fresh = !worse && !xc_coarse && !model.last_occ && (terms.empty() || model.exact_terms);
         for (int s = 0; s < ns && fresh; ++s) {
           Matrix d = D[s];
           la::axpy(d, -1.0, Dbuilt[s]);
@@ -1246,7 +1331,7 @@ Result SCF::Impl::run() {
     // NoSpherA2's rescue does), halved by every iteration that lowers the energy, off once |dE| is near the energy
     // threshold. NoSpherA2 eases it only when |dE| has fallen tenfold: measured here, that kept a 0.5 damping on
     // for the whole run after the usual rise of the second iteration and doubled the DFT iteration counts.
-    if (dynamic && it > 1) {
+    if (dynamic && it > 1 && !first_fine && !shifted) {  // the grids' energies differ by more than kDampRise
       const double adE = std::abs(dE);
       if ((dE > kDampRise || oscillating) && adE > 10 * c.energy) alpha = alpha == 0 ? 0.5 : std::min(0.9, 1 - 0.5 * (1 - alpha));
       else if (dE < 0) alpha = alpha < 0.2 ? 0 : 0.5 * alpha;
@@ -1260,7 +1345,7 @@ Result SCF::Impl::run() {
     // iteration does not lower the commutator by a fifth (kMixedStall): their errors then dominate the extrapolation.
     // Kept, they held the commutator at ~5e-7 (water, damped: 20 iterations instead of 18); dropped at the first double
     // iteration, the restarted subspace cost 1-2 iterations where they did no harm (ferrocene B3LYP: 16 instead of 14)
-    if (!built_low && diis.has_rough() && comm > kMixedStall * comm_prev) diis.drop_rough();
+    if (!built_low && !xc_coarse && diis.has_rough() && comm > kMixedStall * comm_prev) diis.drop_rough();
     diis.push(std::move(fvec), std::move(dvec), std::move(evec), built_low);
     // ROHF: CDIIS alone, ADIIS's energy model takes F as dE/dD
     const std::vector<double> fx = opt.adiis && !rohf && comm > opt.adiis_threshold ? diis.adiis() : diis.cdiis();
@@ -1283,18 +1368,22 @@ Result SCF::Impl::run() {
     // which for r2SCAN (alanine def2-TZVP) gives a curvature of -3.3 along a step whose energy curvature is +15;
     // the full step then raised E by 7 Eh and sent the run to second order (25x the time). LDA/GGA keep fxc.
     if (diis.size() == 1 && damp == 0) {
-      std::vector<Matrix> step = Dn, dF;
+      std::vector<Matrix> step = Dn, dF, Cn;
+      for (int s = 0; s < ns; ++s) Cn.push_back(occupied(C[s], nocc[s]));
+      bool stepped = false;
       for (int s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
       {
-        const LowK low{model, cosx_coarse};  // Options::cosx_grid_schedule: the coarse grid's K
+        const LowK low{model, cosx_coarse || (opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.jk()->prefers_orbitals())};  // Options::cosx_grid_schedule: the coarse grid's K
         const SymmetricResponse steps(model);
-        model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
+        stepped = occ_k && !cosx_coarse && model.step_response(D, Dn, Cn, dF, kStepSecant);
+        if (!stepped) model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
       }
       double slope = 0, curv = 0;
       for (int s = 0; s < ns; ++s) slope += (uhf ? 1 : 2) * la::dot(F[s], step[s]), curv += (uhf ? 1 : 2) * la::dot(dF[s], step[s]);
       const double lambda = slope < 0 && curv > 0 ? std::min(1.0, -slope / curv) : 1.0;
       if (opt.verbosity >= 1 && lambda < 1) std::printf("     first step: %.3f of the Roothaan step\n", lambda);
       for (int s = 0; lambda < 1 && s < ns; ++s) Dn[s] = D[s], la::axpy(Dn[s], lambda, step[s]);
+      if (stepped) model.mix_step(lambda, Dn);
       if (lambda < 1) d_from_c = false;  // a mixed density is not C_occ C_occ^T: builders must take D
     }
     for (int s = 0; s < ns; ++s) {
@@ -1343,10 +1432,17 @@ Result SCF::Impl::run() {
   }
   if (opt.verbosity >= 2) print_timers(timers);
   // rotated orbitals are not canonical; ROHF orbitals are returned semicanonical in the mean Fock matrix (c, o, v)
-  if (rohf || ((second || soscf_on) && !canonical)) semicanonical();
+  // Options::ri_occ_k_from: the full K once at the final density, for the virtual orbitals and their energies
+  if (model.last_occ) {
+    std::vector<Matrix> Co;
+    for (int s = 0; s < ns && d_from_c; ++s) Co.push_back(occupied(C[s], nocc[s]));
+    model.build(D, true, F, &r.components, true, d_from_c ? &Co : nullptr);
+    semicanonical();
+  } else if (rohf || full_k || ((second || soscf_on) && !canonical)) semicanonical();
   // stability of a second-order solution within its own parametrisation (RHF->RHF, UHF->UHF): a negative lowest
   // eigenvalue marks a saddle point (Options::stability_check has done this already). With a symmetry also an
   // unrestricted DIIS or SOSCF solution: a symmetric one can be a saddle point that a run without would leave by itself
+  model.coarse_response = false;
   const bool check_saddle = used_second || (symmetry_set && opt.reference == Reference::Unrestricted);
   if (symmetry_set) trah_memory = trah.memory();  // before the check below, as in the stability check
   if (r.converged && check_saddle && !opt.stability_check && (!started || opt.warm_start_eigenvalue_check)) {

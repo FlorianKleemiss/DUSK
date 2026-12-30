@@ -19,6 +19,41 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-28
 
+- RI-J without exact exchange (LDA, GGA, meta-GGA) keeps the raw three-index integrals and puts the inverse metric on the
+  fitted vector; the tensor is multiplied by M^-1/2 only when something asks for K. Sucrose PBE/def2-TZVP, 8 threads:
+  B tensor 7.9 -> 1.2 s. J of a builder that later makes a K changes by rounding at that point (4e-14); a build that asks
+  for J and K together is bit-identical to later ones, as before. RI-J runs its two passes in row blocks on the threads
+  that own the pages (4.1 -> 1.6 s for 14 builds there). [xc-grid-schedule]
+- `Options::guess_rank_cut` (default 1e-4): RI-K of the guess Fock matrix from the leading eigenvectors of the SAD density
+  (193 instead of several hundred for sucrose/def2-TZVP, 91 occupied) and in single precision, as is the K of the first step
+  length. Only the start orbitals change. HF 46.3 -> 38.4 s there. 0 restores the exact K. [xc-grid-schedule]
+- `SecondOrder::Auto` no longer leaves DIIS for an energy more than 1 Eh above the lowest one in the first 7 iterations
+  of a cold start. Ferrocene, Ni(CO)4 and MnO4- (PBE) overshoot once and come back: def2-TZVP, 8 threads, ferrocene PBE
+  24.0 -> 7.3 s, Ni(CO)4 PBE 13.4 -> 1.8 s, same energies; 8 other metal complexes unchanged. [xc-grid-schedule]
+- Density fitting of large molecules: above 1000 auxiliary functions the condition limit of the metric's Cholesky factor
+  (1e12) grows with their number, and past 1e12 the factor is kept when a test fit returns a known density to 1e-8 (Coulomb norm), instead of always going to the eigen-decomposition. The estimate grows with the
+  size of the molecule: 476 atoms/def2-SVP (23452 auxiliary functions, 1.4e12) spent 358 s there, now 15 s.
+  [occ-ri-k]
+- RI-J without exact exchange takes the density difference between the periodic full builds when the three-index integrals
+  are not in memory: 341 -> 289 s of J for 476 atoms PBE/def2-SVP. [occ-ri-k]
+- `Options::ri_occ_k_from` (default 0 = off): from this many basis functions on, RI-K of the DIIS iterations is built from
+  its action on the occupied orbitals (occ-RI-K, Manzer, Horn, Mardirossian and Head-Gordon 2015, compressed as in Lin's
+  ACE), and a full K once at the end for the virtual orbitals. The first step's line search then also uses one K of rank
+  nocc instead of two of rank 2 nocc. Test: test_jk "the cheap guess K, ...". [occ-ri-k]
+- `Options::xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` (off by default): Vxc of the early iterations from a lower
+  grid level, the converged energy that of `grid_level`. Test: test_jk "the cheap guess K, the coarse XC grid and J from
+  raw integrals end at the energy of the plain run". [xc-grid-schedule]
+
+- CCSD(T) on disk: (ac|bd), (ia|bc) and their half-transformed file hold the symmetric last index pair once, (ac|bd) is
+  applied in its symmetric and antisymmetric parts: half the scratch space and half the reading per iteration (39 occupied,
+  441 virtual orbitals: 708 -> about 355 GB at the peak). The space is checked before the integrals; without room, integrals
+  above twice `memory_mb` now stop the run with a message instead of being held in memory (four runs ended in `bad_alloc` or
+  were killed after hours). Test: test_mp2 "integral blocks on disk equal ...". [#53, first part of #54]
+- `stability_check` with `ri_occ_k_from`: the full K is built before the analysis. Without it the lowest eigenvalue was
+  wrong (NO/def2-SVP HF 0.79 instead of 0); the energies were not affected. Test: test_jk "the cheap guess K, ...".
+- `hessian_df` with integral-direct Fock builds: the fitting tensor and the buffers of these builds share the J/K part of
+  `memory_mb`; the tensor no longer takes all of it on top of the buffers. Test: test_jk "hessian_df's tensor and ...".
+
 - Second order with a perturbation that has a response (XCW, PCM) computes 3 instead of 5 perturbation responses per
   Hessian product: `Trah::learn` no longer repeats those of `solve`. Results change by rounding only. Tests: the
   existing ones of test_solver and test_convergence. [trah-single-response]
@@ -32,6 +67,18 @@ covers it. Commits and branches in brackets.
   an orbital rotation that costs almost no energy (curvature ~1e-6); 30 products did not resolve it and the gradient
   stayed just above the threshold. Steps that reach their tolerance earlier are unchanged. Test: test_convergence "a
   nearly free orbital rotation is resolved within a second-order step, CoF TPSS". [scf-soft-mode]
+
+## 2026-12-27
+
+- `Options::hessian_threshold` (new, default 0 = off): the second-order solver's exact, integral-direct Hessian products
+  may be screened more loosely than the Fock builds; the gradient, and so the converged solution, keeps
+  `integral_threshold`. Test: test_solver "solver: hessian_threshold leaves the converged energy alone".
+  [low-memory-second-order]
+- `hessian_df` when memory is short: the fitting tensor is planned against what the Fock builders hold between builds
+  (integral-direct: nothing, their chunk buffers were counted before), and the option is dropped, with one line at
+  verbosity 1, when the tensor does not fit in core. Before, it was recomputed in batches several times per product.
+  Test: test_solver "solver: hessian_df gives way to exact products when its tensor does not fit memory_mb".
+  [low-memory-second-order]
 
 ## 2026-12-20
 

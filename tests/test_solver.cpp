@@ -1051,6 +1051,44 @@ TEST_CASE("solver: hessian_df is ignored with RI Fock builds, without second ord
   }
 }
 
+TEST_CASE("solver: hessian_df gives way to exact products when its tensor does not fit memory_mb") {
+  Options o = tight();
+  o.jk = JKMethod::Direct;
+  o.memory_mb = 0.2;  // below the tensor alone (0.3 MB), so for any number of threads
+  const DfPair p = hessian_df_pair(water(), "def2-svp", o);
+  REQUIRE(p.on.converged);
+  CHECK(p.on.response_builds > 0);
+  CHECK(p.on.response_builds_df == 0);
+  CHECK(std::abs(p.on.energy - p.off.energy) <= 1e-10);
+  o.memory_mb = 200;  // the buffers of the direct Fock builds do not count against the tensor
+  CHECK(hessian_df_pair(water(), "def2-svp", o).on.response_builds_df > 0);
+}
+
+TEST_CASE("solver: hessian_threshold leaves the converged energy alone") {
+  auto pair = [](const Molecule& mol, Options o) {
+    o.jk = JKMethod::Direct;
+    o.second_order = SecondOrder::On;
+    const Result exact = run(mol, "def2-svp", o);
+    o.hessian_threshold = 1e-4;  // 1e-6 screens nothing in molecules this small
+    const Result loose = run(mol, "def2-svp", o);
+    REQUIRE(exact.converged);
+    REQUIRE(loose.converged);
+    CHECK(loose.response_builds > 0);
+    CHECK(loose.response_builds_df == 0);
+    CHECK(loose.criteria.gradient <= 7e-6);
+    CHECK(loose.criteria.gradient != exact.criteria.gradient);  // the option reached the products
+    CHECK(std::abs(loose.energy - exact.energy) <= 1e-8);
+    MESSAGE("dE ", fmt(loose.energy - exact.energy), " Eh, final gradient ", fmt(exact.criteria.gradient), " -> ", fmt(loose.criteria.gradient), ", products ", exact.response_builds, " -> ", loose.response_builds);
+  };
+  pair(water(), tight());
+  pair(methyl(), tight(true));
+  Options o = tight();
+  o.method = "wb97x";  // K(erfc) has its own builder
+  pair(water(), o);
+  o.hessian_threshold = -1;
+  CHECK_THROWS_AS(run(water(), "def2-svp", o), std::invalid_argument);
+}
+
 // Indicative only: single run, no interval, 2 threads on a shared PC. Not a benchmark.
 TEST_CASE("slow-solver: hessian_df alanine def2-SVP second-order solver, wall time and exact builds (report)") {
   const Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom" / "alanine.xyz");

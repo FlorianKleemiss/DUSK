@@ -94,7 +94,8 @@ Frequently used fields:
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
 | `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
-| `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products |
+| `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products; dropped when the fitting tensor does not fit `memory_mb` |
+| `hessian_threshold` | 0 | screening threshold of those products where they are integral-direct (0 = `integral_threshold`); 100 x `integral_threshold` leaves the converged energy alone |
 | `damping`, `level_shift` | 0 | for difficult cases |
 | `stability_check` | false | lowest orbital-Hessian eigenvalue after convergence; follows saddle points downhill; a UHF singlet that converged to the restricted solution without it prints a note at verbosity 1 |
 | `broken_symmetry` | 0 | degrees of HOMO-LUMO mixing in the UHF guess, to reach broken-symmetry solutions |
@@ -106,6 +107,9 @@ Frequently used fields:
 | `memory_mb` | 8000 | one budget for the SCF stage: J/K builders (stored integrals, RI tensor), XC grid cache, SCF matrices ("Memory of the SCF" below); post-HF methods have their own rules (section 8) |
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
 | `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
+| `guess_rank_cut` | 1e-4 | `jk = RI`: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to its eigenvalues above this fraction of the largest; only the start orbitals see it; 0: exact |
+| `ri_occ_k_from` | 0 (never) | `jk = RI`, B in core, from this many basis functions on: K of the DIIS iterations from its action on the occupied orbitals alone (occ-RI-K), a full K once at the end for the virtual orbitals; about 500 is a sensible value |
+| `xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` | 0 (off), 1e-3, 0 | Kohn-Sham, cold start: Vxc from the DFT grid of this lower level until the commutator falls below `xc_grid_switch`, then from `grid_level`. `xc_grid_final` > 0: between the two commutators the coarse Vxc plus the difference of the two grids at the density of the switch, `grid_level` alone below it (1e-5 with level 1 is what was measured). The converged energy is that of `grid_level`. Hessian products of the second-order solver use the coarse kernel above a commutator of 1e-3 |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
@@ -222,7 +226,9 @@ memory is about `memory_mb` + what the XC object's work and buffers exceed their
 a thread (the documented overhead rule; every run of the tables below meets it). Host builders, COSX, the SAD guess and
 MKL's allocator cache are outside the plan.
 (b) Post-HF methods (MP2, closed-shell CCSD and (T), UHF CC) plan within `memory_mb` by spilling to `scratch_dir` and by batching
-(section 8; local and DF correlation are not yet bounded) and do not refuse for memory, except as in (c).
+(section 8; local and DF correlation are not yet bounded) and do not refuse for memory, except as in (c)
+and when integrals that need more than twice `memory_mb` find no room in `scratch_dir` either: the run stops before computing
+them and the message names the disk space and the memory that would do.
 (c) The relaxed coupled-cluster density (`relaxed_density`) is the exception, refused only when its estimated
 need exceeds twice `memory_mb` (the message names the `memory_mb` that suffices); between one and two times it runs and may overrun
 `memory_mb` (section 8; before 2026-12-19 it was refused above once `memory_mb`). Since 2026-12-20 relaxed CCSD on an RHF
@@ -243,7 +249,9 @@ MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section
    builder gets half of it and runs integral-direct RI (same fit, however many passes over B that takes; one line at
    verbosity 1 when B is computed more than twice per build). Before, each planned with 3/4 of its own (both in core up to 1.5 x `memory_mb`). Other builders:
    the second gets what the first leaves. An in-core RI builder keeps its temporary K block (up to 256 MB) within
-   its share as long as that leaves the block 32 MB. `Options::hessian_df` builders get the rest of the 3/4.
+   its share as long as that leaves the block 32 MB. `Options::hessian_df` builders get the 3/4 less
+   what the others hold between builds (the chunk buffers of integral-direct builds are free by then); if the fitting
+   tensor does not fit that, the products are exact (one line at verbosity 1).
    Integral-direct J/K (`jk` Direct, stored integrals over `memory_mb` with `spill` Never, spilled integrals once
    dropped): bite::build_jk's chunk buffers, at most 4 a thread of a two-density J and K build (128 nbf^2 threads
    bytes, within the 3/4; alanine def2-TZVP, 16 threads: 102 MB). Before 2026-12-19 the plan counted them as 0 while

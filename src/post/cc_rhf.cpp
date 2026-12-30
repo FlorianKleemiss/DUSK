@@ -804,45 +804,63 @@ double vvvv_packed_bytes(std::size_t v) {
   return 8.0 * (np * np + nm * nm);
 }
 
-std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v) {
-  struct Packed {
-    std::size_t v, np, nm;
-    std::vector<std::pair<std::size_t, std::size_t>> p, m;  // the pairs c <= d and c < d
-    Vec S, A;
-  };
-  auto P = std::make_shared<Packed>();
-  P->v = v;
-  for (std::size_t c = 0; c < v; ++c)
-    for (std::size_t d = c; d < v; ++d) {
-      P->p.emplace_back(c, d);
-      if (d > c) P->m.emplace_back(c, d);
-    }
-  const std::size_t np = P->np = P->p.size(), nm = P->m.size();
-  P->nm = nm;
-  auto G = [&](std::size_t a, std::size_t c, std::size_t b, std::size_t d) { return g.d[((a * v + c) * v + b) * v + d]; };
-  P->S.resize(np * np), P->A.resize(nm * nm);
-  OmpExceptions exs;
+struct PackedVvvv {
+  std::size_t v, np, nm;
+  std::vector<std::pair<std::size_t, std::size_t>> p, m;  // the pairs c <= d and c < d
+  Vec S, A;  // all rows, or those of the last load()
+  std::size_t batch;  // virtuals a per load()
+  std::shared_ptr<ScratchFile> fs, fa;  // S and A on disk
+  std::shared_ptr<MOBlock> rows;        // or made again from the rows of (ac|bd) at every load()
+
+  PackedVvvv(std::size_t nv, std::size_t nb) : v(nv), batch(nb) {
+    for (std::size_t c = 0; c < v; ++c)
+      for (std::size_t d = c; d < v; ++d) {
+        p.emplace_back(c, d);
+        if (d > c) m.emplace_back(c, d);
+      }
+    np = p.size(), nm = m.size();
+  }
+  // the first pair (a, b) of a in p and in m
+  std::size_t p0(std::size_t a) const { return a * v - a * (a - 1) / 2; }
+  std::size_t m0(std::size_t a) const { return p0(a) - a; }
+  // S and A of the pairs with a0 <= a < a0 + na from g = (ac|bd) [a - a0][c][b][d]
+  void make(const double* g, std::size_t a0, std::size_t na) {
+    auto G = [&](std::size_t a, std::size_t c, std::size_t b, std::size_t d) { return g[(((a - a0) * v + c) * v + b) * v + d]; };
+    const std::size_t ps = p0(a0), pn = p0(a0 + na) - ps, ms = m0(a0), mn = m0(a0 + na) - ms;
+    S.resize(pn * np), A.resize(mn * nm);
+    OmpExceptions exs;
 #pragma omp parallel for schedule(static)
-  for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)np; ++x) exs.run([&] {
-    omp_fault_point(12);
-    const auto [a, b] = P->p[x];
-    for (std::size_t y = 0; y < np; ++y) {
-      const auto [c, d] = P->p[y];
-      P->S[x * np + y] = c == d ? G(a, c, b, c) : 0.5 * (G(a, c, b, d) + G(a, d, b, c));
-    }
-  });
-  exs.rethrow();
-  OmpExceptions exm;
+    for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)pn; ++x) exs.run([&] {
+      omp_fault_point(12);
+      const auto [a, b] = p[ps + x];
+      for (std::size_t y = 0; y < np; ++y) {
+        const auto [c, d] = p[y];
+        S[x * np + y] = c == d ? G(a, c, b, c) : 0.5 * (G(a, c, b, d) + G(a, d, b, c));
+      }
+    });
+    exs.rethrow();
+    OmpExceptions exm;
 #pragma omp parallel for schedule(static)
-  for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)nm; ++x) exm.run([&] {
-    omp_fault_point(12);
-    const auto [a, b] = P->m[x];
-    for (std::size_t y = 0; y < nm; ++y) {
-      const auto [c, d] = P->m[y];
-      P->A[x * nm + y] = 0.5 * (G(a, c, b, d) - G(a, d, b, c));
-    }
-  });
-  exm.rethrow();
+    for (std::ptrdiff_t x = 0; x < (std::ptrdiff_t)mn; ++x) exm.run([&] {
+      omp_fault_point(12);
+      const auto [a, b] = m[ms + x];
+      for (std::size_t y = 0; y < nm; ++y) {
+        const auto [c, d] = m[y];
+        A[x * nm + y] = 0.5 * (G(a, c, b, d) - G(a, d, b, c));
+      }
+    });
+    exm.rethrow();
+  }
+  void load(std::size_t a0, std::size_t na) {
+    if (!fs && !rows) return;
+    if (!fs) return make(rows->rows_at(a0, na), a0, na);
+    S.resize((p0(a0 + na) - p0(a0)) * np), A.resize((m0(a0 + na) - m0(a0)) * nm);
+    fs->read(p0(a0) * np, S.data(), S.size());
+    if (!A.empty()) fa->read(m0(a0) * nm, A.data(), A.size());
+  }
+};
+
+std::function<Tensor(const Tensor&)> apply_packed(std::shared_ptr<PackedVvvv> P) {
   return [P](const Tensor& x) {
     Timer tm("cc_vvvv");
     const std::size_t v = P->v, np = P->np, nm = P->nm, vv = v * v, oo = x.d.size() / vv;
@@ -863,13 +881,16 @@ std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v)
     });
     ex1.rethrow();
     std::vector<double> yp = tn::take(oo * np, false), ym = tn::take(oo * nm, false);
-    if (oo > 0) {
-      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)oo, (int)np, (int)np, 1.0, xp.data(), (int)np, P->S.data(), (int)np,
-                  0.0, yp.data(), (int)np);
-      if (nm > 0)
-        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)oo, (int)nm, (int)nm, 1.0, xm.data(), (int)nm, P->A.data(), (int)nm,
-                    0.0, ym.data(), (int)nm);
+    for (std::size_t a0 = 0; oo > 0 && a0 < v; a0 += P->batch) {
+      const std::size_t na = std::min(P->batch, v - a0), ps = P->p0(a0), pn = P->p0(a0 + na) - ps, ms = P->m0(a0), mn = P->m0(a0 + na) - ms;
+      P->load(a0, na);
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)oo, (int)pn, (int)np, 1.0, xp.data(), (int)np, P->S.data(), (int)np,
+                  0.0, yp.data() + ps, (int)np);
+      if (mn > 0)
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)oo, (int)mn, (int)nm, 1.0, xm.data(), (int)nm, P->A.data(), (int)nm,
+                    0.0, ym.data() + ms, (int)nm);
     }
+    if (P->fs || P->rows) P->S = Vec(), P->A = Vec();
     Tensor out{x.dim, tn::take(x.d.size(), false)};
     OmpExceptions ex2;
 #pragma omp parallel for schedule(static) if (oo * vv >= 262144)
@@ -890,6 +911,12 @@ std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v)
     tn::give(std::move(xp)), tn::give(std::move(xm)), tn::give(std::move(yp)), tn::give(std::move(ym));
     return out;
   };
+}
+
+std::function<Tensor(const Tensor&)> vvvv_packed(const Tensor& g, std::size_t v) {
+  auto P = std::make_shared<PackedVvvv>(v, std::max<std::size_t>(v, 1));
+  P->make(g.d.data(), 0, v);
+  return apply_packed(std::move(P));
 }
 
 // The same from all (pq|rs) over n orbitals (row-major n^4): active occupied orbitals off_o .. off_o+no-1, virtual
@@ -914,56 +941,25 @@ Consts load_constants(Tape& T, const Vec& g, std::size_t n, std::size_t off_o, s
   return c;
 }
 
-// X [i][j][c][d] -> sum_cd (ac|bd) X_ijcd from the rows of B = (ac|bd) [a][c][b][d] (in memory or on disk), read in
-// batches within budget_bytes: per a one dgemm (o^2 x v^2) x (v^2 x v) after the row is reordered to [b][c][d].
-std::function<Tensor(const Tensor&)> vvvv_from_rows(std::shared_ptr<MOBlock> B, std::size_t no, std::size_t nv, double budget_bytes,
+// The same map from the rows of B = (ac|bd) [a][c][b][d] (in memory or on disk), in batches of a within budget_bytes. S and
+// A go to scratch files of their own once (half of B's v^4 doubles, read back per application); no room for them: made
+// from B's rows on every application.
+std::function<Tensor(const Tensor&)> vvvv_from_rows(std::shared_ptr<MOBlock> B, std::size_t nv, double budget_bytes,
                                                    const std::string& scratch_dir) {
-  const std::size_t v = nv, vv = v * v, vvv = vv * v;
-  const std::size_t nb = B->batch(budget_bytes);
-  // Reorder the rows once to [a][b][c][d] in a scratch file of their own: then every application is one dgemm per
-  // batch of rows, straight into the output, with no copies (benchmark: the per-row reordering was most of the time).
-  std::shared_ptr<ScratchFile> ordered;
+  auto P = std::make_shared<PackedVvvv>(nv, B->batch(budget_bytes));
   try {
-    ordered = std::make_shared<ScratchFile>(scratch_dir, v * vvv * sizeof(double));
-    Vec M(nb * vvv);
-    for (std::size_t a0 = 0; a0 < v; a0 += nb) {
-      const std::size_t na = std::min(nb, v - a0);
-      const double* R = B->rows_at(a0, na);
-      for (std::size_t a = 0; a < na; ++a)
-        for (std::size_t c = 0; c < v; ++c)
-          for (std::size_t b = 0; b < v; ++b)
-            std::copy_n(R + a * vvv + c * vv + b * v, v, M.data() + a * vvv + b * vv + c * v);
-      ordered->append(M.data(), na * vvv);
+    const std::size_t bs = P->np * P->np * sizeof(double), ba = P->nm * P->nm * sizeof(double);
+    require_free_space(scratch_dir, bs + ba);
+    P->fs = std::make_shared<ScratchFile>(scratch_dir, bs), P->fa = std::make_shared<ScratchFile>(scratch_dir, ba);
+    for (std::size_t a0 = 0; a0 < nv; a0 += P->batch) {
+      P->make(B->rows_at(a0, std::min(P->batch, nv - a0)), a0, std::min(P->batch, nv - a0));
+      P->fs->append(P->S.data(), P->S.size()), P->fa->append(P->A.data(), P->A.size());
     }
-    B.reset();  // its file is removed
-  } catch (const std::runtime_error&) {  // no room for the second file: reorder each row on every application
-    ordered.reset();
+  } catch (const std::runtime_error&) {
+    P->fs.reset(), P->fa.reset(), P->rows = std::move(B);
   }
-  return [B, ordered, no, nv, nb](const Tensor& x) {
-    Timer tm("cc_vvvv");
-    const std::size_t v = nv, vv = v * v, vvv = vv * v, oo = no * no;
-    Tensor out = tn::make({no, no, nv, nv});
-    Vec M(ordered ? nb * vvv : vvv);
-    for (std::size_t a0 = 0; a0 < v; a0 += nb) {
-      const std::size_t na = std::min(nb, v - a0);
-      if (ordered) {  // rows [a][b][c][d]: out[ij][a0..][b] = x[ij][cd] M[a b][cd]^T, one dgemm
-        ordered->read(a0 * vvv, M.data(), na * vvv);
-        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)oo, (int)(na * v), (int)vv, 1.0, x.d.data(), (int)vv,
-                    M.data(), (int)vv, 0.0, out.d.data() + a0 * v, (int)vv);
-        continue;
-      }
-      const double* R = B->rows_at(a0, na);
-      for (std::size_t a = a0; a < a0 + na; ++a) {
-        const double* Ra = R + (a - a0) * vvv;  // [c][b][d]
-        for (std::size_t c = 0; c < v; ++c)
-          for (std::size_t b = 0; b < v; ++b) std::copy_n(Ra + c * vv + b * v, v, M.data() + b * vv + c * v);
-        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)oo, (int)v, (int)vv, 1.0, x.d.data(), (int)vv, M.data(),
-                    (int)vv, 0.0, out.d.data() + a * v, (int)vv);
-      }
-    }
-    return out;
-  };
-
+  P->S = Vec(), P->A = Vec();
+  return apply_packed(std::move(P));
 }
 
 // Jacobi denominators from the diagonal orbital energies eo (no) and ev (nv).
@@ -1256,7 +1252,7 @@ Consts block_constants(Tape& T, const bite::Basis& basis, const Options& opt, co
       }
     }
   }
-  if (vvvv_rows) vvvv = vvvv_from_rows(vvvv_rows, no, nv, std::max(vvvv_budget, 0.0), opt.scratch_dir);
+  if (vvvv_rows) vvvv = vvvv_from_rows(vvvv_rows, nv, std::max(vvvv_budget, 0.0), opt.scratch_dir);
   // (C1 C3) = (o o): ovov, ovoo and oooo from one pass; ovvo is ovov with its last pair swapped, (ia|bj) = (ia|jb)
   grouped("oaoa", {"ovov", "ovoo", "oooo"}, 0.0);
   made["ovvo"] = tn::permute(made.at("ovov"), "iajb", "iabj");
