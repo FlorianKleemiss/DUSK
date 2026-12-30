@@ -5,6 +5,8 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-30
 
+- C API `dusk_symmetrise` (python `Lib.symmetrise`): exact operations and symmetric coordinates from the host's own
+  operations, before `dusk_set_symmetry`. Test: test_capi "capi: symmetry operations given by the caller (NH3)". [symmetry-scf]
 - Symmetric runs: `FockModel::build` averages the density over the group before the reduced builders, grids and the
   energy use it. What rounding left of its asymmetry (1e-11) gave up to 2e-8 Eh with exact J/K in diffuse or large
   basis sets. Test: test_symmetry "slow-symmetry: exact builders with a diffuse basis far from the origin". [symmetry-scf]

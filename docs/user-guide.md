@@ -2062,7 +2062,8 @@ with `reference=rohf`; a Cartesian basis is refused; a spin density that does no
 (`symmetry_broken`). DFT energies differ from the run without symmetry at the level of the grid error (the grids of the
 unique atoms are used), as do Hartree-Fock energies with `jk=cosx`; with the other J/K methods Hartree-Fock energies
 agree. With a solvent, gradients and dipoles differ by about 1e-5 atomic units (the surface points are not symmetric). In C: `dusk_find_symmetry` (before `dusk_create`, which takes the
-moved coordinates) and `dusk_set_symmetry` (`dusk.h`, "POINT-GROUP SYMMETRY"); in python `Lib.find_symmetry` and
+moved coordinates), `dusk_symmetrise` (the same for operations the host already has, e.g. a site symmetry with
+coordinates rounded as in a CIF) and `dusk_set_symmetry` (`dusk.h`, "POINT-GROUP SYMMETRY"); in python `Lib.find_symmetry` and
 `Scf.set_symmetry`.
 
 **Terms, properties, output**

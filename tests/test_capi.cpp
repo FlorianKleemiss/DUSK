@@ -1825,6 +1825,22 @@ TEST_CASE("capi: symmetry operations given by the caller (NH3)") {
       const double cs = sn == 0 ? 1.0 : c;
       ops.insert(ops.end(), {cs, -sn * mirror, 0, sn, cs * mirror, 0, 0, 0, 1, 0, 0, 0});
     }
+  {  // coordinates rounded as in a CIF: refused as they are, accepted after dusk_symmetrise with the same operations
+    double x[12], shift = -1;
+    for (int i = 0; i < 12; ++i) x[i] = std::round(xyz[i] * 1e4) / 1e4;
+    std::vector<double> g = ops, bad2(ops.begin(), ops.begin() + 24);
+    Handle r{dusk_create(4, Z, x, 0, 1, "def2-svp", nullptr)};
+    REQUIRE(r.p);
+    CHECK(dusk_set_symmetry(r.p, 6, ops.data()) == DUSK_ERR_FAILED);
+    const std::vector<double> x0(x, x + 12);
+    CHECK(dusk_symmetrise(4, Z, x, 2, bad2.data(), &shift) == DUSK_ERR_FAILED);  // E and C3 alone: no group
+    CHECK((std::equal(x0.begin(), x0.end(), x) && shift == -1));
+    REQUIRE_MESSAGE(dusk_symmetrise(4, Z, x, 6, g.data(), &shift) == 0, dusk_last_error());
+    CHECK((shift > 0 && shift < 2e-4));
+    Handle q{dusk_create(4, Z, x, 0, 1, "def2-svp", nullptr)};
+    REQUIRE(q.p);
+    CHECK_MESSAGE(dusk_set_symmetry(q.p, 6, g.data()) == 0, dusk_last_error());
+  }
   Handle h{dusk_create(4, Z, xyz, 0, 1, "def2-svp", nullptr)};
   REQUIRE(h.p);
   const dusk_options o = tight_c(false);

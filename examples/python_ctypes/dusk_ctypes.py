@@ -218,6 +218,7 @@ class Lib:
             "dusk_destroy": (ci, [vp]),
             "dusk_find_symmetry": (ci, [sz, C.POINTER(ci), _dp, cd, _dp, sz, C.POINTER(sz), _dp]),
             "dusk_set_symmetry": (ci, [vp, sz, _dp]),
+            "dusk_symmetrise": (ci, [sz, C.POINTER(ci), _dp, sz, _dp, _dp]),
             "dusk_set_ecp": (ci, [vp, cs]),
             "dusk_set_hessian_aux_basis": (ci, [vp, cs]),
             "dusk_options_init": (ci, [C.c_void_p, sz]),
@@ -267,6 +268,16 @@ class Lib:
         self.check(self.c.dusk_find_symmetry(n, (C.c_int * n)(*Z), pos, tolerance, ops, len(ops), C.byref(nop),
                                              C.byref(shift)), "dusk_find_symmetry")
         return [ops[12 * k:12 * k + 12] for k in range(nop.value)], list(pos), shift.value
+
+    def symmetrise(self, Z, xyz, ops):
+        """dusk_symmetrise with the caller's operations (12 numbers each): returns (exact operations, symmetrised
+        xyz (bohr), largest shift)."""
+        n, flat = len(Z), [x for op in ops for x in op]
+        if len(xyz) != 3 * n or len(flat) != 12 * len(ops):
+            raise ValueError("xyz needs 3 values per atom (bohr), an operation 12 numbers")
+        pos, g, shift = _doubles(xyz), _doubles(flat), C.c_double()
+        self.check(self.c.dusk_symmetrise(n, (C.c_int * n)(*Z), pos, len(ops), g, C.byref(shift)), "dusk_symmetrise")
+        return [g[12 * k:12 * k + 12] for k in range(len(ops))], list(pos), shift.value
 
     def default_options(self):
         return self._default(Options, "dusk_options_init")

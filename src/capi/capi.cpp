@@ -289,6 +289,27 @@ int dusk_find_symmetry(size_t natom, const int* Z, double* xyz, double tolerance
   });
 }
 
+int dusk_symmetrise(size_t natom, const int* Z, double* xyz, size_t nop, double* ops, double* shift) {
+  return guard([&] {
+    if (!natom || !Z || !xyz || !nop || !ops) bad("natom and nop must be > 0 and Z, xyz, ops must not be NULL");
+    dusk::Molecule mol;
+    for (size_t i = 0; i < natom; ++i) mol.atoms.push_back({Z[i], {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]}});
+    std::vector<dusk::SymmetryOperation> g(nop);
+    for (size_t k = 0; k < nop; ++k) {
+      std::copy(ops + 12 * k, ops + 12 * k + 9, g[k].W.begin());
+      std::copy(ops + 12 * k + 9, ops + 12 * k + 12, g[k].t.begin());
+    }
+    const double moved = dusk::symmetrise(mol, g);
+    for (const auto& o : g) {
+      ops = std::copy(o.W.begin(), o.W.end(), ops);
+      ops = std::copy(o.t.begin(), o.t.end(), ops);
+    }
+    for (size_t i = 0; i < natom; ++i) std::copy(mol.atoms[i].position.begin(), mol.atoms[i].position.end(), xyz + 3 * i);
+    if (shift) *shift = moved;
+    return 0;
+  });
+}
+
 int dusk_set_symmetry(dusk_scf* scf, size_t nop, const double* ops) {
   return guard([&] {
     auto& s = *need(scf).scf;
