@@ -98,6 +98,8 @@ class FockModel {
   /// Single-precision RI-K in response() unless exact (Options::ri_mixed_precision). A Hessian product only shapes the
   /// next step: gradient, energy and the convergence test come from double-precision Fock builds
   bool low_precision_response = false;
+  /// SCF::set_fock_projector
+  std::function<void(std::vector<Matrix>&)> project;
   /// Vxc and its response from the grid of Options::xc_coarse_level while set; the first build without it drops that grid
   bool coarse_xc = false;
   /// The XC kernel of Hessian products (response() without exact) from that grid as well, whatever grid the Fock builds use:
