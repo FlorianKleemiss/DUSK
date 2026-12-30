@@ -2,6 +2,7 @@
 
 #include "cosx/cosx.hpp"
 
+#include "core/blas.hpp"
 #include "core/linalg.hpp"
 #include "core/timer.hpp"
 #include "integrals/jk_builders.hpp"
@@ -9,9 +10,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include <omp.h>
 
 namespace dusk {
 
@@ -121,21 +125,24 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
   // DIIS pairs, the accumulated J, K, K(erfc), Vxc and the built density, orbitals, overlap and orthogonaliser (estimate)
   const double n = (double)basis.nbf(), nd = unrestricted ? 2.0 : 1.0;
   plan_.scf = 8.0 * n * n * (nd * (2.0 * std::max(opt.diis_size, 0) + 5.0) + 10.0);
+  // no more than a quarter of the total, so that it takes little from the AO cache
+  if (solvent_only() && opt.reference != Reference::RestrictedOpen)
+    make_model(std::min(0.25 * plan_.total, plan_.total - plan_.jk - plan_.jk_sr - plan_.response - plan_.reserved - plan_.scf));
   if (ks) {
     // with the hessian_df tensor the J/K part is the whole share: `reserved` counts the Fock builds' buffers as free
     const double jk_all = haux_ ? jk_share : plan_.jk + plan_.jk_sr + plan_.response;
-    plan_.xc = std::max(0.0, plan_.total - jk_all - plan_.scf);
+    plan_.xc = std::max(0.0, plan_.total - jk_all - plan_.scf - plan_.model);
     Timer tm("xc_setup");  // grid_build is timed inside
     xc_ = std::make_unique<dft::XC>(mol, basis, opt.method, opt.grid_level, opt.threads, (opt.xc_coarse_level > 0 && opt.xc_coarse_level < opt.grid_level ? 0.75 : 1.0) * plan_.xc / kMB,
                                        opt.grid_radial_points, opt.nl_grid_level, opt.incremental_fock, unrestricted,
                                        opt.grid_pruning);
   }
   if (opt.verbosity >= 2)
-    std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, XC %.0f (AO cache %.0f, "
+    std::printf("     memory_mb %.0f: J/K %.0f MB%s, response %.0f, reserved %.0f, SCF matrices %.0f, model Hessian %.0f, XC %.0f (AO cache %.0f, "
                 "buffers %.0f, work %.0f)\n",
                 opt.memory_mb, plan_.jk / kMB,
                 jk_sr_ ? (" + K(erfc) " + std::to_string((long long)(plan_.jk_sr / kMB)) + " MB").c_str() : "",
-                plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.xc / kMB,
+                plan_.response / kMB, plan_.reserved / kMB, plan_.scf / kMB, plan_.model / kMB, plan_.xc / kMB,
                 xc_ ? (double)xc_->ao_cache_bytes() / kMB : 0.0, xc_ ? (double)xc_->buffer_bytes() / kMB : 0.0,
                 xc_ ? (double)xc_->work_bytes() / kMB : 0.0);
 }
@@ -158,11 +165,20 @@ dft::XC* FockModel::coarse_grid() {
 
 // J and K of the spin densities (from the orbitals Co if given); two equal ones (UHF at a closed-shell solution) take one
 // build. Built together, single-precision K rounds them differently, and a run that stays at a spin-restricted saddle in
-// double leaves it (Fe(II) complex under an XCW restraint: 5e-2 Eh)
+// double leaves it (Fe(II) complex under an XCW restraint: 5e-2 Eh). RI: J of the total density alone, returned in J[0]
 static void build_spins(JKBuilder& jk, const std::vector<Matrix>* Co, const std::vector<Matrix>& D, std::vector<Matrix>* J,
                         std::vector<Matrix>* K) {
   auto build = [&](const std::vector<Matrix>* C, const std::vector<Matrix>& d) { C ? jk.build_occ(*C, d, J, K) : jk.build(d, J, K); };
-  if (D.size() != 2 || D[0].a != D[1].a || (Co && (*Co)[0].a != (*Co)[1].a)) return build(Co, D);
+  if (D.size() != 2) return build(Co, D);
+  if (D[0].a != D[1].a || (Co && (*Co)[0].a != (*Co)[1].a)) {
+    if (!J || !jk.prefers_orbitals()) return build(Co, D);
+    Matrix Dt = D[0];
+    la::axpy(Dt, 1.0, D[1]);
+    if (K) Co ? jk.build_occ(*Co, D, nullptr, K) : jk.build(D, nullptr, K);
+    jk.build({std::move(Dt)}, J, nullptr);
+    J->push_back(Matrix(D[0].rows, D[0].cols));
+    return;
+  }
   const std::vector<Matrix> C1(Co ? 1 : 0, Co ? (*Co)[0] : Matrix());
   build(Co ? &C1 : nullptr, {D[0]});
   for (std::vector<Matrix>* m : {J, K})
@@ -174,6 +190,9 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
   const int ns = (int)D.size();
   const std::size_t n = H_.rows;
   const double w = uhf_ ? 1.0 : 2.0;  // restricted: the stored spin density stands for both spins
+  const double keep = std::exchange(damped, 0.0);
+  const bool blend = keep > 0 && Cocc && jk_->prefers_orbitals() && !last_occ && !(kacc_low_ && !low_precision_k) && Dbuilt_.size() == D.size();
+  if (keep > 0 && !blend) Cocc = nullptr;
   const bool occ = Cocc && (ax_ != 0 || jk_sr_ || !jk_->incremental_coulomb()) && jk_->prefers_orbitals() && (!jk_sr_ || jk_sr_->prefers_orbitals());
   const bool xc_incremental = !full;  // the SCF's schedule of full rebuilds, whatever the J/K builder prefers
   // reuse_built: D is the density of the last build, whose J/K were a full double-precision build: keep them (and its
@@ -186,7 +205,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     JKBuilder* jk;
     ~LowOff() { if (jk) jk->set_low_precision(false); }
   } low_off{low ? jk_.get() : nullptr};
-  const bool part = !same && occ_only_k && occ && ax_ != 0 && jk_->set_occupied_only(true);
+  const bool part = !same && !blend && occ_only_k && occ && ax_ != 0 && jk_->set_occupied_only(true);
   struct OccOff {
     JKBuilder* jk;
     ~OccOff() { if (jk) jk->set_occupied_only(false); }
@@ -202,8 +221,14 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     for (int s = 0; s < ns; ++s) la::axpy(dd[s], -1.0, Dbuilt_[s]);
   if (!same) {
     Timer tm("jk_build");
-    build_spins(*jk_, occ ? Cocc : nullptr, occ ? D : dd, &J, ax_ != 0 ? &K : nullptr);
-    if (jk_sr_) build_spins(*jk_sr_, occ ? Cocc : nullptr, occ ? D : dd, nullptr, &KS);
+    if (blend && occ)
+      for (int s = 0; s < ns; ++s) dd[s] = la::gemm((*Cocc)[s], false, (*Cocc)[s], true);
+    build_spins(*jk_, occ ? Cocc : nullptr, dd, &J, ax_ != 0 ? &K : nullptr);
+    if (jk_sr_) build_spins(*jk_sr_, occ ? Cocc : nullptr, dd, nullptr, &KS);
+    if (blend && occ)
+      for (auto [m, old] : {std::pair{&J, &Jacc_}, std::pair{&K, &Kacc_}, std::pair{&KS, &KSacc_}})
+        for (std::size_t s = 0; s < m->size(); ++s)
+          for (std::size_t i = 0; i < (*m)[s].a.size(); ++i) (*m)[s].a[i] = (1 - keep) * (*m)[s].a[i] + keep * (*old)[s].a[i];
   }
   last_low = same && mixed ? kacc_low_ : low;
   if (!same) last_occ = part;
@@ -218,7 +243,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     if (full) Dfine_.clear(), Kfine_.clear();
     accumulate(KSacc_, KS);
     Dbuilt_ = D;
-    jk_full_ = full && !low && !part;
+    jk_full_ = full && !low && !part && !blend;
   }
   double exc = exc_;
   if (xc_ && !(same && xc_full_ && !mixed)) {
@@ -228,15 +253,20 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     if (xc != xc_.get()) {
       std::vector<Matrix> Vc = Vxc_;
       const double ec = exc_;
-      for (std::size_t s = 0; s < dvxc_.size(); ++s) la::axpy(Vxc_[s], 1.0, dvxc_[s]);
+      // the correction to first order in D, so that the energy fits its Fock matrix (a constant left 6e-6 Eh at a commutator of 1e-4)
+      // (perturbed runs keep the constant: SCF::Impl::run, `plain`)
+      const double first = solvent_only() ? w : 0;
+      for (std::size_t s = 0; s < dvxc_.size(); ++s) la::axpy(Vxc_[s], 1.0, dvxc_[s]), exc_ += first * la::dot(dvxc_[s], D[s]);
       exc_ += dexc_;
       if (std::exchange(correct_xc, false)) {
         xc_shift = std::move(Vxc_);
+        exc_shift = -exc_;
         exc_ = xc_->evaluate(D, Vxc_, xc_incremental);
-        dexc_ = exc_ - ec;
+        dexc_ = exc_ - ec, exc_shift += exc_;
         dvxc_ = Vxc_;
         for (std::size_t s = 0; s < Vc.size(); ++s) {
           la::axpy(dvxc_[s], -1.0, Vc[s]);
+          dexc_ -= first * la::dot(dvxc_[s], D[s]);
           for (std::size_t k = 0; k < Vc[s].a.size(); ++k) xc_shift[s].a[k] = Vxc_[s].a[k] - xc_shift[s].a[k];
         }
       }
@@ -313,6 +343,166 @@ double FockModel::final_exchange(const std::vector<Matrix>& D, std::vector<Matri
   Dfine_ = D, Kfine_ = Kacc_;
   kacc_low_ = last_low = jk_full_ = false;
   return dE;
+}
+
+namespace {
+// Slater's rules: n*^2 / Zeff (bohr) of the outermost s/p shell and, in the d block, of the d shell below it
+std::vector<double> valence_radii(int Z) {
+  const int order[][2] = {{1, 0}, {2, 0}, {2, 1}, {3, 0}, {3, 1}, {4, 0}, {3, 2}, {4, 1}, {5, 0}, {4, 2},
+                          {5, 1}, {6, 0}, {4, 3}, {5, 2}, {6, 1}, {7, 0}, {5, 3}, {6, 2}, {7, 1}};
+  int occ[8][4] = {}, left = std::max(Z, 1), nv = 1;
+  for (const auto& o : order) {
+    const int k = std::min(left, 4 * o[1] + 2);
+    occ[o[0]][o[1]] = k, left -= k;
+    if (k && o[1] < 2) nv = std::max(nv, o[0]);
+  }
+  const double nstar[] = {0, 1, 2, 3, 3.7, 4, 4.2, 4.3};
+  auto shell = [&](int n) { return occ[n][0] + occ[n][1] + occ[n][2] + occ[n][3]; };
+  double s = (nv == 1 ? 0.30 : 0.35) * (occ[nv][0] + occ[nv][1] - 1) + 0.85 * shell(nv - 1);
+  for (int n = 1; n < nv - 1; ++n) s += shell(n);
+  std::vector<double> r{nstar[nv] * nstar[nv] / (Z - s)};
+  if (nv >= 4 && occ[nv - 1][2] && !occ[nv][1]) {
+    double sd = 0.35 * (occ[nv - 1][2] - 1) + occ[nv - 1][0] + occ[nv - 1][1];
+    for (int n = 1; n < nv - 1; ++n) sd += shell(n);
+    r.push_back(nstar[nv - 1] * nstar[nv - 1] / (Z - sd));
+  }
+  return r;
+}
+
+// the Coulomb builder of model_response: plain RI in memory, single precision
+constexpr double kModelThreshold = 1e-8;  // of its integrals
+Options model_options(Options o) {
+  o.jk = JKMethod::RI, o.ri_single_precision = true, o.spill = Spill::Never, o.verbosity = 0;
+  o.integral_threshold = std::max(o.integral_threshold, kModelThreshold);
+  return o;
+}
+
+bite::FitOptions fit_options(const Options& opt, double omega) {
+  bite::FitOptions f;
+  f.exec.nthreads = opt.threads, f.exec.omega = omega, f.exec.screening.threshold = std::max(opt.integral_threshold, kModelThreshold);
+  return f;
+}
+
+std::vector<float> to_float(const Matrix& A) { return std::vector<float>(A.a.begin(), A.a.end()); }
+
+// c = op(a) b + beta c, op(a) m x k
+void sgemm(bool ta, std::size_t m, std::size_t n, std::size_t k, const float* a, const float* b, float beta, float* c) {
+  cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, CblasNoTrans, (int)m, (int)n, (int)k, 1.0f, a, (int)(ta ? m : k), b, (int)n, beta, c, (int)n);
+}
+}  // namespace
+
+// K of model_response: the fitted tensor of a few functions per atom as full square matrices in single precision. RIBuilder
+// clears and sums a private K per thread and product, which cost more than the products themselves here (a sixth of an iteration)
+struct FockModel::ModelK {
+  std::size_t n, np;
+  std::vector<float> B, G;               // [mu][P][nu]; scratch of subtract
+  std::vector<std::vector<float>> H, O;  // per spin B Co [mu][P][i] and Co^T B Co [P][i][j] of the orbitals C
+  std::vector<Matrix> C;
+
+  ModelK(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega) : n(basis.nbf()), np(aux.nbf()), B(n * n * np) {
+    const bite::FitOptions f = fit_options(opt, omega);
+    const bite::DensityFitter fit(aux, f);
+    const std::vector<bite::ShellPair> pairs = bite::coulomb_3c_significant_pairs(basis, aux, f.exec);
+    std::vector<double> T;
+    std::vector<std::size_t> at;
+    for (std::size_t p0 = 0, p1; p0 < pairs.size(); p0 = p1) {  // batches of about 64 MB
+      std::size_t rows = 0;
+      at.clear();
+      for (p1 = p0; p1 < pairs.size() && rows * np * 8 < (64u << 20); ++p1) {
+        at.push_back(rows * np);
+        rows += (std::size_t)basis.shell(pairs[p1].i).nfunc * basis.shell(pairs[p1].j).nfunc;
+      }
+      T.resize(rows * np);
+      fit.b_tensor_pairs(basis, std::span<const bite::ShellPair>(pairs).subspan(p0, p1 - p0), T.data());
+#pragma omp parallel for schedule(static) num_threads(opt.threads > 0 ? opt.threads : omp_get_max_threads())
+      for (std::ptrdiff_t p = (std::ptrdiff_t)p0; p < (std::ptrdiff_t)p1; ++p) {
+        const auto si = basis.shell(pairs[p].i), sj = basis.shell(pairs[p].j);
+        const double* row = T.data() + at[p - p0];
+        for (std::size_t m = si.offset; m < (std::size_t)(si.offset + si.nfunc); ++m)
+          for (std::size_t v = sj.offset; v < (std::size_t)(sj.offset + sj.nfunc); ++v, row += np)
+            for (std::size_t q = 0; q < np; ++q) B[(m * np + q) * n + v] = B[(v * np + q) * n + m] = (float)row[q];
+      }
+    }
+  }
+
+  // [P][i][j] = (A^T H)_P, H [mu][P][j]
+  std::vector<float> contract(const std::vector<float>& A, const std::vector<float>& h, std::size_t no) const {
+    std::vector<float> t(no * np * no), r(np * no * no);
+    sgemm(true, no, np * no, n, A.data(), h.data(), 0, t.data());
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t p = 0; p < np; ++p) std::copy_n(&t[(i * np + p) * no], no, &r[(p * no + i) * no]);
+    return r;
+  }
+
+  /// R[s] -= factor K[Co Y^T + Y Co^T] Co for the first ns spins. With H = B Co and G = B Y: K Co = sum_P H (Y^T H) + G (Co^T H)
+  void subtract(double factor, const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, std::size_t ns, std::vector<Matrix>& R) {
+    C.resize(Co.size()), H.resize(Co.size()), O.resize(Co.size());
+    for (std::size_t s = 0; s < ns; ++s) {
+      const std::size_t no = Co[s].cols;
+      if (no == 0) continue;
+      if (C[s].cols != no || C[s].a != Co[s].a) {
+        const std::vector<float> c = to_float(Co[s]);
+        C[s] = Co[s], H[s].resize(n * np * no);
+        sgemm(false, n * np, no, n, B.data(), c.data(), 0, H[s].data());
+        O[s] = contract(c, H[s], no);
+      }
+      const std::vector<float> y = to_float(Y[s]), A = contract(y, H[s], no);
+      std::vector<float> K(n * no);
+      G.resize(n * np * no);
+      sgemm(false, n * np, no, n, B.data(), y.data(), 0, G.data());
+      sgemm(false, n, no, np * no, H[s].data(), A.data(), 0, K.data());
+      sgemm(false, n, no, np * no, G.data(), O[s].data(), 1, K.data());
+      for (std::size_t i = 0; i < K.size(); ++i) R[s].a[i] -= factor * K[i];
+    }
+  }
+};
+FockModel::~FockModel() = default;
+
+bool FockModel::solvent_only() const {
+  return std::all_of(terms_.begin(), terms_.end(), [](const Term& t) { return t.solvent; });
+}
+
+// The model: exponents 0.2 / r^2 as in the "ris" papers (0.4, d functions for J and p functions for K changed the
+// iteration counts of 14 open-shell cases by less than 5 %). At most `bytes` of memory
+void FockModel::make_model(double bytes) {
+  std::vector<bite::Shell> js, ks;
+  for (std::size_t a = 0; a < mol_->atoms.size(); ++a)
+    for (double r : valence_radii(mol_->atoms[a].Z))
+      for (int l = 0; l <= (mol_->atoms[a].Z > 2 ? 1 : 0); ++l) {
+        js.push_back({l, mol_->atoms[a].position, {0.2 / (r * r)}, {1.0}, 1, (int)a});
+        if (l == 0) ks.push_back(js.back());
+      }
+  maux_j_ = std::make_unique<bite::Basis>(std::move(js), bite::Angular::Spherical);
+  maux_k_ = std::make_unique<bite::Basis>(std::move(ks), bite::Angular::Spherical);
+  const double n = (double)basis_->nbf(), k = 4 * n * n * (double)maux_k_->nbf() * ((ax_ != 0) + (bx_ != 0));
+  const double j = (double)RIBuilder::in_core_bytes(*basis_, *maux_j_, model_options(opt_), 0.0);
+  // J alone does for closed shells (one or two iterations more in HF, none for hybrids; radical cations took a third more).
+  // With J integral-direct beyond that 476 atoms took 12 iterations of 1.1 times the length against 13 of DIIS: not worth it
+  model_k_ = j + k <= bytes;
+  if (model_k_) plan_.model = j + k;
+  else if (!uhf_ && j <= bytes) plan_.model = j;
+}
+
+void FockModel::model_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD,
+                               std::vector<Matrix>& dFCo) {
+  if (!mj_) {
+    Timer tm("jk_setup");
+    mj_ = make_jk(*basis_, maux_j_.get(), with_jk_share(model_options(opt_), plan_.model));
+    if (ax_ != 0 && model_k_) mk_ = std::make_unique<ModelK>(*basis_, *maux_k_, opt_, 0.0);
+    if (bx_ != 0 && model_k_) mk_sr_ = std::make_unique<ModelK>(*basis_, *maux_k_, opt_, omega_);
+  }
+  Timer tm("model_response");
+  const std::size_t ns = dD.size();
+  Matrix dDt = dD[0];
+  la::axpy(dDt, 1.0, dD[uhf_ ? 1 : 0]);
+  std::vector<Matrix> J;
+  mj_->build({std::move(dDt)}, &J, nullptr);
+  const std::size_t own = ns == 2 && Co[0].a == Co[1].a && Y[0].a == Y[1].a ? 1 : ns;  // equal spins stay equal (build_spins)
+  dFCo.clear();
+  for (std::size_t s = 0; s < own; ++s) dFCo.push_back(la::gemm(J[0], false, Co[s], false));
+  if (mk_) mk_->subtract(ax_, Co, Y, own, dFCo);
+  if (mk_sr_) mk_sr_->subtract(bx_, Co, Y, own, dFCo);
+  if (own < ns) dFCo.push_back(Matrix(dFCo[0]));
 }
 
 void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact,
@@ -445,6 +635,7 @@ void FockModel::mix_step(double lambda, const std::vector<Matrix>& Dm) {
 void FockModel::release_response() {
   mixed_ = false;
   xc_coarse_.reset(), dvxc_.clear(), dexc_ = 0, correct_xc = false;
+  mj_.reset(), mk_.reset(), mk_sr_.reset();
   for (JKBuilder* b : {jk_.get(), jk_sr_.get(), hjk_.get(), hjk_sr_.get()})
     if (b) b->release_response();
 }

@@ -2,6 +2,45 @@
 
 The first section is the newest measurement (NoSpherA2 `-occ` HAR SCF: XC block loop, AD1, 2026-12-20). Below it the cluster timing of 2026-12-01 and the older reports, kept as they were written, each with its date and commit.
 
+## HF and hybrids with RI-JK: quasi-Newton steps from a model Hessian (2026-12-29, branch `area-hf`)
+
+i7-13700, 8 threads on the P cores, `mixed=1 occ_k=1000 xc_coarse=1 xc_final=1e-5`, whole process in s, mean of 3 alternating rounds (+- 95 %).
+Base: 6d9b6be. ORCA 6.1.1, RIJCOSX def2/J SloppySCF EasyConv, same machine, same day (n = 3; (1): single run).
+
+| case | base | now | now / base [95 %] | ORCA | iterations base / now / ORCA |
+|---|---|---|---|---|---|
+| gly3 (24 atoms) HF def2-TZVP | 3.18 | 2.71 | 0.85 [0.81, 0.90] | 16.8 | 11 / 9 / 8 |
+| gly3 B3LYP def2-TZVP | 6.30 | 4.80 | 0.76 [0.74, 0.79] | 18.9 | 12 / 10 / 11 |
+| gly3+ HF def2-TZVP | 9.00 | 5.02 | 0.56 [0.53, 0.59] | 64.4 (1) | 21 / 13 / 37 |
+| gly3+ B3LYP def2-TZVP | 108.6 | 24.5 | 0.23 [0.21, 0.24] | 29.5 | 16 / 38 / 16 |
+| ferrocene B3LYP def2-TZVP | 9.33 | 6.50 | 0.70 [0.68, 0.72] | 18.5 | 16 / 16 / 8 |
+| ferrocene+ B3LYP def2-TZVP | 18.4 | 18.5, 0.020 Eh lower | 1.00 [0.94, 1.07] | 78.9 | 20 / 27 / 32 |
+| Cr(CO)6 B3LYP def2-TZVP | 6.06 | 4.85 | 0.80 [0.69, 0.93] | 14.6 | 16 / 14 / 10 |
+| Co(NH3)6 3+ B3LYP def2-TZVP | 4.76 | 3.82 | 0.80 [0.79, 0.82] | 13.7 | 12 / 13 / 11 |
+| Fe(H2O)6 2+ distorted, B3LYP def2-TZVP | 31.5 | 6.33 | 0.20 [0.19, 0.21] | 8.0 | 33 / 25 / 7 |
+| sucrose+ B3LYP def2-SVP | 173 (1) | 25.1 | - | 39.0 | 13 / 23 / 18 |
+| sucrose+ B3LYP def2-TZVP | 207 (1, second order off) | 85.7 | - | 123.0 | 34 / 22 / 18 |
+| sucrose HF def2-SVP | 6.18 | 5.41 | 0.88 [0.83, 0.93] | 20.8 | 10 / 8 / 8 |
+| sucrose B3LYP def2-SVP | 11.4 | 8.93 | 0.78 [0.69, 0.89] | 17.8 | 11 / 9 / 8 |
+| sucrose HF def2-TZVP | 23.2 | 19.4 | 0.84 [0.80, 0.87] | 66.9 | 10 / 8 / 8 |
+| sucrose B3LYP def2-TZVP | 33.4 | 25.4 | 0.76 [0.73, 0.79] | 63.5 | 11 / 8 / 10 |
+| C40H56O4 HF def2-SVP | 67.0 | 55.3 | 0.83 [0.80, 0.85] | 83.2 | 12 / 9 / 8 |
+| C40H56O4 B3LYP def2-SVP | 87.0 | 69.2 | 0.80 [0.73, 0.87] | 75.3 | 13 / 10 / 11 |
+| C40H56O4 HF def2-TZVP, `jk = COSX`, 32 GB machine | RI-K tensor on disk, stopped after 2 iterations of 70 s | 171.7 | - | 288 | - / 9 / 9 |
+
+Where it comes from: the second-order solver (10 to 40 response builds of 1 to 1.5 s for gly3+) is not reached any more; one to four
+iterations less from the model Hessian; the first step and damped densities without a K build of their own; the final XC grid
+evaluated twice instead of in every late iteration.
+
+Error of the converged density against `Convergence::tight()`, 16 cases, largest element: 7e-8 to 9.2e-6 before, 2.8e-7 to 6.4e-6
+now, median 1.2e-6 both; energies within 6e-10 Eh before, 2e-10 Eh now.
+
+Tried without gain: `guess_rank_cut` 1e-2 (0.97 to 1.01 of the time), occupied-only K in the DIIS iterations before the quasi-Newton
+steps (620 against 548 iterations over 56 cases), the same plus the virtual block of the last full K (661), single precision
+down to a commutator of 2e-5 (one iteration more for sucrose HF and C40 B3LYP), renewing the grid correction instead of
+going to the final grid (a soft d mode cycled), a lowest-eigenvalue test with a few response builds after every open-shell run
+(the model's lowest eigenvalue does not tell saddle from minimum: ferrocene+ HF 0.16 against -0.12 exact).
+
 ## NoSpherA2 `-occ` HAR SCF: XC block loop without zero-fill, dgemm assembly, largest blocks first (2026-12-20, AD1, branch `claude/ad1-vxc-assembly`)
 
 Follow-up of AC2 (cases `ac2-alanine-tzvp-pbe0-ri`, `ac2-gly3-tzvp-pbe0-ri`; base claude/integration 756f327). Re-profile

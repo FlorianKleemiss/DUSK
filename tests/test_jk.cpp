@@ -1190,7 +1190,7 @@ HookStats hook_vs_plain(const Molecule& mol, const char* basis_name, Options o, 
   CHECK(std::abs(r1.energy - r0.energy) <= 1e-9);
   CHECK(r1.iterations == r0.iterations);
   CHECK(st.calls > 0);
-  CHECK(st.calls >= r1.fock_builds + r1.response_builds);
+  CHECK(st.calls >= r1.fock_builds + r1.response_builds - 1);  // the build after the first step mixes J/K it has
   if (expect_response) CHECK(r1.response_builds > 0);
   return st;
 }
@@ -1260,7 +1260,7 @@ TEST_CASE("jk: the confirmation iteration keeps the full J/K build of its densit
       REQUIRE(r.converged);
       CHECK(std::abs(r.energy - ref.energy) < 1e-9);
       if (so == SecondOrder::On) CHECK(st.calls == r.fock_builds + r.response_builds - 1);
-      else CHECK(st.calls >= r.fock_builds + r.response_builds - 1);
+      else CHECK(st.calls >= r.fock_builds + r.response_builds - 2);  // and the one after the first step
     }
   }
 }
@@ -1520,10 +1520,11 @@ TEST_CASE("jk: the SCF memory plan counts the XC work scratch and the integral-d
   SCF scf(mol, basis, o);
   FockModel r(mol, basis, nullptr, o, scf.core_hamiltonian(), none, false), u(mol, basis, nullptr, o, scf.core_hamiltonian(), none, true);
   CHECK(double(u.xc()->work_bytes() - r.xc()->work_bytes()) == 8.0 * 17 * double(r.xc()->grid().size()));
-  // neither the window of the direct builder nor the smaller AO cache changes a bit of the energy
+  // neither the window of the direct builder nor the smaller AO cache changes a bit of the energy (DIIS alone: the model
+  // Hessian of the quasi-Newton steps needs memory of its own and is left out at 2 MB)
   auto energy = [&](double mb) {
     Options op = o;
-    op.memory_mb = mb;
+    op.memory_mb = mb, op.second_order = SecondOrder::Off;
     SCF s(mol, basis, op);
     const Result res = s.run();
     REQUIRE(res.converged);
@@ -1996,6 +1997,41 @@ TEST_CASE("jk: Options::ri_mixed_precision ends at the double-precision energy: 
   }
 }
 
+// FockModel::damped: J and K of a damped density mixed from the last build's and those of the new orbitals (methyl UHF)
+TEST_CASE("jk: a Fock build from a damped density mixes J and K of its parts (RI)") {
+  const Molecule mol = methyl();
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  Options o = with(JKMethod::RI, true);
+  SCF scf(mol, basis, o);
+  scf.set_aux_basis(aux);
+  const Result r = scf.run();
+  const Matrix H = scf.core_hamiltonian();
+  const std::vector<Term> none;
+  FockModel mixed(mol, basis, &aux, o, H, none, true), plain(mol, basis, &aux, o, H, none, true);
+  const int nocc[2] = {5, 4};
+  std::vector<Matrix> D0(2), Dn(2), Dm(2), Co(2), F, Fref;
+  const double w = 0.3;
+  for (int s = 0; s < 2; ++s) {  // old: the converged orbitals shifted by one column; new: the converged ones
+    Matrix Cold(basis.nbf(), nocc[s]);
+    Co[s] = Cold;
+    for (std::size_t m = 0; m < basis.nbf(); ++m)
+      for (int i = 0; i < nocc[s]; ++i) Cold(m, i) = r.wfn.C[s](m, i + 1), Co[s](m, i) = r.wfn.C[s](m, i);
+    D0[s] = la::gemm(Cold, false, Cold, true), Dn[s] = la::gemm(Co[s], false, Co[s], true);
+    Dm[s] = D0[s];
+    for (std::size_t k = 0; k < Dm[s].a.size(); ++k) Dm[s].a[k] = w * D0[s].a[k] + (1 - w) * Dn[s].a[k];
+  }
+  const double eref = plain.build(Dm, true, Fref);
+  mixed.build(D0, true, F);
+  mixed.damped = w;
+  const double e = mixed.build(Dm, true, F, nullptr, true, &Co);
+  CHECK(mixed.damped == 0);
+  CHECK(std::abs(e - eref) < 1e-10);
+  for (int s = 0; s < 2; ++s) {
+    la::axpy(F[s], -1.0, Fref[s]);
+    CHECK(la::maxabs(F[s]) < 1e-11);
+  }
+}
+
 TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals end at the energy of the plain run") {
   struct Case {
     bool uhf;
@@ -2021,6 +2057,35 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
     CHECK(std::abs(e[1] - e[0]) < 1e-9);
     CHECK(std::abs(e[2] - e[0]) < 1e-9);
   }
+  // default thresholds end on the corrected coarse grid (its energy and Fock matrix are the final grid's to first order)
+  {
+    const Molecule mol = water();
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    Result r[2];
+    for (int k = 0; k < 2; ++k) {
+      Options o = with(JKMethod::RI);
+      o.method = "b3lyp", o.convergence = Convergence();
+      if (k) o.xc_coarse_level = 1, o.xc_grid_final = 1e-5;
+      SCF scf(mol, basis, o);
+      scf.set_aux_basis(aux);
+      r[k] = scf.run();
+      REQUIRE(r[k].converged);
+    }
+    CHECK(std::abs(r[1].energy - r[0].energy) < 1e-8);
+    CHECK(max_diff({r[1].wfn.D[0]}, {r[0].wfn.D[0]}) < 1e-5);
+  }
+  // xc_coarse_level alone: the switch of the grids is not a rise of the energy for the quasi-Newton steps
+  {
+    const Molecule mol = read_xyz(std::string(DUSK_TEST_DIR) + "/ref/geom/alanine.xyz");
+    const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+    Options o = with(JKMethod::RI);
+    o.method = "b3lyp", o.convergence = Convergence(), o.xc_coarse_level = 1;
+    SCF scf(mol, basis, o);
+    scf.set_aux_basis(aux);
+    const Result r = scf.run();
+    REQUIRE(r.converged);
+    CHECK(r.response_builds <= 1);  // the line search of the first step; second-order steps take several each
+  }
   // Options::ri_occ_k_from: energy, density and all orbital energies, the virtual ones included, of the full K
   for (const Case& c : {Case{false, "hf"}, Case{false, "b3lyp"}, Case{true, "hf"}, Case{true, "b3lyp"}, Case{false, "wb97x"}}) {
     const Molecule mol = c.uhf ? methyl() : water();
@@ -2029,6 +2094,7 @@ TEST_CASE("jk: the cheap guess K, the coarse XC grid and J from raw integrals en
     for (int k = 0; k < 4; ++k) {
       Options o = with(JKMethod::RI, c.uhf);
       o.method = c.method, o.convergence = Convergence::tight(), o.ri_occ_k_from = k % 2, o.stability_check = k > 1;
+      o.second_order = SecondOrder::Off;  // the quasi-Newton steps of Auto take the full K
       SCF scf(mol, basis, o);
       scf.set_aux_basis(aux);
       r[k] = scf.run();

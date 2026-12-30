@@ -177,6 +177,78 @@ TEST_CASE("solver: SOSCF between DIIS and second order reaches the DIIS energy")
   }
 }
 
+TEST_CASE("solver: quasi-Newton steps with the model Hessian take over from DIIS, but not in a perturbed run") {
+  // the alanine radical cation, UHF: DIIS alone ends at a saddle point 0.069 Eh up
+  const Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom" / "alanine.xyz", 1, 2);
+  const bite::Basis basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  auto solve = [&](Options o, bool perturbed, int& qn) {
+    o.reference = Reference::Unrestricted, o.jk = JKMethod::RI, o.verbosity = 0;
+    SCF scf(mol, basis, o);
+    scf.set_aux_basis(aux);
+    if (perturbed) scf.add_perturbation(std::make_shared<Exactness>(), 1.0);
+    qn = 0;
+    scf.set_iteration_callback([&](const IterationInfo& i) { qn += i.soscf; });
+    return scf.run();
+  };
+  int qn[3];
+  Options o;
+  const Result model = solve(o, false, qn[0]);
+  o.ri_mixed_precision = true;
+  const Result mixed = solve(o, false, qn[1]);
+  o.ri_mixed_precision = false;
+  const Result trah = solve(o, true, qn[2]);
+  MESSAGE("quasi-Newton ", model.iterations, " iterations, ", model.response_builds, " response builds; TRAH ", trah.iterations, ", ", trah.response_builds);
+  REQUIRE(model.converged);
+  REQUIRE(mixed.converged);
+  REQUIRE(trah.converged);
+  CHECK(qn[0] > 0);
+  CHECK(qn[1] > 0);
+  CHECK(qn[2] == 0);
+  CHECK(model.response_builds <= 1);  // the first step's
+  CHECK(std::abs(mixed.energy - model.energy) < 1e-7);
+  CHECK(model.energy < trah.energy + 1e-7);
+  // a perturbation added to an object that ran without one
+  o.reference = Reference::Unrestricted, o.jk = JKMethod::RI, o.verbosity = 0, o.warm_start_second_order = false;
+  SCF scf(mol, basis, o);
+  scf.set_aux_basis(aux);
+  CHECK(scf.run().converged);
+  scf.add_perturbation(std::make_shared<Exactness>(), 1.0);
+  int steps = 0;
+  scf.set_iteration_callback([&](const IterationInfo& i) { steps += i.soscf; });
+  CHECK(scf.run().converged);
+  CHECK(steps == 0);
+}
+
+TEST_CASE("solver: a warm start at a moved geometry goes on with quasi-Newton steps, in no more Fock builds than DIIS") {
+  Molecule mol = read_xyz(std::filesystem::path(DUSK_TEST_DIR) / "ref" / "geom" / "alanine.xyz");
+  for (const char* method : {"hf", "pbe0"}) {
+    Options o;
+    o.method = method, o.jk = JKMethod::RI, o.verbosity = 0;
+    auto solve = [&](const Molecule& m, const Wavefunction* w, SecondOrder so, int& qn) {
+      o.second_order = so;
+      SCF scf(m, load_basis(m, "def2-svp"), o);
+      scf.set_aux_basis(load_basis(m, "def2-universal-jkfit"));
+      if (w) scf.set_guess(*w);
+      qn = 0;
+      scf.set_iteration_callback([&](const IterationInfo& i) { qn += i.soscf; });
+      return scf.run();
+    };
+    int qn;
+    const Result r0 = solve(mol, nullptr, SecondOrder::Auto, qn);
+    Molecule moved = mol;
+    for (std::size_t a = 0; a < moved.atoms.size(); ++a) moved.atoms[a].position[a % 3] += a % 2 ? 0.01 : -0.01;
+    const Result diis = solve(moved, &r0.wfn, SecondOrder::Off, qn), r = solve(moved, &r0.wfn, SecondOrder::Auto, qn);
+    CAPTURE(method);
+    MESSAGE(std::string(method), " alanine moved by 0.01 bohr: DIIS ", diis.fock_builds, " Fock builds, quasi-Newton ", r.fock_builds);
+    REQUIRE(diis.converged);
+    REQUIRE(r.converged);
+    CHECK(qn == r.iterations);
+    CHECK(r.response_builds == 0);
+    CHECK(r.fock_builds <= diis.fock_builds);
+    CHECK(std::abs(r.energy - diis.energy) < 1e-7);
+  }
+}
+
 TEST_CASE("solver: level shift and damping switched off below their commutator thresholds") {
   Options o;  // the default thresholds: a damping held at 0.5 converges only linearly
   o.verbosity = 0;
@@ -588,6 +660,7 @@ TEST_CASE("solver: SOSCF that gives up hands the orbitals to DIIS or to second o
     o.second_order = so;
     o.verbosity = so == SecondOrder::Auto;
     SCF scf(o2, load_basis(o2, "def2-svp"), o);
+    scf.add_perturbation(std::make_shared<Exactness>(), 1.0);  // with it the diagonal seed: the model Hessian does not give up here
     int qn = 0, left = 0, after_second = 0;
     bool prev_qn = false;
     scf.set_iteration_callback([&](const IterationInfo& i) {
@@ -1151,11 +1224,9 @@ TEST_CASE("solver: options the second-order solver ignored are reported in Resul
   o.level_shift = o.damping = 0;
   CHECK(run(water(), "sto-3g", o).ignored_options.empty());  // defaults are not reported
 }
-// U10: with an XC functional and no perturbation response the second-order preconditioner is the diagonal (the memory
-// of earlier J/K + XC products is stale where the kernel depends on the density): the default takes exactly the path of
-// trah_refine_steps = 0 and reaches the DIIS energy. Water is small enough for the memory to span much of the rotation
-// space (there it saved 2-3 products); the alanine case below is where it cost them.
-TEST_CASE("solver: second-order DFT without perturbations takes the diagonal preconditioner and reaches the DIIS energy") {
+// Without perturbations the second-order preconditioner is the model Hessian (FockModel::model_response): fewer response
+// builds than the diagonal (trah_refine_steps = 0), the DIIS energy with both.
+TEST_CASE("solver: second-order DFT without perturbations takes the model preconditioner and reaches the DIIS energy") {
   for (const char* m : {"r2scan", "pbe"}) {
     CAPTURE(m);
     Options o = tight();
@@ -1171,8 +1242,8 @@ TEST_CASE("solver: second-order DFT without perturbations takes the diagonal pre
     REQUIRE(diis.converged);
     REQUIRE(on.converged);
     CHECK(std::abs(on.energy - diis.energy) < 1e-8);
-    CHECK(on.response_builds == diag.response_builds);
-    CHECK(on.energy == diag.energy);
+    CHECK(on.response_builds < diag.response_builds);  // 16 against 19, 15 against 18
+    CHECK(std::abs(diag.energy - diis.energy) < 1e-8);
   }
 }
 

@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
           if (k == "guess") o.guess = v == "core" ? Guess::Core : v == "small" ? Guess::SmallBasis : Guess::SAD;
           if (k == "adiis") o.adiis = v != "0";
           if (k == "soscf") o.soscf = v != "0";
+          if (k == "soscf_start") o.soscf_start = std::atof(v.c_str());
           if (k == "mixed") o.ri_mixed_precision = v != "0";
           if (k == "uhf") o.reference = v != "0" ? Reference::Unrestricted : Reference::Restricted;
           if (k == "mult") mult = std::atoi(v.c_str());
@@ -98,6 +99,7 @@ int main(int argc, char** argv) {
           if (k == "xc_final") o.xc_grid_final = std::atof(v.c_str());
           if (k == "guess_cut") o.guess_rank_cut = std::atof(v.c_str());
           if (k == "occ_k") o.ri_occ_k_from = std::atoi(v.c_str());
+          if (k == "comm") o.convergence = Convergence::tight(), o.convergence.energy = 1e-2 * std::atof(v.c_str()), o.convergence.commutator = o.convergence.gradient = std::atof(v.c_str());
           if (k == "rescues") o.rescues = std::atoi(v.c_str());
           if (k == "conv") o.convergence = v == "sloppy" ? Convergence::sloppy() : v == "nos" ? Convergence::nosphera2() : v == "tight" ? Convergence::tight() : Convergence();
         }

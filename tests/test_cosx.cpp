@@ -204,7 +204,7 @@ TEST_CASE("cosx: builder is linear, K symmetric, non-symmetric K transposes, J e
   o2.second_order = SecondOrder::On;
   const Result r2 = SCF(mol, basis, o2).run();
   CHECK(r2.converged);
-  CHECK(std::abs(r2.energy - rhf.energy) <= 1e-9);
+  CHECK(std::abs(r2.energy - rhf.energy) <= 3e-9);  // the DIIS run takes its last density changes from the coarse grid
 }
 
 TEST_CASE("cosx: range-separated exchange (wB97X) and RI-J with COSX, water def2-SVP; refusals") {

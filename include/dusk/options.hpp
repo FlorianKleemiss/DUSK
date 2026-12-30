@@ -107,9 +107,12 @@ struct Options {
   /// level_shift_off, damping_off, damping_eases, rescues, diis_size, adiis and adiis_threshold act only in iterations that
   /// run DIIS (Auto: the first phase; On: only after a fall-back). If none did, the ones set away from their defaults
   /// are listed in Result::ignored_options and printed at the end of the run (verbosity >= 1); the numbers are not changed.
+  /// Auto without perturbation terms (add_perturbation; a solvent is none) and ROHF: a cold DIIS run that stalls, that is lost, or
+  /// whose commutator is below 3e-2 (unrestricted: soscf_start) goes on with quasi-Newton steps from a model Hessian,
+  /// one Fock build each and marked as SOSCF in IterationInfo; the second-order solver only if those give up.
   SecondOrder second_order = SecondOrder::Auto;
   /// With SecondOrder::Auto, a run that starts from orbitals (a previous run of the same SCF object, SCF::set_guess)
-  /// goes straight to the second-order solver, as NoSpherA2 does (back to DIIS if it does not halve the commutator
+  /// goes straight to the quasi-Newton steps of second_order, with perturbations to the second-order solver, as NoSpherA2 does (back to DIIS if it does not halve the commutator
   /// in 10 iterations); false: DIIS first, as from a guess. On by default: J/K builds of a scan after its first
   /// point, second order / DIIS: water/def2-SVP density-dependent scan of test_interface.cpp 53 / 61, XCW P1 scan
   /// (NoSpherA2, sto-3g) 115 / 149; a single restart after an electric-field step costs 1-2 more (HF 12 / 11,
@@ -123,7 +126,8 @@ struct Options {
   /// costs one Perturbation::response of every term, no J/K build. 0: the diagonal alone. Pays off where a term's
   /// response is cheap next to a J/K build; where it is not, fewer steps are faster: NoSpherA2's XCW P1 tests (sto-3g,
   /// the response costs 2-3 J/K builds) take the same 80 J/K builds with 2 steps as with 10 and 34-42 % less time
-  /// (docs/CHANGES.md). Changes the path, not the minimum.
+  /// (docs/CHANGES.md). Changes the path, not the minimum. Without perturbation terms any value above 0 means the model
+  /// Hessian of the quasi-Newton steps instead.
   int trah_refine_steps = 10;
 
   // Solver features of NoSpherA2's SCF_solver; docs/conventions.md lists the values that reproduce NoSpherA2. On by
@@ -250,7 +254,7 @@ struct Options {
   /// JKMethod::RI with B in core: in DIIS iterations (and the guess) K is built from its action on the occupied orbitals
   /// alone, K = V (C^T V)^-1 V^T with V = K C. Exact between occupied and any orbitals, so energy, commutator and density
   /// are those of the full K. One full build at the final density gives the virtual orbitals. Never under second order or
-  /// SOSCF.
+  /// SOSCF, and in the guess only where the run ends with quasi-Newton steps (SecondOrder::Auto without perturbations).
   /// From this many basis functions on (small molecules lose it again in extra iterations); 0: never.
   int ri_occ_k_from = 0;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
@@ -269,7 +273,9 @@ struct Options {
   int xc_coarse_level = 0;
   double xc_grid_switch = 1e-3;
   /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids
-  /// at the density of the switch, and grid_level alone takes over below this one. 0: straight to grid_level.
+  /// at the density of the switch (the energy corrected to first order in the density change), and grid_level takes over
+  /// below this one: evaluated once, then again as a difference to the coarse grid if Convergence::commutator is 1e-6 or
+  /// looser (energy within 1e-8 Eh), else in every iteration. 0: straight to grid_level.
   double xc_grid_final = 0;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings

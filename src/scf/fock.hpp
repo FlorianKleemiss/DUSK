@@ -27,6 +27,7 @@ class FockModel {
   FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
             const Matrix& H, const std::vector<Term>& terms, bool unrestricted, JKCallback external_jk = {},
             const bite::Basis* hessian_aux = nullptr);
+  ~FockModel();
 
   /// Fock matrices and total energy (nuclear repulsion included) at D. J/K from D minus the density of the
   /// previous build unless `full`. Without `with_terms` the perturbations are left out (initial guesses).
@@ -45,6 +46,13 @@ class FockModel {
   /// Without `terms` the perturbations are left out (term_response adds them).
   void response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF, bool exact = false,
                 double xc_secant = 0, const std::vector<Matrix>* Co = nullptr, const std::vector<Matrix>* Y = nullptr, bool terms = true);
+  /// The J/K part of response() with a minimal auxiliary basis (an s and a p function per valence shell for J, the s function
+  /// for K, exponents from atomic radii: the "ris" model, doi:10.1021/acs.jpclett.2c03698), no XC kernel. A model Hessian for
+  /// preconditioning at about a hundredth of the cost of response(). dD[s] = Co[s] Y[s]^T + Y[s] Co[s]^T, dFCo[s] = dF[s] Co[s].
+  /// Only if has_model().
+  void model_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD, std::vector<Matrix>& dFCo);
+  /// False with perturbations other than the solvent (their response is not in the model), ROHF, or without memory for its tensors
+  bool has_model() const { return plan_.model > 0 && solvent_only(); }  // terms may have been added since
   /// Only the perturbation part of response(), added to dF (sized): no J/K build, not counted. False when no term
   /// has a response. with_solvent = false leaves out the term of Options::solvent (response_products adds it to J).
   bool term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
@@ -85,7 +93,7 @@ class FockModel {
   /// XC object (its work scratch, Vxc buffers, incremental state and AO cache; its buffers may exceed a budget below
   /// about 64 MB, and its work scratch is kept whatever the budget).
   struct MemoryPlan {
-    double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, xc = 0;
+    double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, model = 0, xc = 0;
   };
   const MemoryPlan& memory_plan() const { return plan_; }
 
@@ -111,10 +119,14 @@ class FockModel {
   /// add the difference found here; xc_shift = this fine Vxc minus what the coarse builds gave until now. Reset by build().
   bool correct_xc = false;
   std::vector<Matrix> xc_shift;
+  double exc_shift = 0;  ///< the same difference of the energy
   /// The next build() at the density of the last build keeps that build's J/K (and Vxc) when they were full,
   /// double-precision builds (no incremental part): the SCF's confirmation iteration (Options::confirm_convergence).
   /// The terms are evaluated again; the build is counted. Reset by build().
   bool reuse_built = false;
+  /// The D of the next build() is (1 - damped) Cocc Cocc^T + damped x the density of the last build: J and K, linear in D,
+  /// are mixed the same way (RI: the rank of D itself grows with every damped step). Reset by build().
+  double damped = 0;
   std::vector<double> term_energies;  ///< E_p of each term at the last build with terms
 
  private:
@@ -135,6 +147,13 @@ class FockModel {
   double omega_ = 0;
   bool loose_ = false;  ///< Options::hessian_threshold applies (integral-direct builders)
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
+  void make_model(double bytes);
+  bool model_k_ = false;  // with its K
+  bool solvent_only() const;  // no term but the solvent
+  std::unique_ptr<bite::Basis> maux_j_, maux_k_;  // of model_response
+  std::unique_ptr<JKBuilder> mj_;
+  struct ModelK;
+  std::unique_ptr<ModelK> mk_, mk_sr_;
   MemoryPlan plan_;
   std::unique_ptr<dft::XC> xc_, xc_coarse_;
   dft::XC* active_xc();

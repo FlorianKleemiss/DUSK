@@ -18,6 +18,31 @@ covers it. Commits and branches in brackets.
 - The `dusk` target takes the compile options of the BITE submodule (instruction set, contraction), and `win-clang-release`
   builds with /Ob2: CMake's default for RelWithDebInfo is /Ob1, which inlines nothing that is not marked inline.
 
+## 2026-12-29
+
+- DEFAULT CHANGE: `SecondOrder::Auto` without perturbation terms (`add_perturbation`) and without ROHF ends its cold runs with
+  quasi-Newton steps from a model Hessian instead of DIIS, and takes them instead of the trust-region solver where DIIS stalls
+  or is lost and from a warm start. The model is the orbital-energy part plus J and K in a minimal auxiliary basis (an s and a
+  p function per valence shell for J, the s function for K; the "ris" model of Zhou, Della Sala and Parker,
+  doi:10.1021/acs.jpclett.2c03698, used for SCF steps in arXiv:2612.42158), solved by a few conjugate-gradient steps; memory at
+  most a quarter of `memory_mb`; J alone for closed shells beyond that; DIIS as before when that
+  does not fit either. A step that raises the energy shrinks the radius, one that finds negative curvature is followed further, so that runs
+  leave saddle points DIIS stops at. A run with a nearly singular overlap stays with DIIS. 157 runs
+  of small molecules, ions and metal complexes (HF, B3LYP, PBE0, PBE, r2SCAN, wB97X, def2-SVP): all converge, 9 end 1.5e-4 to
+  0.27 Eh lower than before, 2 with a freely turning d shell 0.9e-6 and 1.7e-6 Eh higher, second-order steps 118 -> 7.
+  Timings: docs/performance.md. `second_order = On` and `Off` and every run with a perturbation behave as before, except that
+  the second-order solver's preconditioner without perturbations is the same model (10 to 45 % fewer response builds).
+  `soscf = true` changes nothing for runs that have the model. `Result::lowest_hessian_eigenvalue` is still set only when the
+  second-order solver ran, so most runs no longer pay for it. Tests: test_solver "quasi-Newton steps with the model
+  Hessian ...", "a warm start at a moved geometry ...", test_convergence "the model Hessian ...". [area-hf]
+- `xc_grid_final`: the energy of the corrected coarse grid now fits its Fock matrix (first order in the density change; a
+  constant shift was off by 6e-6 Eh at a commutator of 1e-4), the energy criterion no longer counts the difference of the two
+  grids at the switch, and below `xc_grid_final` the final grid is evaluated once instead of in every iteration (commutator
+  thresholds of 1e-6 and looser). One iteration less for most Kohn-Sham runs. Test: test_jk "the cheap guess K, ...". [area-hf]
+- `ri_occ_k_from` acts on the guess only in runs that end with these quasi-Newton steps. [area-hf]
+- J and K of damped densities and of the first step from the parts already built, J of unrestricted RI runs once from the total
+  density. [area-hf]
+
 ## 2026-12-28
 
 - RI-J without exact exchange (LDA, GGA, meta-GGA) keeps the raw three-index integrals and puts the inverse metric on the

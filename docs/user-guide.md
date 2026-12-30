@@ -93,7 +93,7 @@ Frequently used fields:
 | `cosx_grid_level`, `cosx_overlap_fit`, `cosx_grid_schedule` | 1, true, true | `jk = COSX`: grid level of K (1..5), the overlap fit, coarse grid first; gradients, opt and FD frequencies need the fit off and should use level 2 or higher (docs/cosx.md "Gradient", "Frequencies"); COSX frequencies are slower than exact-K FD and the analytic Hessian (alanine 4x / 30x): recommended is the analytic Hessian without COSX; `jk` is never set to COSX for `task=freq` unless asked |
 | `guess` | `SAD` | `Core`, `SAD`, `SmallBasis` (a `guess_basis` calculation projected up), `Read` |
 | `convergence` | energy 1e-7, commutator 1e-6, ... | all five criteria must hold |
-| `second_order` | `Auto` | trust-region second-order solver when DIIS stalls; `On`, `Off` |
+| `second_order` | `Auto` | without perturbation terms: quasi-Newton steps from a model Hessian (one Fock build each) for the end of the run and when DIIS stalls or is lost, the trust-region second-order solver if they give up; with perturbations that solver when DIIS stalls; `On`, `Off` (DIIS alone) |
 | `hessian_df` | false | NoSpherA2's `hessian_df_basis`: exact Fock builds, density fitting (auxiliary basis from `SCF::set_hessian_aux_basis`) only in the second-order solver's Hessian products; dropped when the fitting tensor does not fit `memory_mb` |
 | `hessian_threshold` | 0 | screening threshold of those products where they are integral-direct (0 = `integral_threshold`); 100 x `integral_threshold` leaves the converged energy alone |
 | `damping`, `level_shift` | 0 | for difficult cases |
@@ -108,8 +108,8 @@ Frequently used fields:
 | `ri_single_precision` | false | RI tensor in single precision: half the memory, energy error about 1e-6 Eh (also switched on by the environment variable `DUSK_RI_SINGLE`) |
 | `ri_mixed_precision` | false | opt-in: RI-K (B in core) in single precision in the early DIIS iterations (previous commutator above max(1e-4, 100 x `convergence.commutator`), and the first iteration without start orbitals); later iterations, the converged energy and all response/gradient work are double precision. Whole SCF 3-12 % faster on sucrose/gly15 def2-SVP; the single-precision Fock matrices leave the DIIS subspace once a double-precision iteration lowers the commutator by less than a fifth; the energies of those iterations carry errors up to ~3e-5 Eh (`IterationInfo::low_precision`, ` sp` in the iteration printout). Iteration counts against off on 13 hard cases (tight): equal or fewer except stretched N2 RHF (11 vs 9) and FeCl4- UHF B3LYP (15 vs 14), hence still off by default |
 | `guess_rank_cut` | 1e-4 | `jk = RI`: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to its eigenvalues above this fraction of the largest; only the start orbitals see it; 0: exact |
-| `ri_occ_k_from` | 0 (never) | `jk = RI`, B in core, from this many basis functions on: K of the DIIS iterations from its action on the occupied orbitals alone (occ-RI-K), a full K once at the end for the virtual orbitals; about 500 is a sensible value |
-| `xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` | 0 (off), 1e-3, 0 | Kohn-Sham, cold start: Vxc from the DFT grid of this lower level until the commutator falls below `xc_grid_switch`, then from `grid_level`. `xc_grid_final` > 0: between the two commutators the coarse Vxc plus the difference of the two grids at the density of the switch, `grid_level` alone below it (1e-5 with level 1 is what was measured). The converged energy is that of `grid_level`. Hessian products of the second-order solver use the coarse kernel above a commutator of 1e-3 |
+| `ri_occ_k_from` | 0 (never) | `jk = RI`, B in core, from this many basis functions on: K of the DIIS iterations from its action on the occupied orbitals alone (occ-RI-K), a full K once at the end for the virtual orbitals; about 500 is a sensible value; only the guess where the run ends with quasi-Newton steps (`second_order = Auto` without perturbations), which need the virtual orbitals |
+| `xc_coarse_level`, `xc_grid_switch`, `xc_grid_final` | 0 (off), 1e-3, 0 | Kohn-Sham, cold start: Vxc from the DFT grid of this lower level until the commutator falls below `xc_grid_switch`, then from `grid_level`. `xc_grid_final` > 0: between the two commutators the coarse Vxc plus the difference of the two grids at the density of the switch, `grid_level` below it (with commutator thresholds of 1e-6 and looser once, then again as a difference; 1e-5 with level 1 is what was measured). The converged energy is that of `grid_level`. Hessian products of the second-order solver use the coarse kernel above a commutator of 1e-3 |
 | `solvent` | off | implicit solvent (C-PCM, IEF-PCM, COSMO as pyscf's `solvent.PCM`): `solvent.name = "water"` or `solvent.eps`; section 7 and docs/pcm.md |
 | `relativity`, `light_speed` | `None`, 137.03599967994 | `X2C`: scalar-relativistic sfX2C-1e one-electron Hamiltonian for all-electron bases (section 6) |
 
@@ -258,7 +258,12 @@ MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section
    up to 3/4 of `memory_mb` of them could sit on top of the XC share.
 2. RI-K's B C_occ of the second-order products (section 5) only when it fits the 3/4 next to both builders.
 3. The SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals; an estimate, 8 nbf^2 (nd (2 diis_size + 5) + 10) bytes).
-4. The XC object everything that is left: first its work scratch (`work` in that line: the block scratch of the XC
+4. The model Hessian of the quasi-Newton steps (`second_order` Auto, no perturbations), at most a quarter of `memory_mb`:
+   J and K tensors of 4 and 1 functions per atom (100 atoms def2-TZVP: 2 GB). Closed shells do without its K when that
+   does not fit; otherwise the run stays with DIIS.
+   So a difficult open shell can end in another state under a small `memory_mb`: ferrocene+ B3LYP/def2-SVP stops at a saddle
+   point 20 mEh too high with 1000 MB, not with 1500 MB. `stability_check` finds it.
+5. The XC object everything that is left: first its work scratch (`work` in that line: the block scratch of the XC
    passes, which every thread keeps, and the response kernel at every grid point; alanine def2-TZVP PBE, 16 threads:
    78 MB), then the Vxc accumulation buffers, the incremental state and the AO cache (section 4,
    "Incremental XC potential"). This is the quarter it had before, less the SCF's matrices, whenever the J/K builders

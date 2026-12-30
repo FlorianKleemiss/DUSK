@@ -201,7 +201,7 @@ void Trah::remember(Vec b, Vec w) {
 }
 
 Vec Trah::learn(const Vec& b, Vec H0b) {
-  Vec w = hessian_vector(b, true, false);
+  Vec w = hessian_vector(b, TwoElectron::Full, false);
   for (std::size_t i = 0; i < w.size(); ++i) H0b[i] += w[i];
   remember(b, std::move(w));
   return H0b;
@@ -209,7 +209,7 @@ Vec Trah::learn(const Vec& b, Vec H0b) {
 
 // H0 v + Q W^T v + W Q^T v - Q (Q^T W) Q^T v: exact on span Q where the memory is exact (QW = Q^T W, symmetrised)
 Vec Trah::model_product(const Vec& v, const Matrix& QW, Vec& H0v) {
-  Vec Hv = H0v = hessian_vector(v, false);
+  Vec Hv = H0v = hessian_vector(v, TwoElectron::None);
   const std::size_t m = Q_.size();
   Vec c(m), d(m);
   for (std::size_t k = 0; k < m; ++k) c[k] = dot(Q_[k], v), d[k] = dot(W_[k], v);
@@ -221,7 +221,8 @@ Vec Trah::model_product(const Vec& v, const Matrix& QW, Vec& H0v) {
   return Hv;
 }
 
-Vec Trah::hessian_vector(const Vec& v, bool two_electron, bool model) {
+Vec Trah::hessian_vector(const Vec& v, TwoElectron kind, bool model) {
+  const bool two_electron = kind == TwoElectron::Full;
   if (rohf_) return rohf_hessian_vector(v, two_electron, model);
   const std::size_t ns = nocc_.size();
   std::vector<Matrix> V(ns), Co(ns), Cv(ns), Y(ns), dD(ns), dF;
@@ -238,7 +239,8 @@ Vec Trah::hessian_vector(const Vec& v, bool two_electron, bool model) {
     for (std::size_t i = 0; i < X.rows; ++i)
       for (std::size_t j = 0; j < X.cols; ++j) dD[s](i, j) += X(j, i);
   }
-  if (two_electron) model_.response(Dref_, dD, dF, false, 0, &Co, &Y, model);
+  if (kind == TwoElectron::Model) model_.model_response(Co, Y, dD, dF);
+  else if (two_electron) model_.response(Dref_, dD, dF, false, 0, &Co, &Y, model);
   else {
     dF.assign(ns, Matrix(Dref_[0].rows, Dref_[0].cols));
     model_terms_ = model_.term_response(Dref_, dD, dF);
@@ -246,7 +248,8 @@ Vec Trah::hessian_vector(const Vec& v, bool two_electron, bool model) {
   Vec Hv;
   Hv.reserve(v.size());
   for (std::size_t s = 0; s < ns; ++s) {
-    Matrix M = la::gemm(la::gemm(Cv[s], true, dF[s], false), false, Co[s], false);
+    Matrix M = kind == TwoElectron::Model ? la::gemm(Cv[s], true, dF[s], false)  // dF Co
+                                          : la::gemm(la::gemm(Cv[s], true, dF[s], false), false, Co[s], false);
     if (model) {
       la::axpy(M, 1.0, la::gemm(Fvv_[s], false, V[s], false));
       la::axpy(M, -1.0, la::gemm(V[s], false, Foo_[s], false));
@@ -311,6 +314,10 @@ Vec Trah::rohf_hessian_vector(const Vec& v, bool two_electron, bool model) {
 // where the memory spans much of the rotation space (docs/performance.md, U10). HF keeps it (J/K do not depend on the
 // density; alanine 11 against 13).
 Vec Trah::precondition(const Vec& r, double shift, bool refine, Vec* H0x) {
+  if (refine && refine_steps_ > 0 && model_.has_model()) {
+    if (H0x) H0x->clear();
+    return model_solve(r, shift);
+  }
   constexpr double kPcgTol = 1e-2;
   Vec d(r.size()), x(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), x[i] = r[i] / d[i];
@@ -339,6 +346,31 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine, Vec* H0x) {
     const double a = rz / pAp;
     for (std::size_t i = 0; i < p.size(); ++i) x[i] += a * p[i], res[i] -= a * Ap[i], z[i] = res[i] / d[i];
     for (std::size_t i = 0; H0x && i < p.size(); ++i) (*H0x)[i] += a * h[i];
+    const double rzn = dot(res, z);
+    for (std::size_t i = 0; i < p.size(); ++i) p[i] = z[i] + (rzn / rz) * p[i];
+    rz = rzn;
+  }
+  return x;
+}
+
+// Preconditioned conjugate gradients, the residual in the norm of the inverse diagonal (|r| itself is all core orbitals for a
+// rough gradient). The model is rough: kTol 0.05 to 0.2 and more steps gave the same iteration counts (56 cases)
+Vec Trah::model_solve(const Vec& r, double shift) {
+  constexpr int kSteps = 10;
+  constexpr double kTol = 0.1;
+  Timer tm("trah_precondition");
+  Vec d(r.size()), x(r.size(), 0.0), res = r, z(r.size());
+  for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), z[i] = res[i] / d[i];
+  Vec p = z;
+  double rz = dot(res, z);
+  const double stop = kTol * kTol * rz;
+  for (int k = 0; k < kSteps && rz > stop; ++k) {
+    Vec Ap = hessian_vector(p, TwoElectron::Model);
+    for (std::size_t i = 0; i < p.size(); ++i) Ap[i] -= shift * p[i];
+    const double pAp = dot(p, Ap);
+    if (!(pAp > 0)) return k == 0 ? z : x;
+    const double a = rz / pAp;
+    for (std::size_t i = 0; i < p.size(); ++i) x[i] += a * p[i], res[i] -= a * Ap[i], z[i] = res[i] / d[i];
     const double rzn = dot(res, z);
     for (std::size_t i = 0; i < p.size(); ++i) p[i] = z[i] + (rzn / rz) * p[i];
     rz = rzn;
@@ -405,7 +437,7 @@ void Trah::solve(bool extend) {
     if (nb < 1e-10) return false;
     if (nb < 0.5 * n0) h.clear();  // mostly cancelled: its error would grow by n0 / nb
     scale(b, 1.0 / nb), scale(h, 1.0 / nb);
-    if (h.empty()) h = hessian_vector(b, false);
+    if (h.empty()) h = hessian_vector(b, TwoElectron::None);
     HB_.push_back(learn(b, h));
     H0B_.push_back(std::move(h));
     B_.push_back(std::move(b));
@@ -541,7 +573,7 @@ double Trah::lowest_eigenvalue(bool* converged, int max_products) {
       break;
     }
     scale(b, 1.0 / nb);
-    HB.push_back(learn(b, hessian_vector(b, false)));
+    HB.push_back(learn(b, hessian_vector(b, TwoElectron::None)));
     B.push_back(b);
     const std::size_t m = B.size();
     Matrix Hs(m, m);
@@ -579,7 +611,7 @@ Trah::Mode Trah::lowest_mode(int starts, double tol, int max_products, bool sadd
     const double nb = norm(b);
     if (nb < 1e-10) return false;
     scale(b, 1.0 / nb);
-    HB.push_back(learn(b, hessian_vector(b, false)));
+    HB.push_back(learn(b, hessian_vector(b, TwoElectron::None)));
     B.push_back(std::move(b));
     ++out.products;
     return true;
