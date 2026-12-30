@@ -749,9 +749,9 @@ Result SCF::Impl::run() {
     double comm = 0, grad = 0;
     measure(&evec, comm, grad);
     // Options::cosx_grid_schedule: at this density K once in full on the final grid; later changes of it come from the
-    // coarse one again (their first-order energy from this K: FockModel::build). Below kCosxSwitch when it no longer halves, and when the commutator has stopped falling below kCosxStale: the coarse grid's screening noise
+    // coarse one again (their first-order energy from this K: FockModel::build). Below kCosxSwitch when it no longer falls to 0.4 of the last (at 0.5 and 0.3 kCosxSwitch 100 atoms HF/def2-TZVP missed both by 1 % and drifted on the noise of the coarse grid: 21 iterations instead of 12), and when the commutator has stopped falling below kCosxStale: the coarse grid's screening noise
     // grows with S^-1/2 (1.2e-4 for 1700 functions def2-TZVP, above kCosxSwitch: HF went to second order, 4022 s)
-    if (cosx_coarse && it > 1 && (comm <= 0.3 * kCosxSwitch || (comm <= kCosxSwitch && comm > 0.5 * comm_last) || (stale && comm < kCosxStale))) {
+    if (cosx_coarse && it > 1 && (comm <= 0.5 * kCosxSwitch || (comm <= kCosxSwitch && comm > 0.4 * comm_last) || (stale && comm < kCosxStale))) {
       std::vector<Matrix> dF;
       const double de = model.final_exchange(D, F, dF);
       E += de, r.components["exchange"] += de;
