@@ -17,6 +17,7 @@
 
 #include "core/linalg.hpp"
 #include "core/rss.hpp"
+#include "core/symmetry.hpp"
 #include "cosx/cosx.hpp"
 #include "guess/sad.hpp"
 #include "guess/small_basis.hpp"
@@ -94,6 +95,20 @@ struct LowK {
   }
   LowK(const LowK&) = delete;
   LowK& operator=(const LowK&) = delete;
+};
+
+// Result of a symmetric run, or a guess density, further from invariance than this drops the symmetry at once;
+// below it (down to kDensityAsymmetry) the guess is averaged
+constexpr double kGuessAsymmetry = 1e-2;
+// An operation stays with a perturbation whose Fock matrix it changes by at most this
+constexpr double kTermResidual = 1e-8;
+// FockModel::symmetric_response for a scope: the second-order steps stay among the invariant densities
+struct SymmetricResponse {
+  FockModel& m;
+  explicit SymmetricResponse(FockModel& model) : m(model) { m.symmetric_response = true; }
+  ~SymmetricResponse() { m.symmetric_response = false; }
+  SymmetricResponse(const SymmetricResponse&) = delete;
+  SymmetricResponse& operator=(const SymmetricResponse&) = delete;
 };
 
 // Result::run_stamp: a process-wide counter, so that no two run() calls of any SCF objects share a stamp
@@ -218,6 +233,18 @@ struct SCF::Impl {
   std::vector<double> run_strengths;
 
   std::vector<bite::EcpCenter> ecp;
+  // SCF::set_symmetry (null: none), and the group the last run() ended with (null: none; what gradient() projects with)
+  std::shared_ptr<const SymmetryGroup> group, run_group;
+  std::shared_ptr<const BasisSymmetry> basis_symmetry;
+  void set_symmetry(const std::vector<SymmetryOperation>& ops, const Molecule& m) {
+    std::shared_ptr<const SymmetryGroup> g;
+    std::shared_ptr<const BasisSymmetry> b;
+    if (!ops.empty()) {
+      g = std::make_shared<const SymmetryGroup>(ops, m);
+      b = std::make_shared<const BasisSymmetry>(*g, basis);
+    }
+    group = std::move(g), basis_symmetry = std::move(b);
+  }
   // Kept across run(): the J/K builders and XC grid (in the FockModel), rebuilt when the options they were made for
   // change; S and H, recomputed when the integral threshold changes. set_aux_basis and set_ecp drop the model.
   using ModelKey = std::tuple<std::string, Reference, JKMethod, double, double, std::string, int, int, int, bool, bool, int,
@@ -255,6 +282,11 @@ struct SCF::Impl {
       if (c.potential.ncore < 0 || c.potential.ncore > mol.atoms[c.atom].Z)
         throw std::invalid_argument("set_ecp: ncore exceeds the atomic number");
       nc[c.atom] = c.potential.ncore;
+    }
+    if (group) {  // the cores are part of what makes atoms equivalent
+      Molecule m = mol;
+      m.ncore = nc;
+      set_symmetry(std::vector<SymmetryOperation>(group->ops()), m);
     }
     mol.ncore = std::move(nc);
     ecp = std::move(centers);
@@ -348,6 +380,51 @@ Result SCF::Impl::run() {
     fock_key = model_key();
   }
   FockModel& model = *fock;
+  // Symmetry (docs/symmetry.md): the group of this run, which perturbations and densities can only shrink or end
+  run_group.reset();
+  std::shared_ptr<const SymmetryGroup> run_ops = group;
+  std::shared_ptr<const BasisSymmetry> sym = basis_symmetry;
+  if (sym && (jk_hook || opt.broken_symmetry != 0)) {
+    if (opt.verbosity >= 1)
+      std::printf("     symmetry ignored: %s\n", jk_hook ? "J/K come from set_jk_builder" : "broken_symmetry is set");
+    sym.reset();
+  }
+  if (sym) {
+    const double s = sym->asymmetry(S, opt.threads), h = sym->asymmetry(H, opt.threads);
+    auto text = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%.2e", v); return std::string(b); };
+    const std::string what = " is not invariant under the symmetry, residual ";
+    if (!(s <= 1e-10)) throw std::invalid_argument("the overlap matrix" + what + text(s));
+    if (!(h <= 1e-8)) throw std::invalid_argument("the core Hamiltonian" + what + text(h));
+  }
+  model.set_symmetry(sym.get());
+  model.symmetric_response = false;
+  struct Unset {  // the model outlives this run, the group of the run does not
+    FockModel& m;
+    ~Unset() { m.set_symmetry(nullptr); }
+  } unset{model};
+  Result r;
+  r.smallest_overlap_eigenvalue = s_kept, r.near_linear_dependence = near_dep;
+  auto asymmetry = [&](const std::vector<Matrix>& Ds) {
+    double a = 0;
+    for (const Matrix& d : Ds) {
+      const double x = sym->asymmetry(d, opt.threads);
+      if (!std::isfinite(x)) return x;  // std::max would lose it
+      a = std::max(a, x);
+    }
+    return a;
+  };
+  auto average = [&](std::vector<Matrix>& Ds) {
+    for (Matrix& d : Ds) d = sym->average(d, opt.threads);
+  };
+  // A non-finite density is not a matter of symmetry: it goes on, silently, as a run without one does
+  auto drop_symmetry = [&](double a) {
+    r.symmetry_broken = std::isfinite(a);
+    if (r.symmetry_broken && opt.verbosity >= 1)
+      std::printf("     warning: symmetry dropped for the rest of the run: a spin density has asymmetry %.1e (a partly "
+                  "filled degenerate level or a broken-symmetry spin state is the usual reason)\n", a);
+    model.set_symmetry(nullptr);
+    sym.reset();
+  };
   const int builds0 = model.builds, responses0 = model.responses, responses_df0 = model.responses_df;
   for (const Term& t : model_terms) t.p->strength_changed(t.strength);
 
@@ -446,6 +523,11 @@ Result SCF::Impl::run() {
       }
     } else if (opt.guess == Guess::SmallBasis)
       D = small_basis_density(mol, basis, S, X, opt, ecp, guess_basis ? &*guess_basis : nullptr);
+    if (sym && opt.guess != Guess::Core) {
+      const double a = asymmetry(D);
+      if (a <= kGuessAsymmetry) average(D);  // false for a NaN
+      else drop_symmetry(a);
+    }
     if (opt.guess == Guess::Core) F.assign(ns, H);
     else {
       model.low_precision_k = opt.jk == JKMethod::COSX && opt.cosx_grid_schedule;  // the coarse grid (cosx_coarse below)
@@ -474,6 +556,52 @@ Result SCF::Impl::run() {
     }
   }
 
+  // Perturbations: keep the operations that leave the Fock matrix of every external term unchanged, tested at the guess
+  // density. PCM is not tested: its surface is only approximately invariant and its F is averaged with the rest
+  if (sym && std::any_of(terms.begin(), terms.end(), [](const Term& t) { return t.strength != 0; })) {
+    std::vector<Matrix> Da = D;
+    average(Da);
+    Matrix Dt = Da[0];
+    la::axpy(Dt, 1.0, Da[uhf ? 1 : 0]);
+    std::vector<char> kept(run_ops->order(), 1);
+    bool finite = true;
+    model.save_terms();
+    for (const Term& t : terms) {
+      if (t.strength == 0) continue;
+      Matrix Fp(n, n);
+      t.p->exact_evaluation(true);
+      t.p->evaluate(Dt, Fp);
+      for (std::size_t g = 0; g < kept.size(); ++g) {
+        if (!kept[g]) continue;
+        const double e = sym->residual(g, Fp);
+        finite = finite && std::isfinite(e);
+        if (!(e <= kTermResidual)) kept[g] = 0;
+      }
+    }
+    model.restore_terms();
+    std::vector<SymmetryOperation> survivors;
+    std::string dropped;
+    for (std::size_t g = 0; g < kept.size(); ++g)
+      if (kept[g]) survivors.push_back(run_ops->ops()[g]);
+      else dropped += " " + std::to_string(g);
+    if (!finite) drop_symmetry(std::numeric_limits<double>::quiet_NaN());
+    else if (!dropped.empty()) {
+      if (opt.verbosity >= 1)
+        std::printf("     symmetry: a perturbation does not have the operations%s: %zu of %zu left\n", dropped.c_str(),
+                    survivors.size(), kept.size());
+      sym.reset();
+      try {
+        if (survivors.size() > 1) {
+          run_ops = std::make_shared<const SymmetryGroup>(std::move(survivors), mol);
+          sym = std::make_shared<const BasisSymmetry>(*run_ops, basis);
+        }
+      } catch (const std::invalid_argument& e) {  // the survivors are not a group
+        if (opt.verbosity >= 1) std::printf("     symmetry ignored: %s\n", e.what());
+      }
+      model.set_symmetry(sym.get());
+    }
+  }
+  if (sym && run_ops->order() == 1) sym.reset(), model.set_symmetry(nullptr);
   // the micro-iterations stop at a residual below the gradient AND commutator thresholds: a coarser Newton step
   // leaves the commutator creeping to its threshold one diagonal step per Fock build
   Trah trah(model, std::vector<int>(nocc, nocc + ns), std::min(opt.convergence.gradient, opt.convergence.commutator), &S, rohf);
@@ -488,8 +616,6 @@ Result SCF::Impl::run() {
   double Eprev = 0, bestE = inf, patience_comm = inf, min_comm = inf, alpha = 0, comm_last = 0, next_full = 0;
   int patience_it = 1;
   std::vector<Matrix> Dprev, dDprev, bestC, bestD;
-  Result r;
-  r.smallest_overlap_eigenvalue = s_kept, r.near_linear_dependence = near_dep;
   int it = 1;
   bool d_from_c = true;  // D[s] = occupied_density(C[s]) (false after a damped step)
   // NoSpherA2's ladder DIIS < SOSCF < TRAH and its safeguards. cold: no orbitals to start from (rescues allowed);
@@ -511,6 +637,25 @@ Result SCF::Impl::run() {
   double shift = opt.level_shift, fixed_damp = opt.damping, shift_off = opt.level_shift_off, damp_off = opt.damping_off;
   double ease_ref = -1;  // |dE| at the last easing of a fixed damping (damping_eases), < 0 before the first
   const bool to_second = opt.second_order != SecondOrder::Off;
+
+  // Orbitals of a run without (this) symmetry: no warm second-order start from them, but the averaged density and DIIS
+  // (SecondOrder::On: the natural orbitals of that density, semicanonical in its Fock matrix)
+  if (sym && start) {
+    const double a = asymmetry(D);
+    if (!(a <= kGuessAsymmetry)) drop_symmetry(a);
+    else if (!(a <= kDensityAsymmetry)) {
+      if (opt.verbosity >= 1) std::printf("     symmetry: guess density averaged (asymmetry %.1e)\n", a);
+      average(D);
+      d_from_c = false;
+      warm = false;
+      second = used_second = opt.second_order == SecondOrder::On;
+      if (second) {
+        model.build(D, true, F, nullptr, false);
+        natural_start(std::vector<Matrix>(D));
+        d_from_c = true;
+      }
+    }
+  }
 
   // An energy threshold below the resolution of E (Convergence::energy) cannot be met except by chance (#38): with the
   // other four criteria met, |dE| at or below the resolution counts as met; r.energy_resolution_limited says so
@@ -625,6 +770,26 @@ Result SCF::Impl::run() {
   for (;; ++it) {
     canonical = false;
     Deval.clear();
+    // Every Fock matrix of the loop is averaged, so every density must be invariant. The first iterations of a cold
+    // DIIS start may not be yet (a level filled by halves at the guess): they use the averaged density, which is never
+    // accepted as converged. Later the symmetry ends, and the search starts afresh (the energy changes by a grid error)
+    bool averaged_D = false;
+    if (sym) {
+      const double a = asymmetry(D);
+      const bool invariant = a <= kDensityAsymmetry;
+      if (!invariant && std::isfinite(a) && cold && !second && !soscf_on && it <= 3) {
+        average(D);
+        d_from_c = false;
+        averaged_D = true;
+        if (opt.verbosity >= 1) std::printf("     symmetry: density averaged (asymmetry %.1e)\n", a);
+      } else if (!invariant) {
+        drop_symmetry(a);
+        if (std::isfinite(a)) {  // no restart for a NaN: the run without a symmetry has none
+          bestE = patience_comm = min_comm = handoff_E = handoff_g = inf, patience_it = it, stalled = 0;
+          bestC.clear(), bestD.clear(), diis.clear(), trah.reset(), qn.reset();
+        }
+      }
+    }
     model.exact_terms = second;  // DIIS and SOSCF iterations may let a perturbation update from its last evaluation
     const bool full = second || soscf_on || !opt.incremental_fock || it == 1 || (it - it_full0) % opt.full_rebuild_every == 0 ||
                       (opt.full_rebuild_drop > 0 && comm_last < next_full);
@@ -679,7 +844,7 @@ Result SCF::Impl::run() {
     if (on_iteration) on_iteration({it, E, dE, comm, second, model.term_energies, grad, soscf_on, false, built_low});
 
     r.criteria = {std::abs(dE), comm, grad, drms, dmax};
-    bool converged = it > 1 && !built_low && passes(r.criteria, E);
+    bool converged = it > 1 && !built_low && !averaged_D && passes(r.criteria, E);
     r.noise_floor_limited = false;
     // the noise floor: under second order, steps predicted to gain less than the noise of a Fock build, the worst
     // criterion near its threshold and neither halved nor doubled in kFloorIterations iterations, and the energy rising
@@ -717,6 +882,10 @@ Result SCF::Impl::run() {
       r.criteria = {std::abs(E1 - E), comm, grad, drms, dmax};
       const bool met = passes(r.criteria, E1);
       converged = met || (at_floor && near(r.criteria) < inf);
+      if (sym) {  // the next iteration drops the symmetry
+        const double a = asymmetry(D);
+        if (std::isfinite(a) && !(a <= kDensityAsymmetry)) converged = false;
+      }
       r.noise_floor_limited = converged && !met;
       if (!met) r.energy_resolution_limited = false;
       if (opt.verbosity >= 1) std::printf("%4d %18.10f %12.3e %12.3e  confirmation%s\n", it, E1, E1 - E, comm, converged ? "" : ", not converged");
@@ -751,8 +920,15 @@ Result SCF::Impl::run() {
         if (opt.verbosity >= 1) std::printf("     saddle point found twice already in this run: not followed again\n");
       } else if (saddle) {
         const std::vector<Matrix> C0 = C;
-        model.save_terms();
         model.exact_terms = true;
+        std::vector<Matrix> Fsym;
+        if (sym) {  // the line search leaves the invariant densities: the baseline without symmetry
+          Fsym = F;
+          model.set_symmetry(nullptr);
+          E = r.energy = model.build(D, true, F, &r.components);
+          model.set_symmetry(sym.get());
+        }
+        model.save_terms();
         double best = E, s_best = 0;
         std::vector<Matrix> Cb, Db, Fb;
         std::map<std::string, double> comp_b;
@@ -771,6 +947,7 @@ Result SCF::Impl::run() {
           }
         if (s_best == 0) {
           model.restore_terms();
+          if (sym) F = std::move(Fsym);
           if (opt.verbosity >= 1) std::printf("     no lower point along the eigenvector: the run ends here\n");
         } else {
           ++r.stability_follows;
@@ -816,7 +993,11 @@ Result SCF::Impl::run() {
         r.hessian_check = hessian_check();
       }
       std::optional<Timer> tso(std::in_place, "second_order");
-      const Trah::Outcome o = trah.step(E, C, D, F);
+      Trah::Outcome o;
+      {
+        const SymmetricResponse steps(model);
+        o = trah.step(E, C, D, F);
+      }
       tso.reset();
       for (int s = 0; s < ns; ++s) D[s] = occupied_density(C[s], nocc[s]);
       d_from_c = true;
@@ -845,7 +1026,11 @@ Result SCF::Impl::run() {
       newton_ran = true;
       if (E < bestE) bestE = E, bestC = C, bestD = D, best_low = false;  // the accepted SOSCF steps, for the hand-over below
       std::optional<Timer> tqn(std::in_place, "soscf");
-      const Soscf::Outcome o = qn.step(E, it, C, F);
+      Soscf::Outcome o;
+      {
+        const SymmetricResponse steps(model);
+        o = qn.step(E, it, C, F);
+      }
       tqn.reset();
       if (o != Soscf::Outcome::GiveUp) {
         Dprev = D, dDprev = dD;
@@ -888,7 +1073,7 @@ Result SCF::Impl::run() {
           d01 += dD[s].a[k] * dDprev[s].a[k], n0 += dDprev[s].a[k] * dDprev[s].a[k], n1 += dD[s].a[k] * dD[s].a[k];
       oscillating = d01 < 0 && n1 >= n0;
     }
-    if (E < bestE) bestE = E, bestC = C, bestD = D, best_low = built_low;
+    if (E < bestE && !averaged_D) bestE = E, bestC = C, bestD = D, best_low = built_low;
     min_comm = std::min(min_comm, comm);
     if (comm < 0.5 * patience_comm) patience_comm = comm, patience_it = it;
     // NoSpherA2's rescue of a lost cold start: back to the lowest point of the run with DIIS cleared, a stronger level
@@ -911,7 +1096,7 @@ Result SCF::Impl::run() {
       alpha = 0;
       continue;
     }
-    if (to_second || opt.soscf) {
+    if ((to_second || opt.soscf) && !averaged_D) {
       const bool stuck = it - patience_it >= kPatience;
       // a single-precision K energy (Options::ri_mixed_precision) is off by up to ~3e-5 Eh (FeCl4-): kMixedEnergy more
       // rise for each of E and bestE that is one
@@ -1020,6 +1205,7 @@ Result SCF::Impl::run() {
       for (int s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
       {
         const LowK low{cosx_coarse ? model.jk() : nullptr};  // Options::cosx_grid_schedule: the coarse grid's K
+        const SymmetricResponse steps(model);
         model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
       }
       double slope = 0, curv = 0;
@@ -1092,6 +1278,12 @@ Result SCF::Impl::run() {
       std::printf("     warning: the lowest-Hessian-eigenvalue check stopped at its %d-product cap without converging: %.3e is only an upper bound\n",
                   cap, r.lowest_hessian_eigenvalue);
   }
+  // a run that ends without converging can end on a density the loop has not tested
+  if (sym) {
+    const double a = asymmetry(D);
+    if (!(a <= kDensityAsymmetry)) drop_symmetry(a);
+  }
+  if (sym) r.symmetry_order = static_cast<int>(run_ops->order()), run_group = run_ops;
   trah_memory = trah.memory();
   model.release_response();  // RI-K's B C_occ (nbf nocc naux doubles): the next run has other orbitals
   r.fock_builds = model.builds - builds0;
@@ -1152,6 +1344,8 @@ void SCF::set_jk_builder(JKCallback jk) {
   impl_->fock.reset();  // the model holds the builder
   impl_->jk_hook = std::move(jk);
 }
+
+void SCF::set_symmetry(const std::vector<SymmetryOperation>& ops) { impl_->set_symmetry(ops, impl_->mol); }
 
 void SCF::set_hessian_aux_basis(bite::Basis aux) {
   impl_->fock.reset();  // its RI builders refer to the old auxiliary basis
@@ -1292,6 +1486,7 @@ Matrix SCF::gradient(const Result& r, bool grid_response) {
   }
   Matrix g = scf_gradient(I.mol, I.basis, I.opt, I.ecp, *I.fock, wf, grid_response);
   la::axpy(g, 1.0, gp);
+  if (I.run_group) g = I.run_group->project_gradient(g);
   return g;
 }
 Matrix SCF::source_gradient(const Result& r, std::size_t term) {

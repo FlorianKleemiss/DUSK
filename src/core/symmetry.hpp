@@ -26,6 +26,8 @@ class SymmetryGroup {
   const std::vector<std::size_t>& unique_atoms() const { return unique_; }
   const std::vector<std::size_t>& orbit_sizes() const { return sizes_; }
   const std::vector<std::array<double, 3>>& positions() const { return pos_; }
+  /// natom x 3 gradient projected onto the invariant ones: g_a = (1/h) sum_g W_g^T g_(g a)
+  Matrix project_gradient(const Matrix& g) const;
 
  private:
   std::vector<SymmetryOperation> ops_;
@@ -50,6 +52,8 @@ class BasisSymmetry {
   Matrix average(const Matrix& X, int threads) const;
   double asymmetry(const Matrix& X, int threads) const;  ///< max |X - average(X)|
   Matrix matrix(int g) const;                            ///< dense T(g), for tests
+  /// max |T(g)^T X T(g) - X|, one operation alone; NaN for a non-finite element
+  double residual(std::size_t g, const Matrix& X) const;
 
  private:
   struct Shell {

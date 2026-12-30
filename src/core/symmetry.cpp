@@ -407,6 +407,17 @@ SymmetryGroup::SymmetryGroup(std::vector<SymmetryOperation> ops, const Molecule&
   }
 }
 
+Matrix SymmetryGroup::project_gradient(const Matrix& g) const {
+  const std::size_t h = ops_.size(), n = pos_.size();
+  if (g.rows != n || g.cols != 3) throw std::invalid_argument("symmetry: the gradient does not fit the molecule");
+  Matrix out(n, 3);
+  for (std::size_t k = 0; k < h; ++k)
+    for (std::size_t a = 0; a < n; ++a)
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) out(a, i) += ops_[k].W[3 * j + i] * g(image_[k][a], j) / static_cast<double>(h);
+  return out;
+}
+
 std::vector<double> rotation_block(int l, const Mat3& W) {
   if (l < 0 || l > bite::max_angular_momentum) throw std::invalid_argument("rotation_block: l out of range");
   // (g f)(r) = f(W^-1 r), so D_nm = <S_n, S_m o W^-1> / <S_n, S_n> on the unit sphere; exact for degree 2 l <= 29
@@ -535,6 +546,15 @@ double BasisSymmetry::asymmetry(const Matrix& X, int threads) const {
     if (!std::isfinite(v)) return std::numeric_limits<double>::quiet_NaN();
   Matrix d = average(X, threads);
   la::axpy(d, -1.0, X);
+  return la::maxabs(d);
+}
+
+double BasisSymmetry::residual(std::size_t g, const Matrix& X) const {
+  const Matrix T = matrix(static_cast<int>(g));
+  Matrix d = la::gemm(la::gemm(T, true, X, false), false, T, false);
+  la::axpy(d, -1.0, X);
+  for (double v : d.a)
+    if (!std::isfinite(v)) return std::numeric_limits<double>::quiet_NaN();  // maxabs would skip it
   return la::maxabs(d);
 }
 

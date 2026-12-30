@@ -139,7 +139,8 @@ For developers:
 
 ## Not supported
 
-Cartesian basis functions, point-group symmetry, ROHF/ROKS beyond the experimental `RestrictedOpen`, relativistic
+Cartesian basis functions, point-group symmetry beyond an exactly invariant SCF density (C++ `SCF::set_symmetry`, no
+speed-up yet, [docs/symmetry.md](docs/symmetry.md)), ROHF/ROKS beyond the experimental `RestrictedOpen`, relativistic
 Hamiltonians beyond ECPs and spin-free X2C-1e, solvent models beyond the electrostatic PCM family, gradients of double hybrids
 and runs with a host J/K builder, analytic Hessians of meta-GGA, VV10, X2C, PCM, COSX and a uniform field, transition-state
 searches. Every refusal throws with its reason; the full list is at the end of [docs/conventions.md](docs/conventions.md).

@@ -132,6 +132,10 @@ struct Result {
   /// stamp is that of the same object's last run(), so the Result of another object (another geometry, basis or
   /// method) or of an earlier run() is refused instead of being differentiated with the wrong integrals.
   std::uint64_t run_stamp = 0;
+  /// Operations of SCF::set_symmetry in use at the end of the run (1: none)
+  int symmetry_order = 1;
+  /// A symmetry was set but dropped during the run because a spin density did not have it
+  bool symmetry_broken = false;
   Wavefunction wfn;
 };
 
@@ -173,6 +177,8 @@ struct IterationInfo {
 ///    propagates out of run().
 using JKCallback = std::function<void(const Matrix* D, int nd, Matrix* J, Matrix* K)>;
 
+struct SymmetryOperation;  // dusk/symmetry.hpp
+
 class SCF {
  public:
   SCF(Molecule mol, bite::Basis basis, Options options = {});
@@ -194,6 +200,12 @@ class SCF {
   /// charges at every evaluation, so they may be created before or after; an empty list changes nothing.
   void set_ecp(std::vector<bite::EcpCenter> centers);
   const std::vector<bite::EcpCenter>& ecp() const;
+  /// Point-group symmetry (docs/symmetry.md): the Fock matrices of run() are averaged over these operations, so that
+  /// the densities are exactly invariant. Empty (the default): none. The molecule and the basis must already be exactly
+  /// symmetric (symmetrise, before the basis is made); throws std::invalid_argument if not, and set_ecp checks again.
+  /// run() drops operations that a perturbation does not have, and the whole symmetry if a spin density does not have
+  /// it (Result::symmetry_broken). Ignored with set_jk_builder or Options::broken_symmetry.
+  void set_symmetry(const std::vector<SymmetryOperation>& ops);
   /// Start the next run() from these orbitals (same basis) instead of Options::guess.
   void set_guess(const Wavefunction& wfn);
   /// Basis of the Guess::SmallBasis calculation, instead of loading Options::guess_basis by name.

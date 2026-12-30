@@ -10,8 +10,8 @@ grids is computed. Every finite point group is allowed, with axes in any orienta
 
 | Stage | Content | State |
 |---|---|---|
-| 0 | Operations, atom and shell maps, rotation matrices, detection | in work |
-| 1 | Symmetrised Fock matrix, invariant density | planned |
+| 0 | Operations, atom and shell maps, rotation matrices, detection | done (branch) |
+| 1 | Symmetrised Fock matrix, invariant density | done (branch); nothing is skipped yet, so no speed-up |
 | 2 | XC, VV10 and COSX on the grids of the unique atoms | planned |
 | 3 | RI-J and RI-K with unique auxiliary shells | planned |
 | 4 | Second-order SCF on the reduced builders | planned |
@@ -19,6 +19,25 @@ grids is computed. Every finite point group is allowed, with axes in any orienta
 
 Not planned here: periodic boundary conditions, irrep labels, occupations per irrep, and savings in gradients, Hessians,
 TDDFT and the correlated methods. Those keep using the full builders and grids.
+
+## Using it
+
+```cpp
+#include "dusk/symmetry.hpp"
+
+dusk::Molecule mol = dusk::read_xyz("nh3.xyz");
+auto ops = dusk::detect_symmetry(mol);                 // or the site symmetry from the space group
+dusk::symmetrise(mol, ops);                            // moves the atoms: BEFORE the basis is made
+dusk::SCF scf(mol, dusk::load_basis(mol, "def2-svp"));
+scf.set_symmetry(ops);
+dusk::Result r = scf.run();
+if (r.symmetry_broken) { /* a spin density is not invariant: r is the solution without symmetry */ }
+int order = r.symmetry_order;                          // operations in use; 1: none
+```
+
+The Fock matrices of the SCF are averaged over the group, and `SCF::gradient` of such a run is projected. There is no
+input-file, command-line or C interface for it yet. Ignored with `set_jk_builder` and `Options::broken_symmetry`.
+A guess further than 1e-6 from invariance is averaged (up to 1e-2; beyond that the symmetry is dropped).
 
 ## Conventions
 

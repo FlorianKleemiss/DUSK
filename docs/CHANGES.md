@@ -3,6 +3,13 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-30
+
+- `SCF::set_symmetry` (C++): the Fock matrices are averaged over a point group given as `dusk/symmetry.hpp` operations,
+  so that the densities are exactly invariant; `Result::symmetry_order`, `symmetry_broken`; `SCF::gradient` is projected.
+  Perturbations reduce the group, a spin density without the symmetry ends it (warning). Nothing is skipped yet. Runs
+  without operations are unchanged. Tests: test_symmetry "symmetry: ...", "slow-symmetry: ...". [symmetry-scf]
+
 ## 2026-12-28
 
 - Second order with a perturbation that has a response (XCW, PCM) computes 3 instead of 5 perturbation responses per

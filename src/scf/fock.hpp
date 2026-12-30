@@ -16,6 +16,10 @@
 
 namespace dusk {
 
+class BasisSymmetry;
+/// Largest |D - average(D)| of a spin density that still counts as invariant under the symmetry group
+inline constexpr double kDensityAsymmetry = 1e-6;
+
 struct Term {
   std::shared_ptr<Perturbation> p;
   double strength;
@@ -35,6 +39,13 @@ class FockModel {
   double build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,
                std::map<std::string, double>* parts = nullptr, bool with_terms = true,
                const std::vector<Matrix>* Cocc = nullptr);
+  /// Symmetry of the Fock matrices (null: off): build() replaces every F[s] by its group average when every D[s] is
+  /// invariant to kDensityAsymmetry, and leaves all of them plain otherwise. The object must outlive the pointer.
+  void set_symmetry(const BasisSymmetry* s) { sym_ = s, averaged = false; }
+  bool averaged = false;  ///< the last build() was averaged
+  /// response() and term_response() average dF too (only with a symmetry): for steps within the invariant densities.
+  /// Off for searches of the full space.
+  bool symmetric_response = false;
   /// dF[s] = first-order change of F[s] at D for the spin-density change dD (symmetric): one J/K build of dD,
   /// the XC kernel, and strength * Perturbation::response of the total density change.
   /// With Options::hessian_df and a Hessian auxiliary basis (and exact main builders) the J/K part comes from the RI
@@ -92,6 +103,8 @@ class FockModel {
   std::vector<double> term_energies;  ///< E_p of each term at the last build with terms
 
  private:
+  void symmetrise_matrices(std::vector<Matrix>& F) const;
+  const BasisSymmetry* sym_ = nullptr;
   const Matrix& H_;
   const std::vector<Term>& terms_;
   bool uhf_, hooked_ = false;

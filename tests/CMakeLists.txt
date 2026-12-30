@@ -105,7 +105,7 @@ endif()
 # name patterns (doctest -tc is a comma separated list of wildcard patterns, so the patterns contain no commas) plus a remainder entry
 # (-tce excludes the patterns), so no case can fall out. Wall times of the entries: see CHANGES.md (AB1).
 # A new area: add it to DUSK_SLOW_AREAS. The entry slow-guard (label fast) fails when a slow-* case belongs to none of the entries.
-set(DUSK_SLOW_AREAS cc ci convergence cosx dft dh ecp gradient hard hessian jk lindep local mp2 opt perturbation reference response solver tddft x2c)
+set(DUSK_SLOW_AREAS cc ci convergence cosx dft dh ecp gradient hard hessian jk lindep local mp2 opt perturbation reference response solver symmetry tddft x2c)
 function(dusk_slow_entry entry area threads cost)  # remaining arguments: dusk_tests arguments
   add_test(NAME ${entry} COMMAND dusk_tests ${ARGN})
   dusk_test_wd(${entry})

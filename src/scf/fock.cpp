@@ -1,6 +1,7 @@
 #include "scf/fock.hpp"
 
 #include "core/linalg.hpp"
+#include "core/symmetry.hpp"
 #include "core/timer.hpp"
 #include "integrals/jk_builders.hpp"
 
@@ -197,6 +198,13 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
     }
     for (int s = 0; s < ns; ++s) la::axpy(F[s], t.strength, Fp);
   }
+  averaged = false;
+  if (sym_) {
+    Timer tm("symmetry");
+    bool invariant = true;
+    for (const Matrix& d : D) invariant = invariant && sym_->asymmetry(d, opt_.threads) <= kDensityAsymmetry;
+    if (invariant) symmetrise_matrices(F), averaged = true;
+  }
   const double ec = 0.5 * la::dot(Dt, Jt);
   double E = enuc_ + e1 + ec + ex + exc + epert;
   if (solvent) E += esolv;
@@ -241,7 +249,12 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
     if (xc_) la::axpy(dF[s], 1.0, dV[s]);
   }
   ++responses;
-  if (terms) term_response(D, dD, dF);
+  // term_response averages the whole dF when a term had a response
+  if (!(terms && term_response(D, dD, dF)) && sym_ && symmetric_response) symmetrise_matrices(dF);
+}
+
+void FockModel::symmetrise_matrices(std::vector<Matrix>& F) const {
+  for (Matrix& f : F) f = sym_->average(f, opt_.threads);
 }
 
 bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dF,
@@ -262,6 +275,7 @@ bool FockModel::term_response(const std::vector<Matrix>& D, const std::vector<Ma
       for (std::size_t s = 0; s < D.size(); ++s) la::axpy(dF[s], t.strength, F1);
     }
   }
+  if (any && sym_ && symmetric_response) symmetrise_matrices(dF);
   return any;
 }
 
