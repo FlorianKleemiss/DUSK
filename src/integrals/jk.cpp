@@ -56,6 +56,7 @@ class DirectJK final : public JKBuilder {
   }
   /// The chunk buffers of a build of J and K for two densities (both spins), the most an SCF build holds
   std::size_t memory_bytes(std::size_t = 0) const override { return window_bytes(2, true, true); }
+  std::size_t held_bytes() const override { return 0; }
 
  private:
   // kDirectBuffersPerThread buffers a thread for nd densities, within the J/K share (exec_.buffer_bytes); results do

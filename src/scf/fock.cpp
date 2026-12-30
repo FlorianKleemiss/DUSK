@@ -89,7 +89,21 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     if (with > plan_.jk && with + plan_.jk_sr <= jk_share) plan_.response = with - plan_.jk;
   }
   jk_->limit_memory((std::size_t)std::max(0.0, jk_share - plan_.jk_sr));
-  if (haux_) plan_.reserved = std::max(0.0, jk_share - plan_.jk - plan_.jk_sr - plan_.response);
+  // the chunk buffers of integral-direct Fock builds are free again when a Hessian product runs
+  if (haux_) {
+    plan_.reserved = std::max(0.0, jk_share - (double)jk_->held_bytes() - (jk_sr_ ? (double)jk_sr_->held_bytes() : 0.0) - plan_.response);
+    const Options o = with_jk_share(opt_, plan_.reserved);
+    double need = (double)RIBuilder::in_core_bytes(basis, *haux_, o, 0.0);
+    if (jk_sr_) need += (double)RIBuilder::in_core_bytes(basis, *haux_, o, omega_);
+    if (need > plan_.reserved) {  // batches would recompute the tensor several times per product
+      if (opt.verbosity >= 1)
+        std::printf("     hessian_df needs %.0f MB, memory_mb leaves %.0f: exact Hessian products\n", need / kMB, plan_.reserved / kMB);
+      haux_ = nullptr;
+      plan_.reserved = 0;
+    }
+  }
+  // only integral-direct builders have working memory but hold none of it
+  loose_ = opt.hessian_threshold > opt.integral_threshold && jk_->memory_bytes() > 0 && jk_->held_bytes() == 0;
   // DIIS pairs, the accumulated J, K, K(erfc), Vxc and the built density, orbitals, overlap and orthogonaliser (estimate)
   const double n = (double)basis.nbf(), nd = unrestricted ? 2.0 : 1.0;
   plan_.scf = 8.0 * n * n * (nd * (2.0 * std::max(opt.diis_size, 0) + 5.0) + 10.0);
@@ -261,20 +275,25 @@ void FockModel::response(const std::vector<Matrix>& D, const std::vector<Matrix>
   const int ns = (int)D.size();
   // dD is symmetric (C_o kappa C_v^T + transpose), so the symmetric-density K of the JK builders applies
   std::vector<Matrix> J, K, KS, dV;
-  const bool df = haux_ && !exact;
-  if (df && !hjk_) {
+  const bool df = haux_ && !exact, own = !exact && (haux_ || loose_);
+  if (own && !hjk_) {
     Timer tm("jk_setup");
-    // within what the Fock builders left of the J/K share (MemoryPlan::reserved)
-    hjk_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved));
-    if (jk_sr_) hjk_sr_ = make_jk(*basis_, haux_, with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes()), omega_);
+    Options o = opt_;
+    if (df) o = with_jk_share(opt_, plan_.reserved);  // within what the Fock builders left of the J/K share
+    else o.jk = JKMethod::Direct, o.integral_threshold = opt_.hessian_threshold;
+    hjk_ = make_jk(*basis_, haux_, o);
+    if (jk_sr_) {
+      if (df) o = with_jk_share(opt_, plan_.reserved - (double)hjk_->memory_bytes());
+      hjk_sr_ = make_jk(*basis_, haux_, o, omega_);
+    }
   }
   {
     Timer tm("jk_build");
     // Hessian products need a self-adjoint K (JKBuilder::set_response_mode); an exact step change keeps the Fock build's K
-    const ResponseModeScope rm{exact ? nullptr : (df ? hjk_ : jk_).get(), exact ? nullptr : (df ? hjk_sr_ : jk_sr_).get()};
-    if (Co && Y) (df ? hjk_ : jk_)->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
-    else (df ? hjk_ : jk_)->build(dD, &J, ax_ != 0 ? &K : nullptr);
-    if (jk_sr_) (df ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);
+    const ResponseModeScope rm{exact ? nullptr : (own ? hjk_ : jk_).get(), exact ? nullptr : (own ? hjk_sr_ : jk_sr_).get()};
+    if (Co && Y) (own ? hjk_ : jk_)->build_response(*Co, *Y, dD, &J, ax_ != 0 ? &K : nullptr);
+    else (own ? hjk_ : jk_)->build(dD, &J, ax_ != 0 ? &K : nullptr);
+    if (jk_sr_) (own ? hjk_sr_ : jk_sr_)->build(dD, nullptr, &KS);
   }
   if (df) ++responses_df;
   if (xc_) {

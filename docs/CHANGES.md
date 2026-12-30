@@ -44,6 +44,18 @@ covers it. Commits and branches in brackets.
   stayed just above the threshold. Steps that reach their tolerance earlier are unchanged. Test: test_convergence "a
   nearly free orbital rotation is resolved within a second-order step, CoF TPSS". [scf-soft-mode]
 
+## 2026-12-27
+
+- `Options::hessian_threshold` (new, default 0 = off): the second-order solver's exact, integral-direct Hessian products
+  may be screened more loosely than the Fock builds; the gradient, and so the converged solution, keeps
+  `integral_threshold`. Test: test_solver "solver: hessian_threshold leaves the converged energy alone".
+  [low-memory-second-order]
+- `hessian_df` when memory is short: the fitting tensor is planned against what the Fock builders hold between builds
+  (integral-direct: nothing, their chunk buffers were counted before), and the option is dropped, with one line at
+  verbosity 1, when the tensor does not fit in core. Before, it was recomputed in batches several times per product.
+  Test: test_solver "solver: hessian_df gives way to exact products when its tensor does not fit memory_mb".
+  [low-memory-second-order]
+
 ## 2026-12-20
 
 - Semi-numerical (not analytic) Hessians and frequencies for meta-GGAs of the laplacian (AG1): the exchange-correlation
