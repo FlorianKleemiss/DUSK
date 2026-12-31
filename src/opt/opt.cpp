@@ -491,6 +491,7 @@ OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptO
   };
   auto f = [&](const Molecule& m) {
     SCF scf = make(m);
+    opt::check_factory_atoms(scf, m, "optimize_scf");
     // COSX level 1: its gradient error (1e-3 hartree/bohr, docs/cosx.md "Review") exceeds the default criteria and has led
     // alanine to another structure; the level is not raised (that would change the energy the run reports)
     if (!prev && oo.verbosity > 0 && scf.options().jk == JKMethod::COSX && scf.options().cosx_grid_level < 2)
@@ -521,6 +522,7 @@ OptResult optimize_scf(const Molecule& start, const SCFFactory& make, const OptO
     }
   if (!res.scf) {  // more rejected steps in a row than kept: run the final geometry again
     SCF scf = make(res.molecule);
+    opt::check_factory_atoms(scf, res.molecule, "optimize_scf");
     warm_start(scf);  // prev is of another geometry (the last, rejected one)
     res.scf = scf.run();
   }

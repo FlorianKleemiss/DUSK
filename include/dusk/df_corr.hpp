@@ -56,7 +56,7 @@ struct DFCorrelationResult {
   std::array<Matrix, 2> D;
 };
 
-/// `hf`: converged restricted closed-shell (or, with open_shell, unrestricted, or ROHF for MP2) Hartree-Fock with exact integrals;
+/// `hf`: converged restricted closed-shell (or, with open_shell, unrestricted, or ROHF for MP2) Hartree-Fock with exact integrals (MP2 only: RI-JK and COSX too);
 /// std::invalid_argument otherwise, or without aux_basis, or triples without ccsd, or density without ccsd or with
 /// triples, or an aux basis of another angular type. std::runtime_error if the CCSD equations do not converge or the fitting metric is singular.
 DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelationOptions& options);

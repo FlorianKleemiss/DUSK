@@ -317,6 +317,14 @@ TEST_CASE("slow-gradient: RI-JK against pyscf and finite differences (TZVP, H2S,
   CHECK(cov < 1e-8);
 }
 
+TEST_CASE("gradient: a range-separated hybrid with J and K from one tensor (Options::ri_rsh_one_tensor) against finite differences") {
+  for (const bool uks : {false, true}) {
+    Job j{uks ? ch3_d() : water_d(), "def2-svp", gopt("wb97x", uks, 2), false, kAux};
+    j.opt.ri_rsh_one_tensor = true;
+    CHECK(std::abs(fd_check(uks ? "CH3 UKS wB97X" : "water wB97X", j, gradient(j), 1)) < 5e-8);
+  }
+}
+
 TEST_CASE("slow-gradient: range-separated RI-K (wB97X, HSE06) against finite differences and pyscf") {
   // wB97X has full-range and short-range exchange. DUSK fits K(1/r) and K(erfc), pyscf K(1/r) and K(erf): two different
   // approximations of the same exchange, so the programs differ by a fitting error; the finite difference decides

@@ -665,7 +665,7 @@ TEST_CASE("hessian: analytic Hessian with a point charge 0.5 Angstrom from an at
 }
 
 TEST_CASE("slow-hessian: analytic Hessians in 2-20 point charges against 5-point differences of DUSK's gradients (water, NH3: RHF, PBE; CH2 triplet UKS PBE; grid 5; step study)") {
-  // Five-point differences (4 H(h) - H(2h)) / 3 of SCF::gradient (grid response) at h = 1e-3 and 2e-3 bohr. HF: the
+  // Five-point differences (4 H(h) - H(2h)) / 3 of SCF::gradient (grid response) at h = 2e-3 and 4e-3 bohr. HF: the
   // whole Hessian. PBE: the analytic Hessian holds the grid fixed, so the charges' part dH = H(q) - H(no charges) is
   // compared (the grid error of the second derivative cancels in it), and the whole Hessian is reported.
   struct Case {
@@ -675,7 +675,7 @@ TEST_CASE("slow-hessian: analytic Hessians in 2-20 point charges against 5-point
   };
   const Case cases[] = {{"water_svp_hf", "hf", 2}, {"nh3_svp_hf", "hf", 20}, {"water_svp_hf", "pbe", 20},
                         {"nh3_svp_hf", "pbe", 2}, {"ch2_svp_upbe", "pbe", 8}};
-  const double steps[] = {1e-3, 2e-3, 4e-3};
+  const double steps[] = {2e-3, 4e-3, 8e-3};
   for (const Case& c : cases) {
     const HessRef& r = ref(c.id);
     dusk::Options o = scf_options(r);
@@ -705,7 +705,8 @@ TEST_CASE("slow-hessian: analytic Hessians in 2-20 point charges against 5-point
                    << ", the charges change H by " << max_diff(a.hessian, a0.hessian));
       worst = std::max(worst, part), best = std::min(best, part);
     }
-    // measured (HF whole Hessian, PBE the charges' part): h = 1e-3 3e-8 .. 1.7e-7 (SCF noise), h = 2e-3 4e-8 .. 7.2e-8;
+    // measured (HF whole Hessian, PBE the charges' part): h = 2e-3 4e-8 .. 1.8e-7, h = 4e-3 4e-9 .. 8.6e-8. It is the noise of
+    // the differences (forces to 1e-10 whatever the SCF solver, whose analytic Hessians agree to 3e-10);
     // the PBE whole Hessians 3.6e-7 .. 5.0e-7 (the fixed grid's error at level 5, as without charges)
     CHECK(best < 1e-7);
     CHECK(worst < 3e-7);

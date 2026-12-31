@@ -200,6 +200,7 @@ HessianResult hessian_fd_scf(const Molecule& m, const SCFFactory& make, const He
   std::optional<Result> ref;
   auto f = [&](const Molecule& g) {
     SCF scf = make(g);
+    opt::check_factory_atoms(scf, g, "hessian_fd_scf");
     // COSX: differences of the analytic gradient without the overlap fit (docs/cosx.md "Frequencies"); the grid moves
     // with the atoms and the gradient has its response, so these are differences of the derivative of one energy
     if (const Options& so = scf.options(); so.jk == JKMethod::COSX) {

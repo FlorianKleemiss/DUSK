@@ -443,8 +443,10 @@ TEST_CASE("dft: incremental Vxc has the same E_xc and stays within its bound") {
           for (std::size_t i = 0; i < Vf[s].a.size(); ++i) dmax = std::max(dmax, std::abs(Vi[s].a[i] - Vf[s].a[i]));
         MESSAGE(std::string(method), " nspin ", ns, " step ", scale, ": E_inc - E_full = ", Ei - Ef, ", max |Vinc - Vfull| ",
                 dmax, ", bound ", inc.incremental_bound());
-        CHECK(Ei == Ef);  // the density and E_xc are computed in full either way
-        CHECK(dmax <= inc.incremental_bound() + 1e-13);  // + rounding of the sum of the changes
+        // the density and E_xc are computed in full either way, but for VV10, whose potential a small step keeps
+        const bool kept = inc.functional().vv10_b != 0 && scale > 0 && scale < 1e-6;
+        CHECK(std::abs(Ei - Ef) <= (kept ? 1e-12 : 0.0));
+        CHECK(dmax <= inc.incremental_bound() + (kept ? 1e-9 : 1e-13));  // + rounding of the sum of the changes
         CHECK(inc.incremental_bound() < 2e-9);
         if (scale > 0 && scale < 1e-6) CHECK(inc.incremental_bound() > 0);  // something was left out
       }
@@ -944,8 +946,8 @@ TEST_CASE("dft: XC response to a zero density change is exactly zero (meta-GGA s
   CHECK_THROWS_AS(xc.response(D1, D2, dV), std::invalid_argument);  // dD and D differ in spin count
 }
 
-// Issue #37: the SCF's first step takes the meta-GGA kernel as a secant over D +- 0.1 step. Meta-GGA: response() with a
-// secant is the central difference of evaluate() at D +- secant dD; LDA/GGA (libxc fxc) ignore it; < 0 is refused.
+// Issue #37: the SCF's first step takes the meta-GGA kernel as a secant from D to D + 0.1 step. Meta-GGA: response() with a
+// secant is the central difference of evaluate() at D +- secant dD, forward the one between D + secant dD and D; LDA/GGA (libxc fxc) ignore it; < 0 is refused.
 TEST_CASE("dft: XC response with a secant length (meta-GGA) and without effect for LDA/GGA") {
   const Molecule mol = water();
   const auto basis = load_basis(mol, "def2-svp");
@@ -970,6 +972,14 @@ TEST_CASE("dft: XC response with a secant length (meta-GGA) and without effect f
       std::vector<Matrix> Dp = D, Dm = D;
       la::axpy(Dp[0], t, dd), la::axpy(Dm[0], -t, dd);
       xc.evaluate(Dp, Vp);
+      std::vector<Matrix> V0, fwd;
+      for (const bool kept : {false, true}) {  // Vxc(D) evaluated, or kept from the last evaluate of an incremental object
+        dft::XC x2(mol, basis, method, 2, 1, 100, 0, 0, kept);
+        x2.evaluate(D, V0);
+        x2.response(D, dD, fwd, t, nullptr, nullptr, nullptr, true);
+        for (std::size_t i = 0; i < n * n; ++i) fwd[0].a[i] -= (Vp[0].a[i] - V0[0].a[i]) / t;
+        CHECK(la::maxabs(fwd[0]) < 1e-11);
+      }
       xc.evaluate(Dm, Vm);
       Matrix fd = Vp[0];
       la::axpy(fd, -1.0, Vm[0]);
@@ -1149,6 +1159,31 @@ TEST_CASE("dft: VV10 does not depend on the thread count, and its response is th
     CHECK(std::abs(e1 - e8) < 1e-10);
     CHECK(dv < 1e-10);
     CHECK(dr < 1e-5 * rmax);
+    // evaluate(.., incremental) keeps the VV10 potential for a small change of the density (energy to first order) and
+    // makes a new one for a large one; without the VV10 part (nl_grid_level -1) the semi-local functional is left
+    dft::XC xi(mol, basis, "vv10", 2, 8, 0, 0, 0, true), xl(mol, basis, "vv10", 2, 8, 0, 0, -1), loc(mol, basis, "gga_x_rpw86,gga_c_pbe", 2, 8);
+    xi.evaluate(D, V8);
+    double dmax = 0;
+    for (const Matrix& d : dD) dmax = std::max(dmax, la::maxabs(d));
+    for (const double step : {5e-6, 1e-3}) {
+      std::vector<Matrix> Dn = D, Vn, Vi;
+      for (int s = 0; s < ns; ++s) la::axpy(Dn[s], step / dmax, dD[s]);
+      const double full = x8.evaluate(Dn, Vn), kept = xi.evaluate(Dn, Vi, true);
+      double d = 0;
+      for (int s = 0; s < ns; ++s)
+        for (std::size_t i = 0; i < Vn[s].a.size(); ++i) d = std::max(d, std::abs(Vn[s].a[i] - Vi[s].a[i]));
+      MESSAGE("step ", step, ": E ", kept - full, ", max |dVxc| ", d);
+      CHECK(std::abs(kept - full) < 1e-10);
+      CHECK(d < 1e-7);
+      CHECK((d > 1e-10) == (step < 1e-5));
+    }
+    // the pairs in single precision, and a double evaluate that does not go on from them
+    const double es = xi.evaluate(D, V8, true, true), ed = xi.evaluate(D, V8, true);
+    MESSAGE("single precision: E ", es - e1);
+    CHECK(es != ed);
+    CHECK(std::abs(es - e1) < 1e-9);
+    CHECK(std::abs(ed - e1) < 1e-12);
+    CHECK(std::abs(xl.evaluate(D, V8) - loc.evaluate(D, V1)) < 1e-12);
   }
 }
 

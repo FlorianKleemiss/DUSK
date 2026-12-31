@@ -134,6 +134,42 @@ double hessian_fd_error(const Molecule& mol, const char* basis_name, Options o, 
   return std::sqrt(num / den);
 }
 
+// The model Hessian (TwoElectron::Model) at converged orbitals: symmetric. Returns x H x / 2 - g x with the exact H for the x of
+// the model's solve and of the diagonal: the lower, the closer to the Newton step
+std::pair<double, double> model_quality(const Molecule& mol, Options o) {
+  const auto basis = load_basis(mol, "def2-svp"), aux = load_basis(mol, "def2-universal-jkfit");
+  o.jk = JKMethod::RI, o.verbosity = 0;
+  SCF scf(mol, basis, o);
+  scf.set_aux_basis(aux);
+  const Result r = scf.run();
+  const int ns = o.reference == Reference::Unrestricted ? 2 : 1;
+  std::vector<int> nocc = {r.wfn.nalpha};
+  if (ns == 2) nocc.push_back(r.wfn.nbeta);
+  const std::vector<Term> none;
+  FockModel model(mol, basis, &aux, o, scf.core_hamiltonian(), none, ns == 2);
+  REQUIRE(model.has_model());
+  Trah trah(model, nocc, 1e-5);
+  const std::vector<Matrix> C(r.wfn.C.begin(), r.wfn.C.begin() + ns), D(r.wfn.D.begin(), r.wfn.D.begin() + ns), F(r.wfn.F.begin(), r.wfn.F.begin() + ns);
+  trah.set_reference(C, D, F);
+  std::vector<double> h, v = trah.gradient(C, F, &h);
+  const std::vector<double> g = trah.gradient(C, std::vector<Matrix>(ns, dipole_z(basis)));  // the response to a field
+  std::mt19937 rng(5);
+  std::normal_distribution<double> gauss;
+  for (double& x : v) x = gauss(rng);
+  const std::vector<double> Hg = trah.hessian_vector(g, Trah::TwoElectron::Model), Hv = trah.hessian_vector(v, Trah::TwoElectron::Model);
+  double a = 0, b = 0, norm = 0;
+  for (std::size_t i = 0; i < g.size(); ++i) a += v[i] * Hg[i], b += g[i] * Hv[i], norm += g[i] * g[i];
+  CHECK(std::abs(a - b) < 1e-4 * norm);  // single-precision tensors
+  std::vector<double> x[2] = {trah.model_solve(g), g};
+  for (std::size_t i = 0; i < g.size(); ++i) x[1][i] /= h[i];
+  double q[2] = {0, 0};
+  for (int k = 0; k < 2; ++k) {
+    const std::vector<double> Hx = trah.hessian_vector(x[k]);
+    for (std::size_t i = 0; i < g.size(); ++i) q[k] += x[k][i] * (0.5 * Hx[i] - g[i]);
+  }
+  return {q[0], q[1]};
+}
+
 struct Run {
   Result r;
   int builds, rejected, check;
@@ -471,6 +507,17 @@ TEST_CASE("convergence: alanine PBE and B3LYP with RI converge by DIIS, no rise 
     CHECK(std::isnan(l.lowest_hessian_eigenvalue));
   }
 }
+TEST_CASE("convergence: the model Hessian of the quasi-Newton steps") {
+  for (const char* method : {"b3lyp", "wb97x", "hf"}) {
+    const bool uhf = std::string(method) == "hf";
+    Options o;
+    o.method = method;
+    o.reference = uhf ? Reference::Unrestricted : Reference::Restricted;
+    const auto [model, diagonal] = model_quality(uhf ? methyl() : water(), o);
+    MESSAGE("second-order energy of the step: model ", model, ", diagonal ", diagonal);
+    CHECK(model < diagonal);
+  }
+}
 // #38: an energy threshold below the resolution of E. Once the density is converged |dE| scatters from rounding alone
 // (alanine RHF/def2-SVP, bench_post's 1e-13: 1e-12 to 2e-11 Eh for 60 iterations, commutator 1e-13), so such a run
 // converged only when dE happened to be 0.0 exactly. Water with 1e-16 (below one rounding unit of |E| = 76 Eh): before
@@ -487,7 +534,7 @@ TEST_CASE("convergence: an energy threshold below the energy's resolution is met
           r.criteria.energy, ", E - E(tight) ", r.energy - ref.energy);
   CHECK(!ref.energy_resolution_limited);
   CHECK(r.converged);
-  CHECK(r.energy_resolution_limited);
+  CHECK((r.energy_resolution_limited || r.criteria.energy == 0));  // |dE| can end at exactly 0, which meets any threshold
   CHECK(r.criteria.energy <= 1000 * std::numeric_limits<double>::epsilon() * std::abs(r.energy));
   CHECK(r.criteria.commutator < 1e-10);  // the other criteria stay as asked
   CHECK(r.criteria.density_rms < 1e-11);

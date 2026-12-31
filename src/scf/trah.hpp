@@ -46,10 +46,15 @@ class Trah {
   std::vector<Matrix> rotate(const std::vector<Matrix>& C, const std::vector<double>& kappa) const;
   /// Point the Hessian is taken at: orbitals, their densities and the Fock matrices built from those.
   void set_reference(const std::vector<Matrix>& C, const std::vector<Matrix>& D, const std::vector<Matrix>& F);
-  /// Without `two_electron`: the cheap model Hessian (orbital-energy part and perturbation responses, no J/K
-  /// build) that the preconditioner solves with.
+  /// TwoElectron::None: the cheap model Hessian (orbital-energy part and perturbation responses, no J/K
+  /// build) that the preconditioner solves with. Model: that plus FockModel::model_response.
   /// Without `model`: only the two-electron part, H v = H0 v + that.
-  std::vector<double> hessian_vector(const std::vector<double>& v, bool two_electron = true, bool model = true);
+  enum class TwoElectron { None, Model, Full };
+  std::vector<double> hessian_vector(const std::vector<double>& v, TwoElectron kind = TwoElectron::Full, bool model = true);
+
+  /// x with (H - shift) x = r roughly, H with TwoElectron::Model at the reference. Only if FockModel::has_model(). With a
+  /// symmetry x leaves the densities invariant (FockModel::invariant_step)
+  std::vector<double> model_solve(const std::vector<double>& r, double shift = 0);
 
   enum class Outcome { Stepped, Rejected, GiveUp };
   /// One macro iteration at the orbitals C (densities D, Fock F, energy E built from them): judge the previous

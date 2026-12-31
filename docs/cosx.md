@@ -85,6 +85,9 @@ cosx_overlap_fit = false"); `hessian_fd` and `hessian_analytic` with `jk = COSX`
 methods that refuse an RI reference (mp2, cc, df_correlation, local_correlation) refuse a COSX reference the same way
 (their exact integrals do not match a COSX Fock operator).
 
+With a symmetry (`SCF::set_symmetry`) both grids hold the points of the symmetry-unique atoms only (docs/symmetry.md,
+"Reduced quadratures"); the grid schedule and the stored potentials below work on them.
+
 ## Grid schedule (2026-12-19)
 
 Gradients use the points of the final builder (`CosxBuilder::gradient` of the `cosx_grid_level` grid), never the
@@ -113,6 +116,16 @@ aug-cc-pVTZ: kept, they held it at 3e-4 for three iterations; alanine def2-SVP: 
 Coarse grid: level `cosx_grid_level - 1`; at level 1 level 1's angular rules and pruning with 20 radial points per atom
 (level 1: 30 H-He, 40 Li-Ne), 57 % of the points; K screening 1000 x `integral_threshold` there. Its own overlap fit;
 shares the point-potential plan. If its fit fails the conditioning check, no schedule (verbosity 1 says so).
+
+Potentials kept between builds (since 2026-12-30): the coarse grid's A_g[v][t] depend on the geometry only, so they are
+stored and the later coarse builds read them instead of computing them (`bite::PointPotentialStore`; ORCA's `Conv`, which
+ORCA does not have for COSX). The first build, with the guess density, only sets the scale of F; the second one stores the
+pairs that matter up to 1.5 times that scale. 16-bit integers with one scale per function pair and 8 points: the operator
+is slightly different (1.6e-5 of an element at most) but the same in every iteration, and K_f[D_f] corrects it like the rest of the
+coarse grid. The store gets what `memory_mb` leaves after everything else (verbosity 2: "for the COSX potentials"); what does
+not fit is computed as before, the pairs with the fewest functions being kept first. None when less than a quarter would
+fit, when the plan does not hold
+all pairs, or for a run that never uses the coarse grid.
 
 Why 1e-4: the first final-grid iteration starts at a commutator of 4e-5 (sucrose, alanine def2-SVP) to 3e-4 (water
 aug-cc-pVTZ) whatever came before; the coarse iterations below that buy nothing. The final grid then needs 4-5

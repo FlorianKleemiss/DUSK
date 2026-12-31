@@ -213,6 +213,12 @@ if(MSVC)
 else()
   target_compile_options(dusk PRIVATE -Wall -Wextra -ffp-contract=off)
 endif()
+# the instruction set of BITE's objects, which such a build needs anyway, for DUSK's own loops and libxc (they were SSE2)
+set(_dusk_arch "")
+if(BITE_ARCH STREQUAL "x86-64-v3" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
+  set(_dusk_arch -march=x86-64-v3)
+  target_compile_options(dusk PRIVATE ${_dusk_arch})
+endif()
 
 if(DUSK_WITH_LIBXC AND TARGET xc)
   # a parent project builds libxc already (NoSpherA2 through occ): one libxc, its headers from the target's directories
@@ -242,6 +248,7 @@ elseif(DUSK_WITH_LIBXC)
     FetchContent_Declare(libxc URL "https://gitlab.com/libxc/libxc/-/archive/6.2.2/libxc-6.2.2.tar.gz")
   endif()
   FetchContent_MakeAvailable(libxc)
+  target_compile_options(xc PRIVATE ${_dusk_arch})
   set(BUILD_SHARED_LIBS ${_shared})
   # BUILD_INTERFACE: the in-tree tests include xc.h; an installed DUSK needs no libxc headers
   target_include_directories(dusk PUBLIC "$<BUILD_INTERFACE:${libxc_SOURCE_DIR}/src;${libxc_BINARY_DIR}/src;${libxc_BINARY_DIR}>")  # not on xc: its install export rejects source-tree paths

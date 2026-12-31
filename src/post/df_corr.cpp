@@ -14,6 +14,7 @@
 #include "dusk/cc.hpp"
 #include "post/cc_internal.hpp"
 #include "post/df_ints.hpp"
+#include "post/ri_mp2.hpp"
 #include "post/rohf_semicanonical.hpp"
 #include "post/spin_ints.hpp"
 
@@ -87,6 +88,12 @@ DFCorrelationResult df_correlation_open_shell(SCF& scf, const Result& hf, const 
   DFCorrelationResult res;
   res.e_hf = hf.energy;
   res.naux = static_cast<int>(naux);
+  {
+    const RiMp2Result x = ri_mp2(scf.basis(), aux, {{&w.C[0], &w.eps[0], nfci, w.nalpha}, {&w.C[1], &w.eps[1], nfci, w.nbeta}},
+                                 {.single = !opt.ccsd && scf.options().ri_mixed_precision});
+    res.e_mp2_os = x.e_os, res.e_mp2_ss = x.e_ss, res.e_mp2 = x.e_os + x.e_ss;
+  }
+  if (!opt.ccsd) return res;
   const Matrix Jm12 = df_metric_inv_sqrt(aux);
   Timer tm("df_uhf");
   std::vector<double> B[2];
@@ -100,20 +107,6 @@ DFCorrelationResult df_correlation_open_shell(SCF& scf, const Result& hf, const 
   }
   const SpinIntegrals si = spin_integrals_from_b(B[0], n[0], B[1], n[1], naux);
   auto eps = [&](int s, std::size_t p) { return w.eps[s][fc + p]; };  // p: active index (occupied then virtual)
-  // MP2: same spin 1/2 sum (ia|jb) [(ia|jb) - (ib|ja)] / D per spin, opposite spin sum (ia|jb)^2 / D
-  for (int s1 = 0; s1 < 2; ++s1)
-    for (int s2 = s1; s2 < 2; ++s2)
-      for (std::size_t i = 0; i < o[s1]; ++i)
-        for (std::size_t j = 0; j < o[s2]; ++j)
-          for (std::size_t a = 0; a < v[s1]; ++a)
-            for (std::size_t b = 0; b < v[s2]; ++b) {
-              const double d = eps(s1, i) + eps(s2, j) - eps(s1, o[s1] + a) - eps(s2, o[s2] + b);
-              const double k = si(s1, s2, i, o[s1] + a, j, o[s2] + b);
-              if (s1 != s2) res.e_mp2_os += k * k / d;
-              else res.e_mp2_ss += 0.5 * k * (k - si(s1, s2, i, o[s1] + b, j, o[s2] + a)) / d;
-            }
-  res.e_mp2 = res.e_mp2_os + res.e_mp2_ss;
-  if (!opt.ccsd) return res;
   std::vector<SpinOrbital> so;
   for (int s = 0; s < 2; ++s)
     for (std::size_t k = 0; k < o[s]; ++k) so.push_back({s, k});
@@ -154,7 +147,7 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
   if (scf.options().method != "hf" && !dh)
     throw std::invalid_argument("df_correlation: the reference must be Hartree-Fock (or a double hybrid, MP2 only)");
   if (dh && opt.ccsd) throw std::invalid_argument("df_correlation: a double-hybrid reference takes MP2 only (ccsd = false)");
-  if (!dh && (scf.density_fitted() || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("df_correlation: the reference must use exact integrals, not RI or COSX");
+  if (!dh && opt.ccsd && (scf.density_fitted() || scf.options().jk == JKMethod::COSX)) throw std::invalid_argument("df_correlation: the reference must use exact integrals, not RI or COSX");
   if (dh && w.restricted_open) throw std::invalid_argument("df_correlation: a double hybrid on a restricted open-shell reference is not supported");
   const bool rohf = w.restricted_open && opt.open_shell;
   const bool uhf = w.unrestricted && !w.restricted_open && opt.open_shell;
@@ -201,31 +194,12 @@ DFCorrelationResult df_correlation(SCF& scf, const Result& hf, const DFCorrelati
   DFCorrelationResult res;
   res.e_hf = hf.energy;
   res.naux = static_cast<int>(naux);
-  const Matrix Jm12 = df_metric_inv_sqrt(aux);
-  Matrix Co(nbf, no), Cv(nbf, nv);
-  for (std::size_t m = 0; m < nbf; ++m) {
-    for (std::size_t i = 0; i < no; ++i) Co(m, i) = w.C[0](m, nfc + i);
-    for (std::size_t a = 0; a < nv; ++a) Cv(m, a) = w.C[0](m, nocc + a);
-  }
   {
-    Timer tm("df_mp2");
-    const std::vector<double> B = df_b_tensor(scf.basis(), aux, Co, Cv, Jm12);  // [i][a][P]
-    Matrix Bi(nv, naux), Bj(nv, naux);
-    for (std::size_t i = 0; i < no; ++i)
-      for (std::size_t j = 0; j < no; ++j) {
-        std::copy(B.begin() + i * nv * naux, B.begin() + (i + 1) * nv * naux, Bi.a.begin());
-        std::copy(B.begin() + j * nv * naux, B.begin() + (j + 1) * nv * naux, Bj.a.begin());
-        const Matrix K = la::gemm(Bi, false, Bj, true);  // (ia|jb)
-        for (std::size_t a = 0; a < nv; ++a)
-          for (std::size_t b = 0; b < nv; ++b) {
-            const double d = eps[nfc + i] + eps[nfc + j] - eps[nocc + a] - eps[nocc + b];
-            res.e_mp2_os += K(a, b) * K(a, b) / d;
-            res.e_mp2_ss += K(a, b) * (K(a, b) - K(b, a)) / d;
-          }
-      }
-    res.e_mp2 = res.e_mp2_os + res.e_mp2_ss;
+    const RiMp2Result x = ri_mp2(scf.basis(), aux, {{&w.C[0], &w.eps[0], opt.frozen_core, w.nalpha}}, {.single = !opt.ccsd && scf.options().ri_mixed_precision});
+    res.e_mp2_os = x.e_os, res.e_mp2_ss = x.e_ss, res.e_mp2 = x.e_os + x.e_ss;
   }
   if (!opt.ccsd) return res;
+  const Matrix Jm12 = df_metric_inv_sqrt(aux);
 
   const std::size_t n = no + nv;
   Matrix Ca(nbf, n);

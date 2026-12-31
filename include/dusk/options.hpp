@@ -107,9 +107,12 @@ struct Options {
   /// level_shift_off, damping_off, damping_eases, rescues, diis_size, adiis and adiis_threshold act only in iterations that
   /// run DIIS (Auto: the first phase; On: only after a fall-back). If none did, the ones set away from their defaults
   /// are listed in Result::ignored_options and printed at the end of the run (verbosity >= 1); the numbers are not changed.
+  /// Auto without perturbation terms (add_perturbation; a solvent is none) and ROHF: a cold DIIS run that stalls, that is lost, or
+  /// whose commutator is below 3e-2 (unrestricted: soscf_start) goes on with quasi-Newton steps from a model Hessian,
+  /// one Fock build each and marked as SOSCF in IterationInfo; the second-order solver only if those give up.
   SecondOrder second_order = SecondOrder::Auto;
   /// With SecondOrder::Auto, a run that starts from orbitals (a previous run of the same SCF object, SCF::set_guess)
-  /// goes straight to the second-order solver, as NoSpherA2 does (back to DIIS if it does not halve the commutator
+  /// goes straight to the quasi-Newton steps of second_order, with perturbations to the second-order solver, as NoSpherA2 does (back to DIIS if it does not halve the commutator
   /// in 10 iterations); false: DIIS first, as from a guess. On by default: J/K builds of a scan after its first
   /// point, second order / DIIS: water/def2-SVP density-dependent scan of test_interface.cpp 53 / 61, XCW P1 scan
   /// (NoSpherA2, sto-3g) 115 / 149; a single restart after an electric-field step costs 1-2 more (HF 12 / 11,
@@ -123,7 +126,8 @@ struct Options {
   /// costs one Perturbation::response of every term, no J/K build. 0: the diagonal alone. Pays off where a term's
   /// response is cheap next to a J/K build; where it is not, fewer steps are faster: NoSpherA2's XCW P1 tests (sto-3g,
   /// the response costs 2-3 J/K builds) take the same 80 J/K builds with 2 steps as with 10 and 34-42 % less time
-  /// (docs/CHANGES.md). Changes the path, not the minimum.
+  /// (docs/CHANGES.md). Changes the path, not the minimum. Without perturbation terms any value above 0 means the model
+  /// Hessian of the quasi-Newton steps instead.
   int trah_refine_steps = 10;
 
   // Solver features of NoSpherA2's SCF_solver; docs/conventions.md lists the values that reproduce NoSpherA2. On by
@@ -237,7 +241,7 @@ struct Options {
   /// DUSK_RI_SINGLE (any value) switches it on as well and overrides a false here. Off by default.
   bool ri_single_precision = false;
   /// JKMethod::RI with B in core: K in single precision (float half-transform and syrk, about 2x faster) in the DIIS
-  /// iterations whose previous commutator is above max(1e-4, 100 x convergence.commutator), and in the first iteration of
+  /// iterations whose previous commutator is above max(3e-5, 30 x convergence.commutator), and in the first iteration of
   /// a run without start orbitals. Later iterations are double precision from a full build and a single-precision
   /// iteration never ends the run, so the converged energy is that of the double path (to its convergence).
   /// Off by default: the single-precision Fock matrices stay in the DIIS subspace and hold the commutator at ~5e-7
@@ -245,6 +249,7 @@ struct Options {
   /// (iteration callback, the energy-rise checks of the DIIS ladder) are off by up to 3e-5 Eh (FeCl4- def2-SVP).
   /// Also K of the second-order steps' Hessian products (JKMethod::RI, or hessian_df with exact J/K): they only shape a
   /// step, the gradient, the energy that judges it and the convergence test are double precision.
+  /// Also for the fitted MP2 part (MP2Options::aux_basis) and K of its Z-vector, see dusk/mp2.hpp.
   bool ri_mixed_precision = false;
   /// JKMethod::RI: K of the guess Fock matrix and of the first step length in single precision, the guess density cut to
   /// its eigenvalues above guess_rank_cut times the largest one. Only the start orbitals see it. 0: exact.
@@ -252,9 +257,17 @@ struct Options {
   /// JKMethod::RI with B in core: in DIIS iterations (and the guess) K is built from its action on the occupied orbitals
   /// alone, K = V (C^T V)^-1 V^T with V = K C. Exact between occupied and any orbitals, so energy, commutator and density
   /// are those of the full K. One full build at the final density gives the virtual orbitals. Never under second order or
-  /// SOSCF.
+  /// SOSCF, and in the guess only where the run ends with quasi-Newton steps (SecondOrder::Auto without perturbations).
   /// From this many basis functions on (small molecules lose it again in extra iterations); 0: never.
   int ri_occ_k_from = 0;
+  /// JKMethod::RI: J and the exchange of a range-separated hybrid (a K(1/r) + b K(erfc(omega r)/r), a > 0, a + b > 0) from one
+  /// fitted tensor: the Coulomb fit, with the hybrid's operator between the auxiliary functions. Half the K work and
+  /// memory, no erfc three-index integrals. Error of the energy against exact integrals, a fit
+  /// per operator / one tensor, wB97X in 1e-6 Eh: water def2-SVP 14 / 51, alanine 61 / 62, glycine tripeptide 91 / 92,
+  /// ferrocene 106 / 105. Free small ions and H2 are much worse, also next to a molecule (def2-TZVP): Cl- 47 / 492, Br- 151 / 781,
+  /// H2 23 / 190, alanine + Cl- 152 / 328; H- (def2-SVPD) 113 / 1261. No analytic Hessian. False, or a functional without 1/r exchange: two tensors.
+  /// With a symmetry (SCF::set_symmetry) the tensor of all auxiliary shells is made.
+  bool ri_rsh_one_tensor = false;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
   int cosx_grid_level = 1;
@@ -267,11 +280,13 @@ struct Options {
   bool cosx_grid_schedule = true;
   /// Kohn-Sham: grid schedule of Vxc. > 0: from a cold start Vxc comes from the DFT grid of this level (below grid_level)
   /// until the commutator first falls below xc_grid_switch, then from grid_level to convergence. The converged energy is
-  /// that of grid_level alone. 0: off.
+  /// that of grid_level alone. 0: off. Ignored with a symmetry (SCF::set_symmetry).
   int xc_coarse_level = 0;
   double xc_grid_switch = 1e-3;
   /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids
-  /// at the density of the switch, and grid_level alone takes over below this one. 0: straight to grid_level.
+  /// at the density of the switch (the energy corrected to first order in the density change), and grid_level takes over
+  /// below this one: evaluated once, then again as a difference to the coarse grid if Convergence::commutator is 1e-6 or
+  /// looser (energy within 1e-8 Eh; closed shells), else in every iteration. 0: straight to grid_level.
   double xc_grid_final = 0;
   int threads = 0;                 ///< 0 = OpenMP default
   int verbosity = 1;               ///< 0 silent, 1 one line per iteration, 2 timings

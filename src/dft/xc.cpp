@@ -18,6 +18,7 @@
 #include <bite/grid.hpp>
 
 #include "core/omp_exceptions.hpp"
+#include "core/symmetry.hpp"
 #include "core/linalg.hpp"
 #include "core/timer.hpp"
 
@@ -40,6 +41,19 @@ const std::map<std::string, std::string> kAlias = {
 // VV10: points of the non-local grid whose total density is below this take no part in the double integral (the
 // threshold of pyscf's numint._vv10nlc)
 constexpr double kNlRho = 1e-8;
+// points per tile of the VV10 pair sums: a tile's single-precision sums stay this short
+constexpr std::ptrdiff_t kNlTile = 256;
+// rows of AO values (points, times 4 with tau) per piece of a block's matrix products: they and the products' other factor
+// stay in the cache (see potential_impl)
+constexpr std::size_t kPieceRows = 64;
+// evaluate(.., single): a block's Vxc in single precision where the terms of no element add up to more than this. The cores
+// of heavier atoms stay in double: their rounding, 1e-4 in Fe, sent ferrocene TPSS into second order
+constexpr double kSingleMax = 0.3;
+// evaluate(.., incremental) keeps the VV10 potential of an earlier density within this of every element of the new one
+// (wB97M-V, 0 to 1e-4: water, alanine, sucrose and ferrocene the same to 3e-10 Eh; at 1e-4 the potential is off by up to 5e-7)
+constexpr double kNlKeep = 3e-5;
+// the pairs of tiles further apart than this (bohr) are summed in single precision always (E_nl of sucrose: 1e-11 Eh)
+constexpr double kNlFar = 6;
 
 // Per-block buffers of one accumulation chunk: the blocks' compact Vxc triangles are written in parallel, then added to
 // the global matrix in block order. A chunk ends in two barriers, so it holds at least kChunkBlocksPerThread blocks per
@@ -53,12 +67,14 @@ constexpr std::size_t kChunkBlocksPerThread = 8;  // 8 against 4: 0.96x on sucro
 // full pass follows once the bound on the accumulated error of any Vxc element exceeds kIncCap (100 x below the
 // commutator threshold of Convergence::tight). shortcut: both fixed (sucrose PBE: 1e-11 / 1e-8 leave out about 5 % more
 // of the assembly work than 1e-12 / 1e-9); tie them to the SCF thresholds if a looser convergence should buy more speed.
-constexpr double kIncTheta = 1e-12, kIncCap = 1e-9;
+// kSingleTheta, kSingleCap: the same for the passes of evaluate(.., single), also the full ones
+constexpr double kIncTheta = 1e-12, kIncCap = 1e-9, kSingleTheta = 1e-8, kSingleCap = 1e-5;
 
 // Block scratch that is overwritten before it is read: grown, never shrunk. vector::resize zero-fills every element it
 // adds, so a thread_local buffer resized down and up again for blocks of varying size was zero-filled anew on most
 // blocks (memset was a visible share of the XC pass). Capacity: at most the largest request (the same as before).
-inline void grow(std::vector<double>& v, std::size_t n) {
+template <class T>
+inline void grow(std::vector<T>& v, std::size_t n) {
   if (v.size() < n) v.resize(n);
 }
 
@@ -226,9 +242,9 @@ bool is_double_hybrid_method(const std::string& method) {
 }
 
 static Grid timed_grid(const Molecule& mol, int level, int threads, int radial_points,
-                       GridPruning prune = GridPruning::On) {
+                       GridPruning prune = GridPruning::On, const SymmetryGroup* sym = nullptr) {
   Timer tm("grid_build");
-  return make_grid(mol, level, threads, radial_points, prune);
+  return make_grid(mol, level, threads, radial_points, prune, sym ? sym->atom_weights() : std::vector<double>{});
 }
 
 struct XC::Impl {
@@ -246,7 +262,13 @@ struct XC::Impl {
   Grid nl_grid;
   std::vector<std::vector<std::size_t>> nl_shells, nl_bfs;
   std::vector<std::size_t> nl_chunk_end;
+  // VV10 on the unique atoms' points: the operations whose images of nl_grid are the inner points of the double sum
+  // (empty: nl_grid is the whole grid and its own inner one)
+  std::vector<SymmetryOperation> nl_images;
   double e_nl = 0;
+  std::vector<Matrix> nl_D, nl_V;                     // evaluate: the density of the last pass over the VV10 pairs,
+  double nl_E = 0;                                    // its potential and energy, in single precision or not
+  bool nl_single = false;
   std::vector<xc_func_type> fun[2];                   // unpolarised, polarised
   double rho_zero[2] = {0, 0};                        // per polarisation: libxc returns zeros below this total density
   double nelec = 0;
@@ -273,12 +295,17 @@ struct XC::Impl {
   // kept, bprof = per function max_p and sum_p of b_m(p)^2 (see evaluate); err_acc = per function, the lost bounds
   // since the last full pass
   std::vector<Matrix> Vref;
+  bool Vref_single = false;  // of a pass in single precision: an evaluate in double starts afresh
   std::vector<std::vector<double>> vref, drop, bprof;
   std::vector<std::vector<std::size_t>> sub_bf;
   std::vector<char> drop_kind;
   std::vector<double> err_acc;
   double bound = 0;
   bool incremental = false;  // the state above is kept (and counted against cache_mb) only when this is set
+  // the density at the points of the last evaluate that kept it, per block rho, grad rho and tau, and its matrix: a density
+  // that is a step from it towards orbitals C needs only C's at the points (XC::Blend)
+  std::vector<std::vector<double>> dens;
+  std::vector<Matrix> dens_D;
   bool low_rank_on = true;   // evaluate: densities from a low-rank factor of D where cheaper (set_low_rank)
   std::size_t low_rank_used = 0;
 
@@ -327,10 +354,13 @@ struct XC::Impl {
   }
 
   Impl(const Molecule& mol, const bite::Basis& b, const std::string& method, int level, int nt, double cache_mb,
-       int radial_points, int nl_level, bool inc, bool polarized, GridPruning prune)
-      : basis(b), f(parse_functional(method)), grid(timed_grid(mol, level, nt, radial_points, prune)), threads(nt),
+       int radial_points, int nl_level, bool inc, bool polarized, GridPruning prune, const GridChoice& choice)
+      : basis(b), f(parse_functional(method)),
+        grid(choice.grid ? *choice.grid : timed_grid(mol, level, nt, radial_points, prune, choice.symmetry)),
+        threads(nt),
         incremental(inc) {
-    if (nl_level < 0 || nl_level > 5) throw std::invalid_argument("nl_grid_level must be 0 (automatic) or 1..5");
+    if (nl_level < -1 || nl_level > 5) throw std::invalid_argument("nl_grid_level must be 0 (automatic) or 1..5");
+    if (nl_level < 0) f.vv10_b = f.vv10_C = 0;  // the semi-local part alone
     // the laplacian needs the AO second derivatives; their six components are reduced to the laplacian at once
     deriv = f.family > 0 ? 1 : 0, lapl = f.laplacian, ncomp = lapl ? 5 : bite::ao_ncomp(deriv);
     for (int pol = 0; pol < 2; ++pol) {
@@ -351,7 +381,22 @@ struct XC::Impl {
     const std::vector<double> R = bite::ao_shell_radii(basis, 1e-12, lapl ? 2 : 0);
     block_lists(grid, R, shells, bfs);
     if (f.vv10_b != 0) {
-      nl_grid = timed_grid(mol, nl_level > 0 ? nl_level : nl_grid_default(level), nt, 0);
+      const int nll = nl_level > 0 ? nl_level : nl_grid_default(level);
+      if (choice.nl_grid)
+        nl_grid = *choice.nl_grid;
+      else if (!choice.symmetry)
+        nl_grid = timed_grid(mol, nll, nt, 0);
+      else {
+        // the double sum over the unique points costs h N_U^2 against (r N_U)^2 on the whole grid: the whole grid
+        // (its matrix is averaged with the rest) where that is cheaper
+        Grid full = timed_grid(mol, nll, nt, 0);
+        nl_grid = timed_grid(mol, nll, nt, 0, GridPruning::On, choice.symmetry);
+        const double r = (double)full.size() / (double)nl_grid.size();
+        if (r * r <= (double)choice.symmetry->order())
+          nl_grid = std::move(full);
+        else
+          nl_images = choice.symmetry->ops();
+      }
       block_lists(nl_grid, R, nl_shells, nl_bfs);
     } else
       nl_grid.block.push_back(0);  // no blocks
@@ -434,22 +479,23 @@ struct XC::Impl {
     return out;
   }
 
-  double nl_evaluate(const XC& xc, const std::vector<Matrix>& D, std::vector<Matrix>& V);
+  double nl_evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& V, bool single);
   // VV10 pieces (see nl_evaluate): total density and its gradient at every point of the VV10 grid; the energy with
   // the potentials vr, vs per point, and with fr non-null eg[i] = dE/dw_i and fr[3 i + c] = the derivative of E with
   // respect to the position of point i through the kernel's distances (density and weights held fixed)
   void nl_density(const std::vector<Matrix>& D, std::vector<double>& rho, std::vector<double>& gr);
   double nl_kernel(const std::vector<double>& rho, const std::vector<double>& gr, std::vector<double>& vr,
-                   std::vector<double>& vs, std::vector<double>* eg, std::vector<double>* fr);
+                   std::vector<double>& vs, bool single, std::vector<double>* eg = nullptr, std::vector<double>* fr = nullptr);
   // adds dE_nl/dR to out (3 * natom), see XC::gradient
   void nl_gradient(const Molecule& mol, const std::vector<Matrix>& D, bool grid_response, const std::vector<int>& bf_atom,
                    double* out);
 };
 
 XC::XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
-       double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized, GridPruning grid_pruning)
+       double cache_mb, int radial_points, int nl_grid_level, bool incremental, bool polarized,
+       GridPruning grid_pruning, const GridChoice& choice)
     : impl_(std::make_unique<Impl>(mol, basis, method, grid_level, threads, cache_mb, radial_points, nl_grid_level,
-                                   incremental, polarized, grid_pruning)) {
+                                   incremental, polarized, grid_pruning, choice)) {
   impl_->method = method, impl_->level = grid_level, impl_->radial_points = radial_points, impl_->nl_level = nl_grid_level;
   impl_->prune = grid_pruning;
 }
@@ -641,6 +687,21 @@ std::size_t low_rank_factor(const Matrix& D, std::size_t rcap, Matrix& L, bool& 
   return r;
 }
 
+// to precision R; float: zero where a product of two such numbers would be denormal (those made sgemm slower than dgemm)
+template <class R>
+inline R to(double x) {
+  if constexpr (std::is_same_v<R, float>) return std::abs(x) < 1e-18 ? 0.0f : (float)x;
+  else return x;
+}
+
+// C (m x m) := A^T B + beta C, row-major, A and B k x m
+inline void product(std::size_t m, std::size_t k, const double* A, const double* B, double beta, double* C) {
+  cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)m, (int)m, (int)k, 1.0, A, (int)m, B, (int)m, beta, C, (int)m);
+}
+inline void product(std::size_t m, std::size_t k, const float* A, const float* B, float beta, float* C) {
+  cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)m, (int)m, (int)k, 1.0f, A, (int)m, B, (int)m, beta, C, (int)m);
+}
+
 // densities() of M[s] = L[s] L[s]^T (low_rank_factor; an empty L[s] is a zero matrix), L_b the block's rows of L.
 // LDA, GGA: X0 = phi0 L_b (np x nb x r), rho = fac sum_i X0^2; GGA also Y = X0 L_b^T (np x r x nb, = phi0 M_b) and
 // grad_c = 2 fac sum_j Y phi_c as densities() does: 2 np nb r against np nb^2. Meta-GGA: X_c = phi_c L_b for the value
@@ -654,16 +715,20 @@ double densities_lr(const Block& B, const std::vector<Matrix>& L, double fac, bo
     const std::size_t r = L[s].cols;
     if (r == 0) continue;
     const bool gga = B.deriv && !with_tau;
-    grow(Lb, nb * r), grow(X, rows * r + (gga ? np * nb : 0));
+    grow(Lb, nb * r), grow(X, gga ? kPieceRows * (r + nb) : rows * r);
     for (std::size_t i = 0; i < nb; ++i) std::copy_n(L[s].a.data() + B.bf[i] * r, r, &Lb[i * r]);
-    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)r, (int)nb, 1.0, B.ao, (int)nb, Lb.data(),
-                (int)r, 0.0, X.data(), (int)r);
-    if (gga) {
-      double* Y = X.data() + np * r;
-      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)np, (int)nb, (int)r, 1.0, X.data(), (int)r, Lb.data(),
+    const auto phi_l = [&](std::size_t p0, std::size_t rows) {
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)rows, (int)r, (int)nb, 1.0, B.ao + p0 * nb, (int)nb, Lb.data(),
+                  (int)r, 0.0, X.data(), (int)r);
+    };
+    if (gga) for (std::size_t p0 = 0; p0 < np; p0 += kPieceRows) {
+      const std::size_t q = std::min(kPieceRows, np - p0);
+      phi_l(p0, q);
+      double* Y = X.data() + q * r;
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)q, (int)nb, (int)r, 1.0, X.data(), (int)r, Lb.data(),
                   (int)r, 0.0, Y, (int)nb);
-      for (std::size_t p = 0; p < np; ++p) {
-        const double *x0 = &X[p * r], *y = Y + p * nb, *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb,
+      for (std::size_t p = p0; p < p0 + q; ++p) {
+        const double *x0 = &X[(p - p0) * r], *y = Y + (p - p0) * nb, *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb,
                      *fz = B.phi(3) + p * nb;
         double v = 0, gx = 0, gy = 0, gz = 0;
 #pragma omp simd reduction(+ : v)
@@ -674,8 +739,9 @@ double densities_lr(const Block& B, const std::vector<Matrix>& L, double fac, bo
         grad[(s * 3 + 0) * np + p] = 2 * fac * gx, grad[(s * 3 + 1) * np + p] = 2 * fac * gy,
                                 grad[(s * 3 + 2) * np + p] = 2 * fac * gz;
       }
-      continue;
     }
+    if (gga) continue;
+    phi_l(0, rows);
     for (std::size_t p = 0; p < np; ++p) {
       const double* x0 = &X[p * r];
       double v = 0;
@@ -708,64 +774,60 @@ double densities_lr(const Block& B, const std::vector<Matrix>& L, double fac, bo
 // vl[p][s] (null without the laplacian; needs vt): adds w vl_s (phi0^T lap phi + lap phi^T phi0 + 2 sum_c phi_c^T phi_c),
 // the derivative of lap rho; its first part goes into Z, its second rides with the tau term.
 // sel (null: all of B's functions): only the functions B.bf[sel[i]] (sel ascending local indices; Vb is nsel x nsel).
-// Z reads their components in place; only the rows the product takes (the value, with tau also the gradient) are
-// gathered into A. Each element is the same expression of the same operands as for a block gathered whole.
-template <class Col>
-static void potential_impl(const Block& B, std::size_t ns, const double* vr, const double* g, const double* vt,
-                           const double* vl, double* Vb, std::vector<double>& Z, const double* A, std::size_t m, Col col) {
-  const std::size_t np = B.np, nb = B.nb, rows = vt ? 4 * np : np;
-  grow(Z, rows * m);
+// The points go through in pieces whose rows of phi and Z stay in the cache; a whole block of a meta-GGA (two arrays of
+// 4 np nb) did not (sucrose def2-SVP r2SCAN, 4 cores with 8 MB: 30 -> 20 cpu-s; the tau part as a triangle won nothing more).
+// R: precision of the products (float: XC::evaluate's `single`), each piece's sum added in it.
+template <class R, class Col>
+static void potential_impl(const Block& B, std::size_t ns, const double* vr, const double* g, const double* vt, const double* vl,
+                           double* Vb, std::size_t m, Col col) {
+  const std::size_t np = B.np, nb = B.nb, comps = vt ? 4 : 1, piece = kPieceRows / comps;
+  thread_local std::vector<R> buf, T;
+  grow(buf, 2 * kPieceRows * m), grow(T, m * m);
   for (std::size_t s = 0; s < ns; ++s) {
-    for (std::size_t p = 0; p < np; ++p) {
-      const double v = 0.5 * vr[p * ns + s], w = B.w[p];
-      double gc[3] = {0, 0, 0};
-      for (int c = 0; c < 3 * B.deriv; ++c) gc[c] = g[(s * 3 + c) * np + p];
-      const double* f0 = B.phi(0) + p * nb;
-      double* z = &Z[p * m];
-      if (B.deriv) {
-        const double *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb, *fz = B.phi(3) + p * nb;
-        for (std::size_t j = 0; j < m; ++j) {
-          const std::size_t i = col(j);
-          z[j] = w * (v * f0[i] + gc[0] * fx[i] + gc[1] * fy[i] + gc[2] * fz[i]);
+    for (std::size_t p0 = 0; p0 < np; p0 += piece) {
+      const std::size_t q = std::min(piece, np - p0);
+      R *A = buf.data(), *Z = A + comps * q * m;
+      for (std::size_t i = 0; i < q; ++i) {
+        const std::size_t p = p0 + i;
+        const double v = 0.5 * vr[p * ns + s], w = B.w[p];
+        double gc[3] = {0, 0, 0};
+        for (int c = 0; c < 3 * B.deriv; ++c) gc[c] = g[(s * 3 + c) * np + p];
+        const double* f0 = B.phi(0) + p * nb;
+        R *a = A + i * m, *z = Z + i * m;
+        if (B.deriv) {
+          const double *fx = B.phi(1) + p * nb, *fy = B.phi(2) + p * nb, *fz = B.phi(3) + p * nb;
+          for (std::size_t j = 0; j < m; ++j) {
+            const std::size_t k = col(j);
+            a[j] = to<R>(f0[k]), z[j] = to<R>(w * (v * f0[k] + gc[0] * fx[k] + gc[1] * fy[k] + gc[2] * fz[k]));
+          }
+        } else
+          for (std::size_t j = 0; j < m; ++j) a[j] = to<R>(f0[col(j)]), z[j] = to<R>(w * v * f0[col(j)]);
+        if (vl) {
+          const double l = w * vl[p * ns + s];
+          const double* fl = B.phi(4) + p * nb;
+          for (std::size_t j = 0; j < m; ++j) z[j] += to<R>(l * fl[col(j)]);
         }
-      } else
-        for (std::size_t j = 0; j < m; ++j) z[j] = w * v * f0[col(j)];
-      if (vl) {
-        const double l = w * vl[p * ns + s];
-        const double* fl = B.phi(4) + p * nb;
-        for (std::size_t j = 0; j < m; ++j) z[j] += l * fl[col(j)];
+        const double t = vt ? w * (0.25 * vt[p * ns + s] + (vl ? vl[p * ns + s] : 0.0)) : 0;  // T + T^T doubles it
+        for (std::size_t c = 1; c < comps; ++c) {
+          const double* fc = B.phi((int)c) + p * nb;
+          R *ac = a + c * q * m, *zc = z + c * q * m;
+          for (std::size_t j = 0; j < m; ++j) ac[j] = to<R>(fc[col(j)]), zc[j] = to<R>(t * fc[col(j)]);
+        }
       }
+      product(m, comps * q, A, Z, p0 ? 1 : 0, T.data());
     }
-    for (int c = 1; vt && c < 4; ++c)
-      for (std::size_t p = 0; p < np; ++p) {
-        const double t = B.w[p] * (0.25 * vt[p * ns + s] + (vl ? vl[p * ns + s] : 0.0));  // syr2k doubles it
-        const double* fc = B.phi(c) + p * nb;
-        double* z = &Z[(c * np + p) * m];
-        for (std::size_t j = 0; j < m; ++j) z[j] = t * fc[col(j)];
-      }
-    thread_local std::vector<double> T;
-    grow(T, m * m);
-    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)m, (int)m, (int)rows, 1.0, A, (int)m, Z.data(), (int)m,
-                0.0, T.data(), (int)m);
     double* V = Vb + s * m * m;
     for (std::size_t i = 0; i < m; ++i)
-      for (std::size_t j = i; j < m; ++j) V[i * m + j] = T[i * m + j] + T[j * m + i];
+      for (std::size_t j = i; j < m; ++j) V[i * m + j] = (double)T[i * m + j] + T[j * m + i];
   }
 }
 
-void potential(const Block& B, std::size_t ns, const double* vr, const double* g, const double* vt, const double* vl,
-               double* Vb, std::vector<double>& Z, const std::vector<std::size_t>* sel = nullptr,
-               std::vector<double>* Abuf = nullptr) {
-  if (!sel) return potential_impl(B, ns, vr, g, vt, vl, Vb, Z, B.ao, B.nb, [](std::size_t j) { return j; });
-  const std::size_t np = B.np, nb = B.nb, m = sel->size(), rows = vt ? 4 * np : np;
+template <class R = double>
+void potential(const Block& B, std::size_t ns, const double* vr, const double* g, const double* vt, const double* vl, double* Vb,
+               const std::vector<std::size_t>* sel = nullptr) {
+  if (!sel) return potential_impl<R>(B, ns, vr, g, vt, vl, Vb, B.nb, [](std::size_t j) { return j; });
   const std::size_t* ix = sel->data();
-  grow(*Abuf, rows * m);
-  for (std::size_t q = 0; q < rows; ++q) {  // rows of the stacked components 0..rows/np-1
-    const double* src = B.ao + q * nb;
-    double* dst = Abuf->data() + q * m;
-    for (std::size_t j = 0; j < m; ++j) dst[j] = src[ix[j]];
-  }
-  potential_impl(B, ns, vr, g, vt, vl, Vb, Z, Abuf->data(), m, [ix](std::size_t j) { return ix[j]; });
+  potential_impl<R>(B, ns, vr, g, vt, vl, Vb, sel->size(), [ix](std::size_t j) { return ix[j]; });
 }
 
 // libxc input layout: rho[p][s], sigma[p][aa ab bb], tau[p][s]
@@ -966,7 +1028,7 @@ static std::vector<Matrix> over_blocks(std::vector<std::vector<double>>& buf, co
   return V;
 }
 
-double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool incremental) {
+double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool incremental, bool single, const Blend* blend) {
   Impl& I = *impl_;
   const int ns = (int)D.size();
   if (ns != 1 && ns != 2) throw std::invalid_argument("XC::evaluate: one or two spin densities");
@@ -983,7 +1045,9 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
   // incremental: only from a complete pass with the same spins, and a full pass once the bound has grown past kIncCap
   std::vector<Matrix> Vold = std::move(I.Vref);  // a pass that throws leaves no reference
   I.Vref.clear();
-  const bool inc = I.incremental && incremental && Vold.size() == (std::size_t)ns && Vold[0].rows == n && I.bound <= kIncCap;
+  const bool inc = I.incremental && incremental && Vold.size() == (std::size_t)ns && Vold[0].rows == n && I.bound <= (single ? kSingleCap : kIncCap) && (single || !I.Vref_single);
+  const bool sp = single && !I.lapl;
+  const double theta = single ? kSingleTheta : inc ? kIncTheta : 0;  // a full pass in double leaves nothing out
 
   // D[s] = L L^T of rank r (an SCF density: r = the occupied orbitals): a block's densities from L (densities_lr)
   // instead of phi D where that is the smaller product by kLrGain (the narrow products run slower per flop): LDA and
@@ -992,7 +1056,14 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
   const std::size_t rows_d = 1, rows_lr = deriv && fam != 2 ? 2 : 1;
   std::vector<Matrix> lr;
   std::size_t lr_r = 0;
-  if (!I.lapl && I.low_rank_on) {
+  bool mixed = blend && !I.lapl && I.dens_D.size() == D.size() && I.dens.size() == nblk;
+  for (int s = 0; mixed && s < ns; ++s) mixed = I.dens_D[s].a == (*blend->last)[s].a;
+  const bool keep = !I.lapl && !(blend && blend->trial);
+  if (keep) I.dens_D.clear(), I.dens.resize(nblk);  // not valid while it is written
+  if (mixed) {
+    lr = *blend->C;
+    for (const Matrix& c : lr) lr_r = std::max(lr_r, c.cols);
+  } else if (!I.lapl && I.low_rank_on) {
     std::size_t nbmax = 0;
     for (const auto& b : I.bfs) nbmax = std::max(nbmax, b.size());
     const std::size_t rcap = (std::size_t)(rows_d * nbmax / (kLrGain * rows_lr));
@@ -1007,8 +1078,8 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
   I.low_rank_used = lr.empty() ? 0 : lr_r;
   Vxc = over_blocks(I.blockbuf, I.bfs, I.chunk_end, n, ns, I.threads, [&](int tid, std::size_t k, double* Vb) -> const std::vector<std::size_t>* {
     thread_local std::vector<double> aobuf, Dl, X, rho, grad, tau, lap, rin, sigma, tin, lapl, zk, vrho, vsigma, vtau,
-        vlapl, gv, z1, vr1, vs1, vl1, vt1, Z, sub;
-    thread_local std::vector<std::size_t> sel;  // the kept functions of an incremental pass, local indices
+        vlapl, gv, z1, vr1, vs1, vl1, vt1;
+    thread_local std::vector<std::size_t> sel;  // the kept functions, local indices
     const std::size_t p0 = G.block[k], np = G.block[k + 1] - p0, nb = I.bfs[k].size();
     I.drop_kind[k] = 0;
     if (nb == 0) return nullptr;
@@ -1027,8 +1098,20 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
     const auto c1 = clk::now();
     // restricted: the total density
     const bool use_lr = !lr.empty() && kLrGain * rows_lr * lr_r < rows_d * nb;
-    const double rmax = use_lr ? densities_lr(B, lr, pol ? 1.0 : 2.0, fam == 2, Dl, X, rho, grad, tau)
-                               : densities(B, D, pol ? 1.0 : 2.0, fam == 2, Dl, X, rho, grad, tau, I.lapl ? &lap : nullptr);
+    double rmax = use_lr ? densities_lr(B, lr, pol ? 1.0 : 2.0, fam == 2, Dl, X, rho, grad, tau)
+                         : densities(B, D, pol ? 1.0 : 2.0, fam == 2, Dl, X, rho, grad, tau, I.lapl ? &lap : nullptr);
+    std::vector<double>* const dv[3] = {&rho, &grad, &tau};
+    if (mixed && use_lr) {  // D = (1 - mix) C C^T + mix last
+      const double* old = I.dens[k].data();
+      for (std::vector<double>* v : dv)
+        for (double& x : *v) x = (1 - blend->mix) * x + blend->mix * *old++;
+      rmax = 0;
+      for (std::size_t p = 0; p < np; ++p) rmax = std::max(rmax, pol ? rho[p] + rho[np + p] : rho[p]);
+    }
+    if (keep) {
+      I.dens[k].clear();
+      for (const std::vector<double>* v : dv) I.dens[k].insert(I.dens[k].end(), v->begin(), v->end());
+    }
     for (std::size_t p = 0; p < np; ++p) Nb[k] += B.w[p] * (pol ? rho[p] + rho[np + p] : rho[p]);
     // libxc would return zeros at every point: no energy, no potential (exact); incremental: the potential drops to zero
     const bool zero = rmax < cut;
@@ -1075,23 +1158,14 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
     // the potential quantities potential() is linear in: vrho, g, vtau, vlapl (those the functional has)
     double* const vq[4] = {vrho.data(), gv.data(), vtau.data(), vlapl.data()};
     const std::size_t vlen[4] = {ns * np, deriv ? ns * 3 * np : 0, fam == 2 ? ns * np : 0, I.lapl ? ns * np : 0};
-    const std::vector<std::size_t>* out = &I.bfs[k];
-    std::vector<double>* Rp = I.incremental ? &I.vref[k] : nullptr;
-    if (!inc) {
-      if (Rp) {
-        Rp->resize(nv * np);
-        for (std::size_t q = 0, at = 0; q < 4; at += vlen[q++]) std::copy_n(vq[q], vlen[q], Rp->data() + at);
-      }
-    } else {
-      std::vector<double>& R = *Rp;
-      // the change of the potential since vref, and a rigorous bound on what it adds to block k's Vxc. With
-      // u_p = w_p (|dvrho| + 2 |dg|_1 + 1.5 |dvtau| + 8 |dvlapl|) (largest spin; the factors are those of potential())
-      // and b_m(p) = the largest |AO value or derivative| of function m at p: |dV_mn| <= sum_p u_p b_m b_n <= q_m q_n,
-      // q_m^2 = sum_p u_p b_m(p)^2 (Cauchy-Schwarz) <= min(sum_p u_p max_p b_m^2, max_p u_p sum_p b_m^2) (Hoelder;
-      // the two b profiles are kept per block, so a pass does not read the AO values for the bound)
-      for (std::size_t q = 0, at = 0; q < 4; at += vlen[q++])
-        for (std::size_t i = 0; i < vlen[q]; ++i) vq[q][i] -= R[at + i];
-      double usum = 0, umax = 0;
+    // sum and maximum over the points of u_p = w_p (|vrho| + 2 |g|_1 + 1.5 |vtau| + 8 |vlapl|) (largest spin; the factors are
+    // those of potential()): with b_m(p) = the largest |AO value or derivative| of function m at p,
+    //   sum_p |terms of V_mn| <= sum_p u_p b_m b_n <= q_m q_n, q_m^2 = sum_p u_p b_m(p)^2 (Cauchy-Schwarz)
+    //   <= min(sum_p u_p max_p b_m^2, max_p u_p sum_p b_m^2) (Hoelder);
+    // the two b profiles are kept per block, so a pass does not read the AO values for the bound
+    double usum = 0, umax = 0;
+    const auto weigh = [&] {
+      usum = umax = 0;
       for (std::size_t p = 0; p < np; ++p) {
         double u = 0;
         for (int s = 0; s < ns; ++s) {
@@ -1103,15 +1177,25 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
         }
         usum += B.w[p] * u, umax = std::max(umax, B.w[p] * u);
       }
-      const std::vector<double>& pr = I.bprof[k];
+    };
+    const auto q2 = [&](std::size_t j) { return std::min(usum * I.bprof[k][j], umax * I.bprof[k][nb + j]); };
+    const std::vector<std::size_t>* out = &I.bfs[k];
+    std::vector<double>* Rp = I.incremental ? &I.vref[k] : nullptr;
+    if (Rp) {
+      std::vector<double>& R = *Rp;
+      if (!inc) R.assign(nv * np, 0.0);
+      // the change of the potential since vref (a full pass: since zero), and the bound q_m q_n on what it adds to block k's Vxc
+      for (std::size_t q = 0, at = 0; q < 4; at += vlen[q++])
+        for (std::size_t i = 0; i < vlen[q]; ++i) vq[q][i] -= R[at + i];
+      weigh();
       std::vector<double>& qm = I.drop[k];
       qm.resize(nb);
       double Q = 0;
-      for (std::size_t j = 0; j < nb; ++j) qm[j] = std::sqrt(std::min(usum * pr[j], umax * pr[nb + j])), Q = std::max(Q, qm[j]);
+      for (std::size_t j = 0; j < nb; ++j) qm[j] = std::sqrt(q2(j)), Q = std::max(Q, qm[j]);
       std::vector<std::size_t>& kept = I.sub_bf[k];
       kept.clear();
       for (std::size_t j = 0; j < nb; ++j)
-        if (qm[j] * Q > kIncTheta) kept.push_back(j);
+        if (qm[j] * Q > theta) kept.push_back(j);
       // a subset is gathered (one more pass over the block's AO values) only when it saves a fifth of the product
       if (5 * kept.size() * kept.size() > 4 * nb * nb) {
         kept.resize(nb);
@@ -1135,14 +1219,20 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
         out = &kept;
       }
     }
-    potential(B, ns, vrho.data(), gv.data(), fam == 2 ? vtau.data() : nullptr, I.lapl ? vlapl.data() : nullptr, Vb, Z,
-              out != &I.bfs[k] ? &sel : nullptr, &sub);
+    const std::vector<std::size_t>* const ps = out != &I.bfs[k] ? &sel : nullptr;
+    const double *const vt = fam == 2 ? vtau.data() : nullptr, *const vl = I.lapl ? vlapl.data() : nullptr;
+    bool low = sp && I.incremental;  // the b profiles are kept then
+    for (std::size_t j = 0; low && j < nb; ++j) low = q2(j) < kSingleMax;
+    if (low) potential<float>(B, ns, vrho.data(), gv.data(), vt, vl, Vb, ps);
+    else potential(B, ns, vrho.data(), gv.data(), vt, vl, Vb, ps);
     const auto c4 = clk::now();
     cpu[tid][0] += secs(c0, c1), cpu[tid][1] += secs(c1, c2), cpu[tid][2] += secs(c2, c3), cpu[tid][3] += secs(c3, c4);
     return out;
   });
   report_cpu(cpu);
-  if (inc) {
+  if (keep) I.dens_D = D;
+  if (!inc) I.err_acc.assign(n, 0.0);
+  if (I.incremental) {
     // Vxc = Vref + the change; the left-out parts: an element (m, n) is off by at most e_m + e_n
     std::vector<double> cur(n, 0.0);
     for (std::size_t k = 0; k < nblk; ++k)
@@ -1151,20 +1241,25 @@ double XC::evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& Vxc, bool
     double m = 0;
     for (std::size_t j = 0; j < n; ++j) m = std::max(m, I.err_acc[j] + cur[j]);
     I.bound = 2 * m;
-    for (int s = 0; s < ns; ++s) la::axpy(Vxc[s], 1.0, Vold[s]);
-  } else {
-    I.err_acc.assign(n, 0.0);
+    for (int s = 0; inc && s < ns; ++s) la::axpy(Vxc[s], 1.0, Vold[s]);
+  } else
     I.bound = 0;
-  }
-  if (I.incremental) I.Vref = Vxc;
+  if (I.incremental) I.Vref = Vxc, I.Vref_single = single;
   double E = 0, N = 0;
   for (std::size_t k = 0; k < nblk; ++k) E += Eb[k], N += Nb[k];
   impl_->nelec = N;
   I.e_nl = 0;
   if (I.f.vv10_b != 0) {
-    std::vector<Matrix> Vnl;
-    I.e_nl = I.nl_evaluate(*this, D, Vnl);
-    for (int s = 0; s < ns; ++s) la::axpy(Vxc[s], 1.0, Vnl[s]);
+    // near the density of the last pass its potential is kept, with the energy to first order (its derivative)
+    double move = incremental && I.nl_D.size() == D.size() && (single || !I.nl_single) ? 0.0 : 1.0;
+    for (int s = 0; s < ns && move < 1; ++s)
+      for (std::size_t i = 0; i < D[s].a.size(); ++i) move = std::max(move, std::abs(D[s].a[i] - I.nl_D[s].a[i]));
+    if (!(move <= kNlKeep)) I.nl_E = I.nl_evaluate(D, I.nl_V, single), I.nl_D = D, I.nl_single = single;
+    I.e_nl = I.nl_E;
+    for (int s = 0; s < ns; ++s) {
+      la::axpy(Vxc[s], 1.0, I.nl_V[s]);
+      I.e_nl += (pol ? 1 : 2) * (la::dot(D[s], I.nl_V[s]) - la::dot(I.nl_D[s], I.nl_V[s]));
+    }
     E += I.e_nl;
   }
   return E;
@@ -2113,7 +2208,7 @@ void XC::hessian_unrestricted(const Molecule& mol, const Matrix& Da, const Matri
 }
 
 void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, std::vector<Matrix>& dV, double secant,
-                  const std::vector<Matrix>* Co, const std::vector<Matrix>* Y) {
+                  const std::vector<Matrix>* Co, const std::vector<Matrix>* Y, const std::vector<Matrix>* Cn, bool forward) {
   Impl& I = *impl_;
   const int ns = (int)D.size();
   if ((ns != 1 && ns != 2) || dD.size() != D.size()) throw std::invalid_argument("XC::response: one or two spin densities");
@@ -2124,7 +2219,8 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
   if (!analytic_kernel() || (fam == 2 && secant > 0)) {
     // the laplacian meta-GGAs, a libxc without second derivatives, and the secant of a finite part of dD (issue #37:
     // the local meta-GGA kernel can have the wrong curvature along a whole Roothaan step): Vxc along dD by a central
-    // difference, O(h^2) exact for any functional at two XC evaluations
+    // difference, O(h^2) exact for any functional at two XC evaluations. forward: from Vxc(D), for a density step: behind D lies no
+    // density of orbitals, and TPSS there made the step 1e-4 of the right one (sucrose def2-TZVP: four iterations lost)
     double m = 0;
     for (const Matrix& d : dD) m = std::max(m, la::maxabs(d));
     if (m == 0) {
@@ -2135,12 +2231,21 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
     std::vector<Matrix> Dp = D, Dm = D, Vp, Vm;
     for (int s = 0; s < ns; ++s)
       for (std::size_t i = 0; i < D[s].a.size(); ++i) Dp[s].a[i] += h * dD[s].a[i], Dm[s].a[i] -= h * dD[s].a[i];
-    evaluate(Dp, Vp);
-    evaluate(Dm, Vm);
+    // D +- h (Cn Cn^T - D)
+    const Blend bp{Cn, &D, 1 - h, true}, bm{Cn, &D, 1 + h, true};
+    const bool single = secant > 0 && I.Vref_single;
+    if (forward) {
+      bool last = I.f.vv10_b == 0 && I.Vref.size() == D.size() && I.dens_D.size() == D.size();  // Vref: Vxc(D) without VV10
+      for (int s = 0; last && s < ns; ++s) last = I.dens_D[s].a == D[s].a;
+      if (last) Vm = I.Vref;
+      else evaluate(D, Vm, false, single);
+    } else
+      evaluate(Dm, Vm, false, single, Cn ? &bm : nullptr);
+    evaluate(Dp, Vp, false, single, Cn ? &bp : nullptr);
     impl_->nelec = nelec, impl_->e_nl = e_nl;
     dV = std::move(Vp);
     for (int s = 0; s < ns; ++s)
-      for (std::size_t i = 0; i < dV[s].a.size(); ++i) dV[s].a[i] = (dV[s].a[i] - Vm[s].a[i]) / (2 * h);
+      for (std::size_t i = 0; i < dV[s].a.size(); ++i) dV[s].a[i] = (dV[s].a[i] - Vm[s].a[i]) / (forward ? h : 2 * h);
     return;
   }
   // libxc's packed second derivatives per point: rho rho, rho sigma, sigma sigma, rho tau, sigma tau, tau tau
@@ -2267,7 +2372,7 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
           gv[(s * 3 + c) * np + p] = 2 * dvs[2 * s] * gr(grad, s, c) + 2 * vsigma[3 * p + 2 * s] * gr(dgrad, s, c) +
                                      dvs[1] * gr(grad, 1 - s, c) + vsigma[3 * p + 1] * gr(dgrad, 1 - s, c);
     }
-    potential(B, ns, dvr.data(), gv.data(), mg ? dvt.data() : nullptr, nullptr, Vb, Z);
+    potential(B, ns, dvr.data(), gv.data(), mg ? dvt.data() : nullptr, nullptr, Vb);
     const auto c4 = clk::now();
     cpu[tid][0] += secs(c0, c1), cpu[tid][1] += secs(c1, c2) + secs(c3, c3d), cpu[tid][2] += secs(c2, c3),
         cpu[tid][3] += secs(c3d, c4);
@@ -2284,8 +2389,8 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
     std::vector<Matrix> Dp = D, Dm = D, Vp, Vm;
     for (int s = 0; s < ns; ++s)
       for (std::size_t i = 0; i < D[s].a.size(); ++i) Dp[s].a[i] += h * dD[s].a[i], Dm[s].a[i] -= h * dD[s].a[i];
-    I.nl_evaluate(*this, Dp, Vp);
-    I.nl_evaluate(*this, Dm, Vm);
+    I.nl_evaluate(Dp, Vp, false);
+    I.nl_evaluate(Dm, Vm, false);
     for (int s = 0; s < ns; ++s)
       for (std::size_t i = 0; i < dV[s].a.size(); ++i) dV[s].a[i] += (Vp[s].a[i] - Vm[s].a[i]) / (2 * h);
   }
@@ -2296,17 +2401,19 @@ void XC::response(const std::vector<Matrix>& D, const std::vector<Matrix>& dD, s
 //   omega0 = sqrt(C |grad rho|^4 / rho^4 + 4 pi rho / 3),  kappa = b (3 pi / 2) (9 pi)^(-1/6) rho^(1/6),
 //   beta = (3 / b^2)^(3/4) / 32.
 // The sums run over the points with rho >= kNlRho, i = j included (formulas and threshold of pyscf's numint._vv10nlc).
-// Cost: (number of such points)^2 kernel values per call. Returns E and V[s] = dE/dD_s in evaluate's convention; the
-// potential is the same for both spins. Each point's sum is formed by one thread: independent of the thread count.
-double XC::Impl::nl_evaluate(const XC&, const std::vector<Matrix>& D, std::vector<Matrix>& V) {
+// Cost: (number of such points)^2 / 2 pairs per call. Returns E and V[s] = dE/dD_s in
+// evaluate's convention; the potential is the same for both spins. Independent of the thread count.
+// single: the pairs in single precision, three times as fast; E of water off by 9e-11, of alanine by 6e-10 Eh, but with
+// a noise that shows in differences of energies.
+double XC::Impl::nl_evaluate(const std::vector<Matrix>& D, std::vector<Matrix>& V, bool single) {
   Timer tm("xc_nl");
   const Grid& G = nl_grid;
   const int ns = (int)D.size();
   std::vector<double> rho, gr, vr, vs;
   nl_density(D, rho, gr);
-  const double E = nl_kernel(rho, gr, vr, vs, nullptr, nullptr);
+  const double E = nl_kernel(rho, gr, vr, vs, single);
   V = over_blocks(blockbuf, nl_bfs, nl_chunk_end, basis.nbf(), ns, threads, [&](int, std::size_t k, double* Vb) -> const std::vector<std::size_t>* {
-    thread_local std::vector<double> aobuf, vrb, gv, Z;
+    thread_local std::vector<double> aobuf, vrb, gv;
     const std::size_t p0 = G.block[k], np = G.block[k + 1] - p0, nb = nl_bfs[k].size();
     if (nb == 0) return nullptr;
     bool any = false;
@@ -2321,7 +2428,7 @@ double XC::Impl::nl_evaluate(const XC&, const std::vector<Matrix>& D, std::vecto
         vrb[p * ns + s] = vr[p0 + p];
         for (int c = 0; c < 3; ++c) gv[(s * 3 + c) * np + p] = 2 * vs[p0 + p] * gr[3 * (p0 + p) + c];
       }
-    potential(B, ns, vrb.data(), gv.data(), nullptr, nullptr, Vb, Z);
+    potential(B, ns, vrb.data(), gv.data(), nullptr, nullptr, Vb);
     return &nl_bfs[k];
   });
   return E;
@@ -2359,13 +2466,39 @@ void XC::Impl::nl_density(const std::vector<Matrix>& D, std::vector<double>& rho
   ex.rethrow();
 }
 
+// The VV10 sums of nl_kernel over the points i in [i0, i1) and j in [j0, j1), in the precision of f, added to A[3 i ..] and
+// (B not null: the tiles differ) for j as the first point to B[3 j ..]. One division a pair: 1/g + 1/gt = q g' (g + gt)
+// with q = 1 / (g g' gt); the products are ordered so that q^2 is never formed (it can underflow in float).
+template <class R>
+static void nl_tiles(const R* const* f, std::ptrdiff_t i0, std::ptrdiff_t i1, std::ptrdiff_t j0, std::ptrdiff_t j1,
+                     double* A, double* B) {
+  const std::ptrdiff_t n = j1 - j0;
+  const R *px = f[0] + j0, *py = f[1] + j0, *pz = f[2] + j0, *pw = f[3] + j0, *pk = f[4] + j0, *pr = f[5] + j0;
+  R bf[kNlTile] = {}, bu[kNlTile] = {}, bw[kNlTile] = {};
+  for (std::ptrdiff_t i = i0; i < i1; ++i) {
+    const R xi = f[0][i], yi = f[1][i], zi = f[2][i], wi = f[3][i], ki = f[4][i], ri = f[5][i];
+    R sf = 0, su = 0, sw = 0;
+#pragma omp simd reduction(+ : sf, su, sw)
+    for (std::ptrdiff_t j = 0; j < n; ++j) {
+      const R dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
+      const R gp = r2 * pw[j] + pk[j], g = r2 * wi + ki, gt = g + gp;
+      const R q = R(1) / (g * gp * gt), ti = pr[j] * q, tj = ri * q;
+      const R ui = ti * gp * (q * (gt + g)), uj = tj * g * (q * (gt + gp));
+      sf += ti, su += ui, sw += ui * r2;
+      bf[j] += tj, bu[j] += uj, bw[j] += uj * r2;
+    }
+    A[3 * i] += sf, A[3 * i + 1] += su, A[3 * i + 2] += sw;
+  }
+  for (std::ptrdiff_t j = 0; B && j < n; ++j) B[3 * (j0 + j)] += bf[j], B[3 * (j0 + j) + 1] += bu[j], B[3 * (j0 + j) + 2] += bw[j];
+}
+
 // The position derivative (fr): with dx = r_j - r_i, R^2 = |dx|^2 and P = g g' (g + g'), Phi = -3 / (2 P) and
 //   d Phi / d R^2 = 3 / (2 P) (omega0_i / g + omega0_j / g' + (omega0_i + omega0_j) / (g + g')),
 // so dE/dr_i = sum_j w_i rho_i w_j rho_j d Phi_ij / d R^2 2 (r_i - r_j) (i in either slot of the symmetric double sum)
 //            = -3 w_i rho_i sum_j q_ij dx,  q_ij = w_j rho_j / P (omega0_i / g + ...); the sum over i vanishes.
 // dE/dw_i = rho_i (beta + 1/2 F_i) + 1/2 sum_j w_j rho_j rho_i Phi_ji = rho_i (beta + F_i).
 double XC::Impl::nl_kernel(const std::vector<double>& rho, const std::vector<double>& gr, std::vector<double>& vr,
-                           std::vector<double>& vs, std::vector<double>* eg, std::vector<double>* fr) {
+                           std::vector<double>& vs, bool single, std::vector<double>* eg, std::vector<double>* fr) {
   const Grid& G = nl_grid;
   const int nt = threads > 0 ? threads : omp_get_max_threads();
   const std::size_t N = G.size();
@@ -2386,18 +2519,37 @@ double XC::Impl::nl_kernel(const std::vector<double>& rho, const std::vector<dou
     kap[m] = kvv * std::pow(R, 1.0 / 6);
     rw[m] = G.w[i] * R;
   }
+  // the inner points: the outer ones, or with a symmetry their images under all h operations, each with 1/h of the
+  // weight. |r_i - g r_j| = |g^-1 r_i - r_j| keeps the double sum symmetric in i and j, so the formulas of the
+  // potential, dE/dw and dE/dr (with respect to the unique points) are the same with the inner sum over the images
+  std::vector<double> xim, yim, zim, wim, kim, rim;
+  if (!nl_images.empty()) {
+    const double h = (double)nl_images.size();
+    for (const SymmetryOperation& g : nl_images)
+      for (std::ptrdiff_t m = 0; m < M; ++m) {
+        std::vector<double>* const to[3] = {&xim, &yim, &zim};
+        for (int c = 0; c < 3; ++c)
+          to[c]->push_back(g.W[3 * c] * x[m] + g.W[3 * c + 1] * y[m] + g.W[3 * c + 2] * z[m] + g.t[c]);
+        wim.push_back(w0[m]), kim.push_back(kap[m]), rim.push_back(rw[m] / h);
+      }
+  }
   {
-    const double *px = x.data(), *py = y.data(), *pz = z.data(), *pw = w0.data(), *pk = kap.data(), *pr = rw.data();
-    if (!fr) {
+    const double *px = x.data(), *py = y.data(), *pz = z.data(), *pw = w0.data(), *pk = kap.data();
+    const bool img = !nl_images.empty();
+    const double *jx = img ? xim.data() : px, *jy = img ? yim.data() : py, *jz = img ? zim.data() : pz,
+                 *jw = img ? wim.data() : pw, *jk = img ? kim.data() : pk, *jr = img ? rim.data() : rw.data();
+    const std::ptrdiff_t Mj = img ? (std::ptrdiff_t)rim.size() : M;
+    if (img && !fr) {
+      // images: the inner points are others than the outer ones, so each pair is summed for its outer point only, in double
 #pragma omp parallel for schedule(static) num_threads(nt)
       for (std::ptrdiff_t i = 0; i < M; ++i) {
         const double xi = px[i], yi = py[i], zi = pz[i], wi = pw[i], ki = pk[i];
         double sf = 0, su = 0, sw = 0;
 #pragma omp simd reduction(+ : sf, su, sw)
-        for (std::ptrdiff_t j = 0; j < M; ++j) {
-          const double dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
-          const double gp = r2 * pw[j] + pk[j], g = r2 * wi + ki, gt = g + gp;
-          double t = pr[j] / (g * gp * gt);
+        for (std::ptrdiff_t j = 0; j < Mj; ++j) {
+          const double dx = jx[j] - xi, dy = jy[j] - yi, dz = jz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
+          const double gp = r2 * jw[j] + jk[j], g = r2 * wi + ki, gt = g + gp;
+          double t = jr[j] / (g * gp * gt);
           sf += t;
           t *= 1 / g + 1 / gt;
           su += t;
@@ -2405,6 +2557,42 @@ double XC::Impl::nl_kernel(const std::vector<double>& rho, const std::vector<dou
         }
         F[i] = -1.5 * sf, U[i] = su, W[i] = sw;
       }
+    } else if (!fr) {
+      // each pair of tiles once, for both its points. Round d pairs tile a with tile a + d (cyclic): every tile is then
+      // once the first (sums in A) and once the second (sums in B) of a pair, so no two threads write the same element
+      // and the order of the additions does not depend on the thread count
+      const double* src[6] = {px, py, pz, pw, pk, rw.data()};
+      std::vector<float> f[6];
+      const float* fs[6];
+      for (int c = 0; c < 6; ++c) f[c].assign(src[c], src[c] + M), fs[c] = f[c].data();
+      const std::ptrdiff_t T = (M + kNlTile - 1) / kNlTile;
+      std::vector<double> A(3 * M, 0.0), B(3 * M, 0.0), box(6 * T);
+      for (std::ptrdiff_t a = 0; a < T; ++a)
+        for (int c = 0; c < 3; ++c) {
+          const auto [lo, hi] = std::minmax_element(src[c] + a * kNlTile, src[c] + std::min(M, (a + 1) * kNlTile));
+          box[6 * a + c] = *lo, box[6 * a + 3 + c] = *hi;
+        }
+      const auto far = [&](std::ptrdiff_t a, std::ptrdiff_t b) {
+        double r2 = 0;
+        for (int c = 0; c < 3; ++c) {
+          const double d = std::max({0.0, box[6 * a + c] - box[6 * b + 3 + c], box[6 * b + c] - box[6 * a + 3 + c]});
+          r2 += d * d;
+        }
+        return r2 > kNlFar * kNlFar;
+      };
+#pragma omp parallel num_threads(nt)
+      for (std::ptrdiff_t d = 0; d <= T / 2; ++d) {
+#pragma omp for schedule(static)
+        for (std::ptrdiff_t a = 0; a < T; ++a) {
+          const std::ptrdiff_t b = (a + d) % T;
+          if (2 * d == T && a >= b) continue;  // the last round of an even T names every pair twice
+          const std::ptrdiff_t i0 = a * kNlTile, i1 = std::min(M, i0 + kNlTile), j0 = b * kNlTile, j1 = std::min(M, j0 + kNlTile);
+          if (single || far(a, b)) nl_tiles(fs, i0, i1, j0, j1, A.data(), d > 0 ? B.data() : nullptr);
+          else nl_tiles(src, i0, i1, j0, j1, A.data(), d > 0 ? B.data() : nullptr);
+        }
+      }
+      for (std::ptrdiff_t i = 0; i < M; ++i)
+        F[i] = -1.5 * (A[3 * i] + B[3 * i]), U[i] = A[3 * i + 1] + B[3 * i + 1], W[i] = A[3 * i + 2] + B[3 * i + 2];
     } else {
       // the same sums and those of the position derivative (one pass per gradient: no need to share the loop above)
       double* pq = Q.data();
@@ -2413,15 +2601,15 @@ double XC::Impl::nl_kernel(const std::vector<double>& rho, const std::vector<dou
         const double xi = px[i], yi = py[i], zi = pz[i], wi = pw[i], ki = pk[i];
         double sf = 0, su = 0, sw = 0, qx = 0, qy = 0, qz = 0;
 #pragma omp simd reduction(+ : sf, su, sw, qx, qy, qz)
-        for (std::ptrdiff_t j = 0; j < M; ++j) {
-          const double dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
-          const double gp = r2 * pw[j] + pk[j], g = r2 * wi + ki, gt = g + gp;
-          const double t = pr[j] / (g * gp * gt), ig = 1 / g, igt = 1 / gt;
+        for (std::ptrdiff_t j = 0; j < Mj; ++j) {
+          const double dx = jx[j] - xi, dy = jy[j] - yi, dz = jz[j] - zi, r2 = dx * dx + dy * dy + dz * dz;
+          const double gp = r2 * jw[j] + jk[j], g = r2 * wi + ki, gt = g + gp;
+          const double t = jr[j] / (g * gp * gt), ig = 1 / g, igt = 1 / gt;
           sf += t;
           const double u = t * (ig + igt);
           su += u;
           sw += u * r2;
-          const double q = t * (wi * ig + pw[j] / gp + (wi + pw[j]) * igt);
+          const double q = t * (wi * ig + jw[j] / gp + (wi + jw[j]) * igt);
           qx += q * dx, qy += q * dy, qz += q * dz;
         }
         F[i] = -1.5 * sf, U[i] = su, W[i] = sw;
@@ -2460,7 +2648,7 @@ void XC::Impl::nl_gradient(const Molecule& mol, const std::vector<Matrix>& D, bo
   const std::size_t na = mol.atoms.size(), nblk = G.nblocks(), N = G.size();
   std::vector<double> rho, gr, vr, vs, eg, fr;
   nl_density(D, rho, gr);
-  nl_kernel(rho, gr, vr, vs, grid_response ? &eg : nullptr, grid_response ? &fr : nullptr);
+  nl_kernel(rho, gr, vr, vs, false, grid_response ? &eg : nullptr, grid_response ? &fr : nullptr);
   std::vector<double> gb(nblk * 3 * na, 0.0);  // per block, summed in block order
   OmpExceptions ex;
   blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)

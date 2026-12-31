@@ -15,6 +15,9 @@
 
 namespace dusk {
 
+class BasisSymmetry;
+class SymmetryGroup;
+
 /// K on a grid: K~ = X^T (A . (W X P D)), K = (K~ + K~^T) / 2 (P = S_n^-1 S with Options::cosx_overlap_fit, else 1);
 /// J from the builder `j`. Linear in D. The basis must outlive the builder.
 class CosxBuilder final : public JKBuilder {
@@ -24,9 +27,11 @@ class CosxBuilder final : public JKBuilder {
   /// Throws std::invalid_argument for sizes that do not match, std::runtime_error if the grid overlap S_n is singular
   /// or ill-conditioned (smallest eigenvalue relative to S below 1e-2; overlap fit only). plan: the point-potential
   /// plan of another builder of the same basis (null: a new one).
+  /// sym (points of the unique atoms only, weights times the orbit sizes; docs/symmetry.md): the grid overlap is
+  /// averaged over the group, and K is then a skeleton. Used in the constructor only.
   CosxBuilder(const bite::Basis& basis, std::vector<double> points, std::vector<double> weights, const Options& opt,
-              double omega, std::unique_ptr<JKBuilder> j,
-              std::shared_ptr<const bite::PointPotentialPlan> plan = nullptr);
+              double omega, std::shared_ptr<JKBuilder> j,
+              std::shared_ptr<const bite::PointPotentialPlan> plan = nullptr, const BasisSymmetry* sym = nullptr);
   ~CosxBuilder() override;
 
   void build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) override;
@@ -60,15 +65,31 @@ class CosxBuilder final : public JKBuilder {
   /// Screening threshold of the K contraction (bite's |A| |F| bound per pair and point).
   void set_k_threshold(double t) { exec_.screening.threshold = t; }
   void set_single_below(double b) { exec_.single_below = b; }
+  /// Potentials of the coarse grid kept between builds in up to `bytes` (FockModel: what memory_mb leaves after the rest).
+  /// They depend on the geometry only; the build on the final grid corrects what their 16 bits leave.
+  void set_store(std::size_t bytes) { (coarse_ ? *coarse_ : *this).store_bytes_ = bytes; }
+  std::size_t store_bytes() const {
+    std::size_t b = 0;
+    for (const auto& s : (coarse_ ? *coarse_ : *this).store_)
+      if (s) b += s->memory_bytes();
+    return b;
+  }
+  /// The plan, the J builder and the matrices of one batch of points (X, F, G).
+  std::size_t base_bytes() const { return plan_bytes() + (j_ ? j_->memory_bytes() : 0) + 24 * batch_ * basis_.nbf(); }
   std::shared_ptr<const bite::PointPotentialPlan> plan() const { return plan_; }
   /// The J builder (null for a short-range builder) and the operator of K (bite::ExecOptions::omega).
   JKBuilder* j_builder() const { return j_.get(); }
+  /// The same, to be shared with another builder of the basis
+  std::shared_ptr<JKBuilder> shared_j() const { return j_; }
+  const std::vector<double>& points() const { return xyz_; }  ///< 3 per point
+  const std::vector<double>& weights() const { return w_; }
   double omega() const { return exec_.omega; }
 
   /// The DFT grid the points came from (make_cosx): dft::make_grid(mol, level, threads, radial) gave `full` points,
   /// `kept` are the indices of this builder's points in it (after pruning, ascending) and `atom` the atom of each point.
-  /// Needed for the grid response of gradient().
-  void set_grid_origin(int level, int radial, std::size_t full, std::vector<std::size_t> kept, std::vector<int> atom);
+  /// Needed for the grid response of gradient(). multiplicity: the argument of make_grid.
+  void set_grid_origin(int level, int radial, std::size_t full, std::vector<std::size_t> kept, std::vector<int> atom,
+                       std::vector<double> multiplicity = {});
 
   /// g (natom x 3) += f d/dR sum_s Tr(D_s K[D_s]) for symmetric D_s (the converged densities), K of THIS builder's points
   /// (the final grid of a schedule; the coarse builder is never used), docs/cosx.md "Gradient". grid_response: the points
@@ -107,9 +128,13 @@ class CosxBuilder final : public JKBuilder {
   double fit_eig_[2] = {0, 0};
   Matrix P_;
   std::shared_ptr<const bite::PointPotentialPlan> plan_;
-  std::unique_ptr<JKBuilder> j_;
+  std::shared_ptr<JKBuilder> j_;
   std::unique_ptr<CosxBuilder> coarse_;
+  std::vector<double> origin_mult_;
   std::size_t plan_budget_;
+  mutable int builds_ = 0;
+  std::size_t store_bytes_ = 0;  ///< for store_, one per batch of points
+  mutable std::vector<std::unique_ptr<bite::PointPotentialStore>> store_;
   int origin_level_ = 0, origin_radial_ = 0;  // set_grid_origin (level 0: none)
   std::size_t origin_full_ = 0;
   std::vector<std::size_t> kept_;
@@ -120,7 +145,11 @@ class CosxBuilder final : public JKBuilder {
 /// a J builder: RI-J with `aux`, else the four-index builder JKMethod::Auto gives without an auxiliary basis.
 /// For omega != 0 no J builder (FockModel asks only for the short-range K). With Options::cosx_grid_schedule (omega == 0
 /// only) also the coarse builder (CosxBuilder::set_coarse; docs/cosx.md, "Grid schedule").
+/// group and sym (both or neither): both grids of the unique atoms only (the builder's K is then a skeleton). j, plan:
+/// those of another builder of this basis and omega, instead of new ones.
 std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
-                                     const Options& opt, double omega);
+                                     const Options& opt, double omega, const SymmetryGroup* group = nullptr,
+                                     const BasisSymmetry* sym = nullptr, std::shared_ptr<JKBuilder> j = nullptr,
+                                     std::shared_ptr<const bite::PointPotentialPlan> plan = nullptr);
 
 }  // namespace dusk

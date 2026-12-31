@@ -24,6 +24,7 @@
 #include "dusk/mp2.hpp"
 #include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
+#include "dusk/symmetry.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -101,6 +102,47 @@ TEST_CASE("cli: HF and PBE energies equal the C++ API") {
     CHECK(c.json.find("\"error\"") == std::string::npos);
     CHECK(std::abs(numbers(c.json, "\"scf\"", "energy", 1)[0] - r.energy) < kTol);
   }
+}
+
+TEST_CASE("cli: symmetry=auto gives the energy of symmetry=off on the symmetrised coordinates (water, benzene)") {
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"4", "3\n\nO 0 0 0.1178\nH 0 0.7555 -0.4712\nH 0 -0.7555 -0.4712\n"},
+      {"24", "12\n\nC 1.39 0 0\nH 2.47 0 0\nC 0.695 1.2038 0\nH 1.235 2.1391 0\nC -0.695 1.2038 0\n"
+             "H -1.235 2.1391 0\nC -1.39 0 0\nH -2.47 0 0\nC -0.695 -1.2038 0\nH -1.235 -2.1391 0\n"
+             "C 0.695 -1.2038 0\nH 1.235 -2.1391 0\n"}};
+  for (const auto& [order, text] : cases) {
+    CAPTURE(order);
+    const std::string raw = (temp_dir() / ("sym" + order + ".xyz")).string();
+    const std::string exact = (temp_dir() / ("sym" + order + "x.xyz")).string();
+    std::ofstream(raw) << text;
+    Molecule m = read_xyz(raw);
+    CHECK(find_symmetry(m, 1e-3).size() == static_cast<std::size_t>(std::stoi(order)));
+    {
+      std::ofstream f(exact);
+      f.precision(17);
+      f << m.atoms.size() << "\n\n";
+      for (const auto& a : m.atoms)
+        f << bite::element_symbol(a.Z) << ' ' << a.position[0] / bite::bohr_per_angstrom << ' ' << a.position[1] / bite::bohr_per_angstrom << ' '
+          << a.position[2] / bite::bohr_per_angstrom << "\n";
+    }
+    auto args = [](const std::string& xyz) {
+      return std::vector<std::string>{"xyz=" + xyz, "basis=def2-svp", "convergence=tight", "integral_threshold=1e-14"};
+    };
+    const Run off = cli(args(exact), "so");
+    auto a = args(raw);
+    a.push_back("symmetry=auto");
+    const Run on = cli(a, "sa");
+    REQUIRE(off.exit == 0);
+    REQUIRE(on.exit == 0);
+    CHECK(off.json.find("symmetry_order") == std::string::npos);
+    CHECK(numbers(on.json, "\"scf\"", "symmetry_order", 1)[0] == std::stoi(order));
+    const double d = std::abs(numbers(on.json, "\"scf\"", "energy", 1)[0] - numbers(off.json, "\"scf\"", "energy", 1)[0]);
+    MESSAGE("order " << order << " |dE| " << d);
+    CHECK(d < 1e-9);
+  }
+  auto bad = base("hf", "sto-3g");
+  bad.push_back("symmetry_tolerance=0.01");
+  CHECK(cli(bad, "sb").exit == 2);
 }
 
 TEST_CASE("cli: X2C key changes the energy exactly as Options::relativity does") {

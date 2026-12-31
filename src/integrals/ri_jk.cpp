@@ -15,6 +15,7 @@
 
 #include "core/omp_exceptions.hpp"
 #include "core/linalg.hpp"
+#include "core/symmetry.hpp"
 #include "core/timer.hpp"
 #include "integrals/jk_builders.hpp"
 
@@ -126,11 +127,11 @@ std::vector<RIBuilder::Batch> make_batches(const bite::Basis& basis, const std::
 // 8 / 24 threads); each t is written by one thread, Z does not depend on the thread count. zero: Z[t] is cleared by its
 // thread first (a serial clear of Z, up to temp_bytes_, was 2 to 4 ms per build of alanine def2-TZVP at 16 threads).
 // R = float: the single-precision K of RIBuilder::set_low_precision (B rows rounded to float in the gather, sgemm).
-inline void gemm_tn(int m, int n, int k, const double* a, int lda, const double* b, int ldb, double* c, int ldc) {
-  cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, m, n, k, 1.0, a, lda, b, ldb, 1.0, c, ldc);
+inline void gemm_tn(int m, int n, int k, const double* a, int lda, const double* b, int ldb, double* c, int ldc, double beta = 1) {
+  cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, m, n, k, 1.0, a, lda, b, ldb, beta, c, ldc);
 }
-inline void gemm_tn(int m, int n, int k, const float* a, int lda, const float* b, int ldb, float* c, int ldc) {
-  cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, m, n, k, 1.0f, a, lda, b, ldb, 1.0f, c, ldc);
+inline void gemm_tn(int m, int n, int k, const float* a, int lda, const float* b, int ldb, float* c, int ldc, double beta = 1) {
+  cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, m, n, k, 1.0f, a, lda, b, ldb, (float)beta, c, ldc);
 }
 inline void gemm_nt(int m, int n, int k, const double* a, int lda, const double* b, int ldb, double* c, int ldc) {
   cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, m, n, k, 1.0, a, lda, b, ldb, 1.0, c, ldc);
@@ -178,15 +179,65 @@ void half_transform(const T* B, std::size_t naux, const RIBuilder::Rows& rows, s
   ex.rethrow();
 }
 
+// V[mu][i] += sum_{nu Q} B[mu nu][Q] X[nu][i][Q] for the columns [c0, c1) of X, whose rows have r columns of q values; B has na
+// values a row, of which q from qb on are used
+template <class T, class R>
+void contract_rows(const T* B, std::size_t na, const RIBuilder::Rows& rows, const R* X, std::size_t r, std::size_t qb, std::size_t q,
+                   std::size_t c0, std::size_t c1, dusk::Matrix& V, int nt) {
+  const std::size_t n = V.rows, o = c1 - c0;
+  // groups of g target functions share one read of X[nu]
+  const std::size_t g = std::clamp<std::size_t>(n / (4 * (std::size_t)nt), 8, 48);
+  OmpExceptions ex;
+  dusk::blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(nt)
+  {
+    const int old = dusk::blas::set_num_threads_local(1);
+    std::vector<R> b, v;
+#pragma omp for schedule(dynamic, 1)
+    for (std::ptrdiff_t m0 = 0; m0 < (std::ptrdiff_t)n; m0 += g) ex.run([&] {
+      const std::size_t m = std::min(g, n - m0);
+      b.resize(m * q), v.assign(m * o, R(0));
+      std::vector<std::vector<std::pair<std::uint32_t, std::size_t>>> of(n);  // nu -> (mu - m0, row of B)
+      for (std::size_t x = 0; x < m; ++x)
+        for (std::size_t j = rows.ptr[m0 + x]; j < rows.ptr[m0 + x + 1]; ++j) of[rows.src[j]].emplace_back((std::uint32_t)x, rows.row[j]);
+      std::size_t terms = 0;
+      const auto flush = [&] {
+        for (std::size_t x = 0; x < m; ++x)
+          for (std::size_t i = 0; i < o; ++i) V(m0 + x, i) += v[x * o + i];
+        std::fill(v.begin(), v.end(), R(0)), terms = 0;
+      };
+      for (std::size_t nu = 0; nu < n; ++nu) {
+        if (of[nu].empty()) continue;
+        std::fill(b.begin(), b.end(), R(0));
+        for (const auto& [x, row] : of[nu]) {
+          std::copy_n(B + row * na + qb, q, b.data() + x * q);
+        }
+        gemm_nt((int)m, (int)o, (int)q, b.data(), (int)q, X + (nu * r + c0) * q, (int)q, v.data(), (int)o);
+        if ((terms += q) >= 4096) flush();  // sums in single precision stay short (see exchange_occ)
+      }
+      flush();
+    });
+    dusk::blas::set_num_threads_local(old);
+  }
+  ex.rethrow();
+}
+
 // float B: the rows in kJBlocks fixed blocks (a rule of nrow alone, not of the thread count), each block's partial gamma
 // summed in row order, the partials added in block order: gamma is the same bit for bit run to run and for every thread
 // count. (Per-thread partials merged under omp critical in arrival order made ri_single_precision energies differ from
 // run to run at > 1 thread, Y6.) The partials take kJBlocks x naux doubles (64 x 8 bytes per auxiliary function).
 constexpr std::size_t kJBlocks = 64;
-// gamma[q] = sum_row d[row] B[row][q], then gamma := X X^T gamma if X (raw integrals: the metric), then
+// gamma := X X^T gamma
+void metric_step(const double* X, std::size_t naux, double* gamma) {
+  std::vector<double> t(naux);
+  cblas_dgemv(CblasRowMajor, CblasTrans, (int)naux, (int)naux, 1.0, X, (int)naux, gamma, 1, 0.0, t.data(), 1);
+  cblas_dgemv(CblasRowMajor, CblasNoTrans, (int)naux, (int)naux, 1.0, X, (int)naux, t.data(), 1, 0.0, gamma, 1);
+}
+// gamma[q] = sum_row d[row] B[row][q], then metric(gamma) (raw integrals and the short range: the metric; else nothing), then
 // j[row] = sum_q B[row][q] gamma[q]. Sequential dgemv per block of rows on the thread that touched them first (static)
+template <class Metric>
 void coulomb_rows(const double* B, std::size_t nrow, std::size_t naux, const double* d, double* gamma, double* j, int nt,
-                  const double* X = nullptr) {
+                  Metric&& metric) {
   const std::size_t nb = std::clamp<std::size_t>(nrow, 1, kJBlocks);
   auto row = [&](std::size_t b) { return b * nrow / nb; };
   std::vector<double> part(nb * naux);
@@ -202,10 +253,7 @@ void coulomb_rows(const double* B, std::size_t nrow, std::size_t naux, const dou
     {
       std::fill_n(gamma, naux, 0.0);
       for (std::size_t b = 0; b < nb; ++b) cblas_daxpy((int)naux, 1.0, part.data() + b * naux, 1, gamma, 1);
-      if (X) {
-        cblas_dgemv(CblasRowMajor, CblasTrans, (int)naux, (int)naux, 1.0, X, (int)naux, gamma, 1, 0.0, part.data(), 1);
-        cblas_dgemv(CblasRowMajor, CblasNoTrans, (int)naux, (int)naux, 1.0, X, (int)naux, part.data(), 1, 0.0, gamma, 1);
-      }
+      metric(gamma);
     }
 #pragma omp for schedule(static)
     for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)nb; ++b)
@@ -214,7 +262,9 @@ void coulomb_rows(const double* B, std::size_t nrow, std::size_t naux, const dou
     dusk::blas::set_num_threads_local(old);
   }
 }
-void coulomb_rows(const float* B, std::size_t nrow, std::size_t naux, const double* d, double* gamma, double* j, int nt) {
+template <class Metric>
+void coulomb_rows(const float* B, std::size_t nrow, std::size_t naux, const double* d, double* gamma, double* j, int nt,
+                  Metric&& metric) {
   const std::size_t nb = std::clamp<std::size_t>(nrow, 1, kJBlocks), per = (nrow + nb - 1) / nb;
   std::vector<double> part(nb * naux);
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nt)
@@ -229,12 +279,59 @@ void coulomb_rows(const float* B, std::size_t nrow, std::size_t naux, const doub
     for (std::size_t b = 0; b < nb; ++b) s += part[b * naux + q];
     gamma[q] = s;
   }
+  metric(gamma);
 #pragma omp parallel for schedule(static) num_threads(nt)
   for (std::ptrdiff_t r = 0; r < (std::ptrdiff_t)nrow; ++r) {
     double s = 0;
     for (std::size_t q = 0; q < naux; ++q) s += B[r * naux + q] * gamma[q];
     j[r] = s;
   }
+}
+
+// Rows out[row][P] -> sum_P out[row][P] X[P][Q] as BITE's apply_inverse_root does it: blocks of the nonzero rows that do not
+// depend on the thread count, one sequential dtrmm / dgemm each, OpenMP over the blocks: the same B for every thread count.
+// Rows that are exact zeros (screened pairs) stay zeros. tri: X is upper triangular; else its first nd columns are zero.
+// Up to 512 rows a block: X is streamed once per block, and with BITE's 128 the threads wait for it (i7-4790K, 4 threads,
+// 4316 auxiliary functions: 102 GFlop/s, with 512 179; BITE's column tiles 160).
+void apply_root(const double* X, bool tri, std::size_t nd, std::size_t n, std::size_t nrow, double* out, int nt) {
+  std::vector<std::size_t> rows;
+  rows.reserve(nrow);
+  for (std::size_t r = 0; r < nrow; ++r)
+    if (std::any_of(out + r * n, out + (r + 1) * n, [](double v) { return v != 0.0; })) rows.push_back(r);
+  const std::size_t bs = std::clamp<std::size_t>(rows.size() / 256, 64, 512);
+  const std::ptrdiff_t nb = (std::ptrdiff_t)((rows.size() + bs - 1) / bs);
+  OmpExceptions ex;  // bad_alloc of a block buffer ends the build with the exception, not the process
+  dusk::blas::ThreadScope serial_blas(1);  // sequential BLAS per block (OpenBLAS: one global count)
+#pragma omp parallel num_threads(nt)
+  {
+    const int old = dusk::blas::set_num_threads_local(1);
+    std::vector<double> t, r;
+#pragma omp for schedule(dynamic, 1)
+    for (std::ptrdiff_t b = 0; b < nb; ++b) ex.run([&] {
+      const std::size_t k0 = (std::size_t)b * bs, m = std::min(bs, rows.size() - k0);
+      if (tri && rows[k0 + m - 1] - rows[k0] == m - 1) {  // consecutive: in place
+        cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, (int)m, (int)n, 1.0, X, (int)n,
+                    out + rows[k0] * n, (int)n);
+        return;
+      }
+      t.resize(m * n);
+      for (std::size_t k = 0; k < m; ++k) std::copy_n(out + rows[k0 + k] * n, n, t.data() + k * n);
+      const double* res = t.data();
+      if (tri) {
+        cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, (int)m, (int)n, 1.0, X, (int)n,
+                    t.data(), (int)n);
+      } else {  // eigen path: the first nd columns of X (dropped modes) are zero
+        r.assign(m * n, 0.0);
+        if (nd < n)
+          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)m, (int)(n - nd), (int)n, 1.0, t.data(), (int)n,
+                      X + nd, (int)n, 0.0, r.data() + nd, (int)n);
+        res = r.data();
+      }
+      for (std::size_t k = 0; k < m; ++k) std::copy_n(res + k * n, n, out + rows[k0 + k] * n);
+    });
+    dusk::blas::set_num_threads_local(old);
+  }
+  ex.rethrow();
 }
 
 #if defined(DUSK_BITE_NO_BLAS)
@@ -263,67 +360,41 @@ const double* inverse_root(const bite::DensityFitter& fit, std::vector<double>& 
 }
 #endif
 
-// B rows of a list of shell pairs, as bite::DensityFitter::b_tensor_pairs. A BITE built without BLAS (BITE_BLAS=NONE,
+// B rows of a list of shell pairs, as bite::DensityFitter::b_tensor_pairs (xu: with this in place of X). A BITE built without BLAS (BITE_BLAS=NONE,
 // config B: DUSK's cblas is OpenBLAS) multiplies by the inverse root X with its own scalar loops (one row at a time,
 // 60 % of a config-B sucrose def2-SVP RI-HF run, 12 s of the 20 s; B tensor 8x config A): there BITE computes only the
-// three-index integrals and X, and the product runs here with DUSK's cblas, the way BITE's apply_inverse_root does
-// it with a BLAS (fixed blocks of the nonzero rows, sequential dtrmm / dgemm per block, OpenMP over the blocks: the
-// same B for every thread count). Rows that are exact zeros (screened pairs) stay zeros.
+// three-index integrals and X, and the product runs here with DUSK's cblas (apply_root).
 void b_tensor_pairs(const bite::DensityFitter& fit, const bite::Basis& basis, const std::vector<bite::ShellPair>& pairs,
-                    double* out, int nt, std::vector<double>& xroot) {
+                    double* out, int nt, std::vector<double>& xroot, const std::vector<double>& xu) {
 #if !defined(DUSK_BITE_NO_BLAS)
-  (void)nt, (void)xroot;
-  fit.b_tensor_pairs(basis, pairs, out);
-#else
+  (void)xroot;
+  if (xu.empty()) return fit.b_tensor_pairs(basis, pairs, out);
+#endif
   const std::size_t n = fit.naux(), len = bite::pair_blocks_size(basis, fit.aux(), pairs);
   if (n == 0 || len == 0) return;
   bite::coulomb_3c_pairs(basis, fit.aux(), pairs, out, fit.options().exec);
-  const std::size_t nrow = len / n, nd = fit.info().ndropped, bs = n > 2048 ? 128 : 64;  // BITE's block rule
-  const double* X = inverse_root(fit, xroot);
   const bool tri = fit.info().method == bite::FitInfo::Method::Cholesky;  // X = L^-T, upper triangular
-  std::vector<std::size_t> rows;
-  rows.reserve(nrow);
-  for (std::size_t r = 0; r < nrow; ++r)
-    if (std::any_of(out + r * n, out + (r + 1) * n, [](double v) { return v != 0.0; })) rows.push_back(r);
-  const std::ptrdiff_t nb = (std::ptrdiff_t)((rows.size() + bs - 1) / bs);
-  OmpExceptions ex;  // bad_alloc of a block buffer ends the build with the exception, not the process
-  dusk::blas::ThreadScope serial_blas(1);  // sequential BLAS per block (OpenBLAS: one global count)
-#pragma omp parallel num_threads(nt)
-  {
-    std::vector<double> t, r;
-#pragma omp for schedule(dynamic, 1)
-    for (std::ptrdiff_t b = 0; b < nb; ++b) ex.run([&] {
-      const std::size_t k0 = (std::size_t)b * bs, m = std::min(bs, rows.size() - k0);
-      t.resize(m * n);
-      for (std::size_t k = 0; k < m; ++k) std::copy_n(out + rows[k0 + k] * n, n, t.data() + k * n);
-      const double* res = t.data();
-      if (tri) {
-        cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, (int)m, (int)n, 1.0, X, (int)n,
-                    t.data(), (int)n);
-      } else {  // eigen path: the first nd columns of X (dropped modes) are zero
-        r.assign(m * n, 0.0);
-        if (nd < n)
-          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)m, (int)(n - nd), (int)n, 1.0, t.data(), (int)n,
-                      X + nd, (int)n, 0.0, r.data() + nd, (int)n);
-        res = r.data();
-      }
-      for (std::size_t k = 0; k < m; ++k) std::copy_n(res + k * n, n, out + rows[k0 + k] * n);
-    });
-  }
-  ex.rethrow();
+#if defined(DUSK_BITE_NO_BLAS)
+  const double* X = xu.empty() ? inverse_root(fit, xroot) : xu.data();
+#else
+  const double* X = xu.data();
 #endif
+  apply_root(X, tri, fit.info().ndropped, n, len / n, out, nt);
 }
 
 }  // namespace
 
 RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
-                     bool single)
+                     bool single, const RISymmetry* sym, double sr, double omega_sr)
     : basis_(basis), threads_(opt.threads), nd_(opt.reference == Reference::Restricted ? 1 : 2),
       thread_bytes_(thread_buffer_bytes(basis.nbf(), aux.nbf(), nd_, opt.threads)),
       // the per-thread buffers come first; if they leave nothing, B is direct with one row per batch and one column of Z per pass
       budget_(std::max(0.0, 0.75 * opt.memory_mb * kMB - static_cast<double>(thread_bytes_))),
       temp_bytes_(static_cast<std::size_t>(std::min(opt.memory_mb / 4, 256.0) * kMB)), fitter_(make_fitter(aux, opt, omega)),
-      scratch_dir_(opt.scratch_dir), meter_(opt.spill, opt.verbosity, "RI-K tensor B"), verbosity_(opt.verbosity) {
+      sr_(sr), omega_sr_(omega_sr), scratch_dir_(opt.scratch_dir), meter_(opt.spill, opt.verbosity, "RI-K tensor B"),
+      verbosity_(opt.verbosity) {
+  if (sr_ != 0 && sym) throw std::invalid_argument("RIBuilder: no short range in a builder of the unique auxiliary shells");
+  if (sr_ != 0) short_range_metric(opt);
   Timer tm("ri_btensor");
   const auto pairs = bite::coulomb_3c_significant_pairs(basis, aux, fit_options(opt, omega).exec);
   std::size_t rows = 0;
@@ -332,7 +403,16 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
     rows += a * c;
     kept_ += p.i == p.j ? a * (a + 1) / 2 : a * c;
   }
-  const std::size_t na = fitter_.naux(), elem = single ? sizeof(float) : sizeof(double);
+  ncol_ = fitter_.naux(), q0_ = fitter_.info().ndropped;
+  if (sym) {
+    sym_ = sym->aux;
+    const std::vector<std::size_t>& shells = sym_->unique_shells();
+    for (std::size_t u = 0; u < shells.size(); ++u)
+      for (int k = 0; k < aux.shell(shells[u]).nfunc; ++k)
+        cols_.push_back(aux.offset(shells[u]) + k), mult_.push_back(static_cast<double>(sym_->orbit_sizes()[u]));
+    ncol_ = cols_.size(), q0_ = 0;  // the symmetric root has no zero columns
+  }
+  const std::size_t na = ncol_, elem = single ? sizeof(float) : sizeof(double);
   // B's pages are touched first by the threads, rows split as the row loops of J (schedule static) split them: a
   // serial zero put the whole tensor on the memory of the calling thread's socket, so on two sockets RI-J (bound by
   // memory bandwidth) read half of it remotely, and the zeroing itself was serial
@@ -340,13 +420,19 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
 #pragma omp parallel for schedule(static) num_threads(team(threads_))
     for (std::ptrdiff_t r = 0; r < (std::ptrdiff_t)rows; ++r) std::fill_n(p + (std::size_t)r * na, na, 0);
   };
+  if (sym_ && static_cast<double>(rows) * na * elem > budget_)
+    throw std::runtime_error("RIBuilder: the tensor of the unique auxiliary shells does not fit memory_mb");
   if (static_cast<double>(rows) * na * elem <= budget_) {
     batches_ = make_batches(basis, pairs, rows);
-    if (!single) {
+    if (sym_) {
+      if (single) B32_.resize(rows * na), first_touch(B32_.data());
+      else B_.resize(rows * na), first_touch(B_.data());
+      reduced_tensor(aux, pairs, sym->exchange);
+    } else if (!single) {
       B_.resize(rows * na);
       first_touch(B_.data());
 #if defined(DUSK_BITE_NO_BLAS)
-      b_tensor_pairs(fitter_, basis, pairs, B_.data(), team(threads_), xroot_);
+      b_tensor_pairs(fitter_, basis, pairs, B_.data(), team(threads_), xroot_, xu_);
 #else
       if (!B_.empty()) bite::coulomb_3c_pairs(basis, aux, pairs, B_.data(), fitter_.options().exec), raw_ = true;
 #endif
@@ -356,13 +442,14 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
       std::size_t at = 0;
       for (const auto& b : make_batches(basis, pairs, std::max<std::size_t>(1, temp_bytes_ / (8 * na)))) {
         buf_.resize(b.nrow * na);
-        b_tensor_pairs(fitter_, basis, b.pairs, buf_.data(), team(threads_), xroot_);
+        b_tensor_pairs(fitter_, basis, b.pairs, buf_.data(), team(threads_), xroot_, xu_);
         std::copy(buf_.begin(), buf_.end(), B32_.begin() + at);
         at += buf_.size();
       }
       buf_ = {};
     }
     std::vector<double>().swap(xroot_);  // in core, B is built once: the inverse root (naux^2) is not kept (config B)
+    if (!raw_) std::vector<double>().swap(xu_);
     // the temporary block of K (Z, or the float B build above) within the budget next to B, as long as that leaves it
     // 32 MB (Options::memory_mb is one budget, FockModel::MemoryPlan); the Q blocking of K changes only then
     const double left = budget_ - static_cast<double>(rows) * na * elem;
@@ -371,6 +458,138 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
     // direct: a quarter of the budget for one batch of B rows, half for Z (see exchange)
     batches_ = make_batches(basis, pairs, std::max<std::size_t>(1, static_cast<std::size_t>(budget_ / 4 / (8.0 * na))));
   }
+}
+
+// X[:, U] sqrt(m), naux x ncol, of a root X X^T = V^-1 of the averaged metric that commutes with the group (L^-T does not).
+// J~ = (mu nu|P) c~, c~ = X[:, U] m b_U, where the sum over all columns has c = V^-1 gamma. The two differ by a vector that
+// the group average removes, but not from the rounding noise of the integrals: with X = V^(-1/2) it lies along the near-null
+// directions of V and is 1e3 times c (coronene: J wrong by 3e-9 Eh, C60 by 2e-7). So where the fitter takes Cholesky, X is
+// block triangular: the shells orbit by orbit, compact ones first (`order`), V = L L^T, X = L^-T Q, Q^T the orthogonal
+// factors of L's diagonal blocks. c~ is then about ten times c. L is returned and Q[:, U] sqrt(m) instead of X.
+// Else L is empty and X = V^(-1/2), averaged. Eigenvalues are then dropped as the fitter did, a set of equal ones (to the
+// noise of eigh, 5e-16 of the largest) as a whole.
+std::vector<double> RIBuilder::symmetric_root(Matrix& L, std::vector<std::size_t>& order) const {
+  Timer tm("ri_root");
+  const std::size_t n = fitter_.naux(), nu = cols_.size();
+  Matrix M(n, n);
+  const auto metric = fitter_.metric();
+  std::copy(metric.begin(), metric.end(), M.a.begin());
+  M = sym_->average(M, threads_);
+  std::vector<double> l, X(n * nu, 0.0);
+  L = Matrix();
+  if (fitter_.info().method == bite::FitInfo::Method::Cholesky) {
+    const bite::Basis& aux = fitter_.aux();
+    std::vector<std::pair<std::size_t, std::size_t>> unique;  // shell, its first column
+    for (std::size_t u : sym_->unique_shells())
+      unique.push_back({u, unique.empty() ? 0 : unique.back().second + aux.shell(unique.back().first).nfunc});
+    std::stable_sort(unique.begin(), unique.end(), [&](const auto& a, const auto& b) {  // compact: small self-repulsion
+      return M(cols_[a.second], cols_[a.second]) < M(cols_[b.second], cols_[b.second]);
+    });
+    std::vector<std::size_t> f;  // the function at each place of L
+    for (const auto& [u, c] : unique) {
+      std::vector<std::size_t> orbit;
+      for (const auto& g : sym_->shell_image()) orbit.push_back(g[u]);
+      std::sort(orbit.begin(), orbit.end());  // u, the lowest, comes first
+      orbit.erase(std::unique(orbit.begin(), orbit.end()), orbit.end());
+      for (std::size_t s : orbit) {
+        order.push_back(s);
+        for (int k = 0; k < aux.shell(s).nfunc; ++k) f.push_back(aux.offset(s) + k);
+      }
+    }
+    L = Matrix(n, n);
+    for (std::size_t p = 0; p < n; ++p)
+      for (std::size_t q = 0; q <= p; ++q) L(p, q) = M(f[p], f[q]);
+    const int nn = (int)n;
+    int info = 0;
+    DUSK_LAPACK(dpotrf)("U", &nn, L.data(), &nn, &info);  // column-major U^T U = row-major L L^T
+    std::size_t at = 0;  // the block of the orbit of u
+    for (const auto& [u, c] : unique) {
+      if (info != 0) break;
+      const std::size_t nf = aux.shell(u).nfunc, m = nf * (std::size_t)mult_[c];
+      Matrix Qt(m, m);
+      for (std::size_t p = 0; p < m; ++p) std::copy_n(L.data() + (at + p) * n + at, p + 1, Qt.data() + p * m);
+      info = dusk::blas::polar((int)m, Qt.data());
+      for (std::size_t p = 0; p < m; ++p)
+        for (std::size_t k = 0; k < nf; ++k) X[(at + p) * nu + c + k] = Qt(k, p) * std::sqrt(mult_[c]);
+      at += m;
+    }
+    if (info == 0) return X;
+    L = Matrix(), order.clear(), std::fill(X.begin(), X.end(), 0.0);
+  }
+  const Matrix V = la::eigh(std::move(M), l);
+  M = Matrix(n, n);
+  std::size_t nd = fitter_.info().ndropped;
+  while (nd < n && !(l[nd] > 0)) ++nd;
+  while (nd > 0 && nd < n && l[nd] - l[nd - 1] <= 1e-6 * l[nd] + 4e-15 * l[n - 1]) ++nd;
+  const std::size_t nk = n - nd;
+  if (nk == 0) return X;
+  Matrix A(n, nk);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t k = 0; k < nk; ++k) A(p, k) = V(p, nd + k) / std::sqrt(std::sqrt(l[nd + k]));
+  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)n, (int)n, (int)nk, 1.0, A.data(), (int)nk, A.data(), (int)nk,
+              0.0, M.data(), (int)n);
+  M = sym_->average(M, threads_);
+  for (std::size_t p = 0; p < n; ++p)
+    for (std::size_t c = 0; c < nu; ++c) X[p * nu + c] = M(p, cols_[c]) * std::sqrt(mult_[c]);
+  return X;
+}
+
+// B_ (or B32_) of a reduced builder. J only: the raw (mu nu|P) for P in U. With K: B_U = (mu nu|P) X[:, U] sqrt(m), the
+// integrals over all P, one batch of pairs at a time.
+void RIBuilder::reduced_tensor(const bite::Basis& aux, const std::vector<bite::ShellPair>& pairs, bool exchange) {
+  const std::size_t nu = ncol_;
+  const bool single = !B32_.empty();
+  if (B_.empty() && B32_.empty()) return;
+  // J only in single precision takes the fitted form too: the metric's inverse amplified the rounding of raw integrals
+  // stored as float (H2O def2-SVP: J off by 9e-6 against 1e-7 of the whole builder)
+  if (!exchange && !single) {
+    // the auxiliary shells of the unique atoms as a basis of their own: the same functions, in the order of cols_
+    std::vector<bite::Shell> shells;
+    for (std::size_t s : sym_->unique_shells()) shells.push_back(aux.input_shells()[s]);
+    const bite::Basis sub(std::move(shells), aux.angular(), aux.normalization());
+    raw_ = true;
+    bite::coulomb_3c_pairs(basis_, sub, pairs, B_.data(), fitter_.options().exec);
+    return;
+  }
+  const MklThreads guard(threads_);
+  const std::size_t na = fitter_.naux();
+  Matrix L;
+  std::vector<std::size_t> order;
+  const std::vector<double> X = symmetric_root(L, order);
+  std::vector<bite::Shell> shells;
+  for (std::size_t s : order) shells.push_back(aux.input_shells()[s]);
+  std::optional<bite::Basis> ordered;
+  if (L.rows) ordered.emplace(std::move(shells), aux.angular(), aux.normalization());
+  std::size_t at = 0;  // rows done
+  constexpr std::size_t bs = 64;  // fixed blocks of rows: the same bits for every thread count
+  for (const auto& b : make_batches(basis_, pairs, std::max<std::size_t>(1, temp_bytes_ / (8 * na)))) {
+    buf_.resize(b.nrow * na);
+    bite::coulomb_3c_pairs(basis_, ordered ? *ordered : aux, b.pairs, buf_.data(), fitter_.options().exec);
+    const std::ptrdiff_t nb = (std::ptrdiff_t)((b.nrow + bs - 1) / bs);
+    OmpExceptions ex;
+    dusk::blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(team(threads_))
+    {
+      const int old = dusk::blas::set_num_threads_local(1);
+      std::vector<double> t;
+#pragma omp for schedule(dynamic, 1)
+      for (std::ptrdiff_t k = 0; k < nb; ++k) ex.run([&] {
+        const std::size_t r0 = (std::size_t)k * bs, m = std::min(bs, b.nrow - r0);
+        if (single) t.resize(m * nu);
+        double* out = single ? t.data() : B_.data() + (at + r0) * nu;
+        if (L.rows)
+          cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, (int)m, (int)na, 1.0, L.data(), (int)na,
+                      buf_.data() + r0 * na, (int)na);
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int)m, (int)nu, (int)na, 1.0, buf_.data() + r0 * na, (int)na,
+                    X.data(), (int)nu, 0.0, out, (int)nu);
+        if (single) std::copy(t.begin(), t.end(), B32_.begin() + (at + r0) * nu);
+      });
+      dusk::blas::set_num_threads_local(old);
+    }
+    ex.rethrow();
+    at += b.nrow;
+  }
+  buf_ = {};
 }
 
 std::size_t RIBuilder::thread_buffer_bytes(std::size_t nbf, std::size_t naux, std::size_t nd, int threads) {
@@ -386,13 +605,14 @@ std::size_t RIBuilder::estimated_bytes() const {
   return rows * fitter_.naux() * sizeof(double) + static_cast<std::size_t>(budget_ / 2) + thread_bytes_;
 }
 
-std::size_t RIBuilder::in_core_bytes(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega) {
+std::size_t RIBuilder::in_core_bytes(const bite::Basis& basis, const bite::Basis& aux, const Options& opt, double omega,
+                                     std::size_t columns) {
   std::size_t rows = 0;
   for (const auto& p : bite::coulomb_3c_significant_pairs(basis, aux, fit_options(opt, omega).exec))
     rows += basis.shell(p.i).nfunc * basis.shell(p.j).nfunc;
   const bool single = opt.ri_single_precision || std::getenv("DUSK_RI_SINGLE") != nullptr;  // as make_jk
   const std::size_t nd = opt.reference == Reference::Restricted ? 1 : 2;
-  return rows * aux.nbf() * (single ? sizeof(float) : sizeof(double)) +
+  return rows * (columns ? columns : aux.nbf()) * (single ? sizeof(float) : sizeof(double)) +
          static_cast<std::size_t>(std::min(opt.memory_mb / 4, 256.0) * kMB) +
          thread_buffer_bytes(basis.nbf(), aux.nbf(), nd, opt.threads);
 }
@@ -402,7 +622,7 @@ std::size_t RIBuilder::memory_bytes(std::size_t response_columns) const {
   if (!in_core() || response_columns == 0) return base;
   // as build_response decides (B Co next to B within the budget); what zo_ holds already is in estimated_bytes()
   const double held = 8.0 * (double)B_.size() + 4.0 * (double)B32_.size() + (double)temp_bytes_;
-  const double zo = 8.0 * (double)basis_.nbf() * (double)response_columns * (double)(fitter_.naux() - fitter_.info().ndropped);
+  const double zo = 8.0 * (double)basis_.nbf() * (double)response_columns * (double)(ncol_ - q0_);
   if (held + zo > budget_) return base;
   return base + static_cast<std::size_t>(std::max(0.0, zo - 8.0 * (double)zo_.capacity() - 4.0 * (double)zof_.capacity()));
 }
@@ -412,12 +632,47 @@ void RIBuilder::limit_memory(std::size_t bytes) {
 }
 
 void RIBuilder::fit_tensor() {
+  if (sym_ && raw_) throw std::logic_error("RIBuilder: a builder of the unique auxiliary shells made for J only");
   if (!std::exchange(raw_, false)) return;
   Timer tm("ri_btensor");
-  fitter_.apply_inverse_root(batches_[0].nrow, B_.data());
+  apply_root(xu_.empty() ? fitter_.inverse_root().data() : xu_.data(), fitter_.info().method == bite::FitInfo::Method::Cholesky, fitter_.info().ndropped, fitter_.naux(),
+             batches_[0].nrow, B_.data(), team(threads_));
+  std::vector<double>().swap(xu_);
+}
+
+void RIBuilder::short_range_metric(const Options& opt) {
+  Timer tm("ri_fitter");
+  const MklThreads guard(threads_);
+  const std::size_t n = fitter_.naux();
+  const int ni = (int)n;
+  const double* X = fitter_.inverse_root().data();
+  // H = X^T W X = 1 + sr X^T (P|erfc|Q) X; a dropped direction (zero column of X) keeps the 1
+  std::vector<double> U = bite::coulomb_2c(fitter_.aux(), fit_options(opt, omega_sr_).exec);
+  if (fitter_.info().method == bite::FitInfo::Method::Cholesky) {  // X upper triangular
+    cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, ni, ni, 1.0, X, ni, U.data(), ni);
+    cblas_dtrmm(CblasRowMajor, CblasLeft, CblasUpper, CblasTrans, CblasNonUnit, ni, ni, sr_, X, ni, U.data(), ni);
+  } else {
+    const std::vector<double> M = U;
+    std::vector<double> T(n * n);
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, ni, ni, ni, 1.0, M.data(), ni, X, ni, 0.0, T.data(), ni);
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, ni, ni, ni, sr_, X, ni, T.data(), ni, 0.0, U.data(), ni);
+  }
+  for (std::size_t i = 0; i < n; ++i) U[i * n + i] += 1.0;
+  // the lower factor of H with its rows and columns in reverse order, turned back, is U
+  std::reverse(U.begin(), U.end());
+  int nn = ni, info = 0;
+  DUSK_LAPACK(dpotrf)("U", &nn, U.data(), &nn, &info);  // column-major upper = row-major lower
+  if (info != 0) throw std::runtime_error("RI-K of a range-separated hybrid: its operator is not positive in the auxiliary basis (ri_rsh_one_tensor)");
+  std::reverse(U.begin(), U.end());
+  for (std::size_t i = 0; i < n; ++i) std::fill_n(U.begin() + i * n, i, 0.0);
+  xu_.assign(X, X + n * n);
+  cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, ni, ni, 1.0, U.data(), ni, xu_.data(), ni);
+  DUSK_LAPACK(dtrtri)("L", "N", &nn, U.data(), &nn, &info);  // column-major lower = row-major upper
+  uinv_ = std::move(U);
 }
 
 double RIBuilder::b(std::size_t mu, std::size_t nu, std::size_t q) const {
+  if (sym_) throw std::logic_error("RIBuilder::b: not for a builder of the unique auxiliary shells");
   const_cast<RIBuilder*>(this)->fit_tensor();
   const Rows& r = batches_.at(0).rows;
   for (std::size_t j = r.ptr[mu]; j < r.ptr[mu + 1]; ++j)
@@ -435,18 +690,29 @@ void RIBuilder::fitted_pairs(const Matrix& W, std::vector<double>& b) {
   const MklThreads guard(threads_);
   const std::size_t n = basis_.nbf(), na = fitter_.naux(), r = W.cols;
   const int nt = team(threads_);
-  fit_tensor();
+  if (!sym_) fit_tensor();
   b.assign(r * r * na, 0.0);
   if (r == 0) return;
-  if (!in_core()) {  // B batch by batch (read from disk or recomputed, as for K), all Q at once: Z is n r naux doubles
+  // B batch by batch (read from disk or recomputed, as for K), all Q at once: Z is n r naux doubles. A reduced builder
+  // holds other columns than the gradient differentiates: the whole B is recomputed here as well
+  if (!in_core() || sym_) {
     std::vector<double> z(n * r * na, 0.0), t(r * r * na);
     std::vector<std::vector<double>> work;
     double read_seconds = 0;
     std::size_t read_batches = 0;
-    for (std::size_t i = 0; i < batches_.size(); ++i) {
-      load_batch(i, read_seconds, read_batches);
-      half_transform(buf_.data(), na, batches_[i].rows, 0, na, W.data(), r, r, z.data(), nt, work);
+    const std::vector<Batch> own =
+        sym_ ? make_batches(basis_, pairs(), std::max<std::size_t>(1, temp_bytes_ / (8 * na))) : std::vector<Batch>();
+    const std::vector<Batch>& list = sym_ ? own : batches_;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      if (sym_) {
+        buf_.resize(list[i].nrow * na);
+        b_tensor_pairs(fitter_, basis_, list[i].pairs, buf_.data(), nt, xroot_, xu_);
+      } else {
+        load_batch(i, read_seconds, read_batches);
+      }
+      half_transform(buf_.data(), na, list[i].rows, 0, na, W.data(), r, r, z.data(), nt, work);
     }
+    if (sym_) buf_ = {}, std::vector<double>().swap(xroot_);
     cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)r, (int)(r * na), (int)n, 1.0, W.data(), (int)r, z.data(),
                 (int)(r * na), 0.0, t.data(), (int)(r * na));
     b = std::move(t);  // [i][j][Q], the layout of b
@@ -466,20 +732,74 @@ void RIBuilder::fitted_pairs(const Matrix& W, std::vector<double>& b) {
   }
 }
 
+void RIBuilder::set_symmetry(std::shared_ptr<const BasisSymmetry> orbital, std::shared_ptr<const BasisSymmetry> aux) {
+  if (in_core() || sym_ || orbital == orb_sym_) return;
+  orb_sym_ = std::move(orbital), aux_sym_ = std::move(aux);
+  pair_orbit_ = orb_sym_->pair_orbits();
+}
+
+// From PR 52 (Florian Kleemiss): D on one shell pair per orbit times the orbit size (the others zero, so screened),
+// gamma averaged over the group, the usual solve with the whole metric, J of the same pairs times the orbit size
+void RIBuilder::skeleton_coulomb(std::size_t nd, std::vector<double>& d, std::vector<double>& j) {
+  const std::size_t n = basis_.nbf(), na = fitter_.naux();
+  std::vector<unsigned char> mask(pair_orbit_.size());
+  for (std::size_t p = 0; p < mask.size(); ++p) mask[p] = pair_orbit_[p] != 0;
+  const auto weigh = [&](std::vector<double>& m) {
+    for (std::size_t i = 0, p = 0; i < basis_.nshell(); ++i)
+      for (std::size_t k = 0; k <= i; ++k, ++p) {
+        if (pair_orbit_[p] == 1) continue;
+        const double w = static_cast<double>(pair_orbit_[p]);
+        const auto a = basis_.shell(i), b = basis_.shell(k);
+        for (std::size_t s = 0; s < nd; ++s)
+          for (std::size_t x = a.offset; x < a.offset + static_cast<std::size_t>(a.nfunc); ++x)
+            for (std::size_t y = b.offset; y < b.offset + static_cast<std::size_t>(b.nfunc); ++y) {
+              m[(s * n + x) * n + y] *= w;
+              if (i != k) m[(s * n + y) * n + x] *= w;
+            }
+      }
+  };
+  weigh(d);
+  std::vector<double> g(nd * na), c(nd * na);
+  bite::ExecOptions e = fitter_.options().exec;
+  bite::contract_3c_density(basis_, fitter_.aux(), bite::FitMetric::Coulomb, nd, d.data(), g.data(), e);
+  for (std::size_t s = 0; s < nd; ++s) aux_sym_->average_unique(g.data() + s * na), aux_sym_->expand(g.data() + s * na);
+  fitter_.solve(nd, g.data(), c.data());
+  e.pair_mask = mask;
+  bite::contract_3c_coefficients(basis_, fitter_.aux(), bite::FitMetric::Coulomb, nd, c.data(), j.data(), e);
+  weigh(j);
+}
+
 void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
-  const std::size_t n = basis_.nbf(), nd = D.size(), na = fitter_.naux();
+  const std::size_t n = basis_.nbf(), nd = D.size(), na = ncol_;
   J.assign(nd, Matrix(n, n));
   if (!in_core()) {
     std::vector<double> d(nd * n * n), j(nd * n * n);
     for (std::size_t s = 0; s < nd; ++s) std::copy(D[s].a.begin(), D[s].a.end(), d.begin() + s * n * n);
     Timer tm("ri_fit_coulomb");  // B not in core: J by the fitter
-    fitter_.coulomb_matrix(basis_, nd, d.data(), j.data());
+    if (skeleton_) skeleton_coulomb(nd, d, j);
+    else fitter_.coulomb_matrix(basis_, nd, d.data(), j.data());
     for (std::size_t s = 0; s < nd; ++s) std::copy(j.begin() + s * n * n, j.begin() + (s + 1) * n * n, J[s].a.begin());
     return;
   }
   Timer tm("ri_j");
   const Batch& b = batches_[0];
-  std::vector<double> d(b.nrow), gamma(na), j(b.nrow);
+  std::vector<double> d(b.nrow), gamma(na), j(b.nrow), full, c;
+  // raw integrals: the metric. M^-1 = X X^T, B = (mu nu|P) X. Short range: (U^T U)^-1 between the two factors B.
+  // Reduced: gamma of the unique shells gives the whole one by rotation, c = M^-1 gamma with the whole metric, and
+  // J~ = sum_{P in U} m_P (mu nu|P) c_P
+  const double* X = sym_ ? nullptr : raw_ ? fitter_.inverse_root().data() : uinv_.empty() ? nullptr : uinv_.data();
+  if (raw_ && sym_) full.resize(fitter_.naux()), c.resize(fitter_.naux());
+  auto metric = [&](double* g) {
+    if (X) return metric_step(X, na, g);
+    if (!raw_) return;
+    for (std::size_t q = 0; q < na; ++q) full[cols_[q]] = g[q];
+    sym_->expand(full.data());
+    fitter_.solve(1, full.data(), c.data());
+    // c onto the invariant vectors: its rounding noise along near-null directions of the metric (1.5e-7 in J of benzene
+    // without this) is damped only in a sum over all shells, which the average of J~ stands for with an invariant c
+    sym_->average_unique(c.data());
+    for (std::size_t q = 0; q < na; ++q) g[q] = mult_[q] * c[cols_[q]];
+  };
   for (std::size_t s = 0; s < nd; ++s) {
     auto each = [&](auto&& f) {
       std::size_t o = 0;
@@ -491,9 +811,8 @@ void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
     };
     // diagonal shell blocks hold (mu nu) and (nu mu) as separate rows, off-diagonal blocks one row for both
     each([&](std::size_t m, std::size_t v, bool diag, std::size_t o) { d[o] = diag ? D[s](m, v) : D[s](m, v) + D[s](v, m); });
-    // raw: M^-1 = X X^T, B = (mu nu|P) X
-    if (!B_.empty()) coulomb_rows(B_.data(), b.nrow, na, d.data(), gamma.data(), j.data(), team(threads_), raw_ ? fitter_.inverse_root().data() : nullptr);
-    else coulomb_rows(B32_.data(), b.nrow, na, d.data(), gamma.data(), j.data(), team(threads_));
+    if (!B_.empty()) coulomb_rows(B_.data(), b.nrow, na, d.data(), gamma.data(), j.data(), team(threads_), metric);
+    else coulomb_rows(B32_.data(), b.nrow, na, d.data(), gamma.data(), j.data(), team(threads_), metric);
     each([&](std::size_t m, std::size_t v, bool, std::size_t o) { J[s](m, v) = J[s](v, m) = j[o]; });
   }
 }
@@ -501,7 +820,7 @@ void RIBuilder::coulomb(const std::vector<Matrix>& D, std::vector<Matrix>& J) {
 // K[spin] = sum over segments sign * Z_seg Z_seg^T, Z[mu][i][Q] = sum_nu W[nu][i] B[mu nu][Q]
 void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                          const Matrix* Wo) {
-  const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped, rtot = W.cols;
+  const std::size_t n = basis_.nbf(), na = ncol_, q0 = q0_, rtot = W.cols;
   const int nt = team(threads_);
   K.assign(nd, Matrix(n, n));
   last_passes_ = 0;
@@ -683,7 +1002,7 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
 template <class R>
 bool RIBuilder::exchange_occ(const Matrix& W, const std::vector<Seg>& seg, std::size_t nd, std::vector<Matrix>& K,
                              std::vector<R>& z, std::vector<std::vector<R>>& work) {
-  const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped, rtot = W.cols;
+  const std::size_t n = basis_.nbf(), na = ncol_, q0 = q0_, rtot = W.cols;
   if (rtot == 0) return false;
   fit_tensor();
   // up to 1 GB for Z where build_response's B Co fits the budget, whose place it takes: at 256 MB 1700 functions and 164
@@ -762,7 +1081,7 @@ void RIBuilder::load_batch(std::size_t i, double& read_seconds, std::size_t& rea
   {
     Timer tm("ri_btensor_direct");
     const auto t0 = clock::now();
-    b_tensor_pairs(fitter_, basis_, b.pairs, buf_.data(), team(threads_), xroot_);
+    b_tensor_pairs(fitter_, basis_, b.pairs, buf_.data(), team(threads_), xroot_, xu_);
     if (first) meter_.add_compute(seconds_since(t0));
   }
   if (!first || !open_disk()) return;
@@ -793,7 +1112,7 @@ void RIBuilder::drop_disk(const std::string& why) {
 }
 
 std::size_t RIBuilder::direct_columns(std::size_t r) const {
-  const double z = 8.0 * basis_.nbf() * (fitter_.naux() - fitter_.info().ndropped);
+  const double z = 8.0 * basis_.nbf() * (ncol_ - q0_);
   return std::clamp<std::size_t>(static_cast<std::size_t>(budget_ / 2 / z), 1, std::max<std::size_t>(r, 1));
 }
 
@@ -847,6 +1166,7 @@ void RIBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, std:
 }
 
 void RIBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
+  if (sym_) throw std::logic_error("RIBuilder::build_nonsymmetric: not for a builder of the unique auxiliary shells");
   const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped, nq = na - q0;
   std::vector<bool> anti(D.size(), false);
   bool any = false;
@@ -935,9 +1255,104 @@ void RIBuilder::build_occ(const std::vector<Matrix>& C, const std::vector<Matrix
   exchange(W, seg, C.size(), *K);
 }
 
+template <class R>
+void RIBuilder::exchange_columns(const std::vector<Matrix>& Co, const std::vector<Matrix>& D, const std::vector<Matrix>* Y,
+                                 std::vector<Matrix>& V, std::vector<R>* keep, std::vector<R>& z) {
+  const std::size_t n = basis_.nbf(), na = fitter_.naux(), q0 = fitter_.info().ndropped;
+  std::size_t r = 0;
+  for (const Matrix& c : Co) r += c.cols;
+  const auto join = [&](const std::vector<Matrix>& c) {
+    std::vector<R> w(n * r);
+    for (std::size_t s = 0, c0 = 0; s < c.size(); c0 += c[s++].cols)
+      for (std::size_t m = 0; m < n; ++m) std::copy_n(c[s].data() + m * c[s].cols, c[s].cols, w.data() + m * r + c0);
+    return w;
+  };
+  Matrix key(n, r);
+  const std::vector<R> wo = join(Co), wy = Y ? join(*Y) : std::vector<R>();
+  std::copy(wo.begin(), wo.end(), key.a.begin());
+  // Q blocks of a fixed size, so that a kept Z is laid out alike in every call; all Q when B comes in batches
+  const std::size_t nq = in_core() ? std::clamp<std::size_t>(temp_bytes_ / (sizeof(R) * n * r), 1, na - q0) : na - q0;
+  const bool have = keep && !keep->empty() && zv_w_.rows == n && zv_w_.cols == r && zv_w_.a == key.a;
+  if (keep && !have) zv_w_ = Matrix(), keep->resize(n * r * (na - q0));
+  std::vector<R> zb(keep ? 0 : n * r * nq);
+  z.resize(n * r * nq);
+  std::vector<std::vector<R>> work;
+  double read_seconds = 0;
+  std::size_t read_batches = 0;
+  const int nt = team(threads_);
+  // f(B, rows): the tensor in core, or batch by batch
+  const auto each_batch = [&](auto&& f) {
+    if (!B_.empty()) return f(B_.data(), batches_[0].rows);
+    if (!B32_.empty()) return f(B32_.data(), batches_[0].rows);
+    for (std::size_t i = 0; i < batches_.size(); ++i) load_batch(i, read_seconds, read_batches), f(buf_.data(), batches_[i].rows);
+  };
+  // Zy, and Z of the first call, in one pass
+  const auto transform = [&](std::size_t qb, std::size_t q, R* zo, R* zy) {
+    bool first = true;
+    each_batch([&](const auto* B, const Rows& rows) {
+      Timer tm("ri_k_dgemm");
+      if (zo) half_transform(B, na, rows, qb, q, wo.data(), r, r, zo, nt, work, first);
+      if (zy) half_transform(B, na, rows, qb, q, wy.data(), r, r, zy, nt, work, first);
+      first = false;
+    });
+  };
+  V.clear();
+  for (const Matrix& c : Co) V.emplace_back(n, c.cols);
+  std::vector<R> x, v;
+  for (std::size_t qb = q0; qb < na; qb += nq) {
+    const std::size_t q = std::min(nq, na - qb), ld = r * q;
+    R* zo = keep ? keep->data() + n * r * (qb - q0) : zb.data();
+    if (!have || Y) transform(qb, q, have ? nullptr : zo, Y ? z.data() : nullptr);
+    Timer tm("ri_k_occ");
+    for (std::size_t s = 0, c0 = 0; s < Co.size(); c0 += Co[s++].cols) {
+      const std::size_t o = Co[s].cols, oq = o * q;
+      if (o == 0) continue;
+      if (!Y) {  // z = D Z
+        const std::vector<R> d(D[s].a.begin(), D[s].a.end());
+        gemm_tn((int)n, (int)oq, (int)n, d.data(), (int)n, zo + c0 * q, (int)ld, z.data() + c0 * q, (int)ld, 0);
+        each_batch([&](const auto* B, const Rows& rows) { contract_rows(B, na, rows, z.data(), r, qb, q, c0, c0 + o, V[s], nt); });
+        continue;
+      }
+      // V += A (B^T Co)^T for (A, B) = (Z, Zy) and (Zy, Z), in pieces summed in double as in exchange_occ
+      const std::pair<const R*, const R*> ab[2] = {{zo, z.data()}, {z.data(), zo}};
+      for (const auto& [A, B] : ab) {
+        x.resize(o * oq);
+        gemm_tn((int)o, (int)oq, (int)n, wo.data() + c0, (int)r, B + c0 * q, (int)ld, x.data(), (int)oq, 0);
+        constexpr std::size_t chunk = 4096;
+        for (std::size_t c = 0; c < oq; c += chunk) {
+          v.assign(n * o, R(0));
+          gemm_nt((int)n, (int)o, (int)std::min(chunk, oq - c), A + c0 * q + c, (int)ld, x.data() + c, (int)oq, v.data(), (int)o);
+          for (std::size_t i = 0; i < v.size(); ++i) V[s].a[i] += v[i];
+        }
+      }
+    }
+  }
+  if (keep && !have) zv_w_ = std::move(key);
+}
+
+bool RIBuilder::exchange_occupied(const std::vector<Matrix>& Co, const std::vector<Matrix>& D, const std::vector<Matrix>* Y, bool low,
+                                  std::vector<Matrix>& V) {
+  if (sym_) return false;
+  std::size_t r = 0;
+  for (const Matrix& c : Co) r += c.cols;
+  const double zb = (low ? 4.0 : 8.0) * (double)basis_.nbf() * (double)r * (double)(fitter_.naux() - fitter_.info().ndropped);
+  if (r == 0 || (!in_core() && 2 * zb > 0.75 * budget_)) return false;
+  const MklThreads guard(threads_);
+  // one block Z, that of the other builds in this precision
+  if (low) z_ = std::vector<double>();
+  else zf_ = std::vector<float>();
+  fit_tensor();
+  Timer tm("ri_k");
+  if (!low) return exchange_columns<double>(Co, D, Y, V, nullptr, z_), true;
+  const bool room = !in_core() || 8.0 * (double)B_.size() + 4.0 * (double)B32_.size() + (double)temp_bytes_ + zb <= budget_;
+  if (!room) zv_ = std::vector<float>();
+  exchange_columns<float>(Co, D, Y, V, room ? &zv_ : nullptr, zf_);
+  return true;
+}
+
 void RIBuilder::build_response(const std::vector<Matrix>& Co, const std::vector<Matrix>& Y, const std::vector<Matrix>& dD,
                                std::vector<Matrix>* J, std::vector<Matrix>* K) {
-  const std::size_t n = basis_.nbf(), nq = fitter_.naux() - fitter_.info().ndropped;
+  const std::size_t n = basis_.nbf(), nq = ncol_ - q0_;
   std::size_t r = 0;
   for (const Matrix& c : Co) r += c.cols;
   const double held = 8.0 * (double)B_.size() + 4.0 * (double)B32_.size() + (double)temp_bytes_;
