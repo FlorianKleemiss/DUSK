@@ -2155,6 +2155,33 @@ TEST_CASE("symmetry: equal eigenvalues of the metric at the cut are dropped toge
   }
 }
 
+TEST_CASE("symmetry: J of the unique auxiliary shells does not amplify the rounding of the integrals") {
+  // condition 1e11, Cholesky: with the symmetric root of the metric J was off by up to 7e-11 here
+  double dj = 0, dk = 0;
+  for (unsigned seed : {150, 151, 152, 153, 154, 155}) {
+    const Sys s = prepared(nh3(), seed);
+    const bite::Basis basis = load_basis(s.m, "def2-svp");
+    std::vector<bite::Shell> shells;
+    for (std::size_t a = 0; a < s.m.atoms.size(); ++a)
+      for (int l = 0; l <= (s.m.atoms[a].Z == 1 ? 2 : 3); ++l)
+        for (double e = 0.1 * (1 + 0.1 * l); e < (s.m.atoms[a].Z == 1 ? 40.0 : 1500.0); e *= 1.7)
+          shells.push_back({l, s.m.atoms[a].position, {e}, {1.0}, 1, static_cast<int>(a)});
+    const bite::Basis aux(std::move(shells), bite::Angular::Spherical);
+    const SymmetryGroup g(s.ops, s.m);
+    const BasisSymmetry sym(g, basis);
+    const RISymmetry with_k{std::make_shared<const BasisSymmetry>(g, aux), true};
+    const Options o = options_for(kHfRi);
+    RIBuilder whole(basis, aux, o, 0.0), reduced(basis, aux, o, 0.0, false, &with_k);
+    REQUIRE(whole.fit_info().method == bite::FitInfo::Method::Cholesky);
+    const std::vector<Matrix> D{sym.average(make_scf(s.m, o).run().wfn.D[0], 0)};
+    const JK w = averaged(whole, sym, D, true), r = averaged(reduced, sym, D, true);
+    MESSAGE("J " << deviation(r.J, w.J) << ", K " << deviation(r.K, w.K));
+    dj = std::max(dj, deviation(r.J, w.J)), dk = std::max(dk, deviation(r.K, w.K));
+  }
+  CHECK(dj <= 1e-11);
+  CHECK(dk <= 1e-11);
+}
+
 TEST_CASE("symmetry: the rounding asymmetry of a symmetric step does not make the whole builders") {
   const Sys s = prepared(ethylene(), 146);
   for (const Method& x : {Method{"hf", JKMethod::RI}, Method{"pbe", JKMethod::RI}, Method{"b3lyp", JKMethod::COSX}}) {

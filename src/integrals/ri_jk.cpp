@@ -460,13 +460,15 @@ RIBuilder::RIBuilder(const bite::Basis& basis, const bite::Basis& aux, const Opt
   }
 }
 
-// X[:, U] sqrt(m), naux x ncol: X = V^(-1/2), the symmetric root of the metric averaged over the group. Only this root
-// commutes with the group (L^-T does not). A sum over the unique columns does not cancel rounding errors of X that are
-// not invariant, as the sum over all columns does: X from the eigenvectors made J wrong by up to 1e-8 Eh (Cr(CO)6
-// def2-TZVP). So where the fitter takes Cholesky, X = L^-T Q in two well-conditioned steps, V = L L^T and Q^T the
-// orthogonal factor of L: L is returned and Q[:, U] sqrt(m) instead of X. Else L is empty and X is averaged. Eigenvalues
-// are then dropped as the fitter did, a set of equal ones (to the noise of eigh, 5e-16 of the largest) as a whole.
-std::vector<double> RIBuilder::symmetric_root(Matrix& L) const {
+// X[:, U] sqrt(m), naux x ncol, of a root X X^T = V^-1 of the averaged metric that commutes with the group (L^-T does not).
+// J~ = (mu nu|P) c~, c~ = X[:, U] m b_U, where the sum over all columns has c = V^-1 gamma. The two differ by a vector that
+// the group average removes, but not from the rounding noise of the integrals: with X = V^(-1/2) it lies along the near-null
+// directions of V and is 1e3 times c (coronene: J wrong by 3e-9 Eh, C60 by 2e-7). So where the fitter takes Cholesky, X is
+// block triangular: the shells orbit by orbit, compact ones first (`order`), V = L L^T, X = L^-T Q, Q^T the orthogonal
+// factors of L's diagonal blocks. c~ is then about ten times c. L is returned and Q[:, U] sqrt(m) instead of X.
+// Else L is empty and X = V^(-1/2), averaged. Eigenvalues are then dropped as the fitter did, a set of equal ones (to the
+// noise of eigh, 5e-16 of the largest) as a whole.
+std::vector<double> RIBuilder::symmetric_root(Matrix& L, std::vector<std::size_t>& order) const {
   Timer tm("ri_root");
   const std::size_t n = fitter_.naux(), nu = cols_.size();
   Matrix M(n, n);
@@ -476,18 +478,43 @@ std::vector<double> RIBuilder::symmetric_root(Matrix& L) const {
   std::vector<double> l, X(n * nu, 0.0);
   L = Matrix();
   if (fitter_.info().method == bite::FitInfo::Method::Cholesky) {
-    L = M;
+    const bite::Basis& aux = fitter_.aux();
+    std::vector<std::pair<std::size_t, std::size_t>> unique;  // shell, its first column
+    for (std::size_t u : sym_->unique_shells())
+      unique.push_back({u, unique.empty() ? 0 : unique.back().second + aux.shell(unique.back().first).nfunc});
+    std::stable_sort(unique.begin(), unique.end(), [&](const auto& a, const auto& b) {  // compact: small self-repulsion
+      return M(cols_[a.second], cols_[a.second]) < M(cols_[b.second], cols_[b.second]);
+    });
+    std::vector<std::size_t> f;  // the function at each place of L
+    for (const auto& [u, c] : unique) {
+      std::vector<std::size_t> orbit;
+      for (const auto& g : sym_->shell_image()) orbit.push_back(g[u]);
+      std::sort(orbit.begin(), orbit.end());  // u, the lowest, comes first
+      orbit.erase(std::unique(orbit.begin(), orbit.end()), orbit.end());
+      for (std::size_t s : orbit) {
+        order.push_back(s);
+        for (int k = 0; k < aux.shell(s).nfunc; ++k) f.push_back(aux.offset(s) + k);
+      }
+    }
+    L = Matrix(n, n);
+    for (std::size_t p = 0; p < n; ++p)
+      for (std::size_t q = 0; q <= p; ++q) L(p, q) = M(f[p], f[q]);
     const int nn = (int)n;
     int info = 0;
     DUSK_LAPACK(dpotrf)("U", &nn, L.data(), &nn, &info);  // column-major U^T U = row-major L L^T
-    for (std::size_t i = 0; i < n; ++i) std::fill_n(L.data() + i * n + i + 1, n - i - 1, 0.0);
-    Matrix Qt = L;
-    if (info == 0 && dusk::blas::polar(nn, Qt.data()) == 0) {
-      for (std::size_t p = 0; p < n; ++p)
-        for (std::size_t c = 0; c < nu; ++c) X[p * nu + c] = Qt(cols_[c], p) * std::sqrt(mult_[c]);
-      return X;
+    std::size_t at = 0;  // the block of the orbit of u
+    for (const auto& [u, c] : unique) {
+      if (info != 0) break;
+      const std::size_t nf = aux.shell(u).nfunc, m = nf * (std::size_t)mult_[c];
+      Matrix Qt(m, m);
+      for (std::size_t p = 0; p < m; ++p) std::copy_n(L.data() + (at + p) * n + at, p + 1, Qt.data() + p * m);
+      info = dusk::blas::polar((int)m, Qt.data());
+      for (std::size_t p = 0; p < m; ++p)
+        for (std::size_t k = 0; k < nf; ++k) X[(at + p) * nu + c + k] = Qt(k, p) * std::sqrt(mult_[c]);
+      at += m;
     }
-    L = Matrix();
+    if (info == 0) return X;
+    L = Matrix(), order.clear(), std::fill(X.begin(), X.end(), 0.0);
   }
   const Matrix V = la::eigh(std::move(M), l);
   M = Matrix(n, n);
@@ -527,12 +554,17 @@ void RIBuilder::reduced_tensor(const bite::Basis& aux, const std::vector<bite::S
   const MklThreads guard(threads_);
   const std::size_t na = fitter_.naux();
   Matrix L;
-  const std::vector<double> X = symmetric_root(L);
+  std::vector<std::size_t> order;
+  const std::vector<double> X = symmetric_root(L, order);
+  std::vector<bite::Shell> shells;
+  for (std::size_t s : order) shells.push_back(aux.input_shells()[s]);
+  std::optional<bite::Basis> ordered;
+  if (L.rows) ordered.emplace(std::move(shells), aux.angular(), aux.normalization());
   std::size_t at = 0;  // rows done
   constexpr std::size_t bs = 64;  // fixed blocks of rows: the same bits for every thread count
   for (const auto& b : make_batches(basis_, pairs, std::max<std::size_t>(1, temp_bytes_ / (8 * na)))) {
     buf_.resize(b.nrow * na);
-    bite::coulomb_3c_pairs(basis_, aux, b.pairs, buf_.data(), fitter_.options().exec);
+    bite::coulomb_3c_pairs(basis_, ordered ? *ordered : aux, b.pairs, buf_.data(), fitter_.options().exec);
     const std::ptrdiff_t nb = (std::ptrdiff_t)((b.nrow + bs - 1) / bs);
     OmpExceptions ex;
     dusk::blas::ThreadScope serial_blas(1);

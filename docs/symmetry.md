@@ -119,14 +119,19 @@ unique part of c gave J errors of up to 5e-7 (benzene def2-SVP; with the average
 takes the tensor of the next paragraph instead: the metric's inverse amplifies the rounding of raw integrals stored as
 float (H2O: 9e-6).
 
-**With K.** X = V^(-1/2), the symmetric root of the metric averaged over the group; B_U = (mn|P) X[:, U] sqrt(m_Q),
-computed from the integrals over all P, a batch of shell pairs at a time. K~ = sum_{Q in U} B_Q D B_Q and
-J~ = sum_{Q in U} B_Q (B_Q . D). In a sum over all columns the rounding error of X cancels to first order, in the sum over
-U only as far as it is invariant: X from the eigenvectors of V made J, and SCF energies in def2-TZVP, wrong by 1e-9
-(benzene) to 1e-8 Eh (Cr(CO)6), with a sign that changed with the orientation. So where the whole builder takes Cholesky,
-X = L^-T Q is applied in two steps, the triangular solve with V = L L^T (V averaged) and then Q[:, U], Q^T the orthogonal
-polar factor of L. Where the whole builder drops eigenvalues, X comes from the eigenvectors and is averaged over the
-group; as many are dropped as there, a set of equal ones (within 4e-15 of the largest, the noise of the solver) as a whole. The metric is never reduced or cut in a reduced space
+**With K.** B_U = (mn|P) X[:, U] sqrt(m_Q), computed from the integrals over all P, a batch of shell pairs at a time.
+K~ = sum_{Q in U} B_Q D B_Q and J~ = sum_{Q in U} B_Q (B_Q . D). X is a root, X X^T = V^-1, that commutes with the group.
+Every such root is exact, but they differ in the rounding noise of J: J~ = (mn|P) c~_P with c~ = X P X^T gamma, P the
+projector on U times m. The average over the group turns c~ into c = V^-1 gamma, but the noise of (mn|P) is not invariant
+and meets all of c~. With the symmetric root V^(-1/2) c~ - c lies along the near-null directions of the metric: |c~| is 5e2
+(benzene) to 2e3 times |c| (coronene), and J was wrong by up to 3e-9 (coronene) and 2e-7 Eh (C60). K has no such sum: 4e-11
+and 8e-10 Eh. So where the whole builder takes Cholesky, X is block triangular: V (averaged) with the shells orbit by orbit,
+compact ones first, = L L^T, X = L^-T Q, applied as the triangular solve and then Q[:, U]; Q^T holds the orthogonal polar
+factors of the diagonal blocks of L, one block per orbit of shells. |c~| is then 12 to 15 |c|. The order matters: in the order
+of the basis set coronene was wrong by 9e-9 Eh, diffuse shells first by 3e-8. Where the whole builder drops eigenvalues, X is
+V^(-1/2) from the eigenvectors, averaged over the group; as many are dropped as there, a set of equal ones (within 4e-15 of
+the largest, the noise of the solver) as a whole. That path keeps the noise of V^(-1/2): J energies up to 2e-8 Eh off for benzene
+with an even-tempered auxiliary basis (condition 8e11 and more). The metric is never reduced or cut in a reduced space
 (Carranza and Koester [10]: up to 1.1e-3 Eh).
 
 **What uses which.** A symmetric Fock build (and second-order step) takes the reduced builder; everything else (response
@@ -330,9 +335,11 @@ one sitting, n = 7 interleaved pairs, 95 % intervals). The builders compared are
 Times are whole SCF runs. No case was slower, so there is no further condition for switching it off. The averaged metric
 and its eigen-decomposition cost 0.034 / 0.072 / 0.082 s against 0.006 / 0.008 / 0.020 s for metric and Cholesky factor,
 once per builder. Planned memory of the in-core builder, buffers included: 375 to 287, 454 to 350 and 941 to 406 MB.
-These times and sizes were measured before the root of the metric was changed (triangular solve and polar factor, 2026-12-30) and
+These times and sizes were measured before the root of the metric was changed (twice, last on 2026-12-31) and
 are not yet measured again. The HF energies of the two then differed by 1.4e-9 (benzene) and 5e-10 Eh (adamantane); with
-the present root the differences are 7e-10 Eh or smaller (CCl4, Cr(CO)6, four orientations each).
+the present root HF RI with and without symmetry differ by 5e-11 Eh or less (benzene, hexane, adamantane, PPh4+,
+Cr(CO)6 def2-TZVP), 4e-10 (coronene, four orientations) and 2.5e-9 (C60, four orientations, over which the run without symmetry
+itself varies by 2.8e-9).
 
 Whole-grid objects made after a symmetric run (response, Hessian) exist beside the reduced ones and add up to about 80 MB
 (measured, C6H14 UKS TPSS), inside the overhead rule of the user guide ("Memory of the SCF").

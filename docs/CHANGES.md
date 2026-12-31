@@ -3,6 +3,12 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2026-12-31
+
+- Symmetric runs with RI exchange: another root of the fitting metric. J was off by up to 3e-9 Eh in coronene and 2e-7 Eh in
+  C60 (HF, def2-SVP), now 4e-10 and 2.5e-9 (C60 varies by 2.8e-9 with its orientation without symmetry). Test:
+  test_symmetry "symmetry: J of the unique auxiliary shells does not amplify the rounding of the integrals". [symmetry-scf]
+
 ## 2026-12-30
 
 - The symmetry of `SCF::set_symmetry` together with the SCF changes below (docs/symmetry.md, "Together with the other SCF
