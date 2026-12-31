@@ -2082,7 +2082,7 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 |---|---|---|
 | `ts_max_barrier` | kcal/mol (60) | higher ones are not looked for |
 | `ts_directions` | int >= 1 (16) | pairs of atoms pushed together, besides every rotation |
-| `ts_trivial` | `true` \| `false` (`false`) | also rotations of CH3 and the like, and other exchanges of equivalent atoms below 10 kcal/mol |
+| `ts_trivial` | `true` \| `false` (`false`) | also rotations of CH3 and the like, and other exchanges of equivalent atoms below 10 kcal/mol (not inversions at N or P) |
 
 The `path_` keys of `task=saddle` apply; defaults here: `path_explore=2`, `path_max_evaluations=4000`, `path_max_minima=40`. JSON: `"saddle_search"`, with `selection` and
 `trivial_left_out`.

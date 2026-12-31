@@ -49,18 +49,22 @@ constexpr double kPull = 0.02;        // of a starting path towards the middle o
 constexpr int kImageRounds = 25;       // batches of points for the images of the route
 constexpr double kTurned = 0.005;      // hartree, two arrangements of the same separate molecules
 constexpr int kTries = 3;             // starting paths for two minima that are not connected
-constexpr int kRounds = 40, kWayRounds = 30;  // for one band, for one way uphill
+constexpr int kRounds = 20, kWayRounds = 30;  // for one band, for one way uphill
 constexpr double kNudge = 0.05;        // bohr, random and the same in every run, on every third point of such a scan
 constexpr double kOver = 0.005;        // hartree below its highest point: a scan is over the top
 constexpr int kScan = 24;              // points of a relaxed scan uphill
-constexpr double kWayTrust = 0.06;    // kTrust for a way uphill: every climb ends in a computed point
 constexpr double kOvershoot = 0.05;    // hartree a way uphill may be above max_barrier: it is not relaxed on the way
 // along a way uphill from one computed point to the next: a direction or a bond (bohr), an angle, a dihedral (radian)
 constexpr double kStride = 0.3, kAngleStride = 0.15, kTurnStride = 0.25;
 // bohr an atom may move in one climb on the model before a point is computed: inverse distances hardly change any more where atoms
 // drift apart, and the model stays sure of itself there
 constexpr double kFar = 0.8;
+constexpr double kPyramid = 0.3;       // bohr: the height above which three bonds are a pyramid
 constexpr double kTrivial = 0.016;     // hartree, 10 kcal/mol: the barrier of a trivial exchange of equivalent atoms
+constexpr int kFollow = 40;             // steps of a way uphill along a mode, which has arrived at a force below
+constexpr int kRenew = 12;              // of them on one Hessian
+constexpr double kArrived = 3e-3;
+constexpr double kDifference = 0.01;  // bohr, for a Hessian from gradients
 constexpr double kModeStep = 0.05;    // bohr, for the curvature along the reaction
 constexpr double kBeside = 0.1;       // bohr along the reaction: points beside a transition state for workers without another task
 constexpr double kProbe = 0.1;        // bohr along a soft mode of a new minimum: does the energy rise?
@@ -288,6 +292,7 @@ struct Engine {
   std::function<void()> commit;
   std::function<HessianResult(const Molecule&)> hessian;
   std::function<EnergyGradient(const Molecule&, int)> fine;  // empty: f is all there is. The search uses f, the end this one
+  std::function<HessianResult(const Molecule&)> curvature;       // the Hessian for the search; empty: from differences of f
 };
 /// Ends a minimisation that has come to the known minimum k
 struct Reached {
@@ -314,7 +319,9 @@ struct Band {
   Vec direction;
   bool over = false;
   double value = 0;        // of the coordinate at the start
-  double steepest = 0;     // largest computed force along the way so far
+  Matrix curvature;        // at the start of a way along a mode
+  int closing = 0;         // a scan that closes a bond (forming): how often it may go on
+  bool followed = false;   // a band that has stalled goes on as a way from its highest point, once
   // the last part, find_saddle: the computed point with the smallest gradient, and how far the next may be from it
   Vec best, best_mode;
   double best_gradient = 0, reach = 0.4;
@@ -353,12 +360,6 @@ class Search {
       return std::sqrt((x[3 * i] - x[3 * j]) * (x[3 * i] - x[3 * j]) + (x[3 * i + 1] - x[3 * j + 1]) * (x[3 * i + 1] - x[3 * j + 1]) +
                        (x[3 * i + 2] - x[3 * j + 2]) * (x[3 * i + 2] - x[3 * j + 2]));
     };
-    const auto around = [&](std::size_t i) {  // what an atom sees: elements and distances
-      std::vector<std::pair<int, double>> v;
-      for (std::size_t j = 0; j < geo_.n; ++j) v.emplace_back(Z[j], distance(i, j));
-      std::sort(v.begin(), v.end());
-      return v;
-    };
     struct Pair {
       double far;
       int i, j;
@@ -371,23 +372,188 @@ class Search {
         if (!b[k] && far < 3.5) pairs.push_back({Z[i] == 1 && Z[j] == 1 ? 1.4 * far : far, (int)i, (int)j});
       }
     std::stable_sort(pairs.begin(), pairs.end(), [](const Pair& p, const Pair& q) { return p.far < q.far; });
-    const auto alike = [&](int i, int j) {
-      const auto p = around((std::size_t)i), q = around((std::size_t)j);
-      for (std::size_t m = 0; m < p.size(); ++m)
-        if (p[m].first != q[m].first || std::abs(p[m].second - q[m].second) > 0.02) return false;
-      return true;
-    };
     std::vector<std::vector<int>> out;
     std::vector<Pair> kept;
     for (const Pair& p : pairs) {
       if ((int)out.size() >= n) break;
       const bool twice = std::any_of(kept.begin(), kept.end(), [&](const Pair& q) {
-        return std::abs(p.far - q.far) < 0.01 && ((alike(p.i, q.i) && alike(p.j, q.j)) || (alike(p.i, q.j) && alike(p.j, q.i)));
+        return std::abs(p.far - q.far) < 0.01 && twins(x, {p.i, p.j}, {q.i, q.j});
       });
       if (twice) continue;
       kept.push_back(p), out.push_back({p.i, p.j});
     }
     return out;
+  }
+  /// Two pairs of atoms that see the same elements at the same distances
+  bool twins(const Vec& x, std::pair<int, int> p, std::pair<int, int> q) const {
+    const std::vector<int> Z = charges(mol_);
+    const auto around = [&](int i) {
+      std::vector<std::pair<int, double>> v;
+      for (int j = 0; j < (int)geo_.n; ++j) v.emplace_back(Z[(std::size_t)j], normv(between(x, i, j)));
+      std::sort(v.begin(), v.end());
+      return v;
+    };
+    const auto alike = [&](int i, int j) {
+      const auto a = around(i), b = around(j);
+      for (std::size_t m = 0; m < a.size(); ++m)
+        if (a[m].first != b[m].first || std::abs(a[m].second - b[m].second) > 0.02) return false;
+      return true;
+    };
+    return std::abs(normv(between(x, p.first, p.second)) - normv(between(x, q.first, q.second))) < 0.02 &&
+           ((alike(p.first, q.first) && alike(p.second, q.second)) || (alike(p.first, q.second) && alike(p.second, q.first)));
+  }
+  /// From atom i to atom j
+  static Vec between(const Vec& x, int i, int j) {
+    Vec d(3);
+    for (std::size_t c = 0; c < 3; ++c) d[c] = x[3 * (std::size_t)j + c] - x[3 * (std::size_t)i + c];
+    return d;
+  }
+  static Vec unit(Vec d) {
+    const double n = std::max(normv(d), 1e-12);
+    for (double& c : d) c /= n;
+    return d;
+  }
+  std::vector<std::vector<int>> neighbours(const Vec& x) const {
+    const std::vector<char> b = bonds(x);
+    std::vector<std::vector<int>> to(geo_.n);
+    std::size_t k = 0;
+    for (int i = 0; i < (int)geo_.n; ++i)
+      for (int j = 0; j < i; ++j, ++k)
+        if (b[k]) to[(std::size_t)i].push_back(j), to[(std::size_t)j].push_back(i);
+    return to;
+  }
+  /// The atoms on the side of j when the bond i-j is cut; with i among them: a ring
+  std::vector<char> beyond_bond(const std::vector<std::vector<int>>& to, int i, int j) const {
+    std::vector<char> seen(geo_.n, 0);
+    std::vector<int> next{j};
+    seen[(std::size_t)j] = 1;
+    while (!next.empty()) {
+      const int a = next.back();
+      next.pop_back();
+      for (int c : to[(std::size_t)a])
+        if (!(a == j && c == i) && !seen[(std::size_t)c]) seen[(std::size_t)c] = 1, next.push_back(c);
+    }
+    return seen;
+  }
+  /// Ring bonds without a hydrogen, those of equivalent atoms once
+  std::vector<std::vector<int>> rings(const Vec& x, int n) const {
+    const std::vector<int> Z = charges(mol_);
+    const auto to = neighbours(x);
+    std::vector<std::vector<int>> out;
+    for (int i = 0; i < (int)geo_.n; ++i)
+      for (int j : to[(std::size_t)i])
+        if (j < i && Z[(std::size_t)i] > 1 && Z[(std::size_t)j] > 1 && (int)out.size() < n && beyond_bond(to, i, j)[(std::size_t)i] &&
+            std::none_of(out.begin(), out.end(), [&](const auto& o) { return twins(x, {o[0], o[1]}, {i, j}); }))
+          out.push_back({i, j});
+    return out;
+  }
+  /// The height of every atom with three neighbours above their plane (bohr, with a sign by the order of the neighbours) and the
+  /// direction of that; 0 for the others
+  std::vector<std::pair<double, Vec>> heights(const Vec& x, const std::vector<std::vector<int>>& to) const {
+    std::vector<std::pair<double, Vec>> h(geo_.n);
+    for (int i = 0; i < (int)geo_.n; ++i) {
+      const auto& v = to[(std::size_t)i];
+      if (v.size() != 3) continue;
+      const Vec a = between(x, v[0], v[1]), b = between(x, v[0], v[2]);
+      Vec m = unit({a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]});
+      const double d = dotv(m, between(x, v[0], i));
+      h[(std::size_t)i] = {d, std::move(m)};
+    }
+    return h;
+  }
+  /// Did a pyramid turn inside out from x to y?
+  bool inverted(const Vec& x, const Vec& y) const {
+    const auto to = neighbours(x);
+    const auto a = heights(x, to), b = heights(y, to);
+    for (std::size_t i = 0; i < geo_.n; ++i)
+      if (a[i].first * b[i].first < 0 && std::min(std::abs(a[i].first), std::abs(b[i].first)) > kPyramid) return true;
+    return false;
+  }
+  /// Structures close to products that pushing two atoms together does not reach: a hydrogen on a neighbour of its atom (on a saturated
+  /// one: with the bond between the two cut, CH3CHO to CH4 + CO), two hydrogens of one atom or of neighbours off as H2, a pyramid inside out
+  std::vector<Vec> rearranged(const Vec& x, int n) const {
+    const std::vector<int> Z = charges(mol_);
+    const auto to = neighbours(x);
+    const auto put = [](Vec& y, int i, int from, const Vec& d, double far) {
+      for (std::size_t c = 0; c < 3; ++c) y[3 * (std::size_t)i + c] = y[3 * (std::size_t)from + c] + far * d[c];
+    };
+    std::vector<Vec> out;
+    std::vector<std::pair<int, int>> kept;
+    const auto fresh = [&](int i, int j) {
+      if ((int)out.size() >= n || std::any_of(kept.begin(), kept.end(), [&](const auto& q) { return twins(x, q, {i, j}); })) return false;
+      kept.push_back({i, j});
+      return true;
+    };
+    for (int h = 0; h < (int)geo_.n; ++h) {
+      if (Z[(std::size_t)h] != 1 || to[(std::size_t)h].size() != 1 || Z[(std::size_t)to[(std::size_t)h][0]] == 1) continue;
+      const int a = to[(std::size_t)h][0];
+      for (int b : to[(std::size_t)a]) {
+        if (Z[(std::size_t)b] == 1 || !fresh(h, b)) continue;
+        const double r = opt::covalent_radius(1) + opt::covalent_radius(Z[(std::size_t)b]);
+        const auto& v = to[(std::size_t)b];
+        Vec y(x), d(3, 0.0);
+        if (v.size() >= 4) {
+          const std::vector<char> side = beyond_bond(to, b, a);
+          if (side[(std::size_t)b]) continue;
+          d = unit(between(x, b, a));
+          for (std::size_t i = 0; i < geo_.n; ++i)
+            for (std::size_t c = 0; side[i] && c < 3; ++c) y[3 * i + c] += 3.0 * d[c];
+        } else {
+          for (int c : v) {
+            const Vec u = unit(between(x, b, c));
+            for (std::size_t k = 0; k < 3; ++k) d[k] -= u[k];
+          }
+          Vec across = between(x, b, h);  // the part of the way to the hydrogen now that is perpendicular to d
+          const double p = dotv(across, unit(d));
+          if (normv(d) > 0.3)
+            for (std::size_t k = 0; k < 3; ++k) across[k] -= p * unit(d)[k];
+          across = unit(across);
+          if (v.size() == 1 || normv(d) <= 0.3)
+            for (std::size_t k = 0; k < 3; ++k) d[k] = (normv(d) > 0.3 ? 0.35 * d[k] : 0.0) + across[k];
+          d = unit(d);
+        }
+        put(y, h, b, d, r);
+        out.push_back(std::move(y));
+      }
+    }
+    for (int h = 0; h < (int)geo_.n; ++h)
+      for (int g = 0; g < h; ++g) {
+        if (Z[(std::size_t)h] != 1 || Z[(std::size_t)g] != 1 || to[(std::size_t)h].size() != 1 || to[(std::size_t)g].size() != 1) continue;
+        const int a = to[(std::size_t)h][0], b = to[(std::size_t)g][0];
+        if (Z[(std::size_t)a] == 1 || (a != b && std::find(to[(std::size_t)a].begin(), to[(std::size_t)a].end(), b) == to[(std::size_t)a].end()) || !fresh(h, g)) continue;
+        const Vec apart = unit(between(x, h, g));
+        Vec y(x), off(3);
+        for (std::size_t c = 0; c < 3; ++c)
+          off[c] = 0.5 * (x[3 * (std::size_t)h + c] + x[3 * (std::size_t)g + c] - x[3 * (std::size_t)a + c] - x[3 * (std::size_t)b + c]);
+        off = unit(off);
+        for (std::size_t c = 0; c < 3; ++c) {
+          const double m = 0.5 * (x[3 * (std::size_t)h + c] + x[3 * (std::size_t)g + c]) + 2.5 * off[c];
+          y[3 * (std::size_t)h + c] = m - 0.72 * apart[c], y[3 * (std::size_t)g + c] = m + 0.72 * apart[c];
+        }
+        out.push_back(std::move(y));
+      }
+    const auto height = heights(x, to);
+    for (std::size_t i = 0; i < geo_.n && (int)out.size() < n; ++i) {  // pyramids inside out: the atom on the other side of its neighbours
+      if (std::abs(height[i].first) < kPyramid) continue;
+      Vec y(x);
+      for (std::size_t c = 0; c < 3; ++c) y[3 * i + c] -= 2 * height[i].first * height[i].second[c];
+      out.push_back(std::move(y));
+    }
+    return out;
+  }
+  /// Paths from minimum `o` to those of them that are minima below the highest barrier asked for
+  void rearrange(int o, int n) {
+    const std::vector<Vec> start = rearranged(at(o), n);
+    if (start.empty()) return;
+    int found = 0;
+    for (const OptResult& r : minimise(start, {}, 60, 0, true)) {
+      if ((!r.converged && fragments(positions(r.molecule)) == 1) || r.energy > res_.minima[0].energy + po_.max_barrier) continue;
+      const int k = minimum(r);
+      if (k < 0 || k == o || (alike(o, k) && !inverted(at(o), at(k))) || std::any_of(products_.begin(), products_.end(), [&](const auto& p) { return p.first == o && alike(p.second, k); })) continue;
+      products_.push_back({o, k}), ++tried_[{std::min(o, k), std::max(o, k)}], ++found;
+      add_band(o, k, geo_.path(at(o), opt::superimpose(at(o), at(k)), po_.images));
+    }
+    say("path: %d products built, %d of them new, %d evaluations\n", (int)start.size(), found, res_.evaluations);
   }
   /// One dihedral about every bond that parts of the molecule can turn about; `tops`: also groups of three or more equal end atoms (CH3)
   std::vector<std::vector<int>> rotors(const Vec& x, bool tops) const {
@@ -435,6 +601,7 @@ class Search {
     const auto r = [](const Vec& a, std::size_t i, std::size_t j) {
       return std::hypot(a[3 * i] - a[3 * j], a[3 * i + 1] - a[3 * j + 1], a[3 * i + 2] - a[3 * j + 2]);
     };
+    const bool rough = engine_.fine && !refined_;  // flat torsions (CH3) end a few tenths of a bohr apart
     std::vector<std::size_t> to(geo_.n);
     std::vector<char> taken(geo_.n, 0);
     int tries = 0;
@@ -445,12 +612,12 @@ class Search {
         Vec z(x.size());
         for (std::size_t a = 0; a < geo_.n; ++a)
           for (std::size_t c = 0; c < 3; ++c) z[3 * a + c] = y[3 * to[a] + c];
-        return per_atom(moved(opt::superimpose(x, z), -1, x)).second < 0.3;
+        return per_atom(moved(opt::superimpose(x, z), -1, x)).second < (rough ? 0.6 : 0.3);
       }
       for (std::size_t j = 0; j < geo_.n; ++j) {
         if (taken[j] || Z[i] != Z[j]) continue;
         bool fits = true;
-        for (std::size_t a = 0; a < i && fits; ++a) fits = std::abs(r(x, i, a) - r(y, j, to[a])) < 0.15;
+        for (std::size_t a = 0; a < i && fits; ++a) fits = std::abs(r(x, i, a) - r(y, j, to[a])) < (rough ? 0.4 : 0.15);
         if (!fits) continue;
         taken[j] = 1, to[i] = j;
         if (assign(i + 1)) return true;
@@ -477,7 +644,9 @@ class Search {
       if (!from.count(o))
         for (int m = 0; m < (int)c.size(); ++m)
           if (alike(o, m)) from[o].insert(c[(std::size_t)m]);
-      r.push_back(from[o].count(c[(std::size_t)k]) > 0);
+      bool in = false;
+      for (int m = 0; m < (int)c.size() && !in; ++m) in = from[o].count(c[(std::size_t)m]) > 0 && (alike(k, m) || turned(k, m));
+      r.push_back(in);
     }
     return r;
   }
@@ -519,7 +688,7 @@ class Search {
         return std::abs(u.energy - t.energy) < equal() && std::abs(product(u) - product(t)) < equal() && u.formed.size() == t.formed.size();
       });
       if (twice || t.energy - res_.minima[0].energy > po_.max_barrier + margin()) continue;
-      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - res_.minima[0].energy < kTrivial && exchanged(at(0), at(t.to), false)) ++res_.trivial;
+      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - res_.minima[0].energy < kTrivial && exchanged(at(0), at(t.to), false) && !inverted(at(t.from), at(t.to))) ++res_.trivial;
       else res_.selection.push_back(k);
     }
   }
@@ -621,7 +790,8 @@ class Search {
     res_.message = full() ? "limit of evaluations or minima reached" : res_.connected ? "connected" : "no further path found";
     for (const PathStep& s : res_.route)
       if (s.saddle < 0)
-        note_ += turned(s.from, s.to) ? "; minima " + std::to_string(s.from) + " and " + std::to_string(s.to) + " are the same separate molecules in two arrangements"
+        note_ += swapped(s.from, s.to) ? "; minimum " + std::to_string(s.to) + " is minimum " + std::to_string(s.from) + " with equivalent end atoms exchanged"
+                 : turned(s.from, s.to) ? "; minima " + std::to_string(s.from) + " and " + std::to_string(s.to) + " are the same separate molecules in two arrangements"
                                       : "; no transition state found between minima " + std::to_string(s.from) + " and " + std::to_string(s.to);
     return finished();
   }
@@ -633,17 +803,37 @@ class Search {
     return res_;
   }
   /// The highest energy a way uphill may have: above the first structure, or above the guess it began at
-  double ceiling(const Band& b) const { return (res_.minima.empty() ? b.start_energy : res_.minima[0].energy) + po_.max_barrier; }
+  double ceiling(const Band& b) const {
+    if (b.followed) return std::numeric_limits<double>::infinity();
+    return (res_.minima.empty() ? b.start_energy : res_.minima[0].energy) + po_.max_barrier;
+  }
+  /// Bands whose search on the model has stalled: from where they are, step by computed step on a computed Hessian
+  void rescue() {
+    if (stalled_.empty()) return;
+    for (const std::size_t i : std::exchange(stalled_, {})) {
+      const std::pair<int, int> ends{bands_[i].from, bands_[i].to};
+      // the scans that came to one of them have closed those bonds
+      if (!aside_.count(i) && ends.first >= 0 && ends.second >= 0 && std::find(products_.begin(), products_.end(), ends) == products_.end() && close_once(ends.first, ends.second) && forming(ends.first, ends.second)) continue;
+      if (!aside_.count(i) && exchange_ends(ends.first, ends.second)) continue;
+      Band& b = bands_[i];
+      b.followed = true, b.done = b.over = false, b.x.clear(), b.last.clear(), b.rounds = 0;
+      b.curvature = exact(b.saddle), b.direction = b.mode, b.sign = 1;
+      say("path: band %d goes on with computed curvatures\n", (int)i);
+    }
+    scan_ways();
+  }
   /// Until minima 0 and 1 are connected or nothing is left to try
   void between() {
     while (!full()) {
       if (std::all_of(bands_.begin(), bands_.end(), [](const Band& s) { return s.done; }) && !link()) break;
       round();
+      rescue();
     }
   }
   void climb_all() {
     scan_ways();
-    while (!full() && (std::any_of(bands_.begin(), bands_.end(), [](const Band& b) { return !b.done; }) || again())) round();
+    if (const auto [o, n] = std::exchange(build_, {-1, 0}); o >= 0) rearrange(o, n);
+    while (!full() && (std::any_of(bands_.begin(), bands_.end(), [](const Band& b) { return !b.done; }) || again())) round(), rescue();
   }
   /// PathResult::unconnected
   void open_ends() {
@@ -683,7 +873,7 @@ class Search {
         return std::abs(u.energy - t.energy) < equal() && std::abs(a - c) < equal() && std::abs(b - d) < equal() && u.formed.size() + u.broken.size() == t.formed.size() + t.broken.size();
       });
       if (twice) continue;
-      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - E(t.from) < kTrivial && std::abs(E(t.from) - E(t.to)) < equal() && exchanged(at(t.from), at(t.to), false)) ++res_.trivial;
+      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - E(t.from) < kTrivial && std::abs(E(t.from) - E(t.to)) < equal() && exchanged(at(t.from), at(t.to), false) && !inverted(at(t.from), at(t.to))) ++res_.trivial;
       else res_.selection.push_back(k);
     }
   }
@@ -776,7 +966,88 @@ class Search {
     if (!res_.routes.empty()) route();
     say("path: %d structures refined, %d energies and gradients, %.1f s\n", (int)focus.size(), res_.evaluations - before, omp_get_wtime() - t);
   }
-  /// Partitioned RFO steps along the reaction with a Hessian updated on the way (Bofill), from close by
+  /// H after a step that changed the gradient by d (R. H. Bofill, J. Comput. Chem. 15, 1 (1994))
+  static void bofill(Matrix& H, const Vec& step, Vec d) {
+    const std::size_t n3 = step.size();
+    for (std::size_t i = 0; i < n3; ++i)
+      for (std::size_t j = 0; j < n3; ++j) d[i] -= H(i, j) * step[j];
+    const double ds = dotv(d, step), ss = dotv(step, step), dd = dotv(d, d), phi = dd > 0 ? ds * ds / (dd * ss) : 0;
+    if (std::abs(ds) <= 1e-14) return;
+    for (std::size_t i = 0; i < n3; ++i)
+      for (std::size_t j = 0; j < n3; ++j)
+        H(i, j) += phi * d[i] * d[j] / ds + (1 - phi) * ((d[i] * step[j] + step[i] * d[j]) / ss - ds * step[i] * step[j] / (ss * ss));
+  }
+  /// The step uphill along the curvature closest to `mode` (which becomes it) and downhill along the rest, whatever their signs, each at
+  /// most `longest`. stride > 0: that far along the mode as long as its curvature is not negative
+  static Vec uphill(const Matrix& H, const Vec& g, Vec& mode, double stride, double longest, double* curvature = nullptr) {
+    const std::size_t n3 = g.size();
+    Vec w, step(n3, 0.0);
+    const Matrix V = la::eigh(H, w);
+    const Vec o = columns(V, mode), gt = columns(V, g);
+    std::size_t up = 0;
+    for (std::size_t k = 1; k < n3; ++k)
+      if (w[k] < 500 && std::abs(o[k]) > std::abs(o[up])) up = k;
+    Vec s(n3, 0.0);
+    s[up] = gt[up] / std::max(std::abs(w[up]), 0.005);
+    if (stride > 0 && w[up] > -5e-3) s[up] = o[up] < 0 ? -stride : stride;
+    s[up] = std::clamp(s[up], -longest, longest);
+    // the rest within the same length by a level shift: scaled down instead, the soft torsions left nothing for the bonds
+    const auto rest = [&](double shift) {
+      double ss = 0;
+      for (std::size_t k = 0; k < n3; ++k)
+        if (k != up && w[k] < 500) s[k] = -gt[k] / (std::max(std::abs(w[k]), 0.005) + shift), ss += s[k] * s[k];
+      return std::sqrt(ss);
+    };
+    if (rest(0) > longest) {
+      double lo = 0, hi = normv(g) / longest;
+      for (int r = 0; r < 60; ++r) (rest(0.5 * (lo + hi)) > longest ? lo : hi) = 0.5 * (lo + hi);
+      rest(hi);
+    }
+    for (std::size_t k = 0; k < n3; ++k)
+      for (std::size_t i = 0; s[k] != 0 && i < n3; ++i) step[i] += s[k] * V(i, k);
+    for (std::size_t i = 0; i < n3; ++i) mode[i] = V(i, up) * (o[up] < 0 ? -1 : 1);
+    if (curvature) *curvature = w[up];
+    return step;
+  }
+  /// The computed Hessian at x, overall motions far above the rest; from differences of gradients (which the model learns) without an
+  /// analytic one
+  Matrix exact(const Vec& x) {
+    const std::size_t n3 = x.size();
+    Matrix H(n3, n3);
+    const double t = omp_get_wtime();
+    if (engine_.curvature) {
+      crew_.run(1, [&](int) {
+        crew_.adapt();
+        H = engine_.curvature(at_positions(mol_, x)).hessian;
+      });
+      vibrations_ += omp_get_wtime() - t;
+    } else {
+      std::vector<Vec> y;
+      for (const double h : {kDifference, -kDifference})
+        for (std::size_t i = 0; i < n3; ++i) y.push_back(x), y.back()[i] += h;
+      const auto r = compute(y);
+      for (std::size_t i = 0; i < n3; ++i)
+        for (std::size_t j = 0; j < n3; ++j) H(i, j) = (r[i].gradient.a[j] - r[n3 + i].gradient.a[j]) / (2 * kDifference);
+    }
+    return projected(H, x);
+  }
+  static Matrix projected(Matrix H, const Vec& x) {
+    const std::size_t n3 = x.size();
+    Matrix P(n3, n3), S(n3, n3);
+    for (std::size_t i = 0; i < n3; ++i) P(i, i) = 1;
+    const auto rigid = opt::rigid_motions(x);
+    for (const Vec& v : rigid)
+      for (std::size_t i = 0; i < n3; ++i)
+        for (std::size_t j = 0; j < n3; ++j) P(i, j) -= v[i] * v[j];
+    for (std::size_t i = 0; i < n3; ++i)
+      for (std::size_t j = 0; j < n3; ++j) S(i, j) = 0.5 * (H(i, j) + H(j, i));
+    H = la::gemm(P, false, la::gemm(S, false, P, false), false);
+    for (const Vec& v : rigid)
+      for (std::size_t i = 0; i < n3; ++i)
+        for (std::size_t j = 0; j < n3; ++j) H(i, j) += 1000.0 * v[i] * v[j];
+    return H;
+  }
+  /// Partitioned RFO steps along the reaction with a Hessian updated on the way, from close by
   bool refine_saddle(PathSaddle& p, Matrix H, int& n, int task) {
     Vec x = positions(p.molecule), mode = p.mode, g, last, step;
     const std::size_t n3 = x.size();
@@ -790,32 +1061,8 @@ class Search {
         p.mode = mode;
         return true;
       }
-      if (it > 0) {  // R. H. Bofill, J. Comput. Chem. 15, 1 (1994)
-        Vec d = moved(g, -1, last);
-        for (std::size_t i = 0; i < n3; ++i)
-          for (std::size_t j = 0; j < n3; ++j) d[i] -= H(i, j) * step[j];
-        const double ds = dotv(d, step), ss = dotv(step, step), dd = dotv(d, d), phi = dd > 0 ? ds * ds / (dd * ss) : 0;
-        if (std::abs(ds) > 1e-14)
-          for (std::size_t i = 0; i < n3; ++i)
-            for (std::size_t j = 0; j < n3; ++j)
-              H(i, j) += phi * d[i] * d[j] / ds + (1 - phi) * ((d[i] * step[j] + step[i] * d[j]) / ss - ds * step[i] * step[j] / (ss * ss));
-      }
-      Vec w;
-      const Matrix V = la::eigh(H, w);
-      const Vec o = columns(V, mode), gt = columns(V, g);
-      std::size_t up = 0;
-      for (std::size_t k = 1; k < n3; ++k)
-        if (w[k] < 500 && std::abs(o[k]) > std::abs(o[up])) up = k;
-      step.assign(n3, 0.0);
-      for (std::size_t k = 0; k < n3; ++k) {
-        if (w[k] > 500) continue;
-        // uphill along the reaction, downhill along the rest, whatever the sign of the curvature
-        const double c = std::max(std::abs(w[k]), 0.005), s = (k == up ? 1.0 : -1.0) * gt[k] / c;
-        for (std::size_t i = 0; i < n3; ++i) step[i] += s * V(i, k);
-      }
-      for (std::size_t i = 0; i < n3; ++i) mode[i] = V(i, up) * (o[up] < 0 ? -1 : 1);
-      const double c = std::min(1.0, 0.15 / std::max(normv(step), 1e-300));
-      for (double& v : step) v *= c;
+      if (it > 0) bofill(H, step, moved(g, -1, last));
+      step = uphill(H, g, mode, 0.0, 0.15);
       last = g, x = moved(std::move(x), 1, step);
     }
     return false;
@@ -857,17 +1104,29 @@ class Search {
   }
   /// Ways uphill out of x (minimum `origin`), or from a guess
   void ways(const Vec& x, double E, int origin, const SaddleStart& s) {
+    Matrix H;
     const auto add = [&](std::optional<opt::Ic> ic, Vec d, double sign, bool over, std::vector<int> atoms = {}) {
       Band b;
       b.origin = origin;
       b.atoms = std::move(atoms);
       b.along = ic, b.direction = std::move(d), b.sign = sign, b.start_energy = E, b.saddle = x, b.value = ic ? opt::ic_value(*ic, x) : 0.0, b.mode = b.direction, b.over = over;
+      if (!ic) b.curvature = H;
       bands_.push_back(std::move(b));
     };
     std::vector<std::pair<double, Vec>> soft;
+    const auto modes = [&] {
+      H = exact(x);
+      Vec w;
+      const Matrix V = la::eigh(H, w);
+      for (std::size_t k = 0; k < x.size() && w[k] < 500; ++k) {
+        Vec m(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i) m[i] = V(i, k);
+        soft.emplace_back(w[k], std::move(m));
+      }
+    };
     bool over = false;  // a guess near the top: along the negative curvature that has most of the coordinate
     if (!s.minimum) {
-      soft = softest(x, computed(x));
+      modes();
       for (const auto& atoms : s.along) {
         Vec t(x.size(), 0.0);
         opt::ic_derivative(opt::coordinate(atoms, x), x, t.data());
@@ -875,7 +1134,7 @@ class Search {
         double most = 0.1;
         for (const auto& [c, m] : soft)
           if (const double o = std::abs(dotv(m, t)) / normv(t); c < -5e-4 && o > most) most = o, best = &m;
-        if (best) add({}, *best, 1.0, true), over = true;
+        if (best) add({}, *best, 1.0, false), over = true;
       }
     }
     for (const auto& atoms : s.along)
@@ -885,14 +1144,16 @@ class Search {
       for (const auto& atoms : rotors(x, s.trivial))
         for (const double sign : {1.0, -1.0}) add(opt::coordinate(atoms, x), Vec(), sign, false, atoms);
       for (const auto& atoms : contacts(x, s.directions)) add(opt::coordinate(atoms, x), Vec(), -1.0, false, atoms);
+      for (const auto& atoms : rings(x, s.directions)) add(opt::coordinate(atoms, x), Vec(), 1.0, false, atoms);
+      build_ = {origin, s.directions};
     }
     if (s.along.empty() || s.directions > 0) {
-      if (s.minimum) soft = softest(x, computed(x), po_.explore);
+      if (s.minimum && po_.explore > 0) modes();
       const std::size_t n = std::min<std::size_t>(soft.size(), s.minimum ? (std::size_t)po_.explore : 1);
       for (std::size_t k = 0; k < n; ++k) {
         const bool over = soft[k].first < -5e-4;
         for (const double sign : {1.0, -1.0})
-          if (!over || sign > 0) add({}, soft[k].second, sign, over);
+          if (!over || sign > 0) add({}, soft[k].second, sign, false);
       }
     }
   }
@@ -949,7 +1210,7 @@ class Search {
     return r;
   }
   /// Minimises from every start at the same time; the model learns the points that are new to it
-  std::vector<OptResult> minimise(const std::vector<Vec>& start, const std::vector<Matrix>& curvature = {}, int steps = 100, double trust = 0) {
+  std::vector<OptResult> minimise(const std::vector<Vec>& start, const std::vector<Matrix>& curvature = {}, int steps = 100, double trust = 0, bool may_fail = false) {
     std::vector<OptResult> r(start.size());
     if (engine_.begin) engine_.begin((int)start.size());
     busy([&] { crew_.run((int)start.size(), [&](int i) {
@@ -970,9 +1231,14 @@ class Search {
         o.converged = true, o.gradient = o.trajectory.back().gradient, o.molecule = m.molecule, o.energy = m.energy;
         o.evaluations = (int)o.trajectory.size();
       } catch (const std::runtime_error&) {  // no SCF solution on the way down: as far as it came
-        if (o.trajectory.empty()) throw;
+        if (o.trajectory.empty() && !may_fail) throw;
+        o.converged = false;
+        if (o.trajectory.empty()) {
+          o.molecule = at_positions(mol_, start[(std::size_t)i]), o.energy = std::numeric_limits<double>::infinity();
+          return;
+        }
         const OptStep& s = o.trajectory.back();
-        o.converged = false, o.gradient = s.gradient, o.molecule = s.molecule, o.energy = s.energy;
+        o.gradient = s.gradient, o.molecule = s.molecule, o.energy = s.energy;
         o.evaluations = (int)o.trajectory.size();
       }
     }); });
@@ -991,13 +1257,69 @@ class Search {
     return r;
   }
 
+  /// A way uphill along a mode: computed step by computed step, everything across it downhill, on the Hessian of the start, which is updated.
+  /// Until the force is small where the curvature along it is negative. (On the model alone such a walk went to and fro by
+  /// 60 kcal/mol for ammonia, and whether it arrived depended on the rounding of the BLAS)
+  template <class Learn>
+  void follow(Band& b, int task, int name, std::atomic<int>& total, int& evaluations, std::string& why, const Learn& learn) {
+    Matrix H = std::move(b.curvature);
+    Vec x = b.saddle, mode = moved(Vec(x.size(), 0.0), b.sign, b.direction), last, step;
+    double c = 0, reach = kStride, before = 0, expected = 0;  // the change of energy the Hessian predicts for the last step
+    uphill(H, Vec(x.size(), 0.0), mode, 0, 1, &c);
+    if (c > -5e-4) x = moved(std::move(x), kStride, mode), step = moved(Vec(x.size(), 0.0), kStride, mode), last.assign(x.size(), 0.0);
+    why = "no transition state on the way";
+    int close = 0;
+    for (int k = 0; k < kFollow; ++k) {
+      if (total >= po_.max_evaluations) {
+        why = "limit of evaluations";
+        break;
+      }
+      EnergyGradient e;
+      try {
+        ++total, ++evaluations;
+        e = checked(at_positions(mol_, x), task);
+      } catch (const std::runtime_error& error) {  // no SCF solution here
+        why = error.what();
+        break;
+      }
+      learn(x, e);
+      const Vec g = internal(x, e.gradient.a);
+      if (!step.empty()) bofill(H, step, moved(g, -1, last));
+      if (k > 0) {
+        const double off = std::abs(e.energy - before - expected) / std::max({std::abs(expected), std::abs(e.energy - before), 1e-5});
+        reach = off > 0.6 ? std::max(0.1, 0.5 * reach) : off < 0.25 ? std::min(2 * kStride, 1.5 * reach) : reach;
+      }
+      if (k > 0 && k % kRenew == 0 && engine_.curvature) try {
+          H = projected(engine_.curvature(at_positions(mol_, x)).hessian, x);
+        } catch (const std::runtime_error&) {  // the updated one has to do
+        }
+      step = uphill(H, g, mode, std::min(kStride, reach), reach, &c);
+      before = e.energy, expected = dotv(g, step);
+      for (std::size_t i = 0; i < x.size(); ++i)
+        for (std::size_t j = 0; j < x.size(); ++j)
+          expected += 0.5 * step[i] * H(i, j) * step[j];
+      const auto [rms, max] = per_atom(g);
+      if (po_.verbosity > 1) std::printf("path:   way %d: E %.6f (%+.1f kcal/mol), gmax %.1e, curvature %.4f\n", name, e.energy, 627.5095 * (e.energy - b.start_energy), max, c);
+      b.saddle = b.best = x, b.mode = b.best_mode = mode;
+      if (max < kArrived && c < -1e-4) {
+        why.clear();
+        if ((rms <= po_.convergence.grms && max <= po_.convergence.gmax) || ++close > 4) break;
+      }
+      if (e.energy > ceiling(b) + kOvershoot) {
+        why = "above the highest barrier asked for";
+        break;
+      }
+      last = g, x = moved(std::move(x), 1, step);
+    }
+    b.over = true, b.best_gradient = std::numeric_limits<double>::infinity();
+  }
   /// The ways uphill along a coordinate: relaxed scans, every one until the force along it changes its sign (then halfway back
   /// twice), the energy is above the highest barrier asked for or the coordinate ends. What lies behind the top is minimised: a
   /// new minimum is connected by a band that starts as the scan, else find_saddle goes on from the highest point
   void scan_ways() {
     std::vector<std::size_t> ways;
     for (std::size_t i = 0; i < bands_.size(); ++i)
-      if (bands_[i].along && !bands_[i].over && !bands_[i].done) ways.push_back(i);
+      if (bands_[i].x.empty() && !bands_[i].over && !bands_[i].done) ways.push_back(i);
     if (ways.empty()) return;
     const std::vector<int> Z = charges(mol_);
     struct Learnt {
@@ -1013,6 +1335,10 @@ class Search {
     if (engine_.begin) engine_.begin((int)ways.size());
     busy([&] { crew_.run((int)ways.size(), [&](int i) {
       Band& b = bands_[ways[(std::size_t)i]];
+      if (!b.along) {
+        follow(b, i, (int)ways[(std::size_t)i], total, evaluations[(std::size_t)i], why[(std::size_t)i], [&](const Vec& x, const EnergyGradient& e) { learnt[(std::size_t)i].push_back({x, e}); });
+        return;
+      }
       const opt::Ic& ic = *b.along;
       const bool bond = ic.type == opt::IcType::Bond, angle = ic.type == opt::IcType::Angle;
       double stride = b.sign * (bond ? kStride : angle ? kAngleStride : kTurnStride), value = b.value;
@@ -1048,7 +1374,7 @@ class Search {
         OptStep now;
         oo.on_step = [&](const OptStep& s) {  // over the top for certain: the rest of the way down is not relaxed at this value
           now = s;
-          if (s.step > 0 && steepest > 2e-3 && s.energy < top - kOver) throw Reached{0};
+          if (s.step > 0 && top > b.start_energy + 3e-4 && s.energy < top - kOver) throw Reached{0};
         };
         bool energy = false;  // failed, not the coordinate
         const auto f = [&](const Molecule& m) {
@@ -1077,7 +1403,8 @@ class Search {
         const double force = b.sign * dotv(o.gradient.a, d) / normv(d);
         if (po_.verbosity > 1)
           std::printf("path:   scan %d: value %.3f, E %.6f (%+.1f kcal/mol), force %.4f, %d evaluations\n", (int)ways[(std::size_t)i], v, o.energy, 627.5095 * (o.energy - b.start_energy), force, o.evaluations);
-        if (steepest > 2e-3 && (force < 0 || o.energy < top)) {  // over the top
+        // over the top: also of a low barrier, whose force hardly shows (0.7 kcal/mol for hydrogen peroxide)
+        if ((steepest > 5e-4 && force < 0) || (top > b.start_energy + 3e-4 && o.energy < top - 1e-4)) {
           beyond[(std::size_t)i] = y;
           if (halved == 2) break;
           ++halved, stride *= 0.5;
@@ -1111,16 +1438,32 @@ class Search {
       }
       if (lost) bands_[ways[i]].done = true, say("path: way uphill %d given up: %s\n", (int)ways[i], why[i].c_str());
     }
-    say("path: %d relaxed scans uphill, %d evaluations\n", (int)ways.size(), res_.evaluations);
+    say("path: %d ways uphill, %d evaluations\n", (int)ways.size(), res_.evaluations);
     if (res_.minima.empty()) return;  // from a guess
     std::vector<std::size_t> over;
     std::vector<Vec> start;
     for (std::size_t i = 0; i < ways.size(); ++i)
-      if (why[i].empty()) over.push_back(i), start.push_back(beyond[i]);
+      if (why[i].empty() && !beyond[i].empty()) over.push_back(i), start.push_back(beyond[i]);
     const auto down = minimise(start);
+    bool on = false;
     for (std::size_t m = 0; m < over.size(); ++m) {
       const int k = minimum(down[m]), o = bands_[ways[over[m]]].origin;
-      if (k == o) continue;
+      // a scan that closes a bond goes on: over a rise that leads nowhere from behind it, from another conformer from there
+      const auto further = [&](const Vec& from) {
+        const Band w = bands_[ways[over[m]]];
+        if (w.closing == 0) return false;
+        Band b;
+        b.origin = k, b.atoms = w.atoms, b.saddle = from, b.sign = w.sign, b.closing = w.closing - 1;
+        b.along = opt::coordinate(b.atoms, b.saddle), b.value = opt::ic_value(*b.along, b.saddle), b.start_energy = res_.minima[(std::size_t)k].energy;
+        if (b.sign * (b.value - w.value) < 0.1) return false;
+        bands_[ways[over[m]]].done = true;
+        bands_.push_back(std::move(b));
+        return on = true;
+      };
+      if (k == o) {
+        further(beyond[over[m]]);
+        continue;
+      }
       if (res_.minima[(std::size_t)k].energy > res_.minima[0].energy + po_.max_barrier) {
         bands_[ways[over[m]]].done = true;
         continue;
@@ -1128,6 +1471,10 @@ class Search {
       if (const std::pair<int, int> p{o, k}; std::find(products_.begin(), products_.end(), p) == products_.end() && !alike(o, k))
         products_.push_back(p), ++tried_[{std::min(o, k), std::max(o, k)}];
       std::vector<Vec>& x = path[over[m]];
+      if (per_atom(moved(opt::superimpose(at(o), x[0]), -1, at(o))).second > 0.05) {  // it did not start in the minimum
+        const std::vector<Vec> first = geo_.path(at(o), opt::superimpose(at(o), x[0]), 3);
+        x.insert(x.begin(), first.begin(), first.end() - 1);
+      }
       // on to the product as a starting path goes: on a straight line atoms can run into each other
       const std::vector<Vec> rest = geo_.path(beyond[over[m]], opt::superimpose(beyond[over[m]], at(k)), 3);
       x.insert(x.end(), rest.begin(), rest.end());
@@ -1136,7 +1483,9 @@ class Search {
       say("path: way uphill %d leads to minimum %d, E %.6f\n", (int)ways[over[m]], k, res_.minima[(std::size_t)k].energy);
       bands_[ways[over[m]]].done = true;
       add_band(o, k, std::move(x));
+      if (bonds(at(o)) == bonds(at(k))) further(at(k));
     }
+    if (on) scan_ways();
   }
 
   void ends(const Vec& a, const Vec& b) {
@@ -1419,84 +1768,6 @@ class Search {
     }
     return false;
   }
-  /// The next point of a way uphill along a direction in space (scan_ways has those along a coordinate), from the last computed one
-  /// b.saddle: a relaxed scan on the model that looks for its own top. The computed
-  /// gradient decides (the model reproduces it there): on along the way when what is left across it is small, else only that is
-  /// relaxed on the model; near the top, where the force along the way has fallen to half of its largest value and the curvature is
-  /// negative, or the way goes down again, find_saddle takes over. True: b.saddle is a transition state of the model
-  bool climb(Band& b) const {
-    Vec& x = b.saddle;
-    const std::size_t n3 = x.size();
-    if (b.over) return find_saddle(x, b.mode, b.reach);
-    const Vec x0 = x;
-    const auto way = [&](const Matrix& V, const Vec& w) {
-      Vec t(b.direction);
-      const double c = b.sign / normv(t);
-      for (double& v : t) v *= c;
-      // a direction in space turns with the mode it belongs to: a rotation goes round, not straight on
-      const Vec o = columns(V, t);
-      std::size_t like = 0;
-      for (std::size_t k = 1; k < n3 && w[k] < 0.1; ++k)
-        if (std::abs(o[k]) > std::abs(o[like])) like = k;
-      if (std::abs(o[like]) < 0.3) return t;
-      for (std::size_t i = 0; i < n3; ++i) t[i] = (o[like] < 0 ? -1 : 1) * V(i, like);
-      b.direction = t, b.sign = 1;
-      return t;
-    };
-    Vec t;
-    double on = 0;  // how far this climb goes along a direction
-    for (int it = 0; it < 60; ++it) {
-      Vec g, w;
-      model_.energy(x, &g);
-      const Matrix H = hessian(x), V = la::eigh(H, w);
-      if (it == 0) t = way(V, w);
-      const double gt = dotv(g, t);
-      const Vec rest = moved(g, -gt, t);
-      const double across = per_atom(rest).second;
-      if (it == 0) {  // a computed point
-        b.steepest = std::max(b.steepest, gt);
-        const Vec o = columns(V, t);
-        std::size_t up = 0;
-        for (std::size_t k = 1; k < n3 && w[k] < 0; ++k)
-          if (std::abs(o[k]) > std::abs(o[up])) up = k;
-        const bool turned = w[up] < -1e-3 && std::abs(o[up]) > 0.3;
-        if (b.steepest > 1e-3 && across < 0.04 && ((gt < 0.5 * b.steepest && turned) || gt < 0)) {
-          b.over = true, b.mode = t;
-          if (turned)
-            for (std::size_t i = 0; i < n3; ++i) b.mode[i] = V(i, up);
-          b.best = x, b.best_mode = b.mode, b.best_gradient = per_atom(g).second;
-          return find_saddle(x, b.mode, b.reach);
-        }
-        on = across < 0.015 ? kStride : across < 0.04 ? 0.5 * kStride : 0.0;
-      }
-      const double off = on - dotv(moved(x, -1, x0), t);
-      if (po_.verbosity > 2)
-        std::printf("path:   climb %d: E %.6f, along %.4f (largest %.4f), across %.4f, off %.4f, curvatures %.4f %.4f %.4f\n", it, model_.energy(x), gt, b.steepest,
-                    across, off, w[0], w[1], w[2]);
-      if (it > 0 && std::abs(off) < 1e-3 && across < 2e-3) break;
-      // downhill across the way: a Newton step with positive curvatures, the way itself taken out of the Hessian (a step in all
-      // directions that is projected afterwards went to and fro between two points)
-      Matrix P(n3, n3);
-      for (std::size_t i = 0; i < n3; ++i)
-        for (std::size_t k = 0; k < n3; ++k) P(i, k) = (i == k ? 1.0 : 0.0) - t[i] * t[k];
-      Matrix A = la::gemm(P, false, la::gemm(H, false, P, false), false);
-      for (std::size_t i = 0; i < n3; ++i)
-        for (std::size_t k = 0; k < n3; ++k) A(i, k) += 1e3 * t[i] * t[k];
-      Vec e;
-      const Matrix U = la::eigh(std::move(A), e);
-      const Vec c = columns(U, rest);
-      Vec s(n3, 0.0);
-      for (std::size_t k = 0; k < n3; ++k)
-        if (e[k] < 500)
-          for (std::size_t i = 0; i < n3; ++i) s[i] -= c[k] / std::max(std::abs(e[k]), 0.02) * U(i, k);
-      x = moved(std::move(x), std::min(1.0, 0.15 / std::max(normv(s), 1e-300)), s);
-      x = moved(std::move(x), std::clamp(on - dotv(moved(x, -1, x0), t), -0.1, 0.1), t);
-      double sd = 0;
-      model_.energy(x, nullptr, &sd);
-      if (sd > kWayTrust || per_atom(moved(x, -1, x0)).second > kFar) break;
-    }
-    return false;
-  }
   static Vec columns(const Matrix& V, const Vec& a) {  // V^T a
     Vec r(V.cols, 0.0);
     for (std::size_t i = 0; i < V.rows; ++i)
@@ -1526,8 +1797,8 @@ class Search {
     ++b.rounds;
     if (b.x.empty()) {
       const Vec before = b.saddle;
-      b.has_saddle = climb(b);
-      const bool lost = !b.has_saddle && !b.over && normv(moved(b.saddle, -1, before)) < 1e-3;
+      b.has_saddle = find_saddle(b.saddle, b.mode, b.reach);
+      const bool lost = !b.has_saddle && normv(moved(b.saddle, -1, before)) < 1e-6;
       if (lost) std::snprintf(c, sizeof c, "path: way uphill %d given up: it does not move any more, E %.6f\n", (int)i, model_.energy(b.saddle)), t.said = c;
       if (lost || (b.has_saddle && known_saddle(b.saddle))) b.done = true;
       else t.want = Want{b.saddle, b.has_saddle ? (int)i : -1, (int)i};
@@ -1649,8 +1920,8 @@ class Search {
       // the same point twice: the model cannot do better, for thresholds below the noise of the gradients
       Band& b = bands_[(std::size_t)want[k].band];
       if (!b.last.empty() && per_atom(moved(want[k].x, -1, b.last)).second < 1e-4) {
-        say("path: band %d given up: the transition state does not reach the thresholds, gmax %.1e\n", want[k].band, max);
-        b.done = true;
+        say("path: band %d: the transition state does not reach the thresholds on the model, gmax %.1e\n", want[k].band, max);
+        leave(b);
       }
       b.last = want[k].x;
     }
@@ -1700,14 +1971,19 @@ class Search {
   bool level(const Band& b, const Vec& x, double top) const {
     double sd = 0;
     model_.energy(x, nullptr, &sd);
-    return sd < po_.path_error && top < std::max(b.E.front(), b.E.back()) + po_.path_error;
+    // sure of all of it: the highest point can be an end, with a barrier unseen in between (Diels-Alder)
+    return sd < po_.path_error && most(b) < 5 * po_.path_error && top < std::max(b.E.front(), b.E.back()) + po_.path_error;
   }
   /// A band that found no transition state. Two minima with hardly a rise between them, less than path_error, are neighbours all the same
   void leave(Band& b) {
     b.done = true;
     if (b.x.empty() || b.from < 0 || b.to < 0 || b.from == b.to || b.E.size() != b.x.size()) return;
     Vec x, along;
-    if (const double top = summit(b, x, along); !level(b, x, top)) return;
+    if (const double top = summit(b, x, along); !level(b, x, top)) {
+      if (!b.has_saddle || b.tries >= 3) b.saddle = x, b.mode = along;
+      if (!b.followed && !full()) stalled_.push_back((std::size_t)(&b - bands_.data()));
+      return;
+    }
     edges_.push_back({b.from, b.to, -1});
     say("path: no barrier above the error of the model between minima %d and %d\n", b.from, b.to);
   }
@@ -1716,14 +1992,14 @@ class Search {
     std::vector<Vec> focus;
     for (std::size_t k : hit) focus.push_back(want[k].x);
     model_.fit(focus);
-    std::vector<Vec> x, mode;
+    std::vector<Vec> x, mode, other;
     for (std::size_t k : hit) {
       Vec w;
       const Matrix V = la::eigh(hessian(want[k].x), w);
-      Vec m(V.rows);
-      for (std::size_t i = 0; i < V.rows; ++i) m[i] = V(i, 0);
-      x.push_back(moved(want[k].x, kModeStep, m)), x.push_back(moved(want[k].x, -kModeStep, m));
-      mode.push_back(std::move(m));
+      Vec m(V.rows), n(V.rows);
+      for (std::size_t i = 0; i < V.rows; ++i) m[i] = V(i, 0), n[i] = V(i, 1);
+      for (const Vec& v : {m, n}) x.push_back(moved(want[k].x, kModeStep, v)), x.push_back(moved(want[k].x, -kModeStep, v));
+      mode.push_back(std::move(m)), other.push_back(std::move(n));
     }
     const auto side = compute(x);
     std::vector<Vec> start;
@@ -1733,7 +2009,8 @@ class Search {
     for (std::size_t h = 0; h < hit.size(); ++h) {
       const Want& w = want[hit[h]];
       Band& b = bands_[(std::size_t)w.band];
-      const double c = (dotv(side[2 * h].gradient.a, mode[h]) - dotv(side[2 * h + 1].gradient.a, mode[h])) / (2 * kModeStep);
+      const double c = (dotv(side[4 * h].gradient.a, mode[h]) - dotv(side[4 * h + 1].gradient.a, mode[h])) / (2 * kModeStep);
+      const double c2 = (dotv(side[4 * h + 2].gradient.a, other[h]) - dotv(side[4 * h + 3].gradient.a, other[h])) / (2 * kModeStep);
       if (!(c < -1e-4)) {  // a minimum or a shoulder, which the model has learned now
         say("path: band %d: curvature %.1e at the stationary point, no transition state\n", w.band, c);
         if (++b.tries >= 3) leave(b);
@@ -1741,6 +2018,12 @@ class Search {
       }
       b.done = true;
       if (known_saddle(w.x)) continue;
+      if (c2 < -2e-3 && !b.followed) {  // a top between two transition states: beside it, one of them
+        say("path: band %d: a second negative curvature, %.4f\n", w.band, c2);
+        b.saddle = moved(w.x, 0.2, other[h]), b.mode = mode[h], b.has_saddle = true;
+        stalled_.push_back((std::size_t)w.band), aside_.insert((std::size_t)w.band);
+        continue;
+      }
       if (b.x.empty() && r[hit[h]].energy > ceiling(b)) {
         say("path: transition state at E %.6f is above the highest barrier asked for\n", r[hit[h]].energy);
         continue;
@@ -1973,6 +2256,48 @@ class Search {
         }
       }
   }
+  /// Two minima with the same bonds that a path did not connect: equal end atoms of one atom (the hydrogens of CH3) may have to change places, which no turn
+  /// does where the four neighbours of an atom are in the opposite order. Then j with them exchanged counts as j, and a path goes there. False: not so
+  bool swapped(int i, int j) const { return exchanged_.count({std::min(i, j), std::max(i, j)}) > 0; }
+  bool exchange_ends(int i, int j) {
+    if (i < 0 || j < 0 || i == j || !relabelled_.insert({i, j}).second || bonds(at(i)) != bonds(at(j))) return false;
+    const std::vector<int> Z = charges(mol_);
+    const Vec x = at(i);
+    Vec y = at(j);
+    const auto to = neighbours(x);
+    const auto swap = [](Vec& v, int a, int b) { std::swap_ranges(v.begin() + 3 * a, v.begin() + 3 * a + 3, v.begin() + 3 * b); };
+    const auto order = [&](const Vec& v, const std::vector<int>& n) {
+      const Vec a = between(v, n[3], n[0]), b = between(v, n[3], n[1]), c = between(v, n[3], n[2]);
+      return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    };
+    const Vec q = geo_.q(x);
+    int swaps = 0;
+    for (std::size_t c = 0; c < geo_.n; ++c) {
+      const auto& n = to[c];
+      if (n.size() != 3 && n.size() != 4) continue;
+      int a = -1, b = -1;
+      for (std::size_t u = 0; u < n.size() && a < 0; ++u)
+        for (std::size_t v = u + 1; v < n.size() && a < 0; ++v)
+          if (Z[(std::size_t)n[u]] == Z[(std::size_t)n[v]] && to[(std::size_t)n[u]].size() == 1 && to[(std::size_t)n[v]].size() == 1) a = n[u], b = n[v];
+      if (a < 0) continue;
+      Vec z(y);
+      swap(z, a, b);
+      if (n.size() == 4 ? order(x, n) * order(y, n) < 0 : normv(moved(geo_.q(z), -1, q)) < 0.9 * normv(moved(geo_.q(y), -1, q))) y = std::move(z), ++swaps;
+    }
+    if (swaps == 0) return false;
+    PathMinimum p = res_.minima[(std::size_t)j];
+    p.molecule = at_positions(mol_, y);
+    int k = minimum_at(y, p.energy, kSameMinimum);
+    if (k < 0) k = (int)res_.minima.size(), res_.minima.push_back(std::move(p));
+    say("path: minimum %d is minimum %d with equivalent end atoms exchanged\n", k, j);
+    exchanged_.insert({std::min(j, k), std::max(j, k)});
+    if (k != j) edges_.push_back({std::min(j, k), std::max(j, k), -1});
+    if (k != i && parts()[(std::size_t)k] != parts()[(std::size_t)i]) {
+      ++tried_[{std::min(i, k), std::max(i, k)}];
+      add_band(i, k, geo_.path(x, opt::superimpose(x, y), po_.images));
+    }
+    return true;
+  }
   /// New bands from what is reached from each end to the closest minimum outside. False: connected, or nothing left to try
   /// A pair that a first path did not connect (it ended at a transition state beside it) gets kTries, the later ones by a detour
   bool link() {
@@ -1994,6 +2319,7 @@ class Search {
       if (p.first < 0 || p == last) continue;  // the closest from both ends
       last = p;
       const int before = tried_[p]++;
+      if (before > 0 && exchange_ends(p.first, p.second)) continue;
       const Vec a = at(p.first), b = at(p.second);
       std::vector<Vec> way = geo_.path(a, b, po_.images);
       std::mt19937 rng(po_.seed + (unsigned)bands_.size());
@@ -2001,7 +2327,42 @@ class Search {
       add_band(p.first, p.second, std::move(way));
       say("path: new band %d between minima %d and %d\n", (int)bands_.size() - 1, p.first, p.second);
     }
-    return last.first >= 0;
+    if (last.first >= 0) return true;
+    // no path left to try: the bonds that differ, closest pair first
+    std::vector<std::tuple<double, int, int>> left;
+    for (int i = 0; i < (int)c.size(); ++i)
+      for (int j = 0; j < (int)c.size(); ++j)
+        if (c[(std::size_t)i] == c[0] && c[(std::size_t)j] == c[1]) left.emplace_back(normv(moved(geo_.q(at(i)), -1, geo_.q(at(j)))), i, j);
+    std::sort(left.begin(), left.end());
+    for (const auto& [d, i, j] : left)
+      if (exchange_ends(i, j)) return true;
+    for (const auto& [d, i, j] : left) {
+      if (close_once(i, j) && forming(i, j)) return scan_ways(), true;
+    }
+    return false;
+  }
+  /// Two minima a path between them did not connect: relaxed scans that close the bonds the other one has, from each. What has to turn
+  /// first turns on the way (the chain of pentadiene for its hydrogen shift, which a path in between tore off). False: no such bond
+  bool close_once(int i, int j) {  // the same change of bonds from another conformer is no new idea
+    std::vector<char> a = bonds(at(i)), b = bonds(at(j));
+    return closed_.insert({b, a}).second && closed_.insert({std::move(a), std::move(b)}).second;
+  }
+  bool forming(int i, int j) {
+    const std::vector<char> bi = bonds(at(i)), bj = bonds(at(j));
+    const std::size_t before = bands_.size();
+    std::size_t k = 0;
+    for (int u = 0; u < (int)geo_.n; ++u)
+      for (int v = 0; v < u; ++v, ++k) {
+        if (bi[k] == bj[k]) continue;
+        Band b;
+        b.origin = bi[k] ? j : i, b.atoms = {v, u};
+        b.saddle = at(b.origin), b.along = opt::coordinate(b.atoms, b.saddle), b.value = opt::ic_value(*b.along, b.saddle);
+        b.sign = -1.0, b.start_energy = res_.minima[(std::size_t)b.origin].energy, b.closing = 6;
+        bands_.push_back(std::move(b));
+      }
+    if (bands_.size() == before) return false;
+    say("path: %d bonds closed between minima %d and %d\n", (int)(bands_.size() - before), i, j);
+    return true;
   }
   double height(const PathStep& e) const {
     return e.saddle >= 0 ? res_.saddles[(std::size_t)e.saddle].energy
@@ -2070,7 +2431,7 @@ class Search {
   void images() {
     bands_.clear();
     for (const PathStep& s : res_.route) {
-      if (s.saddle < 0 && turned(s.from, s.to)) continue;  // no images of molecules that turn beside each other
+      if (s.saddle < 0 && (swapped(s.from, s.to) || turned(s.from, s.to))) continue;  // no images of molecules that turn beside each other
       std::vector<Vec> stop{at(s.from)};
       if (s.saddle >= 0) stop.push_back(positions(res_.saddles[(std::size_t)s.saddle].molecule));
       stop.push_back(at(s.to));
@@ -2168,6 +2529,11 @@ class Search {
   std::map<std::pair<int, int>, int> tried_;  // paths started between two minima
   PathResult res_;
   bool fine_ = false, refined_ = false;  // refine
+  std::vector<std::size_t> stalled_;  // rescue
+  std::set<std::pair<int, int>> relabelled_, exchanged_;  // exchange_ends: tried; the same minimum
+  std::set<std::size_t> aside_;       // of them those beside a stationary point
+  std::set<std::pair<std::vector<char>, std::vector<char>>> closed_;  // forming: the bonds of the two minima
+  std::pair<int, int> build_{-1, 0};      // rearrange: from which minimum, how many
   std::vector<std::mutex> slot_{(std::size_t)po_.workers};
   double vibrations_ = 0, energies_ = 0, begun_ = omp_get_wtime();
   std::string note_;
@@ -2240,7 +2606,7 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
     }
     if (known.size() > kKept) known.erase(known.begin(), known.end() - (std::ptrdiff_t)kKept);
   };
-  e.hessian = [store, make, add, response = po.grid_response](const Molecule& m) {
+  const auto second = [store, add, response = po.grid_response](const SCFFactory& make) { return [store, make, add, response](const Molecule& m) {
     const auto start = [&](SCF& scf) {  // the orbitals of the closest structure
       const Start* best = nullptr;
       double least = std::sqrt((double)m.atoms.size());
@@ -2270,7 +2636,8 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
       for (std::size_t k = 0; k < h.hessian.a.size(); ++k) h.hessian.a[k] += d.hessian.a[k];
     }
     return h;
-  };
+  }; };
+  e.hessian = second(make), e.curvature = second(po.rough ? po.rough : make);
   return e;
 }
 /// The options and the factory of the overloads with a basis: threads and memory shared by the workers

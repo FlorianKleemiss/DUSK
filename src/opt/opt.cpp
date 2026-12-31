@@ -184,6 +184,14 @@ struct Coordinates {
         f.P = Matrix(x.size(), x.size());
         for (std::size_t i = 0; i < x.size(); ++i)
           for (std::size_t j = 0; j < x.size(); ++j) f.P(i, j) = (i == j ? 1.0 : 0.0) - t[i] * t[j];
+        if (!direction.empty()) {  // nor by turning as a whole: a molecule goes a long way along a direction that way, back to its minimum
+          Matrix R(x.size(), x.size());
+          for (std::size_t i = 0; i < x.size(); ++i) R(i, i) = 1;
+          for (const Vec& v : opt::rigid_motions(x))
+            for (std::size_t i = 0; i < x.size(); ++i)
+              for (std::size_t j = 0; j < x.size(); ++j) R(i, j) -= v[i] * v[j];
+          f.P = la::gemm(R, false, la::gemm(f.P, false, R, false), false);
+        }
       }
       return f;
     }

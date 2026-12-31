@@ -75,13 +75,16 @@ and `geometry`; transition states also `from`, `to`, `curvature`, `imaginary_fre
 5. **Points to compute**, one per worker: the transition state of each path where the model is sure to 0.01 hartree; then where it is least sure,
    for a stopped image the place it was going to; then points beside a transition state. What a point already chosen would tell about the others
    is taken off their uncertainty, so that two workers do not compute the same thing.
-6. **Transition state.** When the computed gradient there meets the criteria of `opt_convergence`, two more gradients give the curvature along the
-   reaction. It has to be negative.
+6. **Transition state.** When the computed gradient there meets the criteria of `opt_convergence`, four more gradients give the two lowest curvatures. The first
+   has to be negative, the second not: from a top between two transition states the search goes on beside it.
 7. **Both sides** are minimised from there. A run that comes to a known minimum stops; one that does not converge gets a
    second run, or, where the molecules drift apart, is assigned to the known minimum with the same bonds. A new minimum is probed along its softest modes; if the energy
    falls along one, the run goes on (the boat of cyclohexene keeps its symmetry on the way down and is a transition state itself).
 8. **Graph.** Minima are the nodes, transition states the edges. As long as the two ends are not connected, a new path is started from what is reached
    from each end to the closest minimum outside. Two minima whose path ended at a transition state beside them get up to three, the later ones by a detour.
+   A path without a result after 20 rounds is not given up. Where the two minima differ in their bonds, relaxed scans close the bonds of each from the other, once: what has to
+   turn first turns on the way (the chain of pentadiene before its hydrogen shift; the path in between had torn the hydrogen off). Else it goes on from its
+   highest point step by computed step (see "From one structure", soft modes).
 9. **Route.** The connection whose highest point is lowest, with every part of it as low as possible. Its images are relaxed on the model, and more points
    are computed until the model is sure of each to `path_error` (1e-3 hartree).
 
@@ -97,14 +100,15 @@ dusk_cli xyz=min.xyz task=scan scan_atoms=2,1,3 scan_from=122 scan_to=40 scan_sa
 dusk_cli xyz=a.xyz xyz_end=b.xyz task=path path_start=other.xyz ...                      # a path between two structures, from a given one
 ```
 
-- **From a guess** the curvatures of the softest directions are computed first (up to three batches). The search follows a negative one if there is
-  one, else the softest direction both ways.
+- **From a guess** the Hessian is computed once, and the search follows a negative curvature if there is one, else the softest direction both ways: step by
+  computed step uphill along the mode and downhill in the rest (partitioned RFO; Bofill's update, a new Hessian every 12 steps, the length of the steps by how well the
+  Hessian predicted the last change of the energy). Four to eight steps are typical.
 - **From a minimum** each coordinate of `saddle_along` (2, 3 or 4 atoms) is followed both ways by a relaxed scan with computed forces, until the force
   along it changes its sign; then halfway back, twice. What lies behind the top is minimised. A new minimum is connected by a path that starts as the scan;
   otherwise the search for the transition state goes on from the highest point, with a trust radius. Every third point of a scan is moved by a random 0.05 bohr
   (the same in every run), because the gradient of a symmetric structure keeps its symmetry: H2 would leave H2CO along the symmetric, much higher way.
-  The `path_explore` softest modes are followed on the model instead: a step along the mode and downhill in everything else, until a negative curvature
-  takes over. A way more than 0.05 hartree above the highest barrier asked for (0.3 hartree with `task=saddle`) is given up.
+  The `path_explore` softest modes are followed as from a guess. (On the model alone these walks went to and fro by 60 kcal/mol for ammonia, and whether they
+  arrived depended on the rounding of the BLAS.) A way more than 0.05 hartree above the highest barrier asked for (0.3 hartree with `task=saddle`) is given up.
 - **What it finds is a selection.** Formaldehyde along O...H gave both the shift to hydroxycarbene and the loss of H2; a run that differed only in
   the Coulomb fitting gave one of them. 4-Pentenal along the two bonds of the Claisen rearrangement gave a conformer change and a high side
   channel, not the rearrangement. Where both structures are known, `task=path` is the better search. Soft modes mostly lead to conformers.
@@ -118,11 +122,13 @@ dusk_cli xyz=min.xyz basis=def2-svp method=pbe jk=ri aux_basis=def2-universal-jk
 ```
 
 - **Directions:** every bond that parts of the molecule can turn about, both ways; the `ts_directions` (16) closest pairs of atoms that are not bonded, pushed
-  together, equivalent ones once; the `path_explore` (2) softest modes.
+  together, equivalent ones once; ring bonds pulled apart; pyramids of three bonds (N, P) turned inside out; the `path_explore` (2) softest modes.
+- **Products** that pushing two atoms together does not reach are built, minimised and connected by a path (up to `ts_directions`): each hydrogen on the neighbours of its atom, with
+  the bond between the two cut where the neighbour is saturated (acetaldehyde to CH4 + CO), and two hydrogens of one atom or of neighbours off as H2.
 - **The table:** barrier, reaction energy, half-life at 298 K from the barrier alone, bonds formed and broken. Barriers are electronic energies; `task=ts+freq` adds the
   frequencies.
 - **Trivial transitions** are left out: no bond changes, the product is the start with equivalent atoms exchanged, and the barrier is below 10 kcal/mol. Groups like CH3 and
-  CF3 are not turned at all. `ts_trivial=true` shows them.
+  CF3 are not turned at all. `ts_trivial=true` shows them. A pyramid turned inside out is not trivial.
 - A product that is a mirror image of the start counts as another structure (hydrogen peroxide).
 - **Reached but not connected:** minima behind the top of a walk to which no transition state was found in three paths are listed below the table, and in
   JSON as `unconnected`. There is one on the way.
