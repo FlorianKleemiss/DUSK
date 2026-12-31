@@ -64,6 +64,7 @@ constexpr double kTrivial = 0.016;     // hartree, 10 kcal/mol: the barrier of a
 constexpr int kFollow = 40;             // steps of a way uphill along a mode, which has arrived at a force below
 constexpr int kRenew = 12;              // of them on one Hessian
 constexpr double kArrived = 3e-3;
+constexpr double kNear = 1e-2;
 constexpr double kNoise = 1.5e-3;         // of a gradient on the coarse grid: a transition state below that is one
 constexpr double kDifference = 0.01;  // bohr, for a Hessian from gradients
 constexpr double kModeStep = 0.05;    // bohr, for the curvature along the reaction
@@ -335,11 +336,13 @@ struct Band {
   double value = 0;        // of the coordinate at the start
   Matrix curvature;        // at the start of a way along a mode
   int closing = 0;         // a scan that closes a bond (forming): how often it may go on
+  int worse = 0;           // rounds since `best`
+  bool linking = false;    // only there to connect the two ends (link)
   int arrived = 0;         // 1: a way along a mode has ended at a transition state, to be confirmed without a search on the model; 2: asked for
   bool followed = false;   // a band that has stalled goes on as a way from its highest point, once
   // the last part, find_saddle: the computed point with the smallest gradient, and how far the next may be from it
   Vec best, best_mode;
-  double best_gradient = 0, reach = 0.4;
+  double best_gradient = std::numeric_limits<double>::infinity(), reach = 0.4;
   int high = 0;            // computed points in a row above the highest barrier asked for
   Vec last;                // the transition state computed last
   int tries = 0;           // stationary points computed for it that were no transition states
@@ -849,6 +852,10 @@ class Search {
     while (!full()) {
       if (std::all_of(bands_.begin(), bands_.end(), [](const Band& s) { return s.done; }) && !link()) break;
       round();
+      if (const std::vector<int> c = parts(); c[0] == c[1]) {
+        for (Band& b : bands_) b.done = b.done || b.linking;
+        std::erase_if(stalled_, [&](std::size_t i) { return bands_[i].linking; });
+      }
       rescue();
     }
   }
@@ -2001,6 +2008,9 @@ class Search {
         }
         say("path: band %d: the transition state does not reach the thresholds on the model, gmax %.1e\n", want[k].band, max);
         leave(b);
+      } else if (!b.x.empty()) {
+        if (max < b.best_gradient) b.best = want[k].x, b.best_mode = b.mode, b.best_gradient = max, b.worse = 0;
+        else if (++b.worse >= 3 && b.best_gradient < kNear) leave(b);  // it was closer before: a flat top the model cannot tell apart
       }
       b.last = want[k].x;
     }
@@ -2060,6 +2070,10 @@ class Search {
     Vec x, along;
     if (const double top = summit(b, x, along); !level(b, x, top)) {
       if (!b.has_saddle || b.tries >= 3) b.saddle = x, b.mode = along;
+      if (b.best_gradient < kNear && b.tries < 3) {  // all but there: on from the best point, not by other ways
+        b.saddle = b.best, b.mode = b.best_mode;
+        aside_.insert((std::size_t)(&b - bands_.data()));
+      }
       if (!b.followed && !full()) stalled_.push_back((std::size_t)(&b - bands_.data()));
       return;
     }
@@ -2097,6 +2111,7 @@ class Search {
       const double c2 = (dotv(side[4 * h + 2].gradient.a, other[h]) - dotv(side[4 * h + 3].gradient.a, other[h])) / (2 * kModeStep);
       if (!(c < -1e-4)) {  // a minimum or a shoulder, which the model has learned now
         say("path: band %d: curvature %.1e at the stationary point, no transition state\n", w.band, c);
+        b.best_gradient = std::numeric_limits<double>::infinity();
         if (++b.tries >= 3) leave(b);
         continue;
       }
@@ -2409,6 +2424,7 @@ class Search {
       std::mt19937 rng(po_.seed + (unsigned)bands_.size());
       if (before > 0) way = detoured(a, Vec(way[way.size() / 2]), b, rng);
       add_band(p.first, p.second, std::move(way));
+      bands_.back().linking = true;
       say("path: new band %d between minima %d and %d\n", (int)bands_.size() - 1, p.first, p.second);
     }
     if (last.first >= 0) return true;
@@ -2657,7 +2673,7 @@ class Search {
   std::vector<std::size_t> stalled_;  // rescue
   std::set<std::pair<int, int>> turned_;      // turning
   std::set<std::pair<int, int>> relabelled_, exchanged_;  // exchange_ends: tried; the same minimum
-  std::set<std::size_t> aside_;       // of them those beside a stationary point
+  std::set<std::size_t> aside_;       // of them those beside a transition state
   std::set<std::pair<std::vector<char>, std::vector<char>>> closed_;  // forming: the bonds of the two minima
   std::pair<int, int> build_{-1, 0};      // rearrange: from which minimum, how many
   std::vector<std::mutex> slot_{(std::size_t)po_.workers};
