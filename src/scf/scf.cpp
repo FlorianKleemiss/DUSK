@@ -270,7 +270,7 @@ struct SCF::Impl {
   // Kept across run(): the J/K builders and XC grid (in the FockModel), rebuilt when the options they were made for
   // change; S and H, recomputed when the integral threshold changes. set_aux_basis and set_ecp drop the model.
   using ModelKey = std::tuple<std::string, Reference, JKMethod, double, double, std::string, int, int, int, bool, bool, int,
-                              std::string, Spill, int, bool, bool, GridPruning, int, double>;
+                              std::string, Spill, int, bool, bool, GridPruning, int, double, bool>;
   std::unique_ptr<FockModel> fock;
   ModelKey fock_key;
   double h_threshold = 0;
@@ -286,7 +286,8 @@ struct SCF::Impl {
   ModelKey model_key() const {
     return {opt.method, opt.reference, opt.jk, opt.integral_threshold, opt.memory_mb, opt.eri_file, opt.grid_level, opt.grid_radial_points,
             opt.threads, opt.ri_single_precision, opt.hessian_df, opt.nl_grid_level, opt.scratch_dir, opt.spill,
-            opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule, opt.grid_pruning, opt.xc_coarse_level, opt.hessian_threshold};
+            opt.cosx_grid_level, opt.cosx_overlap_fit, opt.cosx_grid_schedule, opt.grid_pruning, opt.xc_coarse_level, opt.hessian_threshold,
+            opt.ri_rsh_one_tensor};
   }
 
   Impl(Molecule m, bite::Basis b, Options o) : mol(std::move(m)), basis(std::move(b)), opt(std::move(o)) { init(); }
@@ -710,6 +711,7 @@ Result SCF::Impl::run() {
   bool diis_ran = false;    // an iteration took the DIIS branch: level_shift, damping and the DIIS options were used
   bool low_last = false;    // the last build used single-precision K
   bool newton_ran = false;  // an iteration took a second-order or SOSCF step
+  bool qn_rescued = false;  // the model's steps took over a run DIIS had lost or stalled on, as the second-order solver did
   bool qn_gave_up = false;  // SOSCF gave up: the next DIIS iteration does not hand back to it (NoSpherA2)
   // the stabilisers of this run: the options, raised by a rescue, each off for good below its commutator threshold
   double shift = opt.level_shift, fixed_damp = opt.damping, shift_off = opt.level_shift_off, damp_off = opt.damping_off;
@@ -1392,6 +1394,7 @@ Result SCF::Impl::run() {
         // from the natural orbitals of the lowest density of the run, not from wherever DIIS left the orbitals (which
         // can be far uphill), nor from orbitals whose density the damping never used
         const bool model_qn = to == To::Soscf && qn.model();
+        qn_rescued |= model_qn && (stuck || lost);
         const bool back = worse && model_qn && !bestF.empty();  // to a density whose Fock matrix is still here
         if (back) D = bestD, F = bestF, E = Eprev = bestE;
         const std::vector<Matrix> Dbuilt = D;
@@ -1551,10 +1554,11 @@ Result SCF::Impl::run() {
   } else if (rohf || full_k || ((second || soscf_on) && !canonical)) semicanonical();
   model.coarse_xc = false;
   // stability of a second-order solution within its own parametrisation (RHF->RHF, UHF->UHF): a negative lowest
-  // eigenvalue marks a saddle point (Options::stability_check has done this already). With a symmetry also an
+  // eigenvalue marks a saddle point (Options::stability_check has done this already). Also where quasi-Newton steps took over
+  // from a DIIS that was stuck or lost: such runs end on saddle points most often (NiO, CrO). With a symmetry also an
   // unrestricted DIIS or SOSCF solution: a symmetric one can be a saddle point that a run without would leave by itself
   model.coarse_response = false;
-  const bool check_saddle = used_second || (symmetry_set && opt.reference == Reference::Unrestricted);
+  const bool check_saddle = used_second || (qn_rescued && to_second) || (symmetry_set && opt.reference == Reference::Unrestricted);
   if (symmetry_set) trah_memory = trah.memory();  // before the check below, as in the stability check
   if (r.converged && check_saddle && !opt.stability_check && (!started || opt.warm_start_eigenvalue_check)) {
     Timer tso("second_order");
@@ -1574,8 +1578,8 @@ Result SCF::Impl::run() {
     if (!ok && opt.verbosity >= 1)
       std::printf("     warning: the lowest-Hessian-eigenvalue check stopped at its %d-product cap without converging: %.3e is only an upper bound\n",
                   cap, r.lowest_hessian_eigenvalue);
-    if (sym && r.lowest_hessian_eigenvalue < -1e-4 && opt.verbosity >= 1)
-      std::printf("     warning: the symmetric solution is a saddle point (lowest Hessian eigenvalue %.3e); "
+    if (!rohf && r.lowest_hessian_eigenvalue < -1e-4 && opt.verbosity >= 1)
+      std::printf("     warning: the solution is a saddle point (lowest Hessian eigenvalue %.3e); "
                   "Options::stability_check finds the lower one\n", r.lowest_hessian_eigenvalue);
   }
   // a run that ends without converging can end on a density the loop has not tested

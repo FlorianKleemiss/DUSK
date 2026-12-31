@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-31
 
+- A run whose lowest Hessian eigenvalue was computed and is negative prints a warning at verbosity 1, with or without a symmetry
+  (not `Reference::RestrictedOpen`). A symmetry that was dropped on the way no longer hides it. [symmetry-scf]
+- `ri_rsh_one_tensor` changed between two `run()` calls takes effect; the old builders were kept. Test: test_symmetry "symmetry:
+  a range-separated hybrid with one RI tensor takes the whole builder". [symmetry-scf]
 - Symmetric runs with RI exchange: another root of the fitting metric. J was off by up to 3e-9 Eh in coronene and 2e-7 Eh in
   C60 (HF, def2-SVP), now 4e-10 and 2.5e-9 (C60 varies by 2.8e-9 with its orientation without symmetry). Test:
   test_symmetry "symmetry: J of the unique auxiliary shells does not amplify the rounding of the integrals". [symmetry-scf]
@@ -95,8 +99,9 @@ covers it. Commits and branches in brackets.
   0.27 Eh lower than before, 2 with a freely turning d shell 0.9e-6 and 1.7e-6 Eh higher, second-order steps 118 -> 7.
   Timings: docs/performance.md. `second_order = On` and `Off` and every run with a perturbation behave as before, except that
   the second-order solver's preconditioner without perturbations is the same model (10 to 45 % fewer response builds).
-  `soscf = true` changes nothing for runs that have the model. `Result::lowest_hessian_eigenvalue` is still set only when the
-  second-order solver ran, so most runs no longer pay for it. Tests: test_solver "quasi-Newton steps with the model
+  `soscf = true` changes nothing for runs that have the model. `Result::lowest_hessian_eigenvalue` is set only when the
+  second-order solver ran or these steps took over from a DIIS that was stuck or lost, so most runs no longer pay for it. Not
+  every run leaves a saddle point (NiO and CrO, HF): for open shells and 3d metals use `stability_check`. Tests: test_solver "quasi-Newton steps with the model
   Hessian ...", "a warm start at a moved geometry ...", test_convergence "the model Hessian ...". [area-hf]
 - `xc_grid_final`: the energy of the corrected coarse grid now fits its Fock matrix (first order in the density change; a
   constant shift was off by 6e-6 Eh at a commutator of 1e-4), the energy criterion no longer counts the difference of the two
@@ -127,7 +132,8 @@ covers it. Commits and branches in brackets.
   pair type, off-diagonal densities from the Lagrangian over orbital-energy differences, the virtual part of the Lagrangian
   from the AO integrals in blocks. `double_hybrid` with `relaxed_density` makes one MP2 pass instead of two; open shells no
   longer build n^4 integrals (gly3+ B2PLYP/def2-SVP 54 -> 2.2 GB). Same energies and densities in double precision; single
-  precision with `Options::ri_mixed_precision`. Tests: test_mp2 "RI-MP2 relaxed density and energy equal pyscf's", "RI-MP2
+  precision with `Options::ri_mixed_precision`. More than twice `memory_mb` is refused with the size needed, now also for the
+  energy of an RI double hybrid, which had no limit. Tests: test_mp2 "RI-MP2 relaxed density and energy equal pyscf's", "RI-MP2
   density of six degenerate occupied orbitals", "single-precision RI-MP2". [area-mp2]
 - `mp2` and `df_correlation` (MP2 only) with `aux_basis` accept RI-JK and COSX Hartree-Fock references. [area-mp2]
 - The Z-vector of `z_vector`, TDDFT and the relaxed MP2 densities on an RI reference: K in the occupied columns only

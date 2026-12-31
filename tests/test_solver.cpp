@@ -852,6 +852,15 @@ TEST_CASE("solver: stability analysis with a perturbation whose energy rises alo
   CHECK(r.stability_follows == 0);
   CHECK(r.lowest_hessian_eigenvalue < -1e-4);
 }
+TEST_CASE("solver: quasi-Newton steps that take over from a stalled DIIS report the saddle point they end on") {
+  // NiO triplet, HF: DIIS stalls and the run ends 0.027 Eh above the lowest state, with the default options
+  Options o;
+  o.reference = Reference::Unrestricted;
+  const Result r = run(make_mol({{28, {0, 0, 0}}, {8, {0, 0, 1.63}}}, 0, 3), "def2-svp", o);
+  REQUIRE(r.converged);
+  CHECK(r.lowest_hessian_eigenvalue < -0.01);
+}
+
 TEST_CASE("solver: repeated stalled hand-offs between second order and DIIS end the run without convergence") {
   // a perturbation whose energy and Fock contribution are fresh random numbers at every evaluation (1e-3): no step can
   // lower the energy beyond that noise and the orbital gradient never falls, so second order gives up at its smallest

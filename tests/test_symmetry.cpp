@@ -890,8 +890,14 @@ void cosx_against_images(const std::string& label, const Sys& s, const char* bas
       ref.build({D[0]}, nullptr, &Kr);
       const double d = difference(sym.average(K[0], 0), Kr[0]);
       INFO(label << " fit " << fit << " coarse " << coarse);
-      // the coarse grid's products are in single precision (CosxBuilder::set_coarse), ref's are not
+      // the coarse grid's products and pairs are in single precision (CosxBuilder::set_coarse), ref's are not
       CHECK(d <= (coarse ? 3e-6 * std::max(1.0, la::maxabs(Kr[0])) : 1e-9));
+      if (coarse) {  // its points and weights in double precision
+        CosxBuilder dbl(basis, c->points(), c->weights(), o, 0.0, nullptr, nullptr, &sym);
+        dbl.set_k_threshold(1000 * o.integral_threshold);
+        dbl.build({D[0]}, nullptr, &K);
+        CHECK(difference(sym.average(K[0], 0), Kr[0]) <= 1e-9);
+      }
       MESSAGE(label << ": COSX " << std::string(fit ? "with" : "without") << " fit, "
           << std::string(coarse ? "coarse" : "fine") << " grid, "
                     << c->points().size() / 3 << " points, |dK| " << d);
@@ -2946,7 +2952,7 @@ TEST_CASE("symmetry: a range-separated hybrid with one RI tensor takes the whole
   const Sys e = prepared(ethylene(), 321);
   Options two = options_for({"wb97x", JKMethod::RI}), one = two, tiny = two;
   one.ri_rsh_one_tensor = true;
-  tiny.ri_rsh_one_tensor = true, tiny.memory_mb = 40, tiny.spill = Spill::Never;  // the tensor not in core, J from one shell pair per orbit
+  tiny.ri_rsh_one_tensor = true, tiny.memory_mb = 2, tiny.spill = Spill::Never;  // the tensor not in core, J from one shell pair per orbit
   double E[2][3];
   Matrix g[2][2];
   for (bool sym : {false, true}) {
@@ -2964,9 +2970,14 @@ TEST_CASE("symmetry: a range-separated hybrid with one RI tensor takes the whole
         CHECK(model.jk(true) == model.jk());
         CHECK(model.jk_short(true) == nullptr);
       }
+      if (k == 2) CHECK_FALSE(static_cast<const RIBuilder*>(response_model(scf, r).jk())->in_core());
       ++k;
     }
   }
+  SCF switched = make_scf(e.m, two);  // the option changed between two runs of one object
+  switched.run();
+  switched.options().ri_rsh_one_tensor = true;
+  CHECK(std::abs(switched.run().energy - E[0][1]) <= 1e-8);
   const double de = (E[1][1] - E[1][0]) - (E[0][1] - E[0][0]), dt = E[1][2] - E[1][1];
   Matrix d[2];
   for (int s : {0, 1}) d[s] = g[s][1], la::axpy(d[s], -1.0, g[s][0]);
