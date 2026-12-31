@@ -83,7 +83,10 @@ and `geometry`; transition states also `from`, `to`, `curvature`, `imaginary_fre
 8. **Graph.** Minima are the nodes, transition states the edges. As long as the two ends are not connected, a new path is started from what is reached
    from each end to the closest minimum outside. Two minima whose path ended at a transition state beside them get up to three, the later ones by a detour.
    A path without a result after 20 rounds is not given up. Where the two minima differ in their bonds, relaxed scans close the bonds of each from the other, once: what has to
-   turn first turns on the way (the chain of pentadiene before its hydrogen shift; the path in between had torn the hydrogen off). Else it goes on from its
+   turn first turns on the way (the chain of pentadiene before its hydrogen shift; the path in between had torn the hydrogen off). Where the bonds are the same, equal
+   end atoms may have to change places (CH3 with two labels swapped: counted as the same minimum, and `message` says so), or a relaxed scan turns the bond whose
+   dihedral differs most. A C=N or N=N bond gets there through a straight nitrogen instead (azobenzene): a closed shell has a crest half way about the bond and no
+   transition state. Else it goes on from its
    highest point step by computed step (see "From one structure", soft modes).
 9. **Route.** The connection whose highest point is lowest, with every part of it as low as possible. Its images are relaxed on the model, and more points
    are computed until the model is sure of each to `path_error` (1e-3 hartree).
@@ -151,7 +154,8 @@ exponential of the same length was several times worse.
 
 - **The route is the best one found**, not proven to be the best. Other mechanisms may be lower; `path_explore` looks for them, without a guarantee.
 - Not an intrinsic reaction coordinate: the images follow the gradient of the model without masses.
-- The number of negative curvatures of a transition state is that of the model; only the one along the reaction is computed. `task=path+freq` checks all.
+- The number of negative curvatures of a transition state is that of the model; the two lowest are computed. `task=path+freq` checks all, and
+  goes on beside a point with two imaginary frequencies, once.
 - The electronic state is the one the SCF finds at each geometry. Bonds that break into open shells need `reference=uhf` and care.
 - A step of the route without a transition state means that the model sees no barrier, sure to half of `path_error`; after ten rounds or three stationary
   points that were no transition states, none above `path_error` (0.6 kcal/mol). `message` says so. Between two true minima there is one, however low.

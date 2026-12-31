@@ -335,6 +335,7 @@ struct Band {
   double value = 0;        // of the coordinate at the start
   Matrix curvature;        // at the start of a way along a mode
   int closing = 0;         // a scan that closes a bond (forming): how often it may go on
+  int arrived = 0;         // 1: a way along a mode has ended at a transition state, to be confirmed without a search on the model; 2: asked for
   bool followed = false;   // a band that has stalled goes on as a way from its highest point, once
   // the last part, find_saddle: the computed point with the smallest gradient, and how far the next may be from it
   Vec best, best_mode;
@@ -391,7 +392,7 @@ class Search {
     for (const Pair& p : pairs) {
       if ((int)out.size() >= n) break;
       const bool twice = std::any_of(kept.begin(), kept.end(), [&](const Pair& q) {
-        return std::abs(p.far - q.far) < 0.01 && twins(x, {p.i, p.j}, {q.i, q.j});
+        return std::abs(p.far - q.far) < 0.05 && twins(x, {p.i, p.j}, {q.i, q.j});
       });
       if (twice) continue;
       kept.push_back(p), out.push_back({p.i, p.j});
@@ -410,10 +411,10 @@ class Search {
     const auto alike = [&](int i, int j) {
       const auto a = around(i), b = around(j);
       for (std::size_t m = 0; m < a.size(); ++m)
-        if (a[m].first != b[m].first || std::abs(a[m].second - b[m].second) > 0.02) return false;
+        if (a[m].first != b[m].first || std::abs(a[m].second - b[m].second) > 0.1) return false;
       return true;
     };
-    return std::abs(normv(between(x, p.first, p.second)) - normv(between(x, q.first, q.second))) < 0.02 &&
+    return std::abs(normv(between(x, p.first, p.second)) - normv(between(x, q.first, q.second))) < 0.1 &&
            ((alike(p.first, q.first) && alike(p.second, q.second)) || (alike(p.first, q.second) && alike(p.second, q.first)));
   }
   /// From atom i to atom j
@@ -498,6 +499,13 @@ class Search {
       kept.push_back({i, j});
       return true;
     };
+    const auto height = heights(x, to);
+    for (std::size_t i = 0; i < geo_.n && (int)out.size() < n; ++i) {  // pyramids inside out: the atom on the other side of its neighbours
+      if (std::abs(height[i].first) < kPyramid) continue;
+      Vec y(x);
+      for (std::size_t c = 0; c < 3; ++c) y[3 * i + c] -= 2 * height[i].first * height[i].second[c];
+      out.push_back(std::move(y));
+    }
     for (int h = 0; h < (int)geo_.n; ++h) {
       if (Z[(std::size_t)h] != 1 || to[(std::size_t)h].size() != 1 || Z[(std::size_t)to[(std::size_t)h][0]] == 1) continue;
       const int a = to[(std::size_t)h][0];
@@ -546,13 +554,6 @@ class Search {
         }
         out.push_back(std::move(y));
       }
-    const auto height = heights(x, to);
-    for (std::size_t i = 0; i < geo_.n && (int)out.size() < n; ++i) {  // pyramids inside out: the atom on the other side of its neighbours
-      if (std::abs(height[i].first) < kPyramid) continue;
-      Vec y(x);
-      for (std::size_t c = 0; c < 3; ++c) y[3 * i + c] -= 2 * height[i].first * height[i].second[c];
-      out.push_back(std::move(y));
-    }
     return out;
   }
   /// Paths from minimum `o` to those of them that are minima below the highest barrier asked for
@@ -560,7 +561,7 @@ class Search {
     const std::vector<Vec> start = rearranged(at(o), n);
     if (start.empty()) return;
     int found = 0;
-    for (const OptResult& r : minimise(start, {}, 60, 0, true)) {
+    for (const OptResult& r : minimise(start, {}, 40, 0, true)) {
       if ((!r.converged && fragments(positions(r.molecule)) == 1) || r.energy > res_.minima[0].energy + po_.max_barrier) continue;
       const int k = minimum(r);
       if (k < 0 || k == o || (alike(o, k) && !inverted(at(o), at(k))) || std::any_of(products_.begin(), products_.end(), [&](const auto& p) { return p.first == o && alike(p.second, k); })) continue;
@@ -681,8 +682,15 @@ class Search {
     }
     return any;
   }
+  /// No bond changes, equivalent atoms change places over less than kTrivial, and no pyramid turns inside out
+  bool trivial(const PathSaddle& t) const {
+    if (t.from < 0 || t.to < 0 || !t.formed.empty() || !t.broken.empty()) return false;
+    const PathMinimum &a = res_.minima[(std::size_t)t.from], &b = res_.minima[(std::size_t)t.to];
+    return t.energy - a.energy < kTrivial && std::abs(a.energy - b.energy) < equal() && exchanged(at(t.from), at(t.to), false) && !inverted(at(t.from), at(t.to));
+  }
   /// PathResult::selection
-  void select(bool trivial) {
+  void select(bool all_of_them) {
+    hide_ = !all_of_them;
     const auto product = [&](const PathSaddle& t) { return res_.minima[(std::size_t)t.to].energy; };
     std::vector<int> all;
     for (std::size_t k = 0; k < res_.saddles.size(); ++k) {
@@ -702,7 +710,7 @@ class Search {
         return std::abs(u.energy - t.energy) < equal() && std::abs(product(u) - product(t)) < equal() && u.formed.size() == t.formed.size();
       });
       if (twice || t.energy - res_.minima[0].energy > po_.max_barrier + margin()) continue;
-      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - res_.minima[0].energy < kTrivial && exchanged(at(0), at(t.to), false) && !inverted(at(t.from), at(t.to))) ++res_.trivial;
+      if (hide_ && trivial(t)) ++res_.trivial;
       else res_.selection.push_back(k);
     }
   }
@@ -828,7 +836,7 @@ class Search {
       const std::pair<int, int> ends{bands_[i].from, bands_[i].to};
       // the scans that came to one of them have closed those bonds
       if (!aside_.count(i) && ends.first >= 0 && ends.second >= 0 && std::find(products_.begin(), products_.end(), ends) == products_.end() && close_once(ends.first, ends.second) && forming(ends.first, ends.second)) continue;
-      if (!aside_.count(i) && exchange_ends(ends.first, ends.second)) continue;
+      if (!aside_.count(i) && (exchange_ends(ends.first, ends.second) || turning(ends.first, ends.second))) continue;
       Band& b = bands_[i];
       b.followed = true, b.done = b.over = false, b.x.clear(), b.last.clear(), b.rounds = 0;
       b.curvature = exact(b.saddle), b.direction = b.mode, b.sign = 1;
@@ -871,7 +879,8 @@ class Search {
     return d;
   }
   /// PathResult::selection of an exploration: every kind of transition state below max_barrier once
-  void network(bool trivial) {
+  void network(bool all_of_them) {
+    hide_ = !all_of_them;
     const auto E = [&](int m) { return res_.minima[(std::size_t)m].energy; };
     std::vector<int> all;
     for (std::size_t k = 0; k < res_.saddles.size(); ++k)
@@ -887,7 +896,7 @@ class Search {
         return std::abs(u.energy - t.energy) < equal() && std::abs(a - c) < equal() && std::abs(b - d) < equal() && u.formed.size() + u.broken.size() == t.formed.size() + t.broken.size();
       });
       if (twice) continue;
-      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - E(t.from) < kTrivial && std::abs(E(t.from) - E(t.to)) < equal() && exchanged(at(t.from), at(t.to), false) && !inverted(at(t.from), at(t.to))) ++res_.trivial;
+      if (hide_ && trivial(t)) ++res_.trivial;
       else res_.selection.push_back(k);
     }
   }
@@ -976,6 +985,7 @@ class Search {
     // the images: the difference at the stationary points, between them in proportion
     for (PathImage& i : res_.images) i.energy += shift;
     std::erase_if(res_.selection, [&](int k) { return res_.saddles[(std::size_t)k].energy - res_.minima[0].energy > po_.max_barrier; });
+    if (hide_) res_.trivial += (int)std::erase_if(res_.selection, [&](int k) { return trivial(res_.saddles[(std::size_t)k]); });
     std::stable_sort(res_.selection.begin(), res_.selection.end(), [&](int a, int b) { return res_.saddles[(std::size_t)a].energy < res_.saddles[(std::size_t)b].energy; });
     if (!res_.routes.empty()) route();
     say("path: %d structures refined, %d energies and gradients, %.1f s\n", (int)focus.size(), res_.evaluations - before, omp_get_wtime() - t);
@@ -1089,26 +1099,57 @@ class Search {
       const Molecule* at;
       std::optional<Vibrations>* to;
       double energy;
+      PathSaddle* saddle = nullptr;
     };
     std::vector<Job> job;
-    for (int k : s) job.push_back({&res_.saddles[(std::size_t)k].molecule, &res_.saddles[(std::size_t)k].vibrations, res_.saddles[(std::size_t)k].energy});
+    for (int k : s) job.push_back({&res_.saddles[(std::size_t)k].molecule, &res_.saddles[(std::size_t)k].vibrations, res_.saddles[(std::size_t)k].energy, &res_.saddles[(std::size_t)k]});
     for (int k : m)
       if (res_.minima[(std::size_t)k].converged) job.push_back({&res_.minima[(std::size_t)k].molecule, &res_.minima[(std::size_t)k].vibrations, res_.minima[(std::size_t)k].energy});
     const double t = omp_get_wtime();
-    std::atomic<int> failed{0};
+    std::atomic<int> failed{0}, extra{0};
+    if (engine_.begin) engine_.begin((int)job.size());
+    fine_ = (bool)engine_.fine;
     crew_.run((int)job.size(), [&](int i) {
       const Job& j = job[(std::size_t)i];
+      const auto at = [&](const Molecule& m, const Matrix& H, double E) {
+        Vibrations v;
+        v.frequencies = frequencies(m, H), v.thermo = thermo(m, v.frequencies, E, po_.thermo);
+        return v;
+      };
       try {
         crew_.adapt();
         const HessianResult h = engine_.hessian(*j.at);
-        Vibrations v;
-        v.frequencies = frequencies(*j.at, h.hessian), v.thermo = thermo(*j.at, v.frequencies, j.energy, po_.thermo);
-        *j.to = std::move(v);
+        *j.to = at(*j.at, h.hessian, j.energy);
+        // a top between two transition states: the threshold was met beside the true one (triazole, 0.03 kcal/mol higher)
+        for (int again = 0; j.saddle && (*j.to)->frequencies.imaginary > 1 && again < 1; ++again) {
+          PathSaddle p = *j.saddle;
+          const Vec x = positions(p.molecule);
+          const Matrix H = projected(h.hessian, x);
+          Vec w, side(x.size());
+          const Matrix V = la::eigh(H, w);
+          const Vec o = columns(V, p.mode);
+          const std::size_t k = std::abs(o[0]) > std::abs(o[1]) ? 1 : 0;
+          for (std::size_t c = 0; c < x.size(); ++c) side[c] = V(c, k);
+          int n = 0;
+          p.molecule = at_positions(mol_, moved(x, 0.3, side));
+          const bool there = refine_saddle(p, H, n, i);
+          extra += n;
+          if (po_.verbosity > 1) std::printf("path:   beside a second-order point: %d steps, %s, E %.7f, before %.7f, moved %.3f\n", n, there ? "converged" : "not converged", p.energy, j.energy, per_atom(moved(positions(p.molecule), -1, x)).second);
+          if (!there || p.energy > j.energy + 1e-5) break;
+          Vibrations v = at(p.molecule, engine_.hessian(p.molecule).hessian, p.energy);
+          if (v.frequencies.imaginary != 1) break;
+          p.vibrations = std::move(v);
+          *j.saddle = std::move(p);
+        }
       } catch (const std::runtime_error&) {
         ++failed;
       }
     });
-    vibrations_ = omp_get_wtime() - t;
+    fine_ = false;
+    if (engine_.commit) engine_.commit();
+    res_.evaluations += extra;
+    if (extra > 0 && !res_.routes.empty()) route();
+    vibrations_ += omp_get_wtime() - t;
     int more = 0;
     for (int k : s)
       if (const auto& v = res_.saddles[(std::size_t)k].vibrations; v && v->frequencies.imaginary != 1) ++more;
@@ -1325,7 +1366,11 @@ class Search {
       b.saddle = b.best = x, b.mode = b.best_mode = mode;
       if (max < kArrived && c < -1e-4) {
         why.clear();
-        if ((rms <= po_.convergence.grms && max <= po_.convergence.gmax) || ++close > 4) break;
+        const bool there = rms <= po_.convergence.grms && max <= po_.convergence.gmax;
+        if (there || ++close > 4) {
+          b.arrived = there || (engine_.fine && max < kNoise);
+          break;
+        }
       }
       if (e.energy > ceiling(b) + kOvershoot) {
         why = "above the highest barrier asked for";
@@ -1477,7 +1522,7 @@ class Search {
         Band b;
         b.origin = k, b.atoms = w.atoms, b.saddle = from, b.sign = w.sign, b.closing = w.closing - 1;
         b.along = opt::coordinate(b.atoms, b.saddle), b.value = opt::ic_value(*b.along, b.saddle), b.start_energy = res_.minima[(std::size_t)k].energy;
-        if (b.sign * (b.value - w.value) < 0.1) return false;
+        if (b.sign * opt::ic_difference(*b.along, b.value, w.value) < 0.1) return false;
         bands_[ways[over[m]]].done = true;
         bands_.push_back(std::move(b));
         return on = true;
@@ -1817,6 +1862,12 @@ class Search {
     }
     model_.fit(b.x.empty() ? std::vector<Vec>{b.saddle} : b.x);
     ++b.rounds;
+    if (b.x.empty() && b.arrived == 1) {
+      b.arrived = 2, b.has_saddle = true;
+      if (known_saddle(b.saddle)) b.done = true;
+      else t.want = Want{b.saddle, (int)i, (int)i};
+      return;
+    }
     if (b.x.empty()) {
       const Vec before = b.saddle;
       b.has_saddle = find_saddle(b.saddle, b.mode, b.reach);
@@ -1935,10 +1986,12 @@ class Search {
       char c[96];
       std::snprintf(c, sizeof c, "; saddle of band %d: E %.6f, gmax %.1e", want[k].band, r[k].energy, max);
       line += c;
-      if (rms <= po_.convergence.grms && max <= po_.convergence.gmax) {
+      const bool was = bands_[(std::size_t)want[k].band].arrived == 2;
+      if ((rms <= po_.convergence.grms && max <= po_.convergence.gmax) || (was && engine_.fine && max < kNoise)) {
         hit.push_back(k);
         continue;
       }
+      bands_[(std::size_t)want[k].band].arrived = 0;
       // the same point twice: the model cannot do better, for thresholds below the noise of the gradients
       Band& b = bands_[(std::size_t)want[k].band];
       if (!b.last.empty() && per_atom(moved(want[k].x, -1, b.last)).second < 1e-4) {
@@ -2024,6 +2077,11 @@ class Search {
       const Matrix V = la::eigh(hessian(want[k].x), w);
       Vec m(V.rows), n(V.rows);
       for (std::size_t i = 0; i < V.rows; ++i) m[i] = V(i, 0), n[i] = V(i, 1);
+      if (Band& b = bands_[(std::size_t)want[k].band]; b.arrived == 2) {  // the reaction by its computed Hessian; of the model's two softest what is left beside it
+        const double om = dotv(m, b.mode), on = dotv(n, b.mode);
+        if (std::abs(om) < std::abs(on)) std::swap(m, n);
+        n = moved(std::move(n), -dotv(n, b.mode), b.mode), m = b.mode, n = moved(Vec(n.size(), 0.0), 1 / normv(n), n), b.arrived = 0;
+      }
       for (const Vec& v : {m, n}) x.push_back(moved(want[k].x, kModeStep, v)), x.push_back(moved(want[k].x, -kModeStep, v));
       mode.push_back(std::move(m)), other.push_back(std::move(n));
     }
@@ -2362,6 +2420,8 @@ class Search {
     std::sort(left.begin(), left.end());
     for (const auto& [d, i, j] : left)
       if (exchange_ends(i, j)) return true;
+    for (const auto& [d, i, j] : left)
+      if (turning(i, j)) return scan_ways(), true;
     for (const auto& [d, i, j] : left) {
       if (close_once(i, j) && forming(i, j)) return scan_ways(), true;
     }
@@ -2369,6 +2429,40 @@ class Search {
   }
   /// Two minima a path between them did not connect: relaxed scans that close the bonds the other one has, from each. What has to turn
   /// first turns on the way (the chain of pentadiene for its hydrogen shift, which a path in between tore off). False: no such bond
+  /// Two minima with the same bonds: a relaxed scan from i about the bond whose dihedral differs most (the N=N of azobenzene; the path in
+  /// between had swung both rings around). False: none differs by more than 60 degrees, or done before
+  bool turning(int i, int j) {
+    if (i < 0 || j < 0 || i == j || !turned_.insert({i, j}).second || bonds(at(i)) != bonds(at(j))) return false;
+    const Vec x = at(i), y = at(j);
+    Band b;
+    double most = 1.05;
+    for (const auto& atoms : rotors(x, false)) {
+      const opt::Ic ic = opt::coordinate(atoms, x);
+      const double d = opt::ic_difference(ic, opt::ic_value(ic, y), opt::ic_value(ic, x));
+      if (std::abs(d) > most) most = std::abs(d), b.along = ic, b.atoms = atoms, b.sign = d < 0 ? -1.0 : 1.0;
+    }
+    if (!b.along) return false;
+    b.origin = i, b.saddle = x, b.value = opt::ic_value(*b.along, x), b.start_energy = res_.minima[(std::size_t)i].energy, b.closing = 2;
+    say("path: from minimum %d to %d about the bond %d-%d, %.0f degrees\n", i, j, b.atoms[1] + 1, b.atoms[2] + 1, most * 57.29578);
+    const std::vector<int> a = b.atoms, Z = charges(mol_);
+    const std::size_t before = bands_.size();
+    // a bent nitrogen (azo compounds, imines) also gets there in the plane, through a straight one; half way about the double bond
+    // a closed shell has a crest and no transition state
+    const auto to = neighbours(x);
+    for (const auto& [end, n, other] : {std::array{a[0], a[1], a[2]}, std::array{a[3], a[2], a[1]}}) {
+      const bool dbl = normv(between(x, n, other)) < 0.92 * (opt::covalent_radius(7) + opt::covalent_radius(Z[(std::size_t)other]));  // C6H5-N: 0.97, N=N: 0.88
+      if (Z[(std::size_t)n] != 7 || to[(std::size_t)n].size() != 2 || !dbl) continue;
+      const opt::Ic angle = opt::coordinate({end, n, other}, x);
+      Band w;
+      w.origin = i, w.start_energy = res_.minima[(std::size_t)i].energy, w.followed = true, w.sign = 1;
+      w.saddle = opt::with_value(angle, 3.05, Z, x), w.direction.assign(x.size(), 0.0);
+      opt::ic_derivative(angle, w.saddle, w.direction.data());
+      w.direction = moved(Vec(x.size(), 0.0), 1 / normv(w.direction), w.direction), w.mode = w.direction, w.curvature = exact(w.saddle);
+      bands_.push_back(std::move(w));
+    }
+    if (bands_.size() == before) bands_.push_back(std::move(b));
+    return true;
+  }
   bool close_once(int i, int j) {  // the same change of bonds from another conformer is no new idea
     std::vector<char> a = bonds(at(i)), b = bonds(at(j));
     return closed_.insert({b, a}).second && closed_.insert({std::move(a), std::move(b)}).second;
@@ -2559,7 +2653,9 @@ class Search {
   std::map<std::pair<int, int>, int> tried_;  // paths started between two minima
   PathResult res_;
   bool fine_ = false, refined_ = false;  // refine
+  bool hide_ = false;                    // select, network: trivial transitions
   std::vector<std::size_t> stalled_;  // rescue
+  std::set<std::pair<int, int>> turned_;      // turning
   std::set<std::pair<int, int>> relabelled_, exchanged_;  // exchange_ends: tried; the same minimum
   std::set<std::size_t> aside_;       // of them those beside a stationary point
   std::set<std::pair<std::vector<char>, std::vector<char>>> closed_;  // forming: the bonds of the two minima
