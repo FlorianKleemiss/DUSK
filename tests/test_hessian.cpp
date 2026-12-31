@@ -315,6 +315,27 @@ TEST_CASE("hessian: analytic RKS PBE Hessian against pyscf") {
   }
 }
 
+TEST_CASE("hessian: the kernel of the coupled-perturbed equations from a coarser grid (water PBE, CH2 triplet PBE0)") {
+  for (const auto& [Z, x, method, multiplicity] : {std::tuple{std::vector<int>{8, 1, 1}, std::vector<double>{0, 0, 0, 0, 1.43, 1.11, 0, -1.43, 1.11}, "pbe", 1},
+                                                   std::tuple{std::vector<int>{6, 1, 1}, std::vector<double>{0, 0, 0, 0, 1.87, 0.65, 0, -1.87, 0.65}, "pbe0", 3}}) {
+    dusk::Molecule m;
+    for (std::size_t i = 0; i < Z.size(); ++i) m.atoms.push_back({Z[i], {x[3 * i], x[3 * i + 1], x[3 * i + 2]}});
+    m.multiplicity = multiplicity;
+    dusk::Options o;
+    o.method = method, o.convergence = dusk::Convergence::tight();
+    dusk::HessianAnalyticOptions coarse;
+    if (multiplicity > 1) o.reference = dusk::Reference::Unrestricted;
+    coarse.cphf_grid_level = 1, coarse.cphf_tolerance = 1e-6;
+    const dusk::HessianResult full = dusk::hessian_analytic(m, "def2-svp", o), h = dusk::hessian_analytic(m, "def2-svp", o, coarse);
+    double most = 0;
+    for (std::size_t k = 0; k < h.hessian.a.size(); ++k) most = std::max(most, std::abs(h.hessian.a[k] - full.hessian.a[k]));
+    INFO("largest change " << most << ", iterations " << h.cphf_iterations << " and " << full.cphf_iterations);
+    CHECK(most > 0);  // it is another grid
+    CHECK(most < 1e-4);
+    CHECK(h.cphf_iterations < full.cphf_iterations);
+  }
+}
+
 TEST_CASE("slow-hessian: analytic RKS Hessians against pyscf (NH3 PBE, water PBE with RI-J, water wB97X)") {
   for (const char* id : {"nh3_svp_pbe", "water_svp_pbe_ri", "water_svp_wb97x"}) {
     const dusk::HessianResult h = check_analytic(id, 1e-6, scf_options(ref(id)));

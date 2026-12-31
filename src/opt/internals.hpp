@@ -37,4 +37,18 @@ int internal_dof(const std::vector<double>& x);
 /// Largest angle (radian) of the angles in `ics` and of the outer angles of its dihedrals; 0 if none.
 double largest_angle(const std::vector<Ic>& ics, const std::vector<double>& x);
 
+
+/// The coordinate of 2 (bond), 3 (angle) or 4 (dihedral) atoms. Throws std::invalid_argument for another number of atoms, an
+/// atom that is not in the molecule or appears twice, and an angle, also one inside a dihedral, above 175 degrees at x.
+Ic coordinate(const std::vector<int>& atoms, const std::vector<double>& x);
+/// x with ic at `value`: the part of the molecule on the far side of its last bond moves as a whole; in a ring, where there is
+/// no such part, all atoms of the coordinate move a little.
+std::vector<double> with_value(const Ic& ic, double value, const std::vector<int>& Z, std::vector<double> x);
+/// Covalent radius in bohr that the bonds are made of
+double covalent_radius(int Z);
+/// Orthonormal overall translations and rotations of x (3N)
+std::vector<std::vector<double>> rigid_motions(const std::vector<double>& x);
+/// b moved and turned onto a (3N each) so that the RMS deviation is least
+std::vector<double> superimpose(const std::vector<double>& a, const std::vector<double>& b);
+
 }  // namespace dusk::opt

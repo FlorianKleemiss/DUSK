@@ -2054,11 +2054,70 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into the optimised energy; `dispersion=d4`
 (no gradient) and double hybrids are refused; `grid_response` and `verbosity` (one line per step) apply.
 
+**Reaction path** (docs/reaction-path.md): `task=path`, or `task=path+freq` for the frequencies at the highest transition state
+
+| key | values (default) | |
+|---|---|---|
+| `xyz_end` | path | the structure at the other end, with its atoms in the order of `xyz` |
+| `path_workers` (1) | | energies and gradients at the same time; `threads` and `memory_mb` are shared among them |
+| `path_explore` (1), `path_detour` (1.5), `path_seed` (1) | | starting paths; displacement (bohr) and random numbers of those after the first |
+| `path_start` | path (none) | the first starting path: 3 or more structures from `xyz` to `xyz_end` (XYZ, angstrom) |
+| `path_images` (11), `path_error` (1e-3) | | images of a path; hartree, how sure the model has to be of each |
+| `path_relax` | `true` \| `false` (`false`) | minimise every image across the path: computed energies |
+| `path_max_evaluations` (400), `path_max_minima` (8) | | where the search stops |
+| `path_optimize_ends` | `true` \| `false` (`true`) | minimise the two structures first |
+| `path_xyz`, `path_saddles`, `path_points` | paths (none) | the images; the transition states (XYZ, angstrom); every computed point with its gradient (atomic units) |
+
+`opt_convergence` holds for the minima and transition states. JSON: `"reaction_path"`. Exit code 1 when the ends were not connected.
+
+**Transition states from one structure** (docs/reaction-path.md): `task=saddle`, `task=saddle+freq`
+
+| key | values (default) | |
+|---|---|---|
+| `saddle_from` | `guess` \| `minimum` (`guess`) | `xyz` is a guess of the transition state, or a minimum to climb from |
+| `saddle_along` | groups of 2, 3 or 4 atom numbers, `2,7/3,7` (none) | bonds, angles, dihedrals the reaction changes; without them the `path_explore` softest modes |
+
+`path_workers`, `path_explore`, `path_max_evaluations`, `path_max_minima`, `path_saddles` and `path_points` apply. JSON: `"saddle_search"`, as `"reaction_path"`.
+
+**A selection of transition states out of a minimum** (docs/reaction-path.md): `task=ts`, `task=ts+freq`
+
+| key | values (default) | |
+|---|---|---|
+| `ts_max_barrier` | kcal/mol (60) | higher ones are not looked for |
+| `ts_directions` | int >= 1 (16) | pairs of atoms pushed together, besides every rotation |
+| `ts_trivial` | `true` \| `false` (`false`) | also rotations of CH3 and the like, and other exchanges of equivalent atoms below 10 kcal/mol (not inversions at N or P) |
+
+The `path_` keys of `task=saddle` apply; defaults here: `path_explore=2`, `path_max_evaluations=4000`, `path_max_minima=40`. JSON: `"saddle_search"`, with `selection` and
+`trivial_left_out`.
+
+**Exploration** (docs/reaction-path.md): `task=explore`, with or without `xyz_end`
+
+| key | values (default) | |
+|---|---|---|
+| `explore_depth` | int >= 0 (1) | minima so many steps away from the structures given are left uphill too |
+
+The `ts_` and `path_` keys apply; defaults here: `path_max_evaluations=20000`, `path_max_minima=200`. JSON: `"exploration"`.
+
+For every search: `path_rough` (`true`: a functional is searched on a coarse grid, the result refined), `path_files` (stem of the files for other programs).
+
+**Relaxed scan** (docs/reaction-path.md): `task=scan`
+
+| key | values (default) | |
+|---|---|---|
+| `scan_atoms` | 2, 3 or 4 numbers from 1 | a bond, an angle (vertex in the middle), a dihedral |
+| `scan_from`, `scan_to` | numbers | angstrom or degrees |
+| `scan_points` (11), `scan_back` (`false`) | | points with both ends; also back from the end, the lower energy of each point kept |
+| `scan_xyz` | path (none) | the minimised structures |
+| `scan_saddle` | `true` \| `false` (`false`) | on from the highest point to the transition state, as `task=saddle` |
+
+JSON: `"scan"` with `values`, `energies`, `forces` (hartree per bohr or radian) and `geometries`.
+
 **Frequencies** (section 12, "Hessian, frequencies, thermochemistry"; docs/hessian.md)
 
 | key | values (default) | |
 |---|---|---|
 | `freq_method` | `fd` \| `analytic` (`fd`) | `fd`: `hessian_fd_scf`, 6N displaced gradients. `analytic`: `hessian_analytic` from the SCF of the run (RHF / UHF and LDA / GGA / meta-GGA / hybrid RKS / UKS, range-separated included; exact integrals or `aux_basis`; section 12); the Kohn-Sham grid is held fixed there, whatever `grid_response` says (laplacian meta-GGAs: semi-numerical, their XC second derivatives by finite differences with the grid moving with the atoms, section "Functionals of the laplacian") (use `grid=5` for frequencies: alanine wB97X 4.8 / 5.7 / 0.14 cm^-1 from `fd` at levels 3 / 4 / 5 (docs/hessian-analytic.md stage 8), alanine PBE at its minimum 16.5 / 0.66 / 0.01; meta-GGAs are more sensitive: CH2 triplet TPSS/STO-3G 16 / 17 / 0.002 cm^-1; `grid_pruning=core` cuts the open-shell meta-GGA gap 4-6x at levels 2-4 and leaves alanine's unchanged, section 3 "Angular pruning and frequencies"). D3 is added by differences of its own gradient. What it does not cover (`reference=rohf`, VV10, `solvent_name`, ...) ends with exit code 2 |
+| `freq_cphf_grid` | 0 to 5 (0) | analytic: grid of the exchange-correlation kernel in the coupled-perturbed equations, 0: that of the SCF. `1` with `freq_cphf_tolerance=1e-6` takes a fifth of the time with a GGA, and frequencies move by up to 0.1 cm^-1 |
 | `freq_cphf_tolerance` | hartree (1e-9) | `HessianAnalyticOptions::cphf_tolerance`; needs `freq_method=analytic` |
 | `freq_cphf_max_iterations`, `freq_cphf_batch` | int >= 1 (60), int >= 0 (0) | `HessianAnalyticOptions::cphf_max_iterations`, `cphf_batch`; need `freq_method=analytic` |
 | `freq_step` | bohr (0.001) | `HessianOptions::step`; with `freq_method=analytic` only together with D3 |

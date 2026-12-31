@@ -465,7 +465,7 @@ void trim_heap() {
 
 template <class MakeTrial>
 std::vector<std::vector<Matrix>> mo_response(SCF& scf, const Result& r, const std::vector<Orbitals>& orbs, std::size_t count,
-                                             std::size_t batch, MakeTrial&& trial) {
+                                             std::size_t batch, dft::XC* kernel, MakeTrial&& trial) {
   const std::size_t ns = orbs.size();
   std::vector<std::vector<Matrix>> out(count, std::vector<Matrix>(ns));
   batch = std::max<std::size_t>(batch, 1);
@@ -487,7 +487,7 @@ std::vector<std::vector<Matrix>> mo_response(SCF& scf, const Result& r, const st
       if (m > 0) scale[t] = m;
     }
     {
-      ResponseProducts rp = response_products(scf, r, X, ns == 1 ? ResponseSpin::Singlet : ResponseSpin::Unrestricted);
+      ResponseProducts rp = response_products(scf, r, X, ns == 1 ? ResponseSpin::Singlet : ResponseSpin::Unrestricted, 1e-4, kernel);
       X.clear(), X.shrink_to_fit();
       for (std::size_t t = 0; t < nb; ++t)
         for (std::size_t s = 0; s < ns; ++s) {
@@ -758,7 +758,10 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
 
   // ---- coupled-perturbed equations, all 3N right-hand sides, both spins together ----
   // fixed part of the first-order spin densities: dP_s,oo = -C_os S^y_oo C_os^T
-  const std::vector<std::vector<Matrix>> R0 = mo_response(scf, r, orbs, n3, cphf_batch, [&](std::size_t k) {
+  std::unique_ptr<dft::XC> kernel;
+  if (model.xc() && ho.cphf_grid_level > 0 && ho.cphf_grid_level < ctx.opt.grid_level)
+    kernel = std::make_unique<dft::XC>(mol, basis, ctx.opt.method, ho.cphf_grid_level, ctx.opt.threads, 0.25 * budget / mb, 0, 0, false, ns == 2, ctx.opt.grid_pruning);
+  const std::vector<std::vector<Matrix>> R0 = mo_response(scf, r, orbs, n3, cphf_batch, kernel.get(), [&](std::size_t k) {
     std::vector<Matrix> x(ns);
     for (std::size_t s = 0; s < ns; ++s) {
       const std::size_t no = orbs[s].no;
@@ -806,7 +809,7 @@ HessianResult hessian_analytic(SCF& scf, const Result& r, const HessianAnalyticO
                                std::to_string(iterations) + " iterations (" + std::to_string(active.size()) +
                                " right-hand sides left; an unstable or nearly unstable reference?)");
     ++iterations;
-    const std::vector<std::vector<Matrix>> Rp = mo_response(scf, r, orbs, active.size(), cphf_batch, [&](std::size_t q) {
+    const std::vector<std::vector<Matrix>> Rp = mo_response(scf, r, orbs, active.size(), cphf_batch, kernel.get(), [&](std::size_t q) {
       std::vector<Matrix> x(ns);
       for (std::size_t s = 0; s < ns; ++s) x[s] = vo_trial(orbs[s], dir[s][active[q]]);
       return x;

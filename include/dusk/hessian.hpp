@@ -88,6 +88,9 @@ struct HessianAnalyticOptions {
   /// Largest element of the residual of the coupled-perturbed (CPHF / CPKS) equations, hartree, > 0; every one of the 3N
   /// right-hand sides is iterated below it. The Hessian's error from it is of the same order (1e-9: < 1e-8 hartree/bohr^2).
   double cphf_tolerance = 1e-9;
+  /// Grid level (1 to 5) of the exchange-correlation kernel in those equations; 0, or not below Options::grid_level: the SCF's grid. The rest of
+  /// the Hessian stays on that. docs/hessian-analytic.md, "Grid of the response", has the errors
+  int cphf_grid_level = 0;
   int cphf_max_iterations = 60;  ///< >= 1; std::runtime_error when reached
   int verbosity = 0;             ///< 1: one line per CPHF iteration, the time and (Linux) the resident memory of every part on stdout
   /// Right-hand sides per call of the response products (CPHF trials, both spins of one coordinate count once), >= 0;

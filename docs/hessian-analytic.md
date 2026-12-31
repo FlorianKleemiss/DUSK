@@ -70,6 +70,23 @@ every other (no special case). DUSK's response layer does the J/K with the build
 kernel, so the CPHF matrix is consistent with the energy that is differentiated. Throws std::runtime_error when
 `cphf_max_iterations` is reached (an unstable or nearly unstable reference).
 
+
+### Grid of the response
+
+Nearly all the time of a GGA Hessian goes into the exchange-correlation kernel of these equations. `HessianAnalyticOptions::cphf_grid_level` takes it from a coarser grid; everything
+else stays on the grid of the SCF. def2-SVP, 14 atoms, grid level 3, 16 threads (Threadripper PRO), single runs; largest change of a frequency against the full
+calculation (tolerance 1e-9, same grid):
+
+| | full | grid 2, 1e-6 | grid 1, 1e-6 | grid 1, 1e-4 |
+|---|---|---|---|---|
+| Claisen transition state, PBE | 14.8 s | 5.9 s, 0.005 cm^-1 | 2.8 s, 0.09 cm^-1 | 2.1 s, 0.3 cm^-1 |
+| hexatriene, PBE | 12.6 s | 5.2 s, 0.02 cm^-1 | 2.5 s, 0.02 cm^-1 | 1.9 s, 1.0 cm^-1 |
+| Claisen transition state, B3LYP | 27.6 s | 16.9 s, 0.008 cm^-1 | 13.4 s, 0.09 cm^-1 | 11.2 s, 0.6 cm^-1 |
+| hexatriene, B3LYP | 22.8 s | 13.7 s, 0.02 cm^-1 | 11.2 s, 0.03 cm^-1 | 9.1 s, 2.7 cm^-1 |
+
+The zero-point energy moves by less than 0.001 kcal/mol at 1e-6. Reaction paths use grid 1 with 1e-6 for the frequencies they show and 1e-4 for their own steps. The default is
+the full calculation.
+
 ## Integral derivatives and the BITE functions used
 
 | term | BITE function | remark |

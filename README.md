@@ -127,7 +127,7 @@ For users:
 - [docs/building.md](docs/building.md): requirements, building on each platform, CMake options, use as a subproject, tests
 - [docs/user-guide.md](docs/user-guide.md): the API with examples
 - [docs/conventions.md](docs/conventions.md): units, basis-function order, spin storage, every option, what is not supported
-- [docs/geomopt.md](docs/geomopt.md), [docs/hessian.md](docs/hessian.md), [docs/hessian-analytic.md](docs/hessian-analytic.md): optimiser, frequencies, analytic Hessian
+- [docs/geomopt.md](docs/geomopt.md), [docs/hessian.md](docs/hessian.md), [docs/hessian-analytic.md](docs/hessian-analytic.md), [docs/reaction-path.md](docs/reaction-path.md): optimiser, frequencies, analytic Hessian
 - [docs/x2c.md](docs/x2c.md), [docs/pcm.md](docs/pcm.md), [docs/cosx.md](docs/cosx.md), [docs/double-hybrids.md](docs/double-hybrids.md): relativity, solvent, semi-numerical exchange, double hybrids
 - [docs/crosscheck.md](docs/crosscheck.md): agreement with pyscf and ORCA, case by case
 - [docs/performance.md](docs/performance.md): timings against occ
