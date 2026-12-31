@@ -54,9 +54,10 @@ class JKBuilder {
     (void)on;
     return false;
   }
-  /// A hint of the SCF for its early iterations: K of the following build() / build_occ() calls may be computed in single
-  /// precision (relative error about 1e-6). Returns whether this builder does so; the default ignores it. Response,
-  /// non-symmetric and gradient work stay in double. The caller switches it off again after the build.
+  /// A hint of the SCF for its early iterations and its Hessian products: K of the following build(), build_occ() and
+  /// build_response() calls may be computed in single precision (relative error about 1e-6). Returns whether this builder
+  /// does so; the default ignores it. Non-symmetric and gradient work stay in double. The caller switches it off again
+  /// after the build.
   virtual bool set_low_precision(bool on) {
     (void)on;
     return false;

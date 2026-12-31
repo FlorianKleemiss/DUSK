@@ -379,7 +379,8 @@ std::size_t RIBuilder::thread_buffer_bytes(std::size_t nbf, std::size_t naux, st
 
 std::size_t RIBuilder::estimated_bytes() const {
   if (in_core())
-    return B_.size() * sizeof(double) + B32_.size() * sizeof(float) + zo_.capacity() * sizeof(double) + temp_bytes_ + thread_bytes_;
+    return B_.size() * sizeof(double) + B32_.size() * sizeof(float) + zo_.capacity() * sizeof(double) + zof_.capacity() * sizeof(float) +
+           temp_bytes_ + thread_bytes_;
   std::size_t rows = 0;
   for (const Batch& b : batches_) rows = std::max(rows, b.nrow);
   return rows * fitter_.naux() * sizeof(double) + static_cast<std::size_t>(budget_ / 2) + thread_bytes_;
@@ -403,7 +404,7 @@ std::size_t RIBuilder::memory_bytes(std::size_t response_columns) const {
   const double held = 8.0 * (double)B_.size() + 4.0 * (double)B32_.size() + (double)temp_bytes_;
   const double zo = 8.0 * (double)basis_.nbf() * (double)response_columns * (double)(fitter_.naux() - fitter_.info().ndropped);
   if (held + zo > budget_) return base;
-  return base + static_cast<std::size_t>(std::max(0.0, zo - 8.0 * (double)zo_.capacity()));
+  return base + static_cast<std::size_t>(std::max(0.0, zo - 8.0 * (double)zo_.capacity() - 4.0 * (double)zof_.capacity()));
 }
 
 void RIBuilder::limit_memory(std::size_t bytes) {
@@ -510,11 +511,11 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
   // per segment, sucrose def2-SVP: no difference at 8 threads, 1.2x faster at 24; docs\performance-rijk.md)
   kpriv_.resize((std::size_t)nt * nd * n * n);  // cleared by the threads in the first contract, not serially here
   bool clear = true;
-  // set_low_precision: Z and its ssyrk in float (in core, symmetric builds only), the slices of a thread in one Q block
+  // set_low_precision: Z (and Zo) and its ssyrk (sgemm) in float, in core only, the slices of a thread in one Q block
   // accumulated in a per-thread float K that is then added to the double private K (an add per slice cost the whole gain
   // of the ssyrk on gly15: k = 4 columns x 127 Q per slice, nbf 1089). The buffers of one precision are released when the other
   // runs, so the two never add up (the float ones are within the gather-buffer share of thread_buffer_bytes).
-  const bool low = low_ && in_core() && !Wo;
+  const bool low = low_ && in_core();
   if (low) {
     z_ = std::vector<double>(), work_ = std::vector<std::vector<double>>();
     kf_.resize((std::size_t)nt * nd * n * n);
@@ -523,7 +524,7 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
   }
   // Z for a block of columns [c0, c1) of W and nq values of Q; dsyrk per slice of columns of a segment, or with zo
   // (the same layout for Wo) dgemm into the whole private K: sign Z Zo^T, K = that + its transpose
-  auto contract = [&](std::size_t c0, std::size_t c1, std::size_t nq, const double* zo = nullptr) {
+  auto contract = [&](std::size_t c0, std::size_t c1, std::size_t nq, const double* zo = nullptr, const float* zof = nullptr) {
     Timer tm("ri_k_dsyrk");
     const std::size_t rw = c1 - c0;
     struct Slice {
@@ -558,8 +559,9 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
                       zo + at, ld, 1.0, kp + sl[x].g->spin * n * n, (int)n);
         else if (low) {
           const std::size_t sp = sl[x].g->spin;
-          cblas_ssyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, (float)sl[x].g->sign, zf_.data() + at, ld,
-                      used[sp] ? 1.0f : 0.0f, kfs + sp * n * n, (int)n);
+          const float sg = (float)sl[x].g->sign, keep = used[sp] ? 1.0f : 0.0f;
+          if (zof) cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int)n, (int)n, k, sg, zf_.data() + at, ld, zof + at, ld, keep, kfs + sp * n * n, (int)n);
+          else cblas_ssyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, sg, zf_.data() + at, ld, keep, kfs + sp * n * n, (int)n);
           used[sp] = true;
         } else
           cblas_dsyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int)n, k, sl[x].g->sign, z_.data() + at, ld, 1.0,
@@ -571,7 +573,7 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
           const float* f = kfs + sp * n * n;
           double* d = kp + sp * n * n;
           for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t j = i; j < n; ++j) d[i * n + j] += f[i * n + j];
+            for (std::size_t j = zof ? 0 : i; j < n; ++j) d[i * n + j] += f[i * n + j];
         }
       dusk::blas::set_num_threads_local(old);
     }
@@ -581,16 +583,26 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
     Timer tlow("ri_k_single");  // inclusive of its ri_k_dgemm / ri_k_dsyrk; calls = single-precision builds
     const std::size_t nq = std::clamp<std::size_t>(temp_bytes_ / (8 * n * rtot), 1, na - q0);
     zf_.resize(n * rtot * nq);
+    const auto transform = [&](const std::vector<float>& w, std::size_t qb, std::size_t q, float* z) {
+      Timer tm("ri_k_dgemm");
+      if (!B_.empty()) half_transform(B_.data(), na, batches_[0].rows, qb, q, w.data(), rtot, rtot, z, nt, workf_, true);
+      else half_transform(B32_.data(), na, batches_[0].rows, qb, q, w.data(), rtot, rtot, z, nt, workf_, true);
+    };
     const std::vector<float> wf(W.a.begin(), W.a.end());
+    std::vector<float> wo;
+    if (Wo && !(!zof_.empty() && zo_nq_ == nq && zo_w_.rows == Wo->rows && zo_w_.cols == Wo->cols && zo_w_.a == Wo->a)) {
+      zo_w_ = Matrix(), zo_ = std::vector<double>();  // invalid until every block is in
+      wo.assign(Wo->a.begin(), Wo->a.end());
+      zof_.resize(n * rtot * (na - q0));
+    }
     for (std::size_t qb = q0; qb < na; qb += nq) {
       const std::size_t q = std::min(nq, na - qb);
-      {
-        Timer tm("ri_k_dgemm");
-        if (!B_.empty()) half_transform(B_.data(), na, batches_[0].rows, qb, q, wf.data(), rtot, rtot, zf_.data(), nt, workf_, true);
-        else half_transform(B32_.data(), na, batches_[0].rows, qb, q, wf.data(), rtot, rtot, zf_.data(), nt, workf_, true);
-      }
-      contract(0, rtot, q);
+      float* zo = Wo ? zof_.data() + n * rtot * (qb - q0) : nullptr;
+      if (!wo.empty()) transform(wo, qb, q, zo);
+      transform(wf, qb, q, zf_.data());
+      contract(0, rtot, q, nullptr, zo);
     }
+    if (!wo.empty()) zo_w_ = *Wo, zo_nq_ = nq;
   } else if (in_core()) {
     const std::size_t nq = std::clamp<std::size_t>(temp_bytes_ / (8 * n * rtot), 1, na - q0);
     z_.resize(n * rtot * nq);
@@ -599,9 +611,9 @@ void RIBuilder::exchange(const Matrix& W, const std::vector<Seg>& seg, std::size
       if (!B_.empty()) half_transform(B_.data(), na, batches_[0].rows, qb, q, w.data(), rtot, rtot, z, nt, work_, true);
       else half_transform(B32_.data(), na, batches_[0].rows, qb, q, w.data(), rtot, rtot, z, nt, work_, true);
     };
-    const bool fresh = Wo && !(zo_nq_ == nq && zo_w_.rows == Wo->rows && zo_w_.cols == Wo->cols && zo_w_.a == Wo->a);
+    const bool fresh = Wo && !(!zo_.empty() && zo_nq_ == nq && zo_w_.rows == Wo->rows && zo_w_.cols == Wo->cols && zo_w_.a == Wo->a);
     if (fresh) {
-      zo_w_ = Matrix();  // invalid until every block is in
+      zo_w_ = Matrix(), zof_ = std::vector<float>();  // invalid until every block is in
       zo_.resize(n * rtot * (na - q0));
     }
     for (std::size_t qb = q0; qb < na; qb += nq) {
@@ -932,7 +944,7 @@ void RIBuilder::build_response(const std::vector<Matrix>& Co, const std::vector<
   // shortcut: the factored K needs B in core and B Co (nbf nocc naux doubles) next to it in the budget; otherwise the
   // eigen-decomposition of dD (the same rank 2 nocc, twice the half-transform). Upgrade: Zo per batch for direct RI.
   if (!K || !in_core() || r == 0 || dD.size() > nd_ || Co.size() != dD.size() || Y.size() != dD.size() ||
-      held + 8.0 * (double)n * (double)r * (double)nq > budget_) {
+      held + (low_ ? 4.0 : 8.0) * (double)n * (double)r * (double)nq > budget_) {
     release_response();
     return build(dD, J, K);
   }
