@@ -565,7 +565,9 @@ class Search {
     if (start.empty()) return;
     int found = 0;
     for (const OptResult& r : minimise(start, {}, 40, 0, true)) {
-      if ((!r.converged && fragments(positions(r.molecule)) == 1) || r.energy > res_.minima[0].energy + po_.max_barrier) continue;
+      // not converged: separate molecules, or almost there (minimum() goes on)
+      if (!r.converged && fragments(positions(r.molecule)) == 1 && (r.trajectory.empty() || std::abs(r.trajectory.back().energy_change) > 2e-4)) continue;
+      if (r.energy > res_.minima[0].energy + po_.max_barrier) continue;
       const int k = minimum(r);
       if (k < 0 || k == o || (alike(o, k) && !inverted(at(o), at(k))) || std::any_of(products_.begin(), products_.end(), [&](const auto& p) { return p.first == o && alike(p.second, k); })) continue;
       products_.push_back({o, k}), ++tried_[{std::min(o, k), std::max(o, k)}], ++found;
@@ -734,8 +736,8 @@ class Search {
     ways(x, E, 0, s);
     try {
       climb_all();
-    } catch (const std::runtime_error& e) {  // an SCF that does not converge: what was found before is worth keeping
-      if (res_.saddles.empty()) throw;
+    } catch (const std::exception& e) {  // an SCF that does not converge, a coordinate that is not defined: what was found before is worth keeping
+      if (res_.saddles.empty() || dynamic_cast<const std::bad_alloc*>(&e)) throw;
       note_ = std::string("; ended early: ") + e.what();
     }
     if (s.minimum) {
@@ -784,8 +786,8 @@ class Search {
         climb_all();
         if (b) between();
       }
-    } catch (const std::runtime_error& err) {
-      if (res_.saddles.empty()) throw;
+    } catch (const std::exception& err) {
+      if (res_.saddles.empty() || dynamic_cast<const std::bad_alloc*>(&err)) throw;
       note_ += std::string("; ended early: ") + err.what();
     }
     if (b) route();
@@ -942,7 +944,7 @@ class Search {
     fine_ = true;
     if (engine_.begin) engine_.begin((int)focus.size());
     std::vector<int> n(focus.size(), 0);
-    std::vector<char> ok(focus.size(), 0);
+    std::vector<char> ok(focus.size(), 0);  // 1: converged; 2: not, but its energy is that of the calculation asked for
     std::vector<double> rough;
     for (int k : saddles) rough.push_back(res_.saddles[(std::size_t)k].energy);
     for (int k : minima) rough.push_back(res_.minima[(std::size_t)k].energy);
@@ -951,13 +953,20 @@ class Search {
         const std::size_t u = (std::size_t)i;
         try {
           if (u < saddles.size()) {
-            ok[u] = refine_saddle(res_.saddles[(std::size_t)saddles[u]], H[u], n[u], i);
+            PathSaddle& p = res_.saddles[(std::size_t)saddles[u]];
+            const double e = p.energy;
+            try {
+              ok[u] = refine_saddle(p, H[u], n[u], i);
+              if (!ok[u] && engine_.curvature) ok[u] = refine_saddle(p, projected(engine_.curvature(p.molecule).hessian, positions(p.molecule)), n[u], i);
+            } catch (const std::runtime_error&) {
+            }
+            if (!ok[u] && p.energy != e) ok[u] = 2;
           } else {
             PathMinimum& p = res_.minima[(std::size_t)minima[u - saddles.size()]];
             OptOptions oo;
             oo.convergence = po_.convergence, oo.max_steps = 60, oo.hessian = curved(H[u]);
             const OptResult o = optimize(p.molecule, [&](const Molecule& q) { return ++n[u], checked(q, i); }, oo);
-            p.molecule = o.molecule, p.energy = o.energy, p.converged = ok[u] = o.converged;
+            p.molecule = o.molecule, p.energy = o.energy, p.converged = o.converged, ok[u] = o.converged ? 1 : 2;
           }
         } catch (const std::runtime_error&) {
         }
@@ -970,8 +979,10 @@ class Search {
     std::vector<char> done_s(res_.saddles.size(), 0), done_m(res_.minima.size(), 0);
     for (std::size_t u = 0; u < focus.size(); ++u) {
       res_.evaluations += n[u];
-      if (!ok[u]) ++failed;
-      else if (u < saddles.size()) done_s[(std::size_t)saddles[u]] = 1;
+      if (ok[u] != 1) ++failed;
+      if (!ok[u]) continue;
+      if (ok[u] == 2) (u < saddles.size() ? res_.saddles[(std::size_t)saddles[u]].refined : res_.minima[(std::size_t)minima[u - saddles.size()]].refined) = false;
+      if (u < saddles.size()) done_s[(std::size_t)saddles[u]] = 1;
       else done_m[(std::size_t)minima[u - saddles.size()]] = 1;
       if (u >= saddles.size() && minima[u - saddles.size()] == 0) shift = res_.minima[0].energy - rough[u];
     }
@@ -988,7 +999,7 @@ class Search {
         const auto i = std::find(minima.begin(), minima.end(), (int)k);
         p.refined = false, p.energy = (i == minima.end() ? p.energy : rough[saddles.size() + (std::size_t)(i - minima.begin())]) + shift;
       }
-    if (failed > 0) note_ += "; " + std::to_string(failed) + " structures could not be refined";
+    if (failed > 0) note_ += "; " + std::to_string(failed) + " structures did not converge in the refinement";
     // the images: the difference at the stationary points, between them in proportion
     for (PathImage& i : res_.images) i.energy += shift;
     std::erase_if(res_.selection, [&](int k) { return res_.saddles[(std::size_t)k].energy - res_.minima[0].energy > po_.max_barrier; });
@@ -1528,7 +1539,8 @@ class Search {
         if (w.closing == 0) return false;
         Band b;
         b.origin = k, b.atoms = w.atoms, b.saddle = from, b.sign = w.sign, b.closing = w.closing - 1;
-        b.along = opt::coordinate(b.atoms, b.saddle), b.value = opt::ic_value(*b.along, b.saddle), b.start_energy = res_.minima[(std::size_t)k].energy;
+        if (!(b.along = defined(b.atoms, b.saddle))) return false;
+        b.value = opt::ic_value(*b.along, b.saddle), b.start_energy = res_.minima[(std::size_t)k].energy;
         if (b.sign * opt::ic_difference(*b.along, b.value, w.value) < 0.1) return false;
         bands_[ways[over[m]]].done = true;
         bands_.push_back(std::move(b));
@@ -2357,6 +2369,14 @@ class Search {
   }
   /// Two minima with the same bonds that a path did not connect: equal end atoms of one atom (the hydrogens of CH3) may have to change places, which no turn
   /// does where the four neighbours of an atom are in the opposite order. Then j with them exchanged counts as j, and a path goes there. False: not so
+  /// The coordinate, where it is one: no angle or dihedral over three atoms in line
+  static std::optional<opt::Ic> defined(const std::vector<int>& atoms, const Vec& x) {
+    try {
+      return opt::coordinate(atoms, x);
+    } catch (const std::invalid_argument&) {
+      return {};
+    }
+  }
   bool swapped(int i, int j) const { return exchanged_.count({std::min(i, j), std::max(i, j)}) > 0; }
   bool exchange_ends(int i, int j) {
     if (i < 0 || j < 0 || i == j || !relabelled_.insert({i, j}).second || bonds(at(i)) != bonds(at(j))) return false;
@@ -2453,7 +2473,9 @@ class Search {
     Band b;
     double most = 1.05;
     for (const auto& atoms : rotors(x, false)) {
-      const opt::Ic ic = opt::coordinate(atoms, x);
+      const auto def = defined(atoms, x);
+      if (!def || !defined(atoms, y)) continue;
+      const opt::Ic ic = *def;
       const double d = opt::ic_difference(ic, opt::ic_value(ic, y), opt::ic_value(ic, x));
       if (std::abs(d) > most) most = std::abs(d), b.along = ic, b.atoms = atoms, b.sign = d < 0 ? -1.0 : 1.0;
     }
@@ -2468,7 +2490,9 @@ class Search {
     for (const auto& [end, n, other] : {std::array{a[0], a[1], a[2]}, std::array{a[3], a[2], a[1]}}) {
       const bool dbl = normv(between(x, n, other)) < 0.92 * (opt::covalent_radius(7) + opt::covalent_radius(Z[(std::size_t)other]));  // C6H5-N: 0.97, N=N: 0.88
       if (Z[(std::size_t)n] != 7 || to[(std::size_t)n].size() != 2 || !dbl) continue;
-      const opt::Ic angle = opt::coordinate({end, n, other}, x);
+      const auto def = defined({end, n, other}, x);
+      if (!def) continue;
+      const opt::Ic angle = *def;
       Band w;
       w.origin = i, w.start_energy = res_.minima[(std::size_t)i].energy, w.followed = true, w.sign = 1;
       w.saddle = opt::with_value(angle, 3.05, Z, x), w.direction.assign(x.size(), 0.0);

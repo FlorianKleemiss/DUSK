@@ -167,6 +167,7 @@ exponential of the same length was several times worse.
 - Two arrangements of the same separate molecules (same bonds, same structure of each, within 3 kcal/mol) count as connected, and no transition state between them
   is searched: such surfaces are flat and full of minima.
 - No external field, point charges or other terms fixed in space.
+- `memory_mb` is shared by the workers. Too little for an analytic Hessian (24 atoms in def2-SVP with RI: 6 GB for each) means finite differences, several times slower.
 - A model takes 2500 rows (energies and gradient components), but at least 40 points and 10 more than the images of its path: above about 60 atoms its own cost
   grows to that of a gradient.
 - With OpenBLAS the workers share one thread count for BLAS; with MKL each has its own. The search was tested with MKL only.
