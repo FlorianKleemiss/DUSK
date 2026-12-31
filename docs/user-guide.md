@@ -2087,6 +2087,16 @@ With `task=opt`, `dispersion=d3bj|d3zero` puts the D3 energy and gradient into t
 The `path_` keys of `task=saddle` apply; defaults here: `path_explore=2`, `path_max_evaluations=4000`, `path_max_minima=40`. JSON: `"saddle_search"`, with `selection` and
 `trivial_left_out`.
 
+**Exploration** (docs/reaction-path.md): `task=explore`, with or without `xyz_end`
+
+| key | values (default) | |
+|---|---|---|
+| `explore_depth` | int >= 0 (1) | minima so many steps away from the structures given are left uphill too |
+
+The `ts_` and `path_` keys apply; defaults here: `path_max_evaluations=20000`, `path_max_minima=200`. JSON: `"exploration"`.
+
+For every search: `path_rough` (`true`: a functional is searched on a coarse grid, the result refined), `path_files` (stem of the files for other programs).
+
 **Relaxed scan** (docs/reaction-path.md): `task=scan`
 
 | key | values (default) | |

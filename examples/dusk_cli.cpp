@@ -454,6 +454,7 @@ int run(Keys& K) {
   po.max_evaluations = K.i("path_max_evaluations", po.max_evaluations), po.max_minima = K.i("path_max_minima", po.max_minima);
   po.optimize_ends = K.b("path_optimize_ends", po.optimize_ends), po.path_error = K.d("path_error", po.path_error);
   po.relax_images = K.b("path_relax", po.relax_images);
+  const bool path_rough = K.b("path_rough", true);
   po.convergence = oo.convergence, po.grid_response = grid_response, po.verbosity = o.verbosity;
 
   // transition states from one structure: a guess, or a minimum (saddle_along: atoms of coordinates, 1,7/3,7: two bonds)
@@ -553,7 +554,7 @@ int run(Keys& K) {
   for (const auto& [k, v] : K.kv)
     if (k.rfind("opt_", 0) == 0 && !optimise && !((searches || want_scan) && k == "opt_convergence")) fail("'" + k + "' needs task=opt or task=opt+freq");
   for (const auto& [k, v] : K.kv)
-    if (((k == "path_start" || k == "path_relax" || (k == "xyz_end" && !want_explore) || (k == "path_xyz" && !want_explore)) && !want_path) || (k.rfind("path_", 0) == 0 && !searches))
+    if (((k == "path_start" || k == "path_relax" || (k == "xyz_end" && !want_explore) || (k == "path_xyz" && !want_explore)) && !want_path) || (k.rfind("path_", 0) == 0 && !searches && !(want_scan && k == "path_files")))
       fail("'" + k + "' needs task=path");
   for (const char* k : {"path_images", "path_error", "path_optimize_ends", "path_detour", "path_seed"})
     if (!want_path && !want_explore && K.has(k)) fail(std::string("'") + k + "' needs task=path or task=explore");
@@ -720,6 +721,7 @@ int run(Keys& K) {
       geo += (geo.size() > 1 ? ", " : "") + one + "]";
       if (o.verbosity > 0) std::printf("scan: %10.4f  E %.8f  %d evaluations%s\n", v.back(), q.energy, q.evaluations, q.converged ? "" : ", not converged");
     }
+    if (!path_files.empty()) dusk::write_scan_files(path_files, r, sc.atoms);
     if (!scan_xyz.empty()) {
       std::ofstream file(scan_xyz);
       if (!(file << frames)) fail("cannot write '" + scan_xyz + "'");
@@ -742,7 +744,13 @@ int run(Keys& K) {
   if (search_now) {  // the rest runs at the highest transition state of the route, or the lowest one found
     const dusk::Options all = o;
     if (all.threads > 0) omp_set_num_threads(all.threads);  // the model's own work too
-    if (po.workers > 1) o.threads = std::max(1, (all.threads > 0 ? all.threads : omp_get_max_threads()) / po.workers), o.memory_mb /= po.workers;
+    if (po.workers > 1) o.threads = 0, o.memory_mb /= po.workers;  // the threads are those the search gives each worker
+    if (path_rough && lower(o.method) != "hf" && o.grid_level > 1)
+      po.rough = [&](const dusk::Molecule& m) {
+        dusk::SCF s = build(m);
+        s.options() = dusk::rough_options(s.options());
+        return s;
+      };
     o.verbosity = std::max(0, o.verbosity - 1);
     std::ofstream points;
     if (!path_points.empty()) {

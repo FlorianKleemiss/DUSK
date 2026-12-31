@@ -8,6 +8,7 @@
 
 #include "bite/bite.hpp"
 #include "dusk/path.hpp"
+#include "dusk/scan.hpp"
 #include "dusk/version.hpp"
 
 namespace dusk {
@@ -147,6 +148,22 @@ void write_path_files(const std::string& stem, const PathResult& r, const PathLa
     if (r.minima[k].vibrations) write(name(stem, "min", k), molden(r.minima[k].molecule, r.minima[k].vibrations->frequencies));
   for (std::size_t k = 0; k < r.saddles.size(); ++k)
     if (r.saddles[k].vibrations) write(name(stem, "ts", k), molden(r.saddles[k].molecule, r.saddles[k].vibrations->frequencies));
+}
+
+void write_scan_files(const std::string& stem, const RelaxedScan& r, const std::vector<int>& atoms) {
+  if (r.points.empty()) throw std::invalid_argument("write_scan_files: an empty scan");
+  const double unit = atoms.size() == 2 ? 1 / bite::bohr_per_angstrom : 180 / 3.14159265358979323846;  // values are in bohr or radian
+  std::string frames;
+  for (const RelaxedPoint& p : r.points)
+    frames += xyz(p.molecule, "value = " + num(p.value * unit) + ", E = " + num(p.energy, "%.10f") + (p.converged ? "" : ", not converged"));
+  const auto of = [&](const auto& f) { return list(r.points, f); };
+  write(stem + ".scan.json",
+        "{\"format\": \"dusk-scan-1\", \"program\": " + str("dusk " + std::string(version_string())) + ", \"atoms\": " +
+            list(r.points[0].molecule.atoms, [](const auto& a) { return str(std::string(bite::element_symbol(a.Z))); }) + ", \"scan_atoms\": " + list(atoms, integer) + ", \"unit\": " +
+            (atoms.size() == 2 ? "\"angstrom\"" : "\"degree\"") + ",\n \"values\": " + of([&](const RelaxedPoint& p) { return num(p.value * unit); }) + ",\n \"energies\": " +
+            of([](const RelaxedPoint& p) { return num(p.energy, "%.10f"); }) + ",\n \"forces\": " + of([](const RelaxedPoint& p) { return num(p.force); }) + ",\n \"converged\": " +
+            of([](const RelaxedPoint& p) { return std::string(p.converged ? "true" : "false"); }) + ",\n \"geometries\": " + of([](const RelaxedPoint& p) { return geometry(p.molecule); }) + "}\n");
+  write(stem + ".scan.xyz", frames);
 }
 
 }  // namespace dusk

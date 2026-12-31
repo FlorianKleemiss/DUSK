@@ -36,7 +36,7 @@ struct PathOptions {
   int explore = 1;           ///< starting paths, >= 1: the shortest one, then detours over random structures
   double detour = 1.5;       ///< RMS displacement of the atoms of those structures, bohr
   unsigned seed = 1;         ///< of the detours
-  int max_evaluations = 400; ///< energies and gradients in all; the search stops within a round of it
+  int max_evaluations = 1500; ///< energies and gradients in all; the search stops within a round of it
   int max_minima = 8;        ///< the search stops when it has found more than this
   bool optimize_ends = true; ///< minimise the two structures first; off: they are taken as minima
   double path_error = 1e-3;  ///< hartree: points of the route are computed until the model is this sure of every image
@@ -48,6 +48,11 @@ struct PathOptions {
   /// Frequencies and thermochemistry of the transition states in the result (`selection`, `routes`) and of the minima on their two sides
   bool frequencies = false;
   ThermoOptions thermo;
+  /// SCF overloads: a cheaper calculation for the search, on a coarser grid for example (rough_options), with the same basis. The minima and transition
+  /// states of the result (`selection`, `routes`, their minima) are then refined with `make`, energies, geometries and frequencies; of the
+  /// others and of the images only the energies are moved by the difference of the two. Empty: everything with `make`. The overloads with a
+  /// basis set it for a functional
+  SCFFactory rough;
   int routes = 6;            ///< find_path, explore: so many routes at most, PathResult::routes
   OptConvergence convergence;  ///< of the minima; its grms and gmax also hold for the transition states
   bool grid_response = true;   ///< SCF overloads: SCF::gradient(r, grid_response)
@@ -66,6 +71,7 @@ struct PathMinimum {
   double energy = 0;
   bool converged = true;      ///< false: its minimisation ran out of steps
   std::optional<Vibrations> vibrations;  ///< PathOptions::frequencies
+  bool refined = true;        ///< false: found with PathOptions::rough and only its energy moved
 };
 
 struct PathSaddle {
@@ -79,6 +85,7 @@ struct PathSaddle {
   /// conformer
   std::vector<std::pair<int, int>> formed, broken;
   std::optional<Vibrations> vibrations;  ///< PathOptions::frequencies; more than one imaginary mode: no transition state
+  bool refined = true;        ///< as PathMinimum::refined
 };
 
 /// One step of the route: from one minimum to the next
@@ -117,6 +124,9 @@ struct PathResult {
   int rounds = 0;                     ///< batches of them outside the minimisations
   std::string message;                ///< why it stopped
 };
+
+/// Options for PathOptions::rough: grid level 1 and the normal SCF thresholds, all else as in `o`. Three to four times faster for a GGA in def2-SVP
+Options rough_options(Options o);
 
 /// `f` is called from `workers` threads at a time and must allow that; otherwise as for dusk::optimize. Throws
 /// std::invalid_argument for options out of range and for structures that do not have the same atoms in the same order.

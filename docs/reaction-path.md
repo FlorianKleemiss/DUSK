@@ -17,11 +17,48 @@ dusk_cli xyz=a.xyz basis=def2-svp method=pbe convergence=tight task=scan scan_at
 - `path_workers`: energies and gradients computed at the same time; `threads` and `memory_mb` are shared among them.
 - `path_explore`: number of starting paths; `path_detour` (bohr) and `path_seed` belong to those after the first.
 - `path_relax=true`: the images of the final path are minimised across it, so that their energies are computed ones.
-- `task=path+freq`, `task=saddle+freq`: frequencies at the highest transition state of the route, or the lowest found. **Do this before trusting it**: the search itself computes the curvature along
-  the reaction only.
+- `task=path+freq`, `task=saddle+freq`, `task=ts+freq`: frequencies and free energies of the transition states in the result and of the minima beside them. **Do this
+  before trusting them**: the search itself computes the curvature along the reaction only. A transition state with more or fewer than one imaginary frequency
+  is reported in `message`.
+- `path_files=stem`: the files of "Files" below, for programs that show a result.
 - `scan_atoms`: 2, 3 or 4 atom numbers from 1; `scan_from`, `scan_to` in angstrom or degrees; `scan_back=true` goes back as well and keeps the lower
   energy of each point.
 - `path_points=file`: every computed point with its energy and gradient.
+
+## Two levels
+
+A functional is searched on a coarse grid (`grid=1`, normal SCF thresholds), which makes a point three to four times cheaper
+for a GGA in def2-SVP. What the result shows is then refined with the settings asked for: minima by the optimiser, transition states by partitioned RFO steps with
+Bofill's update of the Hessian (J. Comput. Chem. 15, 1 (1994)), both starting with the Hessian of the model; two to four steps are typical. Energies, geometries and frequencies in the
+result are those of the settings asked for. Minima and transition states that are not shown, and the images, keep the geometry of the search, and their energies are
+moved by the difference of the two levels at the start (`refined` is false). `path_rough=false` computes everything with the settings asked for; in C++
+`PathOptions::rough` can be any cheaper calculation with the same basis.
+
+## Alternative routes and exploration
+
+`task=explore` finds a network of minima and transition states, from one structure or between two.
+
+```
+dusk_cli xyz=a.xyz xyz_end=b.xyz task=explore ts_max_barrier=70 path_workers=4 path_files=run ...     # from a to b, and what else leads there
+dusk_cli xyz=a.xyz task=explore explore_depth=2 ts_max_barrier=50 ...                                  # everything within two steps of a
+```
+
+- With two structures the path between them comes first. Then the ways uphill of `task=ts` out of both, out of the minima reached from them (`explore_depth` steps
+  away, 1), each kind of minimum once: equivalent atoms exchanged and mirror images are not walked again, separate molecules not at all.
+- `routes`: the best way from one structure to the other, then the best ones without the highest transition states of those before, up to six, below
+  `ts_max_barrier`. `task=path` lists them too, but only finds what lies beside its paths; more starting paths (`path_explore`) help.
+- Frequencies are always part of it. The table has energies and free energies above minimum 0.
+- The number of calculations grows fast: about 500 to 1000 per minimum of 6 to 10 atoms. `path_max_evaluations` (20000) and `path_max_minima` (200) end it.
+
+## Files
+
+`path_files=stem` (`dusk::write_path_files`) writes `stem.path.xyz` (images), `stem.ts.xyz` (transition states), `stem.min<k>.freq.molden` and
+`stem.ts<k>.freq.molden` (modes, Molden format) and `stem.path.json`: one object with `"format": "dusk-path-1"`, energies in hartree, coordinates in angstrom, atoms counted
+from 0, `null` where nothing was computed. `minima` and `transition_states` have `energy`, `free_energy`, `zpe`, `imaginary` (number of imaginary modes), `freq` (file)
+and `geometry`; transition states also `from`, `to`, `curvature`, `imaginary_frequency`, `formed`, `broken` and `mode`; `routes` have `barrier`, `free_barrier` and
+`steps` (`saddle` -1: no transition state found, the model sees no barrier); `images` `s`, `energy`, `error` and `geometry`; `selection`, `unconnected` and
+`trivial_left_out` as in "A selection of transition states". A relaxed scan writes `stem.scan.xyz` and `stem.scan.json` (`"format": "dusk-scan-1"`, `scan_atoms`, `unit`,
+`values`, `energies`, `forces` in hartree per bohr or radian, `converged`, `geometries`).
 
 ## How the search works
 
@@ -82,7 +119,7 @@ dusk_cli xyz=min.xyz basis=def2-svp method=pbe jk=ri aux_basis=def2-universal-jk
 - **Directions:** every bond that parts of the molecule can turn about, both ways; the `ts_directions` (16) closest pairs of atoms that are not bonded, pushed
   together, equivalent ones once; the `path_explore` (2) softest modes.
 - **The table:** barrier, reaction energy, half-life at 298 K from the barrier alone, bonds formed and broken. Barriers are electronic energies; `task=ts+freq` adds the
-  frequencies of the lowest.
+  frequencies.
 - **Trivial transitions** are left out: no bond changes, the product is the start with equivalent atoms exchanged, and the barrier is below 10 kcal/mol. Groups like CH3 and
   CF3 are not turned at all. `ts_trivial=true` shows them.
 - A product that is a mirror image of the start counts as another structure (hydrogen peroxide).
@@ -90,7 +127,7 @@ dusk_cli xyz=min.xyz basis=def2-svp method=pbe jk=ri aux_basis=def2-universal-jk
   JSON as `unconnected`. There is one on the way.
 - **Not all there are**, and not always the same ones: see Limits.
 
-HF/def2-SVP, barriers in kcal/mol: formamide 16.4 and 18.7 (the C-N rotation), 61.8 (hydrogen from N to O), 990 evaluations; formaldehyde 100.7 (to
+HF/def2-SVP, barriers in kcal/mol (before the two levels): formamide 16.4 and 18.7 (the C-N rotation), 61.8 (hydrogen from N to O), 990 evaluations; formaldehyde 100.7 (to
 hydroxycarbene) and 103.5 (to H2 + CO), 350 evaluations; vinyl alcohol 4.8 (O-H rotation) and 74.1 (to acetaldehyde), 1700 evaluations. These came in each of three runs
 with 4 threads per SCF; the ways to carbenes at 75.8 and 77.0 in one and two of them. A
 C=C bond that turns in RHF (68.7 for vinyl alcohol) breaks into two open shells, which RHF cannot describe: such an entry comes and goes and is no real barrier.
@@ -109,13 +146,15 @@ exponential of the same length was several times worse.
 - Not an intrinsic reaction coordinate: the images follow the gradient of the model without masses.
 - The number of negative curvatures of a transition state is that of the model; only the one along the reaction is computed. `task=path+freq` checks all.
 - The electronic state is the one the SCF finds at each geometry. Bonds that break into open shells need `reference=uhf` and care.
-- A step of the route without a transition state means that the model sees no barrier, sure to half of `path_error`, or after ten rounds none above 0.3 of
-  it (0.2 kcal/mol). `message` says so. Between two true minima there is one, however low.
+- A step of the route without a transition state means that the model sees no barrier, sure to half of `path_error`; after ten rounds or three stationary
+  points that were no transition states, none above `path_error` (0.6 kcal/mol). `message` says so. Between two true minima there is one, however low.
 - Structures are the same when their inverse distances agree to 0.06 and, superimposed, their atoms to 0.4 bohr RMS and 0.8 bohr at most. Two minima closer
   than that are taken as one.
 - With several workers the results are the same from run to run, whichever ends first, as long as each SCF runs with one thread. More threads round the last
   digits differently (those of the model, `threads=`, too), and a long search can then take another turn: barriers agree, the list of `task=ts` may not. The results also depend on the number of
   workers, which decides how many points a round computes.
+- Two arrangements of the same separate molecules (same bonds, same structure of each, within 3 kcal/mol) count as connected, and no transition state between them
+  is searched: such surfaces are flat and full of minima.
 - No external field, point charges or other terms fixed in space.
 - The model takes 4000 rows (energies and gradient components), but at least 40 points and 10 more than the images of the paths it works on (at most one
   path per worker): above about 100 atoms its own cost grows to that of a gradient.
@@ -133,4 +172,5 @@ minimisation, `OptOptions::hold_direction` for a direction in space (the images 
 `tests/test_path.cpp`, suites `path` and `scan`: the model against a function it learned (values, derivatives, invariance, error estimate); ammonia's
 inversion with one and four workers (planar transition state, the same barrier to 1e-5 hartree); HCN to HNC (one imaginary frequency); relaxed
 images; setting bonds, angles and dihedrals; the torsion of hydrogen peroxide against free minimisations, its force against differences of the energy; suite `saddle`: a guess against the path, formaldehyde along a bond with the number of
-imaginary frequencies, the softest mode of ammonia; both reactions of formaldehyde without naming a bond, and the methyl rotation of ethane as trivial.
+imaginary frequencies, the softest mode of ammonia; both reactions of formaldehyde without naming a bond, the methyl rotation of ethane as trivial and hydrogen peroxide, whose barriers lead to its mirror image; an energy that fails at some structures. Suite `explore`: HCN to
+HNC in two levels against one, with routes, frequencies and files; formaldehyde alone.

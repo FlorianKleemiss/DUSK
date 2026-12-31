@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -12,6 +15,7 @@
 #include "dusk/hessian.hpp"
 #include "dusk/path.hpp"
 #include "dusk/scan.hpp"
+#include "core/linalg.hpp"
 #include "opt/internals.hpp"
 #include "opt/surrogate.hpp"
 
@@ -350,6 +354,69 @@ TEST_CASE("saddle: the reactions of formaldehyde without naming a bond; the meth
   MESSAGE("ethane: ", none.evaluations, " and ", turn.evaluations, " evaluations");
   REQUIRE(turn.selection.size() == 1);
   CHECK(627.5095 * (turn.saddles[(std::size_t)turn.selection[0]].energy - turn.minima[0].energy) == doctest::Approx(3.2).epsilon(0.1));
+}
+
+TEST_CASE("explore: two levels, routes, frequencies and files (HCN to HNC, PBE)") {
+  const std::vector<int> Z = {6, 7, 1};
+  const dusk::Molecule a = molecule(Z, {0, 0, 0, 0, 0, 1.15, 0, 0.05, -1.07}), b = molecule(Z, {0, 0, 0, 0, 0, 1.17, 0, 0.05, 2.16});
+  dusk::Options o = tight("pbe");
+  dusk::PathOptions po;
+  po.workers = 2, po.frequencies = true;
+  const dusk::PathResult two = dusk::find_path(a, b, "def2-svp", o, po);
+  REQUIRE(two.connected);
+  REQUIRE(two.routes.size() == 1);
+  CHECK(two.routes[0].barrier == two.barrier);
+  const dusk::PathSaddle& t = two.saddles[(std::size_t)two.route[0].saddle];
+  CHECK(t.refined);
+  REQUIRE(t.vibrations);
+  CHECK(t.vibrations->frequencies.imaginary == 1);
+  REQUIRE(two.minima[0].vibrations);
+  CHECK(two.minima[0].vibrations->frequencies.imaginary == 0);
+  // refined: the energy and the gradient are those of the calculation asked for, not of the search
+  const auto make = [&](const dusk::Molecule& m) { return dusk::SCF(m, dusk::load_basis(m, "def2-svp"), o); };
+  dusk::SCF scf = make(t.molecule);
+  const dusk::Result r = scf.run();
+  CHECK(std::abs(r.energy - t.energy) < 1e-8);
+  CHECK(dusk::la::maxabs(scf.gradient(r)) < 4.6e-4);
+  // everything at one level gives the same barrier
+  po.frequencies = false;
+  const dusk::PathResult one = dusk::find_path_scf(a, b, make, po);
+  MESSAGE("two levels: ", two.evaluations, " evaluations, barrier ", two.barrier * 627.5095, "; one: ", one.evaluations, ", ", one.barrier * 627.5095);
+  CHECK(std::abs(two.barrier - one.barrier) < 5e-5);
+  const std::string j = dusk::path_json("x/stem", two, {"path", "pbe", "def2-svp", 1.0});
+  for (const char* s : {"\"format\": \"dusk-path-1\"", "\"imaginary\": 1", "\"freq\": \"stem.ts0.freq.molden\"", "\"routes\": [{\"barrier\"", "\"atoms\": [\"C\", \"N\", \"H\"]"})
+    CHECK_MESSAGE(j.find(s) != std::string::npos, s);
+  CHECK(std::count(j.begin(), j.end(), '{') == std::count(j.begin(), j.end(), '}'));
+}
+
+TEST_CASE("explore: files of a scan") {
+  dusk::RelaxedScan r;
+  r.points = {{1.0, molecule({1, 1}, {0, 0, 0, 0, 0, 0.529177}), -1.1, 0.25, true, 3}, {2.0, molecule({1, 1}, {0, 0, 0, 0, 0, 1.058354}), -1.0, 0.0, false, 4}};
+  const std::string stem = (std::filesystem::temp_directory_path() / "dusk_scan_test").string();
+  dusk::write_scan_files(stem, r, {0, 1});
+  std::ifstream f(stem + ".scan.json");
+  const std::string j((std::istreambuf_iterator<char>(f)), {});
+  CHECK(j.find("\"unit\": \"angstrom\"") != std::string::npos);
+  CHECK(j.find("\"values\": [0.529177") != std::string::npos);
+  CHECK(j.find("\"converged\": [true, false]") != std::string::npos);
+  CHECK_THROWS_AS(dusk::write_scan_files("no/such/folder/x", r, {0, 1}), std::runtime_error);
+}
+
+TEST_CASE("explore: from formaldehyde alone, both reactions with frequencies") {
+  dusk::PathOptions po;
+  po.workers = 4, po.max_barrier = 110 / 627.5095, po.max_evaluations = 3000, po.max_minima = 40, po.frequencies = true;
+  dusk::Exploration e;
+  e.depth = 0, e.ways.directions = 4;
+  const dusk::Options o = tight("hf");
+  const dusk::PathResult r = dusk::explore_scf(molecule({6, 8, 1, 1}, {0, 0, 0, 0, 0, 1.2, 0, 0.93, -0.55, 0, -0.93, -0.55}), {},
+                                               [&](const dusk::Molecule& m) { return dusk::SCF(m, dusk::load_basis(m, "def2-svp"), o); }, e, po);
+  MESSAGE("formaldehyde: ", r.evaluations, " evaluations, ", r.minima.size(), " minima, ", r.selection.size(), " transition states, ", r.message);
+  REQUIRE(r.selection.size() >= 2);
+  CHECK(627.5095 * (r.saddles[(std::size_t)r.selection[0]].energy - r.minima[0].energy) == doctest::Approx(100.7).epsilon(2e-3));
+  for (int k : r.selection) {
+    REQUIRE(r.saddles[(std::size_t)k].vibrations);
+    CHECK(r.saddles[(std::size_t)k].vibrations->frequencies.imaginary == 1);
+  }
 }
 
 TEST_CASE("saddle: an energy that fails at some structures ends one way, any other exception the search") {

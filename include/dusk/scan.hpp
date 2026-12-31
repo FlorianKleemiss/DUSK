@@ -46,4 +46,8 @@ RelaxedScan relaxed_scan(const Molecule& start, const EnergyGradientFunction& f,
 RelaxedScan relaxed_scan_scf(const Molecule& start, const SCFFactory& make, const RelaxedScanOptions& so, const EnergyGradientFunction& add = {});
 RelaxedScan relaxed_scan(const Molecule& start, const std::string& basis, const Options& o, const RelaxedScanOptions& so);
 
+/// <stem>.scan.json (docs/reaction-path.md, "Files") and <stem>.scan.xyz; atoms: RelaxedScanOptions::atoms. Throws std::runtime_error for a file that
+/// cannot be written
+void write_scan_files(const std::string& stem, const RelaxedScan& r, const std::vector<int>& atoms);
+
 }  // namespace dusk
