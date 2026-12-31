@@ -527,11 +527,13 @@ int run(Keys& K) {
   const bool freq_analytic = K.choice("freq_method", "fd", {"fd", "analytic"}) == "analytic";
   dusk::HessianAnalyticOptions hao;
   hao.cphf_tolerance = K.d("freq_cphf_tolerance", hao.cphf_tolerance);
+  hao.cphf_grid_level = K.i("freq_cphf_grid", hao.cphf_grid_level);
+  if (hao.cphf_grid_level < 0 || hao.cphf_grid_level > 5) fail("freq_cphf_grid must be 0 (that of the SCF) to 5");
   hao.cphf_max_iterations = K.i("freq_cphf_max_iterations", hao.cphf_max_iterations);
   hao.cphf_batch = K.i("freq_cphf_batch", hao.cphf_batch);
   if (hao.cphf_max_iterations < 1) fail("freq_cphf_max_iterations must be >= 1");
   if (hao.cphf_batch < 0) fail("freq_cphf_batch must be >= 0 (0: by the memory)");
-  for (const char* k : {"freq_cphf_max_iterations", "freq_cphf_batch"})
+  for (const char* k : {"freq_cphf_max_iterations", "freq_cphf_batch", "freq_cphf_grid"})
     if (K.kv.count(k) && !freq_analytic) fail(std::string("'") + k + "' needs freq_method=analytic");
   hao.verbosity = o.verbosity;
   if (!(hao.cphf_tolerance > 0)) fail("freq_cphf_tolerance must be > 0");

@@ -16,6 +16,10 @@
 namespace dusk {
 
 /// How the trial matrices map onto spin density changes.
+namespace dft {
+class XC;
+}
+
 enum class ResponseSpin {
   Singlet,      ///< restricted reference, one matrix X per trial: dD_alpha = dD_beta = X; returned: the alpha (= beta) change
   Triplet,      ///< restricted reference, one X per trial: dD_alpha = X, dD_beta = -X; returned: the alpha change (beta: minus it)
@@ -50,10 +54,11 @@ struct ResponseProducts {
 /// limit, and a perturbation (SCF::add_perturbation) whose response is not zero (not included here; the solvent of
 /// Options::solvent is, in J); std::logic_error
 /// when an option that rebuilds the integrals or the grid changed after run().
+/// kernel: fxc on the grid of this object instead of the SCF's (a coarser one for coupled-perturbed equations).
 /// Cost: one J/K build of all trial matrices at once (two with range-separated exchange; RI-K in passes of one density,
 /// two for an unrestricted reference, as its per-thread buffers are sized), one XC kernel pass per trial
 /// (two XC evaluations per trial where the kernel is a finite difference).
 ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Matrix> trial, ResponseSpin spin,
-                                   double xc_step = 1e-4);
+                                   double xc_step = 1e-4, dft::XC* kernel = nullptr);
 
 }  // namespace dusk

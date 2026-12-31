@@ -38,7 +38,7 @@ void jk_all(JKBuilder& b, bool host, bool nonsym, std::span<const Matrix> d, std
 }  // namespace
 
 ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Matrix> trial, ResponseSpin spin,
-                                   double xc_step) {
+                                   double xc_step, dft::XC* kernel) {
   FockModel& fm = response_model(scf, r);
   const auto refuse = [](const std::string& what) { throw std::invalid_argument("response_products: " + what); };
   const Wavefunction& wf = r.wfn;
@@ -109,7 +109,7 @@ ResponseProducts response_products(SCF& scf, const Result& r, std::span<const Ma
     }
   }
 
-  dft::XC* xc = fm.xc();
+  dft::XC* xc = kernel && fm.xc() ? kernel : fm.xc();
   if (!xc) return out;
   Timer tm("response_xc");
   // the XC object's convention: one alpha density (restricted, both spins change alike) or alpha and beta

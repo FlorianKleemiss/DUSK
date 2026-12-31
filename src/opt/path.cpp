@@ -137,7 +137,8 @@ class Crew {
     {
       const std::lock_guard<std::mutex> l(m_);
       fn_ = &fn, n_ = n, next_ = 0, err_.assign((std::size_t)n, nullptr), busy_ = (int)pool_.size(), ++batch_;
-      share_ = std::max(1, all_ / std::min(n, (int)pool_.size() + 1));
+      // no more threads than workers: one each also in a short batch, for a result that does not depend on who ends first
+      share_ = all_ <= workers_ ? 1 : std::max(1, all_ / std::min(n, (int)pool_.size() + 1));
     }
     go_.notify_all();
     work();
@@ -2606,7 +2607,7 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
     }
     if (known.size() > kKept) known.erase(known.begin(), known.end() - (std::ptrdiff_t)kKept);
   };
-  const auto second = [store, add, response = po.grid_response](const SCFFactory& make) { return [store, make, add, response](const Molecule& m) {
+  const auto second = [store, add, response = po.grid_response](const SCFFactory& make, double tolerance) { return [store, make, add, response, tolerance](const Molecule& m) {
     const auto start = [&](SCF& scf) {  // the orbitals of the closest structure
       const Start* best = nullptr;
       double least = std::sqrt((double)m.atoms.size());
@@ -2621,7 +2622,9 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
     const Result r = scf.run();
     HessianResult h;
     try {
-      h = hessian_analytic(scf, r);
+      HessianAnalyticOptions ho;
+      ho.cphf_tolerance = tolerance, ho.cphf_grid_level = 1;  // 0.1 cm^-1 at a fifth of the time
+      h = hessian_analytic(scf, r, ho);
     } catch (const std::invalid_argument&) {  // a method without one
       HessianOptions ho;
       ho.grid_response = response;
@@ -2637,7 +2640,7 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
     }
     return h;
   }; };
-  e.hessian = second(make), e.curvature = second(po.rough ? po.rough : make);
+  e.hessian = second(make, 1e-6), e.curvature = second(po.rough ? po.rough : make, 1e-4);
   return e;
 }
 /// The options and the factory of the overloads with a basis: threads and memory shared by the workers
