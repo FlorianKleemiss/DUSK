@@ -628,7 +628,7 @@ TEST_CASE("convergence: a rejected second-order step below the noise is shortene
   o.method = "tpss";
   o.grid_level = 4;
   o.convergence.energy = 1e-10, o.convergence.commutator = 1e-8, o.convergence.gradient = 1e-8;
-  o.max_iterations = 60;
+  o.max_iterations = 100;  // 11 to 66 with the atoms moved by 1e-7 A (36 runs); without the shortening it never converged
   const Result r = SCF(mol, basis, o).run();
   MESSAGE("S2- UKS TPSS/def2-SVP: converged ", r.converged, " in ", r.iterations, " iterations, E + 796 ", r.energy + 796);
   CHECK(r.converged);
