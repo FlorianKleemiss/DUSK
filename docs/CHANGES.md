@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-31
 
+- BITE 804815e -> 97a3c03 (its `main` with W53, RealUranar/BITE#57, and the symmetry quartets, #56). Recompile everything.
+  `JKMethod::Stored` keeps small integrals in single precision (less memory; error within the integral threshold), and
+  `eri_file` files of older versions are computed anew. 21 small cases, old against new: energies within 3.4e-11 Eh,
+  gradients within 3e-12. Speed not measured.
 - A run whose lowest Hessian eigenvalue was computed and is negative prints a warning at verbosity 1, with or without a symmetry
   (not `Reference::RestrictedOpen`). A symmetry that was dropped on the way no longer hides it. [symmetry-scf]
 - `ri_rsh_one_tensor` changed between two `run()` calls takes effect; the old builders were kept. Test: test_symmetry "symmetry:
