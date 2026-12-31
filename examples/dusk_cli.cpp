@@ -45,6 +45,7 @@
 #include "dusk/solvent.hpp"
 #include "dusk/symmetry.hpp"
 #include "dusk/tddft.hpp"
+#include "dusk/uff.hpp"
 #include "dusk/version.hpp"
 
 namespace {
@@ -292,6 +293,8 @@ int run(Keys& K) {
   dusk::Options o;
   o.verbosity = K.i("verbosity", 0);
   o.method = K.s("method", "hf");
+  const bool uff = lower(o.method) == "uff";  // a force field (dusk/uff.hpp): task=opt and nothing else
+  const std::string bond_text = K.s("bonds");
   const std::string ref = K.choice("reference", "rhf", {"rhf", "uhf", "rohf"});
   o.reference = ref == "uhf" ? dusk::Reference::Unrestricted
               : ref == "rohf" ? dusk::Reference::RestrictedOpen : dusk::Reference::Restricted;
@@ -430,8 +433,9 @@ int run(Keys& K) {
   // geometry optimisation (dusk/opt.hpp, docs/geomopt.md)
   const std::string task = K.choice("task", "energy", {"energy", "opt", "freq", "opt+freq", "path", "path+freq", "scan", "saddle", "saddle+freq", "ts", "ts+freq", "explore"});
   const bool optimise = task == "opt" || task == "opt+freq";
-  dusk::OptOptions oo;
+  dusk::OptOptions oo = uff ? dusk::uff_options() : dusk::OptOptions();
   const std::string opt_conv = K.choice("opt_convergence", "normal", {"normal", "tight", "loose"});
+  if (uff && K.has("opt_convergence")) oo.convergence = dusk::OptConvergence::normal();
   if (opt_conv == "tight") oo.convergence = dusk::OptConvergence::tight();
   if (opt_conv == "loose") oo.convergence = dusk::OptConvergence::loose();
   oo.convergence.energy = K.d("opt_energy", oo.convergence.energy);
@@ -439,7 +443,7 @@ int run(Keys& K) {
   oo.convergence.gmax = K.d("opt_gmax", oo.convergence.gmax);
   oo.convergence.drms = K.d("opt_drms", oo.convergence.drms);
   oo.convergence.dmax = K.d("opt_dmax", oo.convergence.dmax);
-  oo.coordinates = K.choice("opt_coordinates", "redundant", {"redundant", "cartesian"}) == "cartesian"
+  oo.coordinates = K.choice("opt_coordinates", uff ? "cartesian" : "redundant", {"redundant", "cartesian"}) == "cartesian"
                        ? dusk::OptCoordinates::Cartesian : dusk::OptCoordinates::Redundant;
   oo.max_steps = K.i("opt_max_steps", oo.max_steps);
   oo.trust = K.d("opt_trust", oo.trust);
@@ -589,7 +593,15 @@ int run(Keys& K) {
   if (o.solvent.active()) (void)dusk::solvent_eps(o.solvent);  // an unknown solvent fails before the SCF
   for (const auto& [k, v] : K.kv)
     if (!K.used.count(k)) fail("unknown key '" + k + "' (docs/user-guide.md, \"Command-line driver\", lists every key)");
-  if (xyz.empty() || basis_name.empty()) fail("xyz= and basis= are required");
+  if (uff) {
+    if (task != "opt") fail("method=uff is a force field without a wavefunction: it needs task=opt, not task=" + task);
+    for (const auto& [k, v] : K.kv)
+      if (k.rfind("opt_", 0) != 0 && std::set<std::string>{"xyz", "basis", "charge", "multiplicity", "units", "method", "bonds", "task", "threads", "verbosity", "out"}.count(k) == 0)
+        fail("'" + k + "' is not for method=uff, a force field without a wavefunction");
+    if (o.threads > 0) omp_set_num_threads(o.threads);
+    o.method = "hf";  // for the checks below
+  } else if (!bond_text.empty()) fail("'bonds' needs method=uff");
+  if (xyz.empty() || (basis_name.empty() && !uff)) fail(uff ? "xyz= is required" : "xyz= and basis= are required");
   if (!field.empty() && field.size() != 3) fail("field: three numbers x,y,z (atomic units)");
   if (pc_inline.size() % 4) fail("point_charges: groups of four numbers q,x,y,z");
   if (!corr_aux.empty() && std::none_of(post.begin(), post.end(), [](const std::string& t) { return t[0] == 'd' || t[0] == 'l'; }))
@@ -704,7 +716,8 @@ int run(Keys& K) {
                     st.rejected ? " rejected" : "");
       traj << xyz_text(st.molecule, c) << std::flush;
     };
-    const dusk::OptResult opt = dusk::optimize_scf(mol, build, oo, add);
+    const dusk::OptResult opt = uff ? dusk::optimize_uff(mol, bond_text.empty() ? dusk::guess_bonds(mol) : dusk::parse_bonds(bond_text), oo)
+                                    : dusk::optimize_scf(mol, build, oo, add);
     opt_converged = opt.converged;
     mol = opt.molecule;
     if (opt.scf) opt_wfn = opt.scf->wfn;
@@ -722,6 +735,19 @@ int run(Keys& K) {
       std::ofstream f(opt_xyz);
       if (!(f << xyz_text(mol, "dusk_cli task=opt, E = " + num(opt.energy)))) fail("cannot write opt_xyz '" + opt_xyz + "'");
     }
+  }
+  auto write_json = [&](const Obj& res) {
+    const std::string json = obj(res) + "\n";
+    if (out.empty()) std::fputs(json.c_str(), stdout);
+    else if (std::ofstream f(out); !(f << json)) fail("cannot write out='" + out + "'");
+  };
+  const std::string program = str(std::string("dusk ") + dusk::version_string());
+  auto input = [&] { Obj in; for (const auto& [k, v] : K.kv) in.push_back({k, str(v)}); return obj(in); };
+  if (uff) {
+    std::vector<int> z;
+    for (const auto& a : mol.atoms) z.push_back(a.Z);
+    write_json({{"program", program}, {"input", input()}, {"natoms", num(mol.atoms.size())}, {"atomic_numbers", arr(z)}, {"optimization", obj(opt_out)}});
+    return opt_converged ? 0 : 1;
   }
   Obj scan_out;
   bool search_now = searches, saddle_there = !searches;
@@ -990,8 +1016,8 @@ int run(Keys& K) {
     scf_out.insert(scf_out.end(), {{"symmetry_order", num(r.symmetry_order)}, {"symmetry_broken", boolean(r.symmetry_broken)}});
   std::vector<int> z, zeff;
   for (std::size_t a = 0; a < m.atoms.size(); ++a) z.push_back(m.atoms[a].Z), zeff.push_back(static_cast<int>(m.z_eff(a)));
-  Obj res = {{"program", str(std::string("dusk ") + dusk::version_string())},
-             {"input", [&] { Obj in; for (const auto& [k, v] : K.kv) in.push_back({k, str(v)}); return obj(in); }()},
+  Obj res = {{"program", program},
+             {"input", input()},
              {"natoms", num(m.atoms.size())},
              {"atomic_numbers", arr(z)},
              {"nuclear_charges", arr(zeff)},
@@ -1210,12 +1236,7 @@ int run(Keys& K) {
   }
   if (!post.empty()) res.push_back({"post", obj(post_out)});
 
-  const std::string json = obj(res) + "\n";
-  if (out.empty()) std::fputs(json.c_str(), stdout);
-  else {
-    std::ofstream f(out);
-    if (!(f << json)) fail("cannot write out='" + out + "'");
-  }
+  write_json(res);
   return r.converged && opt_converged ? 0 : 1;
 }
 

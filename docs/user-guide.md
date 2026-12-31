@@ -2020,7 +2020,7 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 
 | key | values (default) |
 |---|---|
-| `method` | `hf` or any functional name or libxc string DUSK accepts (`hf`) |
+| `method` | `hf` or any functional name or libxc string DUSK accepts (`hf`); `uff`: the force field, with `task=opt` only |
 | `reference` | `rhf` \| `uhf` \| `rohf` (`rhf`; ROHF is experimental, see `options.hpp`) |
 | `jk` | `auto` \| `direct` \| `stored` \| `ri` \| `cosx` (`auto`) |
 | `cosx_grid` (1), `cosx_overlap_fit` (true) | `Options::cosx_grid_level`, `cosx_overlap_fit` (with `jk=cosx`) |
@@ -2048,6 +2048,7 @@ stderr. Library errors (an unknown functional, MP2 on a DFT reference, a gradien
 | `opt_energy`, `opt_grms`, `opt_gmax`, `opt_drms`, `opt_dmax` | numbers (of the preset) | override one criterion; hartree, hartree/bohr, bohr |
 | `opt_coordinates` | `redundant` \| `cartesian` (`redundant`) | `OptCoordinates` |
 | `opt_max_steps` (100), `opt_trust` (0.3) | | `OptOptions::max_steps`, initial trust radius |
+| `bonds` | `"1-2:1, 2-3:1.5"` (from the distances) | `method=uff`: atoms from 1 and the order of every bond, 1.5 aromatic; docs/geomopt.md, "UFF" |
 | `opt_xyz` | path (none) | the final geometry (XYZ, angstrom) |
 | `opt_trajectory` | path (none) | every evaluated geometry (multi-frame XYZ; step, energy, grms, gmax in the comment line) |
 

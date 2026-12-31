@@ -25,6 +25,7 @@
 #include "dusk/opt.hpp"
 #include "dusk/scf.hpp"
 #include "dusk/symmetry.hpp"
+#include "dusk/uff.hpp"
 
 using namespace dusk;
 using namespace testing_dusk;
@@ -198,6 +199,30 @@ TEST_CASE("cli: task=opt gives the minimum of dusk::optimize") {
   const std::vector<double> xyz = numbers(c.json, "\"optimization\"", "final_geometry", static_cast<int>(3 * w.atoms.size()));
   for (std::size_t a = 0; a < w.atoms.size(); ++a)
     for (int k = 0; k < 3; ++k) CHECK(std::abs(xyz[3 * a + k] * bite::bohr_per_angstrom - r.molecule.atoms[a].position[k]) < 1e-8);
+}
+
+TEST_CASE("cli: method=uff optimises with the force field and refuses what needs a wavefunction") {
+  const Molecule w = read_xyz(geom_water());
+  const OptResult r = optimize_uff(w, parse_bonds("1-2, 1-3"));
+  for (const bool given : {true, false}) {
+    std::vector<std::string> args = {"xyz=" + geom_water(), "method=uff", "task=opt"};
+    if (given) args.push_back("bonds=1-2:1, 1-3:1");
+    const Run c = cli(args, "uff");
+    CHECK(c.exit == 0);
+    CHECK(c.json.find("\"scf\"") == std::string::npos);
+    CHECK(std::abs(numbers(c.json, "\"optimization\"", "energy", 1)[0] - r.energy) < kTol);
+    CHECK(static_cast<int>(numbers(c.json, "\"optimization\"", "evaluations", 1)[0]) == r.evaluations);
+  }
+  const std::vector<std::pair<std::string, std::string>> refused = {{"task=energy", "it needs task=opt, not task=energy"}, {"task=opt+freq", "it needs task=opt, not task=opt+freq"},
+                                                                    {"molden=x.molden", "'molden' is not for method=uff"}, {"bonds=1-2:1, 1-9:1", "bond 1-9 needs two different atoms from 1 to 3"}};
+  for (const auto& [key, message] : refused) {
+    CAPTURE(key);
+    std::vector<std::string> args = {"xyz=" + geom_water(), "method=uff", key};
+    if (key.rfind("task", 0) != 0) args.push_back("task=opt");
+    const Run c = cli(args, "uffno");
+    CHECK(c.exit == 2);
+    CHECK(c.json.find(message) != std::string::npos);
+  }
 }
 
 TEST_CASE("cli: task=freq and task=opt+freq give dusk::hessian_fd's frequencies and thermochemistry") {
