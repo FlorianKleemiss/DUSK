@@ -11,7 +11,9 @@ covers it. Commits and branches in brackets.
   solution. Tests: test_jk "jk: second-order products keep equal spins equal", "jk: Options::ri_mixed_precision in the
   second-order steps ends at the double-precision solution ...". [single-precision-second-order]
 - `SCF::set_fock_projector`: the host projects the spin Fock matrices, the Hessian products and the starting densities, for
-  orbitals that keep a symmetry it knows, also one that exchanges the spins. C++ only. Test: test_solver "solver:
+  orbitals that keep a symmetry it knows, also one that exchanges the spins. The change of F at the switch to the final
+  COSX or XC grid (`xc_grid_final`) is projected too (test_solver "... also projects the change to the final COSX and XC
+  grids"; before, it left the density 3e-8 to 1e-7 outside the projection there). C++ only. Test: test_solver "solver:
   set_fock_projector keeps the symmetry it projects onto". [fock-projector]
 - COSX: the potentials of the coarse grid are kept between builds in the memory that `memory_mb` leaves (docs/cosx.md, "Grid
   schedule"; test_cosx). A larger `memory_mb` makes COSX runs faster up to about 35 GB for 100 atoms def2-SVP, 120 GB for

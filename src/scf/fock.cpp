@@ -295,6 +295,7 @@ double FockModel::build(const std::vector<Matrix>& D, bool full, std::vector<Mat
           dexc_ -= first * la::dot(dvxc_[s], D[s]);
           for (std::size_t k = 0; k < Vc[s].a.size(); ++k) xc_shift[s].a[k] = Vxc_[s].a[k] - xc_shift[s].a[k];
         }
+        if (project) project(xc_shift);  // it goes to the stored Fock matrices, which are projected
       }
     }
     exc = exc_;
@@ -364,8 +365,9 @@ double FockModel::final_exchange(const std::vector<Matrix>& D, std::vector<Matri
     la::axpy(shift[s], -1.0, K[s]);
     for (double& v : shift[s].a) v *= ax_;
     dE += 0.5 * (uhf_ ? 1.0 : 2.0) * la::dot(D[s], shift[s]);
-    la::axpy(F[s], 1.0, shift[s]);
   }
+  if (project) project(shift);  // F and the stored Fock matrices, which it is added to, are projected
+  for (std::size_t s = 0; s < K.size(); ++s) la::axpy(F[s], 1.0, shift[s]);
   Kacc_ = std::move(K);
   Dfine_ = D, Kfine_ = Kacc_;
   kacc_low_ = last_low = jk_full_ = false;
