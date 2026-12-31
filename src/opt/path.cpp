@@ -2729,6 +2729,7 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
   const auto level = [store, add, response = po.grid_response](const SCFFactory& make) {
     return [store, make, add, response](const Molecule& m, int task) {
     SCF scf = make(m);
+    opt::check_factory_atoms(scf, m, "reaction path");
     const Vec x = positions(m);
     std::vector<Start>& own = store->fresh[(std::size_t)task];
     const Start* best = nullptr;
@@ -2783,6 +2784,7 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
       if (opt::reorthonormalise(g, scf.overlap())) scf.set_guess(g);
     };
     SCF scf = make(m);
+    opt::check_factory_atoms(scf, m, "reaction path");
     start(scf);
     const Result r = scf.run();
     HessianResult h;

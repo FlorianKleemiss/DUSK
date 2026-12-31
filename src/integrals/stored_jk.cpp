@@ -12,6 +12,7 @@
 
 #include <bite/stored_jk.hpp>
 
+#include "core/symmetry.hpp"
 #include "core/timer.hpp"
 #include "integrals/jk_builders.hpp"
 
@@ -61,7 +62,15 @@ double finish_eri_save(const std::filesystem::path& file) {
   return f.get();  // waits; rethrows the save's exception
 }
 
+ShellImages::ShellImages(const BasisSymmetry* s) {
+  if (!s) return;
+  order = s->shell_image().size();
+  for (const auto& g : s->shell_image())
+    for (std::size_t t : g) image.push_back(static_cast<std::uint32_t>(t));
+}
+
 struct StoredJK::Impl {
+  bool reduced = false;  ///< built with a symmetry (BITE keeps its own copy of the images)
   bite::ExecOptions exec;
   std::optional<bite::StoredJK> jk;
   std::size_t stream_buffer = 0;  ///< streaming: the read buffer; 0 in memory
@@ -104,8 +113,10 @@ struct StoredJK::Impl {
   }
 };
 
-std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega) {
-  return bite::StoredJK::bytes_needed(basis, exec(opt, omega));
+std::size_t stored_jk_bytes(const bite::Basis& basis, const Options& opt, double omega, const BasisSymmetry* sym) {
+  const ShellImages images(sym);
+  const bite::ShellSymmetry s = images.get();
+  return bite::StoredJK::bytes_needed(basis, exec(opt, omega), &s);
 }
 
 JKMethod resolve_jk_method(const bite::Basis& basis, bool has_aux, const Options& opt, double omega) {
@@ -114,13 +125,17 @@ JKMethod resolve_jk_method(const bite::Basis& basis, bool has_aux, const Options
   return static_cast<double>(stored_jk_bytes(basis, opt, omega)) <= opt.memory_mb * 1048576.0 ? JKMethod::Stored : JKMethod::Direct;
 }
 
-StoredJK::StoredJK(const bite::Basis& basis, const Options& opt, double omega) : p_(std::make_unique<Impl>()) {
+StoredJK::StoredJK(const bite::Basis& basis, const Options& opt, double omega, std::shared_ptr<const BasisSymmetry> sym)
+    : p_(std::make_unique<Impl>()) {
   Timer tm("stored_eri_setup");
   p_->exec = exec(opt, omega);
   p_->verbosity = opt.verbosity;
-  p_->jk = bite::StoredJK::create(basis, p_->exec, budget(opt));
+  const ShellImages images(sym.get());
+  const bite::ShellSymmetry s = images.get();
+  p_->reduced = s.order > 1;
+  p_->jk = bite::StoredJK::create(basis, p_->exec, budget(opt), nullptr, &s);
   if (!p_->jk) {
-    const std::size_t need = bite::StoredJK::bytes_needed(basis, p_->exec);
+    const std::size_t need = bite::StoredJK::bytes_needed(basis, p_->exec, &s);
     throw std::runtime_error("StoredJK needs " + std::to_string(need / 1048576 + 1) + " MB for " + std::to_string(basis.nbf()) +
                              " basis functions, Options::memory_mb is " + std::to_string(opt.memory_mb));
   }
@@ -267,6 +282,7 @@ std::size_t StoredJK::bytes() const { return p_->jk->bytes(); }
 std::size_t StoredJK::memory_bytes(std::size_t) const { return p_->stream_buffer ? p_->stream_buffer : bytes(); }
 
 void StoredJK::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
+  if (p_->reduced) throw std::logic_error("StoredJK: a builder of the unique quartets takes symmetric densities only");
   p_->exec.nonsymmetric_k = true;
   try {
     build(D, J, K);

@@ -14,6 +14,11 @@
 #include "doctest.h"
 
 #include "common.hpp"
+
+#if defined(_WIN32)
+static int setenv(const char* n, const char* v, int) { return _putenv_s(n, v); }
+static int unsetenv(const char* n) { return _putenv_s(n, ""); }
+#endif
 #include "core/linalg.hpp"
 #include "dusk/dusk.h"
 
@@ -193,6 +198,9 @@ TEST_CASE("solver: quasi-Newton steps with the model Hessian take over from DIIS
   int qn[3];
   Options o;
   const Result model = solve(o, false, qn[0]);
+  setenv("DUSK_HESSIAN_CHECK_PRODUCTS", "1", 1);  // the eigenvalue check of a run DIIS had lost, cut to one product
+  const Result capped = solve(o, false, qn[0]);
+  unsetenv("DUSK_HESSIAN_CHECK_PRODUCTS");
   o.ri_mixed_precision = true;
   const Result mixed = solve(o, false, qn[1]);
   o.ri_mixed_precision = false;
@@ -204,7 +212,9 @@ TEST_CASE("solver: quasi-Newton steps with the model Hessian take over from DIIS
   CHECK(qn[0] > 0);
   CHECK(qn[1] > 0);
   CHECK(qn[2] == 0);
-  CHECK(model.response_builds <= 1);  // the first step's
+  CHECK(capped.response_builds <= 2);  // the first step's and the check's
+  CHECK(model.response_builds < trah.response_builds);
+  CHECK(model.lowest_hessian_eigenvalue > 0);
   CHECK(std::abs(mixed.energy - model.energy) < 1e-7);
   CHECK(model.energy < trah.energy + 1e-7);
   // a perturbation added to an object that ran without one
@@ -852,6 +862,15 @@ TEST_CASE("solver: stability analysis with a perturbation whose energy rises alo
   CHECK(r.stability_follows == 0);
   CHECK(r.lowest_hessian_eigenvalue < -1e-4);
 }
+TEST_CASE("solver: quasi-Newton steps that take over from a stalled DIIS report the saddle point they end on") {
+  // NiO triplet, HF: DIIS stalls and the run ends 0.027 Eh above the lowest state, with the default options
+  Options o;
+  o.reference = Reference::Unrestricted;
+  const Result r = run(make_mol({{28, {0, 0, 0}}, {8, {0, 0, 1.63}}}, 0, 3), "def2-svp", o);
+  REQUIRE(r.converged);
+  CHECK(r.lowest_hessian_eigenvalue < -0.01);
+}
+
 TEST_CASE("solver: repeated stalled hand-offs between second order and DIIS end the run without convergence") {
   // a perturbation whose energy and Fock contribution are fresh random numbers at every evaluation (1e-3): no step can
   // lower the energy beyond that noise and the orbital gradient never falls, so second order gives up at its smallest

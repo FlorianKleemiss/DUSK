@@ -86,7 +86,8 @@ class Result(C.Structure):
         ("double_hybrid", C.c_int), ("frozen_core", C.c_int),
         ("e_scf", C.c_double), ("e_mp2_os", C.c_double), ("e_mp2_ss", C.c_double), ("e_pt2", C.c_double),
         ("e_dispersion", C.c_double), ("e_solvent", C.c_double),
-        ("hessian_eigenvalue_converged", C.c_int),
+        ("hessian_eigenvalue_converged", C.c_int), ("reserved0", C.c_int),
+        ("symmetry_order", C.c_int), ("symmetry_broken", C.c_int),
     ]
 
 
@@ -215,6 +216,9 @@ class Lib:
             "dusk_last_error": (cs, []),
             "dusk_create": (vp, [sz, C.POINTER(ci), _dp, ci, ci, cs, cs]),
             "dusk_destroy": (ci, [vp]),
+            "dusk_find_symmetry": (ci, [sz, C.POINTER(ci), _dp, cd, _dp, sz, C.POINTER(sz), _dp]),
+            "dusk_set_symmetry": (ci, [vp, sz, _dp]),
+            "dusk_symmetrise": (ci, [sz, C.POINTER(ci), _dp, sz, _dp, _dp]),
             "dusk_set_ecp": (ci, [vp, cs]),
             "dusk_set_hessian_aux_basis": (ci, [vp, cs]),
             "dusk_options_init": (ci, [C.c_void_p, sz]),
@@ -253,6 +257,27 @@ class Lib:
         o = cls()
         self.check(getattr(self.c, fn)(C.byref(o), C.sizeof(cls)), fn)
         return o
+
+    def find_symmetry(self, Z, xyz, tolerance=1e-3):
+        """dusk_find_symmetry: returns (operations as 12-number lists W[9] + t[3], symmetrised xyz (bohr), largest
+        shift). Build the Scf from the returned xyz."""
+        n = len(Z)
+        if len(xyz) != 3 * n:
+            raise ValueError("xyz needs 3 values per atom (bohr)")
+        pos, ops, nop, shift = _doubles(xyz), (C.c_double * (12 * 120))(), C.c_size_t(), C.c_double()
+        self.check(self.c.dusk_find_symmetry(n, (C.c_int * n)(*Z), pos, tolerance, ops, len(ops), C.byref(nop),
+                                             C.byref(shift)), "dusk_find_symmetry")
+        return [ops[12 * k:12 * k + 12] for k in range(nop.value)], list(pos), shift.value
+
+    def symmetrise(self, Z, xyz, ops):
+        """dusk_symmetrise with the caller's operations (12 numbers each): returns (exact operations, symmetrised
+        xyz (bohr), largest shift)."""
+        n, flat = len(Z), [x for op in ops for x in op]
+        if len(xyz) != 3 * n or len(flat) != 12 * len(ops):
+            raise ValueError("xyz needs 3 values per atom (bohr), an operation 12 numbers")
+        pos, g, shift = _doubles(xyz), _doubles(flat), C.c_double()
+        self.check(self.c.dusk_symmetrise(n, (C.c_int * n)(*Z), pos, len(ops), g, C.byref(shift)), "dusk_symmetrise")
+        return [g[12 * k:12 * k + 12] for k in range(len(ops))], list(pos), shift.value
 
     def default_options(self):
         return self._default(Options, "dusk_options_init")
@@ -310,6 +335,13 @@ class Scf:
         rc = self.lib.check(self.lib.c.dusk_run(self.h, C.byref(r)), "dusk_run")
         self.not_converged = rc == NOT_CONVERGED
         return r
+
+    def set_symmetry(self, ops):
+        """dusk_set_symmetry: ops as from Lib.find_symmetry; an empty list removes the symmetry."""
+        flat = [x for op in ops for x in op]
+        if len(flat) != 12 * len(ops):
+            raise ValueError("an operation is 12 numbers: W row-major and t (bohr)")
+        self.lib.check(self.lib.c.dusk_set_symmetry(self.h, len(ops), _doubles(flat)), "dusk_set_symmetry")
 
     def dims(self):
         nbf, nmo, na, nb = C.c_size_t(), C.c_size_t(), C.c_int(), C.c_int()

@@ -59,7 +59,7 @@ function(dusk_test_wd entry)
   file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wd/${entry})
   set_tests_properties(${entry} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wd/${entry})
 endfunction()
-foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx pcm opt hessian path scan saddle explore)
+foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx pcm opt hessian symmetry path scan saddle explore)
   add_test(NAME ${suite} COMMAND dusk_tests -tc=${suite}*)
   dusk_test_wd(${suite})
   set_tests_properties(${suite} PROPERTIES LABELS fast)
@@ -105,7 +105,7 @@ endif()
 # name patterns (doctest -tc is a comma separated list of wildcard patterns, so the patterns contain no commas) plus a remainder entry
 # (-tce excludes the patterns), so no case can fall out. Wall times of the entries: see CHANGES.md (AB1).
 # A new area: add it to DUSK_SLOW_AREAS. The entry slow-guard (label fast) fails when a slow-* case belongs to none of the entries.
-set(DUSK_SLOW_AREAS cc ci convergence cosx dft dh ecp gradient hard hessian jk lindep local mp2 opt perturbation reference response solver tddft x2c)
+set(DUSK_SLOW_AREAS cc ci convergence cosx dft dh ecp gradient hard hessian jk lindep local mp2 opt perturbation reference response solver symmetry tddft x2c)
 function(dusk_slow_entry entry area threads cost)  # remaining arguments: dusk_tests arguments
   add_test(NAME ${entry} COMMAND dusk_tests ${ARGN})
   dusk_test_wd(${entry})

@@ -174,6 +174,11 @@ typedef struct dusk_result {
    * products without reaching its tolerance (Result::hessian_eigenvalue_converged); 1 otherwise, also when no check ran
    * (lowest_hessian_eigenvalue NaN) */
   int hessian_eigenvalue_converged;
+  int reserved0;           /* tail padding of the previous version */
+  /* appended (2026-12-30): Result::symmetry_order (operations of dusk_set_symmetry in use at the end of the run, 1: none)
+   * and Result::symmetry_broken (a spin density did not have the symmetry, which was dropped) */
+  int symmetry_order;
+  int symmetry_broken;
 } dusk_result;
 
 /* Quantities for dusk_get_matrix; sizes in doubles (nbf, nmo from dusk_get_dims). */
@@ -228,6 +233,28 @@ DUSK_API int dusk_set_ecp(dusk_scf* scf, const char* name_or_file);
 
 /* Auxiliary basis of dusk_options.hessian_df (SCF::set_hessian_aux_basis): "auto" (AutoAux) or a basis name/path. */
 DUSK_API int dusk_set_hessian_aux_basis(dusk_scf* scf, const char* aux);
+
+/* POINT-GROUP SYMMETRY (docs/symmetry.md). An operation is 12 doubles: W[9] (row-major, orthogonal) and t[3] (bohr),
+ * r -> W r + t.
+ *
+ * dusk_find_symmetry (dusk::find_symmetry) looks for the point group of a geometry within `tolerance` (bohr, finite and
+ * > 0; 1e-3 is the C++ default) and moves the atoms to exactly symmetric positions: call it before dusk_create and give
+ * that the new xyz[3*natom] (in/out). ops receives 12 * *nop doubles (identity first), nops >= 12 * *nop is its
+ * capacity (12 * 120 is enough for every finite group found here); *shift (may be NULL) the largest displacement, bohr.
+ * *nop = 1: no symmetry found, xyz unchanged. Nothing is written on failure. */
+DUSK_API int dusk_find_symmetry(size_t natom, const int* Z, double* xyz, double tolerance, double* ops, size_t nops,
+                                size_t* nop, double* shift);
+/* dusk::SCF::set_symmetry with nop operations (ops[12*nop]), e.g. from dusk_find_symmetry or the site symmetry of a
+ * crystal; nop = 0 removes it (ops may be NULL). The atoms must already sit on their images (1e-10 bohr) and the
+ * operations form a group: DUSK_ERR_FAILED otherwise, the handle then keeps what it had. dusk_run uses it;
+ * dusk_optimize and finite-difference dusk_frequencies (their SCFs move the atoms) run without it. */
+DUSK_API int dusk_set_symmetry(dusk_scf* scf, size_t nop, const double* ops);
+/* dusk::symmetrise for a host that has its own operations (site symmetry of a crystal, coordinates rounded as in a
+ * CIF): makes ops[12*nop] (in/out) an exact group and moves the atoms xyz[3*natom] (in/out, bohr) onto exactly
+ * symmetric positions, so that dusk_set_symmetry accepts them; *shift (may be NULL) the largest displacement. An atom
+ * may be up to 0.1 bohr from its image. DUSK_ERR_FAILED, nothing written, if the operations are no group or do not
+ * permute the atoms. Call before dusk_create. */
+DUSK_API int dusk_symmetrise(size_t natom, const int* Z, double* xyz, size_t nop, double* ops, double* shift);
 
 /* Defaults of the first struct_size bytes of *out (at most sizeof(dusk_options) of the library), out->struct_size =
  * struct_size; nothing beyond is written. struct_size < 2 * sizeof(size_t) or out NULL: DUSK_ERR_INVALID_ARGUMENT. */

@@ -322,7 +322,7 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine, Vec* H0x) {
   Vec d(r.size()), x(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) d[i] = std::max(hdiag_[i] - shift, 1e-2), x[i] = r[i] / d[i];
   // model_terms_ is known after the first model product at a reference (set_reference assumes terms)
-  const bool memory_only = !model_terms_ && (Q_.empty() || model_.xc());
+  const bool memory_only = !model_terms_ && (Q_.empty() || model_.has_xc());
   if (!refine || refine_steps_ == 0 || memory_only) return x;
   Timer tm("trah_precondition");
   const std::size_t m = Q_.size();
@@ -331,7 +331,7 @@ Vec Trah::precondition(const Vec& r, double shift, bool refine, Vec* H0x) {
     for (std::size_t l = 0; l <= k; ++l) QW(k, l) = QW(l, k) = 0.5 * (dot(Q_[k], W_[l]) + dot(Q_[l], W_[k]));
   Vec h, Ax = model_product(x, QW, h);
   // no response and no memory (or, with XC, a stale one): the diagonal, as above
-  if (!model_terms_ && (Q_.empty() || model_.xc())) return x;
+  if (!model_terms_ && (Q_.empty() || model_.has_xc())) return x;
   if (H0x) *H0x = h;
   Vec res(r.size()), z(r.size());
   for (std::size_t i = 0; i < r.size(); ++i) res[i] = r[i] - (Ax[i] - shift * x[i]), z[i] = res[i] / d[i];
@@ -368,12 +368,32 @@ Vec Trah::model_solve(const Vec& r, double shift) {
     Vec Ap = hessian_vector(p, TwoElectron::Model);
     for (std::size_t i = 0; i < p.size(); ++i) Ap[i] -= shift * p[i];
     const double pAp = dot(p, Ap);
-    if (!(pAp > 0)) return k == 0 ? z : x;
+    if (!(pAp > 0)) {
+      if (k == 0) x = z;
+      break;
+    }
     const double a = rz / pAp;
     for (std::size_t i = 0; i < p.size(); ++i) x[i] += a * p[i], res[i] -= a * Ap[i], z[i] = res[i] / d[i];
     const double rzn = dot(res, z);
     for (std::size_t i = 0; i < p.size(); ++i) p[i] = z[i] + (rzn / rz) * p[i];
     rz = rzn;
+  }
+  if (!model_.symmetric_steps() || !S_) return x;
+  // the products above are in single precision, and their rounding takes x out of the invariant rotations. An energy from
+  // skeleton matrices is linear in the density's asymmetry (1.4e-8 Eh for benzene HF without this), and above
+  // kDensityAsymmetry the run would lose the symmetry
+  std::size_t at = 0;
+  for (std::size_t s = 0; s < nocc_.size(); ++s) {
+    const Matrix &C = Cref_[s], Co = columns(C, 0, nocc_[s]), Cv = columns(C, nocc_[s], C.cols);
+    Matrix V(Cv.cols, Co.cols);
+    std::size_t from = at;
+    for (std::size_t i = 0; i < V.cols; ++i)
+      for (std::size_t a = 0; a < V.rows; ++a) V(a, i) = x[from++];
+    Matrix X = la::gemm(la::gemm(Cv, false, V, false), false, Co, true);
+    model_.invariant_step(X);
+    V = la::gemm(la::gemm(la::gemm(*S_, false, Cv, false), true, X, false), false, la::gemm(*S_, false, Co, false), false);
+    for (std::size_t i = 0; i < V.cols; ++i)
+      for (std::size_t a = 0; a < V.rows; ++a) x[at++] = V(a, i);
   }
   return x;
 }

@@ -534,7 +534,7 @@ TEST_CASE("convergence: an energy threshold below the energy's resolution is met
           r.criteria.energy, ", E - E(tight) ", r.energy - ref.energy);
   CHECK(!ref.energy_resolution_limited);
   CHECK(r.converged);
-  CHECK(r.energy_resolution_limited);
+  CHECK((r.energy_resolution_limited || r.criteria.energy == 0));  // |dE| can end at exactly 0, which meets any threshold
   CHECK(r.criteria.energy <= 1000 * std::numeric_limits<double>::epsilon() * std::abs(r.energy));
   CHECK(r.criteria.commutator < 1e-10);  // the other criteria stay as asked
   CHECK(r.criteria.density_rms < 1e-11);

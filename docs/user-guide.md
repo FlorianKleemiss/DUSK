@@ -258,6 +258,9 @@ MB instead of 43.5 GB; peak within max(estimate, `memory_mb`) + 0.38 GB, section
    dropped): bite::build_jk's chunk buffers, at most 4 a thread of a two-density J and K build (128 nbf^2 threads
    bytes, within the 3/4; alanine def2-TZVP, 16 threads: 102 MB). Before 2026-12-19 the plan counted them as 0 while
    up to 3/4 of `memory_mb` of them could sit on top of the XC share.
+   A run with a symmetry (`SCF::set_symmetry`) holds the RI tensor of the unique auxiliary shells instead (smaller) and
+   makes the whole one only when something needs it; the plan reserves what the whole one would take. If both are needed
+   and do not fit the 3/4 together (with a functional: always, the XC object has the rest), one is freed for the other and computed again at its next use (docs/symmetry.md).
 2. RI-K's B C_occ of the second-order products (section 5) only when it fits the 3/4 next to both builders.
 3. The SCF's own matrices (DIIS pairs, accumulated J/K/Vxc, orbitals; an estimate, 8 nbf^2 (nd (2 diis_size + 5) + 10) bytes).
 4. The model Hessian of the quasi-Newton steps (`second_order` Auto, no perturbations), at most a quarter of `memory_mb`:
@@ -2131,6 +2134,22 @@ JSON: `"scan"` with `values`, `energies`, `forces` (hartree per bohr or radian) 
 `conv_density_max=1e-9` unless `convergence` or a `conv_` key is given (docs/hessian.md: the step study); with
 `freq_method=analytic` it sets `convergence=tight` only (no differences amplify the SCF's residual). D3 enters the Hessian and the
 thermochemistry's energy as with `task=opt`; `dispersion=d4`, double hybrids, `field` and point charges are refused.
+
+**Point-group symmetry** (docs/symmetry.md)
+
+| key | values (default) | |
+|---|---|---|
+| `symmetry` | `off` \| `auto` (`off`) | `auto`: `find_symmetry` before the basis is made. **It moves the atoms** to exactly symmetric positions (the shift is printed to stderr with the group order), and every result, `molden` included, belongs to the moved geometry. `scf.symmetry_order` and `scf.symmetry_broken` in the JSON say what the SCF used. Ignored, with one line on stderr, for `task=opt`, `opt+freq` and `freq` with `freq_method=fd` (the atoms move) |
+| `symmetry_tolerance` | bohr (0.001) | how far an atom may be from its symmetric image; doubled up to 8 times this where the set found is no group. Above about 0.1 bohr nothing is found (order 1). Needs `symmetry=auto` |
+
+The SCF runs without the symmetry, whatever was found, with a J/K callback (`set_jk_builder`), with `broken_symmetry` and
+with `reference=rohf`; a Cartesian basis is refused; a spin density that does not have the symmetry drops it during the run
+(`symmetry_broken`). DFT energies differ from the run without symmetry at the level of the grid error (the grids of the
+unique atoms are used), as do Hartree-Fock energies with `jk=cosx`; with the other J/K methods Hartree-Fock energies
+agree. With a solvent, gradients and dipoles differ by about 1e-5 atomic units (the surface points are not symmetric). In C: `dusk_find_symmetry` (before `dusk_create`, which takes the
+moved coordinates), `dusk_symmetrise` (the same for operations the host already has, e.g. a site symmetry with
+coordinates rounded as in a CIF) and `dusk_set_symmetry` (`dusk.h`, "POINT-GROUP SYMMETRY"); in python `Lib.find_symmetry` and
+`Scf.set_symmetry`.
 
 **Terms, properties, output**
 

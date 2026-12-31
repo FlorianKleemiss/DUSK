@@ -19,9 +19,8 @@ For whoever continues the work. Everything here was true at commit `ca1dbdc` plu
   in both BITE versions; Windows 68 from `getenv`/`fopen` in tests/examples/bench, not BITE). Energies old vs new BITE:
   same DUSK, head node, 8 cases from `2026-12-24_accuracy` (closed shell + ECP, UHF, ROHF, RI-JK, PBE0, r2SCAN, X2C,
   MP2; gradients for HF/UHF/PBE0): |dE| <= 3.6e-12 Eh (X2C, E = -7244.5), MP2 e_corr 1.8e-15, gradients <= 1.3e-14;
-  run dir `/work/akkleemiss/lukas/agent-work/dusk/2026-12-29_bite-w52/energy`. Speed (old / new as configured / new
-  portable + dispatch, one exclusive Slurm job, `.../2026-12-29_bite-w52/speed`, job 2957282): queued, not run at the
-  time of the merge (the accuracy arrays held every node).
+  run dir deleted (2026-12-31). Speed (old / new as configured / new portable + dispatch): not measured; the exclusive
+  Slurm job 2957282 waited two days behind the accuracy arrays and was cancelled on Lukas's word (outdated by then).
 - For NoSpherA2: its forced `portable` + SSE4.2 stays SSE4.2 in DUSK and BITE; on Linux/clang BITE's hot kernels then
   run as AVX2 copies chosen at run time (BITE measured 0.99 of x86-64-v3); on Windows (clang-cl) there are no such
   copies, BITE stays at the parent's flags (unchanged, it forced portable before too). An old NoSpherA2 build directory may still cache

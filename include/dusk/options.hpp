@@ -266,6 +266,7 @@ struct Options {
   /// per operator / one tensor, wB97X in 1e-6 Eh: water def2-SVP 14 / 51, alanine 61 / 62, glycine tripeptide 91 / 92,
   /// ferrocene 106 / 105. Free small ions and H2 are much worse, also next to a molecule (def2-TZVP): Cl- 47 / 492, Br- 151 / 781,
   /// H2 23 / 190, alanine + Cl- 152 / 328; H- (def2-SVPD) 113 / 1261. No analytic Hessian. False, or a functional without 1/r exchange: two tensors.
+  /// With a symmetry (SCF::set_symmetry) the tensor of all auxiliary shells is made.
   bool ri_rsh_one_tensor = false;
   Solvent solvent;                 ///< implicit solvent; off by default (see Solvent)
   /// JKMethod::COSX: grid of the semi-numerical exchange, DUSK's DFT grid of this level (1..5), independent of grid_level.
@@ -279,7 +280,7 @@ struct Options {
   bool cosx_grid_schedule = true;
   /// Kohn-Sham: grid schedule of Vxc. > 0: from a cold start Vxc comes from the DFT grid of this level (below grid_level)
   /// until the commutator first falls below xc_grid_switch, then from grid_level to convergence. The converged energy is
-  /// that of grid_level alone. 0: off.
+  /// that of grid_level alone. 0: off. Ignored with a symmetry (SCF::set_symmetry).
   int xc_coarse_level = 0;
   double xc_grid_switch = 1e-3;
   /// > 0 (below xc_grid_switch): between the two commutators Vxc is the coarse grid's plus the difference of the two grids

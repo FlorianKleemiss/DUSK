@@ -10,11 +10,20 @@
 #include <string>
 #include <vector>
 
+#include <bite/point_potential.hpp>
+
 #include "dft/xc.hpp"
 #include "integrals/jk.hpp"
 #include "dusk/scf.hpp"
 
 namespace dusk {
+
+class BasisSymmetry;
+class SymmetryGroup;
+class CosxBuilder;
+class RIBuilder;
+/// Largest |D - average(D)| of a spin density that still counts as invariant under the symmetry group
+inline constexpr double kDensityAsymmetry = 1e-6;
 
 struct Term {
   std::shared_ptr<Perturbation> p;
@@ -24,9 +33,11 @@ struct Term {
 
 class FockModel {
  public:
+  /// symmetric: the runs will have a symmetry, so the XC object and the COSX builders are made on first use (an
+  /// ordinary symmetric run then never makes the ones of the whole grid).
   FockModel(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux, const Options& opt,
             const Matrix& H, const std::vector<Term>& terms, bool unrestricted, JKCallback external_jk = {},
-            const bite::Basis* hessian_aux = nullptr);
+            const bite::Basis* hessian_aux = nullptr, bool symmetric = false);
   ~FockModel();
 
   /// Fock matrices and total energy (nuclear repulsion included) at D. J/K from D minus the density of the
@@ -38,6 +49,29 @@ class FockModel {
   double build(const std::vector<Matrix>& D, bool full, std::vector<Matrix>& F,
                std::map<std::string, double>* parts = nullptr, bool with_terms = true,
                const std::vector<Matrix>* Cocc = nullptr, double mix = 0);
+  /// Symmetry of the Fock matrices (null: off): build() replaces every F[s] by its group average when every D[s] is
+  /// invariant to kDensityAsymmetry, and leaves all of them plain otherwise. With the group `g` of `s`, build() takes
+  /// XC and COSX K of such densities from the unique atoms' grids, and so does response() while symmetric_response is
+  /// on and every dD is invariant too. Those reduced objects are kept until a build or response takes the reduced
+  /// quadratures of another group; setting a group builds nothing.
+  void set_symmetry(std::shared_ptr<const BasisSymmetry> s, std::shared_ptr<const SymmetryGroup> g = nullptr);
+  /// The part of the occupied-virtual rotation X = Cv kappa Co^T (nbf x nbf, contravariant like D) within the invariant
+  /// densities, for the steps of the model Hessian, whose single-precision products leave rounding noise outside them.
+  /// Nothing without symmetric_steps().
+  void invariant_step(Matrix& X) const;
+  bool symmetric_steps() const { return sym_ && symmetric_response; }
+  /// Whether the Fock builds of a run with the group `run` (null: none) used the reduced quadratures: the argument of
+  /// jk(), jk_short() and xc() for that run's gradient.
+  /// Throws std::logic_error if the reduced objects are another group's (or no build took them).
+  bool reduced_run(const SymmetryGroup* run) const;
+  /// An XC object or COSX builder of the whole grid, or (with a symmetry) a whole stored J/K builder, has been made (tests)
+  bool made_full_objects() const;
+  static inline bool reduced_quadratures = true;  ///< false: every build from the whole grid (tests)
+  bool averaged = false;  ///< the last build() was averaged
+  int reduced_setups = 0;  ///< XC objects and COSX builders made for the unique atoms (tests)
+  /// response() and term_response() average dF too (only with a symmetry): for steps within the invariant densities.
+  /// Off for searches of the full space.
+  bool symmetric_response = false;
   /// dF[s] = first-order change of F[s] at D for the spin-density change dD (symmetric): one J/K build of dD,
   /// the XC kernel, and strength * Perturbation::response of the total density change.
   /// With Options::hessian_df and a Hessian auxiliary basis (and exact main builders) the J/K part comes from the RI
@@ -82,15 +116,36 @@ class FockModel {
   void save_terms();
   void restore_terms();
 
-  /// For the nuclear gradient: the XC object (null for HF) and the exact-exchange weights ax K(1/r) + bx K(erfc(omega r)/r)
-  dft::XC* xc() { return xc_.get(); }
+  /// For the nuclear gradient: the XC object (null for HF) and the exact-exchange weights ax K(1/r) +
+  /// bx K(erfc(omega r)/r).
+  /// xc(), jk() and jk_short() are those of the whole grid; with reduced,
+  /// those of the unique atoms: the XC object, a COSX builder (with an auxiliary basis its RI-J too), an RI builder
+  /// of the unique auxiliary shells (the whole one when that does not pay or fit) and an exact J/K builder of the unique
+  /// shell quartets (the whole one with a host callback, eri_file or integrals on disk; docs/symmetry.md), also as the J
+  /// of a COSX builder without an auxiliary basis. Every other builder is the same one. Made on first use.
+  /// A reduced and a whole RI or stored builder that do not fit the memory plan together (Kohn-Sham: always, COSX's J too): the
+  /// other kind is freed first, so a pointer from jk() / jk_short() holds until the next call of the other kind.
+  dft::XC* xc(bool reduced = false);
+  bool has_xc() const { return ks_; }
+  const dft::Functional& functional() const { return fun_; }  ///< only with has_xc()
   double exchange_full() const { return ax_; }
-  double exchange_short() const { return jk_sr_ ? bx_ : 0; }
-  double exchange_omega() const { return xc_ ? xc_->functional().omega : 0.0; }
+  /// 0 with Options::ri_rsh_one_tensor, where the K of jk() has both ranges (RIBuilder::short_range)
+  double exchange_short() const { return short_range() ? bx_ : 0; }
+  double exchange_omega() const { return ks_ ? fun_.omega : 0.0; }
   /// The builders of J and K(1/r), and of K(erfc(omega r)/r) (null without short-range exchange, and with
-  /// Options::ri_rsh_one_tensor, where the first one's K has both: RIBuilder::short_range, exchange_short() 0)
-  JKBuilder* jk() { return jk_.get(); }
-  JKBuilder* jk_short() { return jk_sr_.get(); }
+  /// Options::ri_rsh_one_tensor)
+  JKBuilder* jk(bool reduced = false);
+  JKBuilder* jk_short(bool reduced = false);
+  /// jk()->prefers_orbitals(), without making an RI builder
+  bool prefers_orbitals() { return ri_ || (!exact_ && jk()->prefers_orbitals()); }
+  /// J/K are DUSK's four-index ones (direct, stored or on disk)
+  bool exact_jk() const { return exact_; }
+  /// Off (tests only): symmetric runs take the whole RI builders
+  inline static bool reduced_ri = true;
+  /// Off (tests only): symmetric runs take the whole exact J/K builders
+  inline static bool reduced_exact = true;
+  /// Off (tests only): RI-J that is not in core takes all shell pairs for invariant densities too
+  inline static bool direct_ri_j = true;
   /// J/K come from the host callback of SCF::set_jk_builder (at most two densities per call, symmetric only)
   bool host_jk() const { return hooked_; }
 
@@ -105,6 +160,7 @@ class FockModel {
     double total = 0, jk = 0, jk_sr = 0, response = 0, reserved = 0, scf = 0, model = 0, xc = 0, store = 0;
   };
   const MemoryPlan& memory_plan() const { return plan_; }
+  double reduced_jk_bytes() const;  ///< held by reduced RI and exact builders, not in the plan
 
   int builds = 0, responses = 0;  ///< Fock builds of densities and of trial density changes
   int responses_df = 0;           ///< of responses, those with the density-fitting builders of Options::hessian_df
@@ -142,6 +198,59 @@ class FockModel {
   std::vector<double> term_energies;  ///< E_p of each term at the last build with terms
 
  private:
+  void symmetrise_matrices(std::vector<Matrix>& F) const;
+  /// Before the reduced quadratures of group_ are used: drops the reduced objects of another group
+  void adopt_group();
+  /// Level of a reduced grid (docs/symmetry.md, "Reduced quadratures"), printed at verbosity 1 when raised
+  int reduced_level(int level, bool cosx, const char* what) const;
+  /// The whole-grid COSX builder (reduced false) or that of the unique atoms, made if `own` is empty; j and plan are
+  /// shared by all builders of one operator
+  JKBuilder* cosx(std::unique_ptr<JKBuilder>& own, bool reduced, double omega, std::shared_ptr<JKBuilder>* j,
+                  std::shared_ptr<const bite::PointPotentialPlan>& plan);
+  /// DUSK's RI (ri_): the builder of the unique auxiliary shells pays and fits; decided once per group
+  bool ri_reduced();
+  /// ri_: the whole (reduced false) or reduced RI builder of K(1/r) or (sr) K(erfc), made on first use
+  JKBuilder* ri(bool sr, bool reduced);
+  Options ri_options(bool sr) const;
+  /// exact_: the whole or reduced J/K builder of 1/r or (sr) erfc, made on first use
+  JKBuilder* exact(bool sr, bool reduced);
+  /// Bytes of the reduced stored builder with the options o; 0: integral-direct; negative: no reduced builder
+  double reduced_exact_bytes(const Options& o, double omega) const;
+  std::unique_ptr<JKBuilder> make_reduced_exact(const Options& o, double omega, double bytes) const;
+  bool invariant(const std::vector<Matrix>& D) const;
+  /// The RI-J builder behind jk (COSX: its J builder) if it is a whole one, not in core, of a build of invariant
+  /// densities (red): given the group, so that it can make J from one shell pair per orbit. Else null.
+  RIBuilder* pair_orbit_j(JKBuilder* jk, bool red);
+  bool reduced_step(const std::vector<Matrix>& D, const std::vector<Matrix>& dD) const;
+  std::shared_ptr<const BasisSymmetry> sym_;
+  std::shared_ptr<const SymmetryGroup> group_;
+  // the reduced objects and the group they belong to. built_red_x_: what the last build's Vxc came from (1 reduced, 0
+  // whole grid, -1 objects since replaced: the next build is a full one whatever it takes); built_jk_, built_sr_: the
+  // builders of the last build (null: none, or freed since), a change of builder forces a full build
+  std::shared_ptr<const SymmetryGroup> red_group_;
+  std::shared_ptr<const BasisSymmetry> red_sym_;
+  std::unique_ptr<dft::XC> xc_red_;
+  std::unique_ptr<JKBuilder> cx_red_, cx_sr_red_, jk_red_, jk_sr_red_;
+  JKBuilder *built_jk_ = nullptr, *built_sr_ = nullptr;
+  int built_red_x_ = 0;
+  bool built_red_ = false;  ///< the last build was one of invariant densities: its J/K may be skeletons
+  bool built_skel_ = false;  ///< the last build's J was a skeleton of pair_orbit_j()
+  std::shared_ptr<JKBuilder> cx_j_;  // COSX: the J builder and the point-potential plans outlive the reduced objects
+  std::shared_ptr<JKBuilder> cx_j_red_;  // COSX with an auxiliary basis: the RI-J of the unique shells, of this group
+  std::shared_ptr<const BasisSymmetry> aux_sym_;  // of this group, on the auxiliary basis
+  bool ri_ = false;           ///< J (and K) of this model are DUSK's RI
+  int ri_red_ = -1;           ///< ri_reduced() of this group: -1 not decided yet
+  bool exact_ = false;        ///< J (and K) are DUSK's four-index ones
+  JKMethod method_ = JKMethod::Auto;  ///< Options::jk of the model (opt_.jk is that of the hessian_df builders)
+  bool no_red_[2] = {false, false};   ///< exact_: the reduced builder of 1/r, erfc would be the whole one on disk
+  bool split_ = false;        ///< a range-separated RI hybrid whose two tensors do not fit the J/K share together
+  std::size_t ri_red_bytes_ = 0;  ///< estimate of the reduced builders
+  std::shared_ptr<const bite::PointPotentialPlan> cx_plan_, cx_sr_plan_;
+  bool xc_last_red_ = false;
+  const Molecule& mol_;
+  const bite::Basis* aux_;
+  bool ks_ = false, cosx_ = false;
+  dft::Functional fun_;
   const Matrix& H_;
   const std::vector<Term>& terms_;
   bool uhf_, hooked_ = false;
@@ -152,13 +261,13 @@ class FockModel {
   std::unique_ptr<JKBuilder> jk_, jk_sr_;
   // Options::hessian_df, hessian_threshold: builders for response() only, made at the first response (a run without
   // second order never pays)
-  const Molecule* mol_;
   const bite::Basis* basis_;
   const bite::Basis* haux_;
   Options opt_;
   double omega_ = 0;
   bool loose_ = false;  ///< Options::hessian_threshold applies (integral-direct builders)
   bool one_tensor_ = false;  ///< Options::ri_rsh_one_tensor acts: jk_ and hjk_ have the short-range part, no jk_sr_
+  bool short_range() const { return bx_ != 0 && !one_tensor_; }  ///< K(erfc) has a builder of its own
   std::unique_ptr<JKBuilder> make_full(const bite::Basis* aux, const Options& opt, const Molecule* mol = nullptr, bool save = false) const;
   std::unique_ptr<JKBuilder> hjk_, hjk_sr_;
   void make_model(double bytes);
@@ -168,9 +277,16 @@ class FockModel {
   std::unique_ptr<JKBuilder> mj_;
   struct ModelK;
   std::unique_ptr<ModelK> mk_, mk_sr_;
+  Options cosx_options() const;
+  /// Gives the coarse grid's potentials of cx what is left of memory_mb (CosxBuilder::set_store)
+  void store_potentials(CosxBuilder& cx, bool whole);
+  double left_with(const CosxBuilder& cx) const;  ///< memory_mb less the plan's parts but the XC object, and what cx holds but the potentials
+  bool whole_store_ = false;  ///< the constructor gave them to the builder of the whole grid
   MemoryPlan plan_;
   std::unique_ptr<dft::XC> xc_, xc_coarse_;
-  dft::XC* active_xc();
+  /// Options::xc_coarse_level is used (never for the reduced quadratures)
+  bool coarse_level() const { return opt_.xc_coarse_level > 0 && opt_.xc_coarse_level < opt_.grid_level; }
+  dft::XC* active_xc(bool reduced);
   dft::XC* coarse_grid();
   std::vector<Matrix> dvxc_;  ///< fine minus coarse Vxc at the last correct_xc build
   double dexc_ = 0;

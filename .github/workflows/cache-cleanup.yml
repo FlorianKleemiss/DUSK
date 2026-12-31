@@ -1,22 +1,29 @@
 name: Cache cleanup
 
-# The caches of a pull request (scope refs/pull/N/merge) are readable only by that pull request: delete them when it
-# closes. Caches of main stay; GitHub drops entries unused for 7 days.
+# The caches of a pull request (scope refs/pull/N/merge) are readable only by that pull request: delete them once it is
+# closed. Caches of main stay; GitHub drops entries unused for 7 days.
+# Nightly and not when a pull request closes: for one from a fork that run only gets a read-only token and cannot delete
+# caches, and GitHub blocks pull_request_target in public repositories by default.
 on:
-  pull_request:
-    types: [closed]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
 permissions:
   actions: write
+  pull-requests: read
 
 jobs:
   cleanup:
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Delete the caches of the closed pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF: refs/pull/${{ github.event.pull_request.number }}/merge
+      - name: Delete the caches of closed pull requests
         run: |
-          gh cache list -R "$GITHUB_REPOSITORY" --ref "$REF" --limit 100 --json id --jq '.[].id' |
-            xargs -r -n1 gh cache delete -R "$GITHUB_REPOSITORY"
+          gh cache list -L 1000 --json id,ref -q '.[] | select(.ref | startswith("refs/pull/")) | "\(.id) \(.ref | split("/")[2])"' \
+            | while read -r id pr; do
+                state=$(gh api "repos/$GH_REPO/pulls/$pr" --jq .state)
+                [ "$state" = open ] || gh cache delete "$id"
+              done

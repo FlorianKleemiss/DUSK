@@ -52,7 +52,8 @@ class Trah {
   enum class TwoElectron { None, Model, Full };
   std::vector<double> hessian_vector(const std::vector<double>& v, TwoElectron kind = TwoElectron::Full, bool model = true);
 
-  /// x with (H - shift) x = r roughly, H with TwoElectron::Model at the reference. Only if FockModel::has_model()
+  /// x with (H - shift) x = r roughly, H with TwoElectron::Model at the reference. Only if FockModel::has_model(). With a
+  /// symmetry x leaves the densities invariant (FockModel::invariant_step)
   std::vector<double> model_solve(const std::vector<double>& r, double shift = 0);
 
   enum class Outcome { Stepped, Rejected, GiveUp };

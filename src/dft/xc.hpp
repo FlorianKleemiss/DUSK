@@ -9,6 +9,10 @@
 #include "dft/grid.hpp"
 #include "dusk/scf.hpp"
 
+namespace dusk {
+class SymmetryGroup;
+}
+
 namespace dusk::dft {
 
 struct Functional {
@@ -39,6 +43,15 @@ bool is_double_hybrid_method(const std::string& method);
 /// VV10 grid level used when none is given: two levels below the XC grid, at least 1.
 constexpr int nl_grid_default(int grid_level) { return grid_level > 2 ? grid_level - 2 : 1; }
 
+/// What XC integrates over in place of the molecule's grids: the points of the unique atoms of a symmetry, the weights
+/// times the orbit sizes (Vxc is then a skeleton to be averaged over the group, E and the electrons are complete;
+/// docs/symmetry.md), or finished grids (tests).
+struct GridChoice {
+  const SymmetryGroup* symmetry = nullptr;
+  const Grid* grid = nullptr;
+  const Grid* nl_grid = nullptr;
+};
+
 class XC {
  public:
   /// cache_mb: AO values and gradients on the grid are kept across evaluate/response calls, for as many grid blocks
@@ -51,7 +64,7 @@ class XC {
   XC(const Molecule& mol, const bite::Basis& basis, const std::string& method, int grid_level, int threads,
      double cache_mb = 0, int radial_points = 0,
      int nl_grid_level = 0, bool incremental = false, bool polarized = false,
-     GridPruning grid_pruning = GridPruning::On);
+     GridPruning grid_pruning = GridPruning::On, const GridChoice& choice = {});
   ~XC();
   const Functional& functional() const;
   const Grid& grid() const;
