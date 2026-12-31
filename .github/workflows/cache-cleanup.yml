@@ -2,8 +2,10 @@ name: Cache cleanup
 
 # The caches of a pull request (scope refs/pull/N/merge) are readable only by that pull request: delete them when it
 # closes. Caches of main stay; GitHub drops entries unused for 7 days.
+# pull_request_target: pull requests from forks only get a read-only token with pull_request, and deleting a cache then
+# fails with 403. Safe here because nothing from the pull request is checked out or run.
 on:
-  pull_request:
+  pull_request_target:
     types: [closed]
 
 permissions:
