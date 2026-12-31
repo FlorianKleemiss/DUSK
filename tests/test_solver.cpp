@@ -989,6 +989,35 @@ TEST_CASE("solver: hessian_df UHF methyl radical reaches the exact energy with f
   check_hessian_df("UHF CH3 def2-SVP", hessian_df_pair(methyl(), "def2-svp", tight(true)), 7e-6);
 }
 
+// H2 at 2 angstrom, singlet: the lowest UHF state has one spin on each atom. The average over the inversion takes it away,
+// the average over the inversion with the spins swapped keeps it
+TEST_CASE("solver: set_fock_projector keeps the symmetry it projects onto") {
+  const Molecule mol = make_mol({{1, {0, 0, -1}}, {1, {0, 0, 1}}});
+  const bite::Basis basis = load_basis(mol, "sto-3g");  // one s function per atom
+  const auto run = [&](int kind) {
+    Options o = tight(true);
+    o.broken_symmetry = 5;
+    SCF scf(mol, basis, o);
+    if (kind)
+      scf.set_fock_projector([kind](std::vector<Matrix>& F) {
+        const std::vector<Matrix> A = F;
+        for (std::size_t s = 0; s < F.size(); ++s)
+          for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) F[s](i, j) = 0.5 * (A[s](i, j) + A[kind == 2 && A.size() == 2 ? 1 - s : s](1 - i, 1 - j));
+      });
+    return scf.run();
+  };
+  const Result free = run(0), same = run(1), swapped = run(2);
+  REQUIRE(free.converged);
+  REQUIRE(same.converged);
+  REQUIRE(swapped.converged);
+  CHECK(free.s_squared > 0.5);
+  CHECK(std::abs(swapped.energy - free.energy) < 1e-9);
+  CHECK(std::abs(swapped.s_squared - free.s_squared) < 1e-6);
+  CHECK(same.energy > free.energy + 1e-2);
+  CHECK(std::abs(same.s_squared) < 1e-6);
+}
+
 TEST_CASE("solver: hessian_df B3LYP water reaches the exact energy with fitted Hessian products") {
   Options o = tight();
   o.method = "b3lyp";

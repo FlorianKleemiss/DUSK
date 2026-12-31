@@ -10,6 +10,9 @@ covers it. Commits and branches in brackets.
   convergence test stay double. Two equal spin densities take one build there too, which keeps a UHF run at a closed-shell
   solution. Tests: test_jk "jk: second-order products keep equal spins equal", "jk: Options::ri_mixed_precision in the
   second-order steps ends at the double-precision solution ...". [single-precision-second-order]
+- `SCF::set_fock_projector`: the host projects the spin Fock matrices, the Hessian products and the starting densities, for
+  orbitals that keep a symmetry it knows, also one that exchanges the spins. C++ only. Test: test_solver "solver:
+  set_fock_projector keeps the symmetry it projects onto". [fock-projector]
 
 ## 2026-12-28
 

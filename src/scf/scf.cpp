@@ -220,6 +220,7 @@ struct SCF::Impl {
   std::optional<bite::Basis> aux, hessian_aux, guess_basis;
   std::function<void(const IterationInfo&)> on_iteration;
   JKCallback jk_hook;  // SCF::set_jk_builder; the FockModel is made with it, set_jk_builder drops the model
+  std::function<void(std::vector<Matrix>&)> projector;  // SCF::set_fock_projector
   Trah::Memory trah_memory;  // the preconditioner's J/K part of the Hessian, carried to the next run of a scan
   // Result::run_stamp of the last run() that returned (0: none, or the last run() threw), and the perturbation
   // strengths it ran with; SCF::gradient compares both
@@ -359,6 +360,7 @@ Result SCF::Impl::run() {
   FockModel& model = *fock;
   const bool occ_k = opt.ri_occ_k_from > 0 && (int)basis.nbf() >= opt.ri_occ_k_from;
   model.low_precision_response = opt.ri_mixed_precision;
+  model.project = projector;
   const int builds0 = model.builds, responses0 = model.responses, responses_df0 = model.responses_df;
   for (const Term& t : model_terms) t.p->strength_changed(t.strength);
 
@@ -504,6 +506,7 @@ Result SCF::Impl::run() {
       D[0] = occupied_density(C[0], nocc[0]);
       if (opt.verbosity >= 1) std::printf("     broken-symmetry guess: alpha HOMO and LUMO rotated by %.1f degrees\n", opt.broken_symmetry);
     }
+    if (projector) projector(D);
   }
 
   // the micro-iterations stop at a residual below the gradient AND commutator thresholds: a coarser Newton step
@@ -1253,6 +1256,7 @@ void SCF::set_hessian_aux_basis(bite::Basis aux) {
   impl_->hessian_aux = std::move(aux);
 }
 void SCF::set_guess_basis(bite::Basis guess_basis) { impl_->guess_basis = std::move(guess_basis); }
+void SCF::set_fock_projector(std::function<void(std::vector<Matrix>&)> project) { impl_->projector = std::move(project); }
 void SCF::set_iteration_callback(std::function<void(const IterationInfo&)> f) { impl_->on_iteration = std::move(f); }
 void SCF::set_ecp(std::vector<bite::EcpCenter> centers) { impl_->set_ecp(std::move(centers)); }
 const std::vector<bite::EcpCenter>& SCF::ecp() const { return impl_->ecp; }
