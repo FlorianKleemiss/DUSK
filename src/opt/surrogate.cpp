@@ -24,7 +24,7 @@ constexpr double kNoiseE = 1e-10, kNoiseG = 1e-9;
 constexpr double kVarianceMin = 0.1;
 constexpr double kMean = 100;           // variance of the unknown mean energy
 constexpr double kLength = 1.5;
-constexpr std::size_t kRows = 4000, kPoints = 40;  // size of the model: energies and gradient components, at least so many points
+constexpr std::size_t kRows = 2500, kPoints = 40;  // size of the model: energies and gradient components, at least so many points
 
 /// The Matern 5/2 kernel: f, -2 f' and 4 f'' at s
 struct Kernel {
@@ -89,7 +89,7 @@ void Surrogate::jt(std::size_t a, const double* d, double* v) const {
 }
 
 // order: the energies, then the gradients point by point
-Matrix Surrogate::covariance() const {
+Matrix Surrogate::covariance(const std::vector<std::size_t>& use_) const {
   const std::size_t m = use_.size(), n = m * (1 + n3_), np = pairs_.size();
   Matrix K(n, n);
   constexpr double l2 = kLength * kLength;
@@ -130,8 +130,9 @@ Matrix Surrogate::covariance() const {
 
 void Surrogate::fit(const std::vector<Vec>& focus) {
   if (x_.empty()) throw std::logic_error("Surrogate::fit: no data");
-  use_.resize(x_.size());
-  for (std::size_t a = 0; a < x_.size(); ++a) use_[a] = a;
+  State& t = state_[(std::size_t)slot_];
+  t.use.resize(x_.size());
+  for (std::size_t a = 0; a < x_.size(); ++a) t.use[a] = a;
   const std::size_t most = std::max({kRows / (1 + n3_), kPoints, focus.size() + 10});
   if (x_.size() > most && !focus.empty()) {
     Vec far(x_.size(), std::numeric_limits<double>::infinity());
@@ -143,51 +144,52 @@ void Surrogate::fit(const std::vector<Vec>& focus) {
         far[a] = std::min(far[a], d);
       }
     }
-    std::stable_sort(use_.begin(), use_.end(), [&](std::size_t a, std::size_t b) { return far[a] < far[b]; });
-    use_.resize(most);
-    std::sort(use_.begin(), use_.end());
+    std::stable_sort(t.use.begin(), t.use.end(), [&](std::size_t a, std::size_t b) { return far[a] < far[b]; });
+    t.use.resize(most);
+    std::sort(t.use.begin(), t.use.end());
   }
-  const std::size_t m = use_.size();
-  L_ = covariance();
-  if (!cholesky(L_)) throw std::runtime_error("reaction path: the covariance of the model is not positive definite");
+  const std::size_t m = t.use.size();
+  t.L = covariance(t.use);
+  if (!cholesky(t.L)) throw std::runtime_error("reaction path: the covariance of the model is not positive definite");
   Vec c(m * (1 + n3_));
   for (std::size_t a = 0; a < m; ++a) {
-    c[a] = e_[use_[a]] - e_[0];
-    std::copy(g_[use_[a]].begin(), g_[use_[a]].end(), &c[m + a * n3_]);
+    c[a] = e_[t.use[a]] - e_[0];
+    std::copy(g_[t.use[a]].begin(), g_[t.use[a]].end(), &c[m + a * n3_]);
   }
   Vec z = c;
-  solve(L_, z, false);
-  variance_ = std::max(dotv(z.data(), z.data(), z.size()) / (double)z.size(), kVarianceMin);
-  solve(L_, c, true);
-  alpha_.assign(c.begin(), c.begin() + (std::ptrdiff_t)m);
-  w_.assign(m, Vec(pairs_.size()));
+  solve(t.L, z, false);
+  t.variance = std::max(dotv(z.data(), z.data(), z.size()) / (double)z.size(), kVarianceMin);
+  solve(t.L, c, true);
+  t.alpha.assign(c.begin(), c.begin() + (std::ptrdiff_t)m);
+  t.w.assign(m, Vec(pairs_.size()));
   for (std::size_t a = 0; a < m; ++a) {
-    const double *b = &c[m + a * n3_], *q = dphi_[use_[a]].data();
+    const double *b = &c[m + a * n3_], *q = dphi_[t.use[a]].data();
     for (std::size_t k = 0; k < pairs_.size(); ++k) {
       double s = 0;
       for (int e = 0; e < 3; ++e) s += q[3 * k + e] * (b[3 * pairs_[k].i + e] - b[3 * pairs_[k].j + e]);
-      w_[a][k] = s;
+      t.w[a][k] = s;
     }
   }
 }
 
 double Surrogate::energy(const Vec& x, Vec* g, double* sd) const {
-  const std::size_t m = alpha_.size(), np = pairs_.size();
+  const State& t = state_[(std::size_t)slot_];
+  const std::size_t m = t.alpha.size(), np = pairs_.size();
   constexpr double l2 = kLength * kLength;
   const Vec p = phi(x);
   Vec dg(g ? np : 0, 0.0), v(sd ? m * (1 + n3_) : 0), d(np);
   double E = e_[0];
   for (std::size_t a = 0; a < m; ++a) {
-    double s = 0, t = 0;
-    for (std::size_t k = 0; k < np; ++k) d[k] = p[k] - phi_[use_[a]][k], s += d[k] * d[k], t += d[k] * w_[a][k];
+    double s = 0, u = 0;
+    for (std::size_t k = 0; k < np; ++k) d[k] = p[k] - phi_[t.use[a]][k], s += d[k] * d[k], u += d[k] * t.w[a][k];
     const Kernel q(s / l2);
-    const double c = q.a * alpha_[a] + q.b * t / l2;
-    E += (q.f + kMean) * alpha_[a] + q.a * t / l2;
+    const double c = q.a * t.alpha[a] + q.b * u / l2;
+    E += (q.f + kMean) * t.alpha[a] + q.a * u / l2;
     if (g)
-      for (std::size_t k = 0; k < np; ++k) dg[k] += (q.a * w_[a][k] - d[k] * c) / l2;
+      for (std::size_t k = 0; k < np; ++k) dg[k] += (q.a * t.w[a][k] - d[k] * c) / l2;
     if (sd) {
       v[a] = q.f + kMean;
-      jt(use_[a], d.data(), &v[m + a * n3_]);
+      jt(t.use[a], d.data(), &v[m + a * n3_]);
       for (std::size_t c3 = 0; c3 < n3_; ++c3) v[m + a * n3_ + c3] *= q.a / l2;
     }
   }
@@ -200,8 +202,8 @@ double Surrogate::energy(const Vec& x, Vec* g, double* sd) const {
     }
   }
   if (sd) {
-    solve(L_, v, false);
-    *sd = std::sqrt(variance_ * std::max(1 + kMean - dotv(v.data(), v.data(), v.size()), 0.0));
+    solve(t.L, v, false);
+    *sd = std::sqrt(t.variance * std::max(1 + kMean - dotv(v.data(), v.data(), v.size()), 0.0));
   }
   return E;
 }

@@ -462,9 +462,11 @@ class Search {
   }
   /// The start, or the start with equivalent atoms exchanged or mirrored, which a rotation on the way may have done
   bool home(int m) const { return alike(0, m); }
+  /// Energies of structures that differ by equivalent atoms or a mirror image agree to this: the coarse grid of the search is not invariant
+  double equal() const { return engine_.fine && !refined_ ? 3e-4 : 5e-5; }
   /// The same minimum but for equivalent atoms exchanged, or its mirror image
   bool alike(int o, int m) const {
-    return m == o || (m >= 0 && o >= 0 && std::abs(res_.minima[(std::size_t)m].energy - res_.minima[(std::size_t)o].energy) < 5e-5 && exchanged(at(o), at(m), true));
+    return m == o || (m >= 0 && o >= 0 && std::abs(res_.minima[(std::size_t)m].energy - res_.minima[(std::size_t)o].energy) < equal() && exchanged(at(o), at(m), true));
   }
   /// Per product of a way uphill: is it connected to where the way began by what was found?
   std::vector<char> reached() const {
@@ -514,7 +516,7 @@ class Search {
       const PathSaddle& t = res_.saddles[(std::size_t)k];
       const bool twice = std::any_of(res_.selection.begin(), res_.selection.end(), [&](int o) {  // the same with equivalent atoms
         const PathSaddle& u = res_.saddles[(std::size_t)o];
-        return std::abs(u.energy - t.energy) < 2e-5 && std::abs(product(u) - product(t)) < 5e-5 && u.formed.size() == t.formed.size();
+        return std::abs(u.energy - t.energy) < equal() && std::abs(product(u) - product(t)) < equal() && u.formed.size() == t.formed.size();
       });
       if (twice || t.energy - res_.minima[0].energy > po_.max_barrier + margin()) continue;
       if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - res_.minima[0].energy < kTrivial && exchanged(at(0), at(t.to), false)) ++res_.trivial;
@@ -678,10 +680,10 @@ class Search {
         const PathSaddle& u = res_.saddles[(std::size_t)o];
         const auto [a, b] = std::minmax(E(u.from), E(u.to));
         const auto [c, d] = std::minmax(E(t.from), E(t.to));
-        return std::abs(u.energy - t.energy) < 2e-5 && std::abs(a - c) < 5e-5 && std::abs(b - d) < 5e-5;
+        return std::abs(u.energy - t.energy) < equal() && std::abs(a - c) < equal() && std::abs(b - d) < equal() && u.formed.size() + u.broken.size() == t.formed.size() + t.broken.size();
       });
       if (twice) continue;
-      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - E(t.from) < kTrivial && std::abs(E(t.from) - E(t.to)) < 5e-5 && exchanged(at(t.from), at(t.to), false)) ++res_.trivial;
+      if (!trivial && t.formed.empty() && t.broken.empty() && t.energy - E(t.from) < kTrivial && std::abs(E(t.from) - E(t.to)) < equal() && exchanged(at(t.from), at(t.to), false)) ++res_.trivial;
       else res_.selection.push_back(k);
     }
   }
@@ -742,7 +744,7 @@ class Search {
       });
     });
     if (engine_.commit) engine_.commit();
-    fine_ = false;
+    fine_ = false, refined_ = true;
     double shift = 0;
     int failed = 0;
     std::vector<char> done_s(res_.saddles.size(), 0), done_m(res_.minima.size(), 0);
@@ -1199,6 +1201,7 @@ class Search {
   /// Images move against the part of the gradient across the path and are spread evenly along it again every few steps (a
   /// string: with springs a whole band slid to one side of the barrier). Its highest point is found between them later (summit)
   void relax(Band& b) const {
+    const int slot = model_.slot();
     spread(b.x);
     const std::size_t P = b.x.size(), n3 = b.x[0].size();
     const std::ptrdiff_t last = (std::ptrdiff_t)P - 1;
@@ -1211,6 +1214,7 @@ class Search {
     const auto check = [&] {
 #pragma omp parallel for schedule(dynamic, 1)
       for (std::ptrdiff_t kk = 1; kk < last; ++kk) {
+        model_.use(slot);
         const std::size_t k = (std::size_t)kk;
         if (held[k]) continue;
         double sd = 0;
@@ -1239,7 +1243,7 @@ class Search {
     b.settled = false;
     for (int it = 0; it < 600; ++it) {
 #pragma omp parallel for schedule(dynamic, 1)
-      for (std::ptrdiff_t k = 1; k < last; ++k) b.E[(std::size_t)k] = model_.energy(b.x[(std::size_t)k], &g[(std::size_t)k]);
+      for (std::ptrdiff_t k = 1; k < last; ++k) model_.use(slot), b.E[(std::size_t)k] = model_.energy(b.x[(std::size_t)k], &g[(std::size_t)k]);
       double worst = 0, power = 0, vv = 0, ff = 0;
       for (std::size_t k = 1; k + 1 < P; ++k) {
         const Vec tau = tangent(b, k);
@@ -1264,6 +1268,7 @@ class Search {
       }
 #pragma omp parallel for schedule(dynamic, 1)
       for (std::ptrdiff_t kk = 1; kk < last; ++kk) {
+        model_.use(slot);
         const std::size_t k = (std::size_t)kk;
         if (held[k]) continue;
         for (std::size_t i = 0; i < n3; ++i) v[k][i] += dt * F[k][i];
@@ -1280,7 +1285,7 @@ class Search {
     check();
     b.settled = b.settled && std::none_of(held.begin(), held.end(), [](char c) { return c != 0; });
 #pragma omp parallel for schedule(dynamic, 1)
-    for (std::ptrdiff_t k = 1; k < last; ++k) b.E[(std::size_t)k] = model_.energy(b.x[(std::size_t)k], nullptr, &b.sd[(std::size_t)k]);
+    for (std::ptrdiff_t k = 1; k < last; ++k) model_.use(slot), b.E[(std::size_t)k] = model_.energy(b.x[(std::size_t)k], nullptr, &b.sd[(std::size_t)k]);
   }
   /// The largest error of the images and of the places they were stopped on the way to
   static double most(const Band& b) {
@@ -1335,10 +1340,12 @@ class Search {
 
   /// Hessian of the model at x, overall translations and rotations moved to a high curvature
   Matrix hessian(const Vec& x) const {
+    const int slot = model_.slot();
     const std::size_t n3 = x.size();
     Matrix H(n3, n3);
 #pragma omp parallel for schedule(dynamic, 1)
     for (std::ptrdiff_t cc = 0; cc < (std::ptrdiff_t)n3; ++cc) {
+        model_.use(slot);
       const std::size_t c = (std::size_t)cc;
       Vec p(x), m(x), gp, gm;
       p[c] += 2e-3, m[c] -= 2e-3;
@@ -1499,69 +1506,90 @@ class Search {
 
   // ---- one round
 
+  /// What one band or way uphill asks for in a round
+  struct Turn {
+    std::optional<Want> want;
+    Unsure unsure;
+    bool leave = false, flat = false;
+    std::string said;
+  };
+  /// One round of band i on the model of the calling worker; changes nothing but the band
+  void advance(std::size_t i, Turn& t) {
+    Band& b = bands_[i];
+    char c[160];
+    if (b.rounds >= (b.x.empty() ? kWayRounds : kRounds)) {
+      std::snprintf(c, sizeof c, "path: %s %d given up after %d rounds\n", b.x.empty() ? "way uphill" : "band", (int)i, b.rounds);
+      t.said = c, t.leave = true, b.done = true;
+      return;
+    }
+    model_.fit(b.x.empty() ? std::vector<Vec>{b.saddle} : b.x);
+    ++b.rounds;
+    if (b.x.empty()) {
+      const Vec before = b.saddle;
+      b.has_saddle = climb(b);
+      const bool lost = !b.has_saddle && !b.over && normv(moved(b.saddle, -1, before)) < 1e-3;
+      if (lost) std::snprintf(c, sizeof c, "path: way uphill %d given up: it does not move any more, E %.6f\n", (int)i, model_.energy(b.saddle)), t.said = c;
+      if (lost || (b.has_saddle && known_saddle(b.saddle))) b.done = true;
+      else t.want = Want{b.saddle, b.has_saddle ? (int)i : -1, (int)i};
+      return;
+    }
+    relax(b);
+    Vec x, along;
+    const double top = summit(b, x, along);
+    // nothing to climb over between the two; after ten rounds a rise the model can hardly tell from its error (two molecules that
+    // turn beside each other: the search for its top went round in circles)
+    if ((b.rounds > 2 && b.settled && most(b) < 0.5 * po_.path_error && top < std::max(b.E.front(), b.E.back()) + 1e-5) || (b.rounds > 10 && level(b, x, top))) {
+      t.flat = b.done = true;
+      return;
+    }
+    // from the last one if there was one: the band may lose a saddle that is all but found
+    b.has_saddle = b.has_saddle && find_saddle(b.saddle, b.mode);
+    if (!b.has_saddle) {
+      b.saddle = std::move(x), b.mode = std::move(along);
+      b.has_saddle = find_saddle(b.saddle, b.mode);
+    }
+    if (b.has_saddle && known_saddle(b.saddle)) {
+      b.done = true;
+      return;
+    }
+    if (b.has_saddle) {
+      model_.energy(b.saddle, nullptr, &b.saddle_sd);
+      if (b.saddle_sd < kUnsure) t.want = Want{b.saddle, (int)i};
+      else t.unsure.push_back({b.saddle_sd, &b.saddle});
+    } else if (most(b) < kUnsure) {  // the search went where the model knows too little, or in circles: that point tells it the most
+      t.want = Want{b.saddle, -1};
+    }
+    ask(b, t.unsure);
+  }
   void round() {
     ++res_.rounds;
     // at most one per worker at a time, those between two minima first: the others would use up their rounds waiting
     std::vector<char> turn(bands_.size(), 0);
     int active = 0;
     for (const bool point : {false, true})
-      for (std::size_t i = 0; i < bands_.size() && active < std::max(po_.workers, 2); ++i)
+      for (std::size_t i = 0; i < bands_.size() && active < po_.workers; ++i)
         if (!bands_[i].done && bands_[i].x.empty() == point) turn[i] = 1, ++active;
-    std::vector<Vec> focus;
-    for (const Band& b : bands_)
-      if (turn[(std::size_t)(&b - bands_.data())]) b.x.empty() ? focus.push_back(b.saddle) : (void)focus.insert(focus.end(), b.x.begin(), b.x.end());
-    model_.fit(focus);
+    // each on a model of its own, from the points closest to it
+    std::vector<std::size_t> on;
+    for (std::size_t i = 0; i < bands_.size(); ++i)
+      if (turn[i]) on.push_back(i);
+    std::vector<Turn> did(on.size());
+    model_.slots((int)on.size());
+    crew_.run((int)on.size(), [&](int j) {
+      model_.use(j);
+      advance(on[(std::size_t)j], did[(std::size_t)j]);
+      model_.use(0);
+    });
     std::vector<Want> want;
     Unsure unsure;
-    for (std::size_t i = 0; i < bands_.size(); ++i) {
-      Band& b = bands_[i];
-      if (!turn[i]) continue;
-      if (b.rounds >= (b.x.empty() ? kWayRounds : kRounds)) {
-        say("path: %s %d given up after %d rounds\n", b.x.empty() ? "way uphill" : "band", (int)i, b.rounds);
-        leave(b);
-        continue;
-      }
-      if (b.x.empty()) {
-        if ((int)want.size() >= po_.workers) continue;  // its turn comes in the next round
-        ++b.rounds;
-        const Vec before = b.saddle;
-        b.has_saddle = climb(b);
-        const bool lost = !b.has_saddle && !b.over && normv(moved(b.saddle, -1, before)) < 1e-3;
-        const bool asked = std::any_of(want.begin(), want.end(), [&](const Want& w) { return same(w.x, b.saddle, kSameSaddle); });
-        if (lost) say("path: way uphill %d given up: it does not move any more, E %.6f\n", (int)i, model_.energy(b.saddle));
-        if (lost || (b.has_saddle && known_saddle(b.saddle))) b.done = true;
-        else if (!asked) want.push_back({b.saddle, b.has_saddle ? (int)i : -1, (int)i});
-        continue;
-      }
-      relax(b);
-      Vec x, along;
-      const double top = summit(b, x, along);
-      // nothing to climb over between the two; after ten rounds a rise the model can hardly tell from its error (two molecules that
-      // turn beside each other: the search for its top went round in circles)
-      if ((++b.rounds > 2 && b.settled && most(b) < 0.5 * po_.path_error && top < std::max(b.E.front(), b.E.back()) + 1e-5) || (b.rounds > 10 && level(b, x, top))) {
-        edges_.push_back({b.from, b.to, -1});
-        b.done = true;
-        continue;
-      }
-      // from the last one if there was one: the band may lose a saddle that is all but found
-      b.has_saddle = b.has_saddle && find_saddle(b.saddle, b.mode);
-      if (!b.has_saddle) {
-        b.saddle = std::move(x), b.mode = std::move(along);
-        b.has_saddle = find_saddle(b.saddle, b.mode);
-      }
-      if (b.has_saddle && known_saddle(b.saddle)) {
-        b.done = true;
-        continue;
-      }
-      if (b.has_saddle) {
-        model_.energy(b.saddle, nullptr, &b.saddle_sd);
-        const bool asked = std::any_of(want.begin(), want.end(), [&](const Want& w) { return same(w.x, b.saddle, kSameSaddle); });
-        if (b.saddle_sd < kUnsure && !asked && (int)want.size() < po_.workers) want.push_back({b.saddle, (int)i});
-        else if (!asked) unsure.push_back({b.saddle_sd, &b.saddle});
-      }
-      // the search went where the model knows too little, or in circles: that point tells it the most
-      if (!b.has_saddle && most(b) < kUnsure && (int)want.size() < po_.workers) want.push_back({b.saddle, -1});
-      ask(b, unsure);
+    for (std::size_t j = 0; j < on.size(); ++j) {
+      Turn& t = did[j];
+      if (!t.said.empty()) say("%s", t.said.c_str());
+      if (t.leave) leave(bands_[on[j]]);
+      if (t.flat) edges_.push_back({bands_[on[j]].from, bands_[on[j]].to, -1});
+      if (t.want && (int)want.size() < po_.workers && std::none_of(want.begin(), want.end(), [&](const Want& w) { return same(w.x, t.want->x, kSameSaddle); }))
+        want.push_back(std::move(*t.want));
+      unsure.insert(unsure.end(), t.unsure.begin(), t.unsure.end());
     }
     if (std::all_of(bands_.begin(), bands_.end(), [](const Band& b) { return b.done; })) return;
     std::vector<Vec> x;
@@ -2028,7 +2056,7 @@ class Search {
         if (s.saddle >= 0 && (!top || height(s) > height(*top))) top = &s;
       const int highest = top ? top->saddle : -1;
       // one that differs only by equivalent atoms, or by a mirror image on the way, is no other route
-      const bool twice = std::any_of(res_.routes.begin(), res_.routes.end(), [&](const PathRoute& o) { return std::abs(o.barrier - r.barrier) < 2e-5; });
+      const bool twice = std::any_of(res_.routes.begin(), res_.routes.end(), [&](const PathRoute& o) { return std::abs(o.barrier - r.barrier) < equal(); });
       if (!twice) res_.routes.push_back(std::move(r));
       if (highest < 0) break;
       without.insert(highest);
@@ -2052,15 +2080,18 @@ class Search {
     }
     if (bands_.empty()) return;
     for (int turn = 0; turn < kImageRounds; ++turn) {
-      std::vector<Vec> focus;
-      for (const Band& b : bands_) focus.insert(focus.end(), b.x.begin(), b.x.end());
-      model_.fit(focus);
+      model_.slots(po_.workers);
+      crew_.run((int)bands_.size(), [&](int i) {
+        Band& b = bands_[(std::size_t)i];
+        model_.use(i % po_.workers);
+        const std::lock_guard<std::mutex> one(slot_[(std::size_t)(i % po_.workers)]);
+        model_.fit(b.x);
+        relax(b);
+        model_.use(0);
+      });
       Unsure unsure;
       double error = 0;
-      for (Band& b : bands_) {
-        relax(b);
-        ask(b, unsure), error = std::max(error, most(b));
-      }
+      for (Band& b : bands_) ask(b, unsure), error = std::max(error, most(b));
       if (error < po_.path_error || full()) break;
       std::vector<Vec> x;
       fill(x, unsure, 0.5 * po_.path_error);
@@ -2136,7 +2167,8 @@ class Search {
   std::vector<std::pair<int, int>> products_;  // minima behind the top of a scan uphill: from which minimum, which
   std::map<std::pair<int, int>, int> tried_;  // paths started between two minima
   PathResult res_;
-  bool fine_ = false;  // refine
+  bool fine_ = false, refined_ = false;  // refine
+  std::vector<std::mutex> slot_{(std::size_t)po_.workers};
   double vibrations_ = 0, energies_ = 0, begun_ = omp_get_wtime();
   std::string note_;
 };

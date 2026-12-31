@@ -67,7 +67,8 @@ and `geometry`; transition states also `from`, `to`, `curvature`, `imaginary_fre
    weakly towards the middle of the neighbours in space. Without the pull a structure and its mirror image are the same point. Further paths
    (`explore`) run over a randomly displaced middle.
 3. **Model.** A Gaussian process of the energy is trained on every energy and gradient computed, in the scaled inverse distances `(R_i + R_j) / r_ij`
-   (Koistinen et al., J. Chem. Theory Comput. 15, 6738 (2019)). All starting paths share it.
+   (Koistinen et al., J. Chem. Theory Comput. 15, 6738 (2019)). All paths share the points; each has weights of its own from the points closest to it, computed
+   beside each other by the workers. One set of weights for four paths left too few points for each: half the transition states of a network were lost.
 4. **On the model** the images move against the gradient across the path and are spread evenly again every five steps. An image stops where the
    model's standard deviation exceeds 0.03 hartree. From the highest point, between the images too, a partitioned RFO search climbs to the
    transition state.
@@ -156,8 +157,8 @@ exponential of the same length was several times worse.
 - Two arrangements of the same separate molecules (same bonds, same structure of each, within 3 kcal/mol) count as connected, and no transition state between them
   is searched: such surfaces are flat and full of minima.
 - No external field, point charges or other terms fixed in space.
-- The model takes 4000 rows (energies and gradient components), but at least 40 points and 10 more than the images of the paths it works on (at most one
-  path per worker): above about 100 atoms its own cost grows to that of a gradient.
+- A model takes 2500 rows (energies and gradient components), but at least 40 points and 10 more than the images of its path: above about 60 atoms its own cost
+  grows to that of a gradient.
 - With OpenBLAS the workers share one thread count for BLAS; with MKL each has its own. The search was tested with MKL only.
 
 ## Relaxed scans
