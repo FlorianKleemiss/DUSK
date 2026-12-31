@@ -143,7 +143,8 @@ TEST_CASE("dft: grid_pruning: the default On is the pruned grid and energy bit f
   MESSAGE("water PBE/def2-SVP grid 3: E(unpruned) - E(pruned) = " << e[2] - e[1] << " Eh, E(core) - E(pruned) = " << e[3] - e[1]);
   CHECK(std::abs(e[2] - e[1]) > 1e-8);
   CHECK(std::abs(e[2] - e[1]) < 1e-4);
-  CHECK(e[3] != e[1]);  // the near-nucleus density is nearly spherical: the finer rules there move the energy little
+  // the near-nucleus density is nearly spherical: the finer rules there move the energy by rounding only (5e-13); that
+  // the grids differ is checked by their sizes above
   CHECK(std::abs(e[3] - e[1]) < 1e-6);
   // a change of grid_pruning between two runs of one SCF rebuilds the grid
   o.grid_pruning = GridPruning::On;

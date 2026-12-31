@@ -2,6 +2,8 @@
 // docs/cosx.md has the formulas and the API.
 #pragma once
 
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -37,11 +39,27 @@ class CosxBuilder final : public JKBuilder {
 
   /// Options::cosx_grid_schedule: the builder of the coarse grid (K only). While set_low_precision(true) holds, the K of
   /// build() / build_occ() comes from it (J and the non-symmetric and response builds stay on this grid).
-  void set_coarse(std::unique_ptr<CosxBuilder> coarse) { coarse_ = std::move(coarse); }
+  /// Its matrix products run in single precision: early iterations and density changes.
+  void set_coarse(std::unique_ptr<CosxBuilder> coarse) {
+    coarse_ = std::move(coarse), coarse_tau_ = coarse_->exec_.screening.threshold, coarse_->single_ = true;
+    coarse_->exec_.single_below = std::numeric_limits<double>::infinity();
+  }
   bool set_low_precision(bool on) override { return coarse_on_ = on && coarse_ != nullptr; }
+  bool set_differences(bool on) override {
+    if (coarse_) coarse_->set_k_threshold(on ? exec_.screening.threshold / share_ : coarse_tau_);
+    return coarse_on_ = on && coarse_ != nullptr;
+  }
   const CosxBuilder* coarse() const { return coarse_.get(); }
+  /// The energy takes only the part c of K (a hybrid): the build on the final grid is screened 1/c times as loosely, for the
+  /// same error of the energy as in HF. Not the coarse grid: its noise costs iterations (100 atoms def2-TZVP B3LYP: 16
+  /// instead of 13). Once per builder.
+  void set_share(double c) {
+    share_ = 1 / std::clamp(c, 0.1, 1.0);
+    exec_.screening.threshold *= share_, exec_.single_below *= share_;
+  }
   /// Screening threshold of the K contraction (bite's |A| |F| bound per pair and point).
   void set_k_threshold(double t) { exec_.screening.threshold = t; }
+  void set_single_below(double b) { exec_.single_below = b; }
   std::shared_ptr<const bite::PointPotentialPlan> plan() const { return plan_; }
   /// The J builder (null for a short-range builder) and the operator of K (bite::ExecOptions::omega).
   JKBuilder* j_builder() const { return j_.get(); }
@@ -84,7 +102,8 @@ class CosxBuilder final : public JKBuilder {
   std::size_t batch_;
   bool fit_;
   bool response_ = false;
-  bool coarse_on_ = false;
+  bool coarse_on_ = false, single_ = false;
+  double coarse_tau_ = 0, share_ = 1;
   double fit_eig_[2] = {0, 0};
   Matrix P_;
   std::shared_ptr<const bite::PointPotentialPlan> plan_;

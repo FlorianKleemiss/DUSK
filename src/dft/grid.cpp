@@ -162,7 +162,7 @@ std::vector<double> expand(const double (&gen)[N][4]) {
 }
 
 // Becke cell function s(nu), three iterations of p(x) = 1.5 x - 0.5 x^3
-double becke_s(double nu) {
+inline double becke_s(double nu) {
   for (int k = 0; k < 3; ++k) nu = 1.5 * nu - 0.5 * nu * nu * nu;
   return 0.5 * (1 - nu);
 }
@@ -189,7 +189,7 @@ void partition(const Molecule& mol, std::vector<double>& R, std::vector<double>&
 }
 
 // becke_s(nu) and its derivative ds/dnu in one pass (the same iterates as becke_s: s is bit-identical to it)
-double becke_s_ds(double nu, double& ds) {
+inline double becke_s_ds(double nu, double& ds) {
   double d = 1;
   for (int k = 0; k < 3; ++k) d *= 1.5 * (1 - nu * nu), nu = 1.5 * nu - 0.5 * nu * nu * nu;
   ds = -0.5 * d;
@@ -283,41 +283,77 @@ Grid make_grid(const Molecule& mol, int level, int threads, int radial_points, G
     }
   }
   const std::ptrdiff_t ncand = (std::ptrdiff_t)cw.size();
-  std::vector<double> wt(ncand);
+  std::vector<double> wt(ncand), aji(na * na);  // aji: aij by columns
+  for (std::size_t i = 0; i < na; ++i)
+    for (std::size_t j = 0; j < na; ++j) aji[j * na + i] = aij[i * na + j];
   OmpExceptions ex;  // bad_alloc of a thread's buffers ends the build with the exception, not the process
 #pragma omp parallel num_threads(threads > 0 ? threads : omp_get_max_threads())
   {
     std::vector<double> d, P;  // empty if the allocation failed: then every body is skipped
     std::vector<std::size_t> near;
+    std::vector<int> alive;
     ex.run([&] {
       omp_fault_point(3);
-      d.resize(na), P.resize(na), near.resize(na);
+      d.resize(na), P.resize(na), near.resize(na), alive.resize(na);
     });
 #pragma omp for schedule(static)
     for (std::ptrdiff_t k = 0; k < ncand; ++k) ex.run([&] {
       const double* p = &cxyz[3 * k];
       for (std::size_t j = 0; j < na; ++j) {
         const auto& q = mol.atoms[j].position;
-        d[j] = std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+        const double x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
+        d[j] = std::sqrt(x * x + y * y + z * z);
         near[j] = j;
       }
-      // the cell product of atom i2 over the other atoms, nearest to the point first: a far atom's product falls below
-      // 1e-30 after a few factors (s(mu) ~ 1e-7 at mu = 0.9) and is not refined further. That moves sum by < 1e-30 per
-      // atom against the products of the atoms near the point, and a weight cw P / sum that small is dropped below anyway.
+      // the cell product of atom i2 over the other atoms, first over the 16 nearest to the point: a far atom's product falls
+      // below 1e-24 after a few factors (s(mu) ~ 1e-7 at mu = 0.9) and is left out. That moves sum by < 1e-24 per atom
+      // against the products of the atoms near the point, and a weight cw P / sum that small is dropped below anyway.
       // Was the full O(natom^2) product per point; sucrose's grid is unchanged to 16 digits (test "dft: Becke weights")
-      std::sort(near.begin(), near.end(), [&](std::size_t a, std::size_t b) { return d[a] < d[b]; });
-      double sum = 0;
-      for (std::size_t i2 = 0; i2 < na; ++i2) {
-        double Pi = 1;
-        for (std::size_t o = 0; o < na && Pi > 1e-30; ++o) {
-          const std::size_t j = near[o];
-          if (j == i2) continue;
-          const double mu = (d[i2] - d[j]) * rinv[i2 * na + j];
-          Pi *= becke_s(mu + aij[i2 * na + j] * (1 - mu * mu));
+      const std::size_t nn = std::min<std::size_t>(na, 16);
+      std::partial_sort(near.begin(), near.begin() + nn, near.end(), [&](std::size_t a, std::size_t b) { return d[a] < d[b]; });
+      // One near atom at a time over all atoms still above 1e-24 (the factors of each in the same order), and nothing more
+      // for a point whose own atom fell below.
+      std::fill(P.begin(), P.end(), 1.0);
+      std::size_t na_alive = na;
+      for (std::size_t i = 0; i < na; ++i) alive[i] = (int)i;
+      for (std::size_t o = 0; o < nn && P[catom[k]] > 1e-24; ++o) {
+        const std::size_t j = near[o];
+        const double *rj = &rinv[j * na], *aj = &aji[j * na], dj = d[j], Pj = P[j];
+#pragma omp simd
+        for (std::size_t a = 0; a < na_alive; ++a) {
+          const int i = alive[a];
+          const double mu = (d[i] - dj) * rj[i];
+          P[i] *= becke_s(mu + aj[i] * (1 - mu * mu));
         }
-        P[i2] = Pi;
-        sum += Pi;
+        P[j] = Pj;
+        std::size_t m = 0;
+        for (std::size_t a = 0; a < na_alive; ++a)
+          if (P[alive[a]] > 1e-24) alive[m++] = alive[a];
+        na_alive = m;
       }
+      if (!(P[catom[k]] > 1e-24)) return;  // wt[k] = 0
+      const auto product = [&](std::size_t i2) {
+        const double *ri = &rinv[i2 * na], *ai = &aij[i2 * na], di = d[i2];
+        const auto part = [&](std::size_t lo, std::size_t hi) {
+          double q = 1;
+#pragma omp simd reduction(* : q)
+          for (std::size_t j = lo; j < hi; ++j) {
+            const double mu = (di - d[j]) * ri[j];
+            q *= becke_s(mu + ai[j] * (1 - mu * mu));
+          }
+          return q;
+        };
+        return part(0, i2) * part(i2 + 1, na);
+      };
+      // the products only shrink from here: an atom below 1e-20 of the own atom's final one cannot move the sum
+      const double own = product(catom[k]);
+      double sum = 0;
+      for (std::size_t a = 0; a < na_alive; ++a) {
+        const std::size_t i2 = alive[a];
+        if (i2 == catom[k]) sum += own;
+        else if (P[i2] > 1e-20 * own) sum += product(i2);
+      }
+      P[catom[k]] = own;
       wt[k] = cw[k] * P[catom[k]] / sum;
     });
   }
@@ -390,7 +426,8 @@ void becke_weight_gradient(const Molecule& mol, const Grid& G, const std::vector
       const std::size_t A = (std::size_t)G.atom[k];
       for (std::size_t j = 0; j < na; ++j) {
         const auto& q = mol.atoms[j].position;
-        d[j] = std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+        const double x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
+        d[j] = std::sqrt(x * x + y * y + z * z);
         for (int c = 0; c < 3; ++c) u[3 * j + c] = d[j] > 0 ? (p[c] - q[c]) / d[j] : 0.0;
         near[j] = j;
       }

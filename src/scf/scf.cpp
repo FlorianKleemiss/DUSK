@@ -47,6 +47,12 @@ constexpr double kOrthonormalDensity = 1e-4;
 // that did not halve the commutator
 constexpr double kCoarseHessian = 1e-3;
 constexpr int kCoarsePatience = 4;
+// below these commutators only: the stale rule for the COSX grid (a metal complex may take iterations at 0.1 to 1 to get
+// going) and no line search after a cleared history
+constexpr double kCosxStale = 1e-2, kLineSearchComm = 1e-2;
+// commutator thresholds from here on take K of the late density changes from the coarse COSX grid (FockModel::coarse_differences);
+// tighter runs (finite differences, response) stay on the final grid
+constexpr double kCosxDifferences = 1e-6;
 constexpr int kPatience = 10;
 // a cold start is not lost by kLostRise before iteration kLostFrom: ferrocene, Ni(CO)4 and MnO4- PBE overshoot once at
 // iteration 3 and DIIS brings them back (24 s with the hand-over, 7 s without, ferrocene def2-TZVP)
@@ -530,8 +536,9 @@ Result SCF::Impl::run() {
   // NoSpherA2's ladder DIIS < SOSCF < TRAH and its safeguards. cold: no orbitals to start from (rescues allowed);
   // canonical: C diagonalises F (after a confirmation iteration)
   bool soscf_on = false, cold = !started, canonical = false, checked = false;
-  bool cosx_coarse = opt.jk == JKMethod::COSX && opt.cosx_grid_schedule && !started;  // Options::cosx_grid_schedule
+  bool cosx_coarse = opt.jk == JKMethod::COSX && opt.cosx_grid_schedule && model.exchange_full() != 0;  // Options::cosx_grid_schedule
   bool xc_coarse = model.xc() && opt.xc_coarse_level > 0 && opt.xc_coarse_level < opt.grid_level && !started;
+  model.coarse_differences = false;
   model.coarse_xc = xc_coarse;  // Options::xc_coarse_level
   const bool coarse_h = model.xc() && opt.xc_coarse_level > 0 && opt.xc_coarse_level < opt.grid_level;
   bool xc_corrected = false;
@@ -579,6 +586,20 @@ Result SCF::Impl::run() {
     comm = 0;
     const Matrix Fe = rohf ? effective_fock() : Matrix();  // ROHF (experimental): the commutator of Fe with each spin density
     for (int s = 0; s < ns; ++s) {
+      if (evec && d_from_c && !rohf && !c.commutator_ao) {  // D = Co Co^T: products over the occupied orbitals only
+        const Matrix Co = occupied(C[s], nocc[s]), FC = la::gemm(F[s], false, Co, false);
+        const Matrix A = la::gemm(la::gemm(X, true, FC, false), false, la::gemm(X, true, la::gemm(S, false, Co, false), false), true);
+        const std::size_t at = evec->size(), m = A.rows;
+        evec->resize(at + m * m);
+        for (std::size_t i = 0; i < m; ++i)
+          for (std::size_t j = 0; j < m; ++j) comm = std::max(comm, std::abs((*evec)[at + i * m + j] = A(i, j) - A(j, i)));
+        const Matrix M = la::gemm(FC, true, C[s], false);
+        double gs = 0;
+        for (int i = 0; i < nocc[s]; ++i)
+          for (std::size_t a = nocc[s]; a < M.cols; ++a) gmax = std::max(gmax, std::abs(M(i, a))), gs += M(i, a) * M(i, a);
+        gsq += uhf ? gs : 4 * gs;
+        continue;
+      }
       const Matrix FDS = la::gemm(la::gemm(rohf ? Fe : F[s], false, D[s], false), false, S, false);
       Matrix err = FDS;
       for (std::size_t i = 0; i < n; ++i)
@@ -674,11 +695,12 @@ Result SCF::Impl::run() {
     for (int s = 0; s < ns && d_from_c; ++s) Co.push_back(occupied(C[s], nocc[s]));
     // Options::ri_mixed_precision: single-precision K in DIIS iterations while the last commutator was far above its
     // threshold (the first iteration of a cold start too); such an iteration is never the converged one
-    model.low_precision_k = opt.ri_mixed_precision && !second && !soscf_on &&
+    model.low_precision_k = opt.ri_mixed_precision && opt.jk != JKMethod::COSX && !second && !soscf_on &&
                             (it == 1 ? !started : comm_last > std::max(kMixedComm, kMixedFactor * c.commutator));
     // Options::cosx_grid_schedule: the coarse grid ends for good; the final grid's energies start a new search for the
     // lowest one (the two grids differ by more than the energy-rise checks allow)
-    if (cosx_coarse && (second || soscf_on || (it > 1 && comm_last <= kCosxSwitch))) {
+    const bool stale = it - patience_it >= kCoarsePatience;
+    if (cosx_coarse && (second || soscf_on)) {
       cosx_coarse = false;
       bestE = patience_comm = min_comm = inf, patience_it = it;
       cosx_first_fine = true;
@@ -690,7 +712,6 @@ Result SCF::Impl::run() {
     // fixed correction, or ends here (last_coarse)
     const bool xc_shifts = opt.xc_grid_final > 0 && !rohf && !second && !soscf_on;
     bool shifted = false, last_coarse = false;
-    const bool stale = it - patience_it >= kCoarsePatience;
     if (xc_coarse && xc_shifts && it > 1 && (stale || comm_last <= (xc_corrected ? opt.xc_grid_final : opt.xc_grid_switch))) {
       last_coarse = stale || xc_corrected || comm_last <= opt.xc_grid_final;
       model.correct_xc = shifted = xc_corrected = true;
@@ -705,17 +726,17 @@ Result SCF::Impl::run() {
     model.occ_only_k = occ_k && !second && !soscf_on && it > 1;  // the first step needs all of K(D)
     double E = model.build(D, full, F, &r.components, true, d_from_c ? &Co : nullptr);
     model.low_precision_k = model.occ_only_k = false;
-    const bool built_low = model.last_low;
+    bool built_low = model.last_low;
 
-    if (shifted) {  // the stored Fock matrices and their commutators as the final grid would have given them
+    auto shift_diis = [&](const std::vector<Matrix>& dF) {  // the stored Fock matrices and their commutators as the final grid would have given them
       std::vector<double> df;
-      for (const Matrix& v : model.xc_shift) df.insert(df.end(), v.a.begin(), v.a.end());
+      for (const Matrix& v : dF) df.insert(df.end(), v.a.begin(), v.a.end());
       diis.shift(df, [&](const std::vector<double>& d, std::vector<double>& e) {
         std::size_t at = 0;
         for (int s = 0; s < ns; ++s) {
           Matrix Ds(n, n);
           std::copy(d.begin() + s * n * n, d.begin() + (s + 1) * n * n, Ds.a.begin());
-          const Matrix V = la::gemm(la::gemm(model.xc_shift[s], false, Ds, false), false, S, false);
+          const Matrix V = la::gemm(la::gemm(dF[s], false, Ds, false), false, S, false);
           Matrix err = V;
           for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = 0; j < n; ++j) err(i, j) -= V(j, i);
@@ -723,11 +744,29 @@ Result SCF::Impl::run() {
           for (double v : err.a) e[at++] += v;
         }
       });
+    };
+    if (shifted) {
+      shift_diis(model.xc_shift);
       if (last_coarse) xc_coarse = model.coarse_xc = false;
     }
     std::vector<double> fvec, dvec, evec;
     double comm = 0, grad = 0;
     measure(&evec, comm, grad);
+    // Options::cosx_grid_schedule: at this density K once in full on the final grid; later changes of it come from the
+    // coarse one again (their first-order energy from this K: FockModel::build). Below kCosxSwitch when it no longer falls to 0.4 of the last (at 0.5 and 0.3 kCosxSwitch 100 atoms HF/def2-TZVP missed both by 1 % and drifted on the noise of the coarse grid: 21 iterations instead of 12), and when the commutator has stopped falling below kCosxStale: the coarse grid's screening noise
+    // grows with S^-1/2 (1.2e-4 for 1700 functions def2-TZVP, above kCosxSwitch: HF went to second order, 4022 s)
+    if (cosx_coarse && it > 1 && (comm <= 0.5 * kCosxSwitch || (comm <= kCosxSwitch && comm > 0.4 * comm_last) || (stale && comm < kCosxStale))) {
+      std::vector<Matrix> dF;
+      const double de = model.final_exchange(D, F, dF);
+      E += de, r.components["exchange"] += de;
+      shift_diis(dF);
+      evec.clear();
+      measure(&evec, comm, grad);
+      cosx_coarse = built_low = false;
+      model.coarse_differences = c.commutator >= kCosxDifferences;
+      bestE = patience_comm = min_comm = inf, patience_it = it_full0 = it;
+      if (opt.verbosity >= 1) std::printf("     COSX: exchange of the final grid\n");
+    }
     // Options::cosx_grid_schedule: the coarse-grid Fock matrices leave the DIIS subspace when the first final-grid
     // iteration did not lower the commutator by a fifth (the grids differ by more than the commutator left: water
     // aug-cc-pVTZ, kept, held it at 3e-4 for three iterations; alanine def2-SVP, dropped, cost one iteration)
@@ -1081,7 +1120,7 @@ Result SCF::Impl::run() {
     // Kept, they held the commutator at ~5e-7 (water, damped: 20 iterations instead of 18); dropped at the first double
     // iteration, the restarted subspace cost 1-2 iterations where they did no harm (ferrocene B3LYP: 16 instead of 14)
     if (!built_low && !xc_coarse && diis.has_rough() && comm > kMixedStall * comm_prev) diis.drop_rough();
-    diis.push(std::move(fvec), std::move(dvec), std::move(evec), built_low);
+    diis.push(std::move(fvec), std::move(dvec), std::move(evec), built_low && opt.jk != JKMethod::COSX);
     // ROHF: CDIIS alone, ADIIS's energy model takes F as dE/dD
     const std::vector<double> fx = opt.adiis && !rohf && comm > opt.adiis_threshold ? diis.adiis() : diis.cdiis();
     tdiis.reset();
@@ -1102,14 +1141,15 @@ Result SCF::Impl::run() {
     // Meta-GGA (issue #37): the XC kernel is the secant over D +- kStepSecant step, not the local derivative at D,
     // which for r2SCAN (alanine def2-TZVP) gives a curvature of -3.3 along a step whose energy curvature is +15;
     // the full step then raised E by 7 Eh and sent the run to second order (25x the time). LDA/GGA keep fxc.
-    if (diis.size() == 1 && damp == 0) {
+    // Near convergence (a history cleared at a grid switch) the full step is right and the response build only costs.
+    if (diis.size() == 1 && damp == 0 && (it == 1 || comm > kLineSearchComm || opt.diis_size == 1)) {
       std::vector<Matrix> step = Dn, dF, Cn;
       for (int s = 0; s < ns; ++s) Cn.push_back(occupied(C[s], nocc[s]));
       bool stepped = false;
       for (int s = 0; s < ns; ++s) la::axpy(step[s], -1.0, D[s]);
       {
         const LowK low{cosx_coarse || (opt.guess_rank_cut > 0 && opt.jk != JKMethod::COSX && model.jk()->prefers_orbitals()) ? model.jk() : nullptr};  // Options::cosx_grid_schedule: the coarse grid's K
-        stepped = occ_k && !cosx_coarse && model.step_response(D, Dn, Cn, dF, kStepSecant);
+        stepped = (occ_k || opt.jk == JKMethod::COSX) && model.step_response(D, Dn, Cn, dF, kStepSecant);
         if (!stepped) model.response(D, step, dF, true, kStepSecant);  // a step length: exact, not part of the Hessian products
       }
       double slope = 0, curv = 0;

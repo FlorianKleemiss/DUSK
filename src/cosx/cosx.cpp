@@ -31,11 +31,12 @@ bite::ExecOptions cosx_exec(const Options& opt, double omega) {
 // the plan's pair data within a quarter of memory_mb (bite rebuilds the pairs beyond it per call, same results)
 std::size_t plan_budget(const Options& opt) { return static_cast<std::size_t>(0.25 * opt.memory_mb * 1048576.0); }
 
-// points per batch: X, F and G (npts x nbf each) within an eighth of memory_mb, 64 .. 8192
+// points per batch: F and G (npts x nbf each) within an eighth of memory_mb, 128 .. 32768, whole windows (the threads
+// wait for each other after every batch: 8192 points are 4 windows for each of 16 threads)
 std::size_t batch_points(const Options& opt, std::size_t nbf) {
-  const double per_point = 3.0 * 8.0 * (double)std::max<std::size_t>(nbf, 1);
+  const double per_point = 2.0 * 8.0 * (double)std::max<std::size_t>(nbf, 1);
   const double n = 0.125 * opt.memory_mb * 1048576.0 / per_point;
-  return static_cast<std::size_t>(std::clamp(n, 64.0, 8192.0));
+  return static_cast<std::size_t>(std::clamp(n, 128.0, 32768.0)) / 128 * 128;
 }
 
 // AO values of points [p0, p0 + np) into X (np x nbf, row-major), threads over chunks of 64 points
@@ -49,6 +50,57 @@ void ao_rows(const bite::Basis& basis, const double* xyz, std::size_t np, double
       const std::size_t a = (std::size_t)c * kChunk, m = std::min(kChunk, np - a);
       bite::ao_values(basis, m, xyz + 3 * a, 0, X + a * n);
     });
+  ex.rethrow();
+}
+
+// A window of 128 consecutive points with the functions that reach it: |chi| > kAoZero at one of its points at least.
+// Grid points come in compact blocks, so most functions vanish there (476 atoms def2-SVP: 7 % are left).
+struct AoWindow {
+  std::size_t np = 0;            // points
+  std::vector<std::size_t> col;  // the functions, ascending
+  std::vector<double> x;         // np x col.size(), row-major
+  std::vector<float> xf;         // x for the products in single precision (else empty)
+  const float* data(float) const { return xf.data(); }
+  const double* data(double) const { return x.data(); }
+};
+inline void gemm(CBLAS_TRANSPOSE ta, std::size_t m, std::size_t n, std::size_t k, const double* a, std::size_t lda, const double* b,
+                 std::size_t ldb, double* c, std::size_t ldc) {
+  cblas_dgemm(CblasRowMajor, ta, CblasNoTrans, (int)m, (int)n, (int)k, 1.0, a, (int)lda, b, (int)ldb, 0.0, c, (int)ldc);
+}
+inline void gemm(CBLAS_TRANSPOSE ta, std::size_t m, std::size_t n, std::size_t k, const float* a, std::size_t lda, const float* b,
+                 std::size_t ldb, float* c, std::size_t ldc) {
+  cblas_sgemm(CblasRowMajor, ta, CblasNoTrans, (int)m, (int)n, (int)k, 1.0f, a, (int)lda, b, (int)ldb, 0.0f, c, (int)ldc);
+}
+constexpr std::size_t kWindow = 128;
+constexpr double kAoZero = 1e-12;
+
+void ao_windows(const bite::Basis& basis, const double* xyz, std::size_t np, std::vector<AoWindow>& win, int threads,
+                bool single = false) {
+  const std::size_t n = basis.nbf();
+  win.resize((np + kWindow - 1) / kWindow);
+  OmpExceptions ex;
+#pragma omp parallel num_threads(threads)
+  {
+    std::vector<double> buf(kWindow * n), mx(n);
+#pragma omp for schedule(dynamic)
+    for (std::ptrdiff_t c = 0; c < (std::ptrdiff_t)win.size(); ++c)
+      ex.run([&] {
+        AoWindow& w = win[c];
+        w.np = std::min(kWindow, np - (std::size_t)c * kWindow);
+        bite::ao_values(basis, w.np, xyz + 3 * (std::size_t)c * kWindow, 0, buf.data());
+        std::fill(mx.begin(), mx.end(), 0.0);
+        for (std::size_t g = 0; g < w.np; ++g)
+          for (std::size_t u = 0; u < n; ++u) mx[u] = std::max(mx[u], std::abs(buf[g * n + u]));
+        w.col.clear();
+        for (std::size_t u = 0; u < n; ++u)
+          if (mx[u] > kAoZero) w.col.push_back(u);
+        const std::size_t m = w.col.size();
+        w.x.resize(w.np * m);
+        for (std::size_t g = 0; g < w.np; ++g)
+          for (std::size_t k = 0; k < m; ++k) w.x[g * m + k] = buf[g * n + w.col[k]];
+        w.xf.assign(w.x.begin(), single ? w.x.end() : w.x.begin());
+      });
+  }
   ex.rethrow();
 }
 
@@ -72,10 +124,10 @@ void ao_rows_d1(const bite::Basis& basis, const double* xyz, std::size_t np, dou
   ex.rethrow();
 }
 
-// F = W X Dl (rows of X in chunks of 64; w null: W = 1) and K~ += X^T G (columns of K~ in blocks of 32): sequential dgemms in our own
-// parallel region, as the XC code does. A threaded BLAS call between the OpenMP regions of ao_rows and bite made the
-// COSX tests 10x slower with OpenBLAS + libgomp (config B) in a 16-cpu job (threads contending); fixed block sizes also
-// make the result independent of the thread count.
+// F = W X Dl, rows of X in chunks of 64 (w null: W = 1): sequential dgemms in our own parallel region, as the XC code
+// does. A threaded BLAS call between the OpenMP regions of ao_rows and bite made the COSX tests 10x slower with
+// OpenBLAS + libgomp (config B) in a 16-cpu job (threads contending); fixed block sizes also make the result
+// independent of the thread count.
 void weighted_rows(const double* X, const double* Dl, const double* w, std::size_t nb, std::size_t n, double* F,
                    int threads) {
   constexpr std::size_t kChunk = 64;
@@ -97,18 +149,88 @@ void weighted_rows(const double* X, const double* Dl, const double* w, std::size
   }
 }
 
-void add_xt_g(const double* X, const double* G, std::size_t nb, std::size_t n, double* Kt, int threads) {
-  constexpr std::size_t kCols = 32;
-  const std::ptrdiff_t nblk = (std::ptrdiff_t)((n + kCols - 1) / kCols);
-  blas::ThreadScope serial_blas(1);  // BLAS sequential in our region (OpenBLAS: one global count)
+// F = W X Dl with X in windows, the products in the precision of Dl
+template <class R>
+void weighted_rows(const std::vector<AoWindow>& win, const R* Dl, const double* w, std::size_t n, double* F, int threads) {
+  blas::ThreadScope serial_blas(1);
 #pragma omp parallel num_threads(threads)
   {
     const int saved = blas::set_num_threads_local(1);
+    std::vector<R> d, f(kWindow * n);
+#pragma omp for schedule(dynamic)
+    for (std::ptrdiff_t c = 0; c < (std::ptrdiff_t)win.size(); ++c) {
+      const AoWindow& a = win[c];
+      const std::size_t m = a.col.size(), g0 = (std::size_t)c * kWindow;
+      std::fill(f.begin(), f.end(), R(0));
+      d.resize(m * n);
+      for (std::size_t k = 0; k < m; ++k) std::copy_n(Dl + a.col[k] * n, n, d.data() + k * n);
+      if (m) gemm(CblasNoTrans, a.np, n, m, a.data(R()), m, d.data(), n, f.data(), n);
+      for (std::size_t g = 0; g < a.np; ++g)
+        for (std::size_t k = 0; k < n; ++k) F[(g0 + g) * n + k] = w[g0 + g] * f[g * n + k];
+    }
+    blas::set_num_threads_local(saved);
+  }
+}
+
+// K~ += X^T G: blocks of columns of K~ over the threads, the windows in order within each (no K~ per thread, and the
+// sum does not depend on the thread count). A window's part of G is zero where screening left no pair. R: the precision
+// of the products, their sum is double
+template <class R>
+void add_xt_g(const std::vector<AoWindow>& win, const double* G, std::size_t n, double* Kt, int threads) {
+  const std::size_t cols = n < 2048 ? 32 : 64;
+  blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(threads)
+  {
+    const int saved = blas::set_num_threads_local(1);
+    std::vector<R> t, gc(kWindow * cols);
 #pragma omp for schedule(dynamic, 1)
-    for (std::ptrdiff_t b = 0; b < nblk; ++b) {
-      const std::size_t c0 = (std::size_t)b * kCols, m = std::min(kCols, n - c0);
-      cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)n, (int)m, (int)nb, 1.0, X, (int)n, G + c0, (int)n, 1.0,
-                  Kt + c0, (int)n);
+    for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)((n + cols - 1) / cols); ++b) {
+      const std::size_t c0 = (std::size_t)b * cols, nc = std::min(cols, n - c0);
+      t.resize(n * nc);
+      for (std::size_t c = 0; c < win.size(); ++c) {
+        const AoWindow& a = win[c];
+        const std::size_t m = a.col.size();
+        const double* gw = G + c * kWindow * n + c0;
+        double mx = 0;
+        for (std::size_t g = 0; g < a.np; ++g)
+          for (std::size_t v = 0; v < nc; ++v) gc[g * nc + v] = (R)gw[g * n + v], mx = std::max(mx, std::abs(gw[g * n + v]));
+        if (!m || mx == 0) continue;
+        gemm(CblasTrans, m, nc, a.np, a.data(R()), m, gc.data(), nc, t.data(), nc);
+        for (std::size_t k = 0; k < m; ++k) {
+          double* r = Kt + a.col[k] * n + c0;
+          for (std::size_t v = 0; v < nc; ++v) r[v] += t[k * nc + v];
+        }
+      }
+    }
+    blas::set_num_threads_local(saved);
+  }
+}
+
+// S_n += X^T W X, blocks of 64 columns as in add_xt_g
+void add_xt_w_x(const std::vector<AoWindow>& win, const double* w, std::size_t n, double* Sn, int threads) {
+  constexpr std::size_t kCols = 64;
+  blas::ThreadScope serial_blas(1);
+#pragma omp parallel num_threads(threads)
+  {
+    const int saved = blas::set_num_threads_local(1);
+    std::vector<double> wx, t;
+#pragma omp for schedule(dynamic, 1)
+    for (std::ptrdiff_t b = 0; b < (std::ptrdiff_t)((n + kCols - 1) / kCols); ++b) {
+      const std::size_t c0 = (std::size_t)b * kCols;
+      for (std::size_t c = 0; c < win.size(); ++c) {
+        const AoWindow& a = win[c];
+        const std::size_t m = a.col.size();
+        const std::size_t k0 = std::lower_bound(a.col.begin(), a.col.end(), c0) - a.col.begin();
+        const std::size_t nk = std::lower_bound(a.col.begin(), a.col.end(), c0 + kCols) - a.col.begin() - k0;
+        if (!nk) continue;
+        wx.resize(a.np * nk), t.resize(m * nk);
+        for (std::size_t g = 0; g < a.np; ++g)
+          for (std::size_t k = 0; k < nk; ++k) wx[g * nk + k] = w[c * kWindow + g] * a.x[g * m + k0 + k];
+        cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)m, (int)nk, (int)a.np, 1.0, a.x.data(), (int)m, wx.data(),
+                    (int)nk, 0.0, t.data(), (int)nk);
+        for (std::size_t i = 0; i < m; ++i)
+          for (std::size_t k = 0; k < nk; ++k) Sn[a.col[i] * n + a.col[k0 + k]] += t[i * nk + k];
+      }
     }
     blas::set_num_threads_local(saved);
   }
@@ -137,14 +259,10 @@ CosxBuilder::CosxBuilder(const bite::Basis& basis, std::vector<double> points, s
   // S_n = X^T W X over the grid; P = S_n^-1 S
   const std::size_t n = basis_.nbf(), np = w_.size();
   Matrix Sn(n, n);
-  std::vector<double> X(batch_ * n), WX(batch_ * n);
+  std::vector<AoWindow> win;
   for (std::size_t p0 = 0; p0 < np; p0 += batch_) {
-    const std::size_t nb = std::min(batch_, np - p0);
-    ao_rows(basis_, &xyz_[3 * p0], nb, X.data(), threads_);
-    for (std::size_t g = 0; g < nb; ++g)
-      for (std::size_t m = 0; m < n; ++m) WX[g * n + m] = w_[p0 + g] * X[g * n + m];
-    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int)n, (int)n, (int)nb, 1.0, X.data(), (int)n, WX.data(), (int)n,
-                1.0, Sn.data(), (int)n);
+    ao_windows(basis_, &xyz_[3 * p0], std::min(batch_, np - p0), win, threads_);
+    add_xt_w_x(win, &w_[p0], n, Sn.data(), threads_);
   }
   bite::ExecOptions e = cosx_exec(opt, 0.0);
   P_ = Matrix(n, n);
@@ -184,19 +302,24 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
   Kt.assign(nd, Matrix(n, n));
   if (n == 0) return;
   blas::ThreadScope bt(exec_.nthreads);
-  std::vector<double> X(batch_ * n), F(batch_ * n), G(batch_ * n);
+  std::vector<AoWindow> win;
+  std::vector<double> F(batch_ * n), G(batch_ * n);
+  std::vector<std::vector<float>> Df;
+  if (single_)
+    for (const Matrix& d : Dl) Df.emplace_back(d.a.begin(), d.a.end());
   for (std::size_t p0 = 0; p0 < np; p0 += batch_) {
     const std::size_t nb = std::min(batch_, np - p0);
     const double* pts = &xyz_[3 * p0];
     {
       Timer tm("cosx_ao");
-      ao_rows(basis_, pts, nb, X.data(), threads_);
+      ao_windows(basis_, pts, nb, win, threads_, single_);
     }
     for (std::size_t s = 0; s < nd; ++s) {
       {
         Timer tm("cosx_dgemm");
         // F = W X (P D)
-        weighted_rows(X.data(), Dl[s].data(), &w_[p0], nb, n, F.data(), threads_);
+        if (single_) weighted_rows(win, Df[s].data(), &w_[p0], n, F.data(), threads_);
+        else weighted_rows(win, Dl[s].data(), &w_[p0], n, F.data(), threads_);
       }
       {
         Timer tm("cosx_potential");
@@ -205,7 +328,8 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
       }
       Timer tm("cosx_dgemm");
       // K~ += X^T G
-      add_xt_g(X.data(), G.data(), nb, n, Kt[s].data(), threads_);
+      if (single_) add_xt_g<float>(win, G.data(), n, Kt[s].data(), threads_);
+      else add_xt_g<double>(win, G.data(), n, Kt[s].data(), threads_);
     }
   }
 }
@@ -311,6 +435,44 @@ std::vector<std::size_t> prune_points(const bite::Basis& basis, dft::Grid& grid,
   return kept;
 }
 
+// Orders the points so that every window of 128, and in it every group of 8 (bite keeps or drops the points of a pair by
+// such groups), is compact: split at the median of the longest axis of the bounding box, at a multiple of the window
+// (below it, of the group). The leaves of make_grid (up to 256 points,
+// unordered inside, and shifted by prune_points) do not match the windows.
+void order_points(dft::Grid& g, std::vector<std::size_t>& kept) {
+  constexpr std::size_t kGroup = 8;
+  const std::size_t np = g.w.size();
+  std::vector<std::size_t> idx(np);
+  for (std::size_t i = 0; i < np; ++i) idx[i] = i;
+  std::vector<std::pair<std::size_t, std::size_t>> todo{{0, np}};
+  while (!todo.empty()) {
+    const auto [lo, hi] = todo.back();
+    todo.pop_back();
+    if (hi - lo <= kGroup) continue;
+    double mn[3] = {1e300, 1e300, 1e300}, mx[3] = {-1e300, -1e300, -1e300};
+    for (std::size_t i = lo; i < hi; ++i)
+      for (int c = 0; c < 3; ++c) mn[c] = std::min(mn[c], g.xyz[3 * idx[i] + c]), mx[c] = std::max(mx[c], g.xyz[3 * idx[i] + c]);
+    int ax = 0;
+    for (int c = 1; c < 3; ++c)
+      if (mx[c] - mn[c] > mx[ax] - mn[ax]) ax = c;
+    const std::size_t unit = hi - lo > kWindow ? kWindow : kGroup, mid = lo + ((hi - lo + unit - 1) / unit + 1) / 2 * unit;
+    std::nth_element(idx.begin() + lo, idx.begin() + mid, idx.begin() + hi, [&](std::size_t a, std::size_t b) {
+      const double x = g.xyz[3 * a + ax], y = g.xyz[3 * b + ax];
+      return x < y || (x == y && a < b);
+    });
+    todo.push_back({lo, mid}), todo.push_back({mid, hi});
+  }
+  std::vector<double> xyz(3 * np), w(np);
+  std::vector<std::size_t> k(np);
+  std::vector<int> atom(g.atom.size());
+  for (std::size_t i = 0; i < np; ++i) {
+    std::copy_n(&g.xyz[3 * idx[i]], 3, &xyz[3 * i]);
+    w[i] = g.w[idx[i]], k[i] = kept[idx[i]];
+    if (!atom.empty()) atom[i] = g.atom[idx[i]];
+  }
+  g.xyz = std::move(xyz), g.w = std::move(w), g.atom = std::move(atom), kept = std::move(k);
+}
+
 }  // namespace
 
 std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& basis, const bite::Basis* aux,
@@ -325,6 +487,7 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     full = g.size();
     kept = prune_points(basis, g, kPrune * opt.integral_threshold / kLevelPoints[lev - 1], opt);
     dropped += full - kept.size();
+    order_points(g, kept);
     return g;
   };
   dft::Grid g = grid(level, 0);
@@ -352,6 +515,9 @@ std::unique_ptr<JKBuilder> make_cosx(const Molecule& mol, const bite::Basis& bas
     cx = build();
   }
   cx->set_k_threshold(kKScreen * opt.integral_threshold / kLevelPoints[level - 1]);
+  // the final grid: pairs below 1e6 times the screening threshold in single precision (100 atoms def2-TZVP: max |dK| 3e-10
+  // against 4.5e-8 of the screening)
+  cx->set_single_below(1e6 * kKScreen * opt.integral_threshold / kLevelPoints[level - 1]);
   cx->set_grid_origin(level, 0, gfull, std::move(gkept), std::move(g.atom));
   std::size_t ncoarse = 0;
   // the coarse grid of the schedule: one level down, below level 1 level 1 with fewer radial points
@@ -420,8 +586,8 @@ void CosxBuilder::gradient(const Molecule& mol, const std::vector<Matrix>& D, do
     gplan.emplace(basis_, true, exec_, plan_budget_);
   }
   blas::ThreadScope bt(exec_.nthreads);
-  // X (4 components), L, H = A L, M = (W H) D, WL = f W L: 8 arrays of points x nbf within the energy's 3
-  const std::size_t bs = std::max<std::size_t>(64, batch_ * 3 / 8);
+  // X (4 components), L, H = A L, M = (W H) D, WL = f W L: 8 arrays of points x nbf within the energy's 2
+  const std::size_t bs = std::max<std::size_t>(64, batch_ / 4);
   std::vector<double> X(4 * bs * n), L(bs * n), H(bs * n), M(bs * n), WL(bs * n), bgrad(3 * nat), pgrad(3 * bs);
   std::vector<double> acc(3 * nat, 0.0), fw(grid_response ? np : 0, 0.0);
   const int nt = threads_;
