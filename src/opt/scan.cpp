@@ -57,6 +57,11 @@ RelaxedScan relaxed_scan(const Molecule& start, const EnergyGradientFunction& f,
       RelaxedPoint p{value, placed(at(value)), 0.0, 0.0, true, 1};
       const EnergyGradient e = f(p.molecule);
       p.energy = e.energy;
+      if (so.optimization.on_step) {
+        OptStep st;
+        st.molecule = p.molecule, st.energy = e.energy, st.gradient = e.gradient;
+        so.optimization.on_step(st);
+      }
       const std::vector<double> up = at(value + h), down = at(value - h);
       for (std::size_t i = 0; i < up.size(); ++i) p.force += e.gradient.a[i] * (up[i] - down[i]) / (2 * h);
       res.points.push_back(std::move(p)), ++res.evaluations;

@@ -25,7 +25,7 @@ struct RelaxedScanOptions {
   /// follow with the least motion
   bool relax = true;
   bool back = false;          ///< relax: scan back from `to` as well and keep the lower energy of each point (hysteresis)
-  OptOptions optimization;    ///< of every point; `hold` is set by the scan
+  OptOptions optimization;    ///< of every point; `hold` is set by the scan. Without `relax` only on_step is used, once per point
 };
 
 struct RelaxedPoint {
