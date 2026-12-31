@@ -1,7 +1,9 @@
 // Relaxed scans along one internal coordinate (dusk/scan.hpp): minimisations with OptOptions::hold, one after the other.
 #include "dusk/scan.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 
@@ -22,6 +24,46 @@ RelaxedScan relaxed_scan(const Molecule& start, const EnergyGradientFunction& f,
     if ((ic.type == opt::IcType::Bond && !(v > 0)) || (ic.type == opt::IcType::Angle && !(v > 0.087 && v < 3.054)))
       throw std::invalid_argument("relaxed_scan: a bond length must be positive, an angle between 5 and 175 degrees");
   RelaxedScan res;
+  if (!so.relax) {
+    const std::vector<double> x0 = x;
+    // the bonds that keep their lengths where with_value has no part to move as a whole
+    std::vector<opt::Ic> kept{ic};
+    for (const opt::Ic& b : opt::build_internals(Z, x0))
+      if (b.type == opt::IcType::Bond && !(ic.type == opt::IcType::Bond && ((b.a == ic.a && b.b == ic.b) || (b.a == ic.b && b.b == ic.a)))) kept.push_back(b);
+    const auto at = [&](double value) {
+      std::vector<double> y = opt::with_value(ic, value, Z, x0);
+      std::vector<double> row(y.size());
+      for (int it = 0; it < 5000; ++it) {  // one condition after the other, each by the shortest step
+        double most = 0;
+        for (const opt::Ic& c : kept) {
+          const double d = opt::ic_difference(c, &c == &kept[0] ? value : opt::ic_value(c, x0), opt::ic_value(c, y));
+          most = std::max(most, std::abs(d));
+          std::fill(row.begin(), row.end(), 0.0);
+          opt::ic_derivative(c, y, row.data());
+          const double n2 = std::inner_product(row.begin(), row.end(), row.begin(), 0.0);
+          for (std::size_t i = 0; i < y.size(); ++i) y[i] += d / n2 * row[i];
+        }
+        if (most < 1e-10) return y;
+      }
+      throw std::runtime_error("relaxed_scan: without relaxation the bond lengths cannot be kept at every value");
+    };
+    const auto placed = [&](const std::vector<double>& y) {
+      Molecule m = start;
+      for (std::size_t i = 0; i < y.size(); ++i) m.atoms[i / 3].position[i % 3] = y[i];
+      return m;
+    };
+    for (int k = 0; k < so.points; ++k) {
+      const double value = so.from + (so.to - so.from) * k / (so.points - 1), h = 1e-4;
+      RelaxedPoint p{value, placed(at(value)), 0.0, 0.0, true, 1};
+      const EnergyGradient e = f(p.molecule);
+      p.energy = e.energy;
+      const std::vector<double> up = at(value + h), down = at(value - h);
+      for (std::size_t i = 0; i < up.size(); ++i) p.force += e.gradient.a[i] * (up[i] - down[i]) / (2 * h);
+      res.points.push_back(std::move(p)), ++res.evaluations;
+    }
+    res.converged = true;
+    return res;
+  }
   const auto point = [&](int k) {
     const double value = so.from + (so.to - so.from) * k / (so.points - 1);
     x = opt::with_value(ic, value, Z, std::move(x));

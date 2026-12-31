@@ -207,6 +207,57 @@ TEST_CASE("scan: a bond, an angle and a dihedral take their values and move one 
   CHECK_THROWS_AS(dusk::opt::coordinate({0, 1, 2}, {0, 0, 0, 0, 0, 2, 0, 0, 4}), std::invalid_argument);
 }
 
+TEST_CASE("scan: without relaxation one side turns as a whole, an inversion keeps its bond lengths, force is the derivative") {
+  using namespace dusk;
+  int calls = 0;
+  const auto energy = [&](const Molecule& m) {  // springs between all atoms: any smooth function
+    EnergyGradient e{0, Matrix(m.atoms.size(), 3)};
+    ++calls;
+    for (std::size_t i = 0; i < m.atoms.size(); ++i)
+      for (std::size_t j = 0; j < i; ++j) {
+        double d[3], r2 = 0;
+        for (int c = 0; c < 3; ++c) d[c] = m.atoms[i].position[c] - m.atoms[j].position[c], r2 += d[c] * d[c];
+        e.energy += 1 / r2;
+        for (int c = 0; c < 3; ++c) e.gradient(i, c) -= 2 * d[c] / (r2 * r2), e.gradient(j, c) += 2 * d[c] / (r2 * r2);
+      }
+    return e;
+  };
+  const auto distance = [](const Molecule& m, int i, int j) {
+    double r2 = 0;
+    for (int c = 0; c < 3; ++c) r2 += std::pow(m.atoms[(std::size_t)i].position[c] - m.atoms[(std::size_t)j].position[c], 2);
+    return std::sqrt(r2);
+  };
+  Molecule peroxide, ammonia;
+  peroxide.atoms = {{1, {1.6, 0.6, 0.9}}, {8, {1.38, 0, -0.6}}, {8, {-1.38, 0, -0.6}}, {1, {-1.6, -1.2, 0.8}}};
+  ammonia.atoms = {{7, {0, 0, 0.2}}, {1, {0, 1.776, -0.52}}, {1, {1.538, -0.888, -0.52}}, {1, {-1.538, -0.888, -0.52}}};
+  const double degree = 3.14159265358979323846 / 180;
+  for (const bool inversion : {false, true}) {
+    const Molecule& m = inversion ? ammonia : peroxide;
+    RelaxedScanOptions so;
+    so.atoms = inversion ? std::vector<int>{1, 0, 2, 3} : std::vector<int>{0, 1, 2, 3};
+    so.from = (inversion ? 120 : 0) * degree, so.to = (inversion ? 240 : 180) * degree, so.points = 41, so.relax = false;
+    calls = 0;
+    const RelaxedScan r = relaxed_scan(m, energy, so);
+    REQUIRE(r.points.size() == 41);
+    CHECK(calls == 41);
+    CHECK(r.converged);
+    const double step = r.points[1].value - r.points[0].value;
+    for (std::size_t k = 0; k < r.points.size(); ++k) {
+      for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < i; ++j)
+          if (inversion ? j == 0 : i - j == 1) CHECK(std::abs(distance(r.points[k].molecule, (int)i, (int)j) - distance(m, (int)i, (int)j)) < 1e-8);
+      if (k > 0 && k + 1 < r.points.size())
+        CHECK(std::abs((r.points[k + 1].energy - r.points[k - 1].energy) / (2 * step) - r.points[k].force) < 5e-3 * (1 + std::abs(r.points[k].force)));
+    }
+    if (inversion) {  // planar half way
+      const Molecule& p = r.points[20].molecule;
+      double a[3], b[3], c[3];
+      for (int q = 0; q < 3; ++q) a[q] = p.atoms[1].position[q] - p.atoms[0].position[q], b[q] = p.atoms[2].position[q] - p.atoms[0].position[q], c[q] = p.atoms[3].position[q] - p.atoms[0].position[q];
+      CHECK(std::abs(a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) < 1e-7);
+    }
+  }
+}
+
 TEST_CASE("scan: the torsion of hydrogen peroxide, minimum and barriers against free minimisations; force is the derivative") {
   const std::vector<int> Z = {1, 8, 8, 1};
   const dusk::Molecule m = molecule(Z, {0.9, 0.3, 0.1, 0, 0, 0, 0, 0, 1.4, -0.2, 0.9, 1.6});

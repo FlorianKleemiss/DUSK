@@ -95,7 +95,7 @@ covers it. Commits and branches in brackets.
 - `task=explore`, `dusk::explore`: a network of minima and transition states from one structure or between two, with alternative routes, frequencies and free energies.
 - Reaction path searches with a functional run on a coarse grid; what they show is refined with the settings asked for (`path_rough=false`: one level).
 - `path_files=stem`: the result as one JSON object, xyz and Molden files (docs/reaction-path.md, "Files"). Suite `explore`.
-- Relaxed scans of a bond, an angle or a dihedral: `dusk::relaxed_scan` (`dusk/scan.hpp`, `task=scan`), `OptOptions::hold`, `hold_direction`. Suite `scan`.
+- Relaxed scans of a bond, an angle or a dihedral: `dusk::relaxed_scan` (`dusk/scan.hpp`, `task=scan`), `OptOptions::hold`, `hold_direction`; without relaxation: `scan_relax=false`. Suite `scan`.
 - Optimiser: a DFT grid's small net torque no longer sends larger molecules to Cartesian coordinates (glycine trimer PBE/def2-SVP 62 -> 30 steps).
 
 ## 2026-12-29
