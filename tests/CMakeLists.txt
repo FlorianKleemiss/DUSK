@@ -28,6 +28,8 @@ target_compile_definitions(dusk_tests PRIVATE DUSK_TEST_DIR="${CMAKE_CURRENT_SOU
 if(TARGET dusk_cli)  # DUSK_BUILD_PROGRAMS=OFF: the "cli" cases compile to nothing
   target_compile_definitions(dusk_tests PRIVATE DUSK_CLI_EXE="$<TARGET_FILE:dusk_cli>")
   add_dependencies(dusk_tests dusk_cli)
+  target_compile_definitions(dusk_tests PRIVATE DUSK_FORCES_EXE="$<TARGET_FILE:forces_program>")
+  add_dependencies(dusk_tests forces_program)
 endif()
 if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")
   add_custom_command(TARGET dusk_tests POST_BUILD
@@ -59,7 +61,7 @@ function(dusk_test_wd entry)
   file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wd/${entry})
   set_tests_properties(${entry} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wd/${entry})
 endfunction()
-foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx pcm opt hessian symmetry path scan saddle explore)
+foreach(suite unit physics reference jk dft perturbation convergence capi ecp hard solver input mp2 cc mpn eeq d4 gradient ce local response ci tddft d3 dh lindep x2c pyref cosx pcm opt hessian symmetry path scan saddle explore external)
   add_test(NAME ${suite} COMMAND dusk_tests -tc=${suite}*)
   dusk_test_wd(${suite})
   set_tests_properties(${suite} PROPERTIES LABELS fast)

@@ -93,6 +93,7 @@ covers it. Commits and branches in brackets.
 - Transition states from one structure, a guess or a minimum: `dusk::find_saddles`, `task=saddle`; from the top of a scan: `scan_saddle=true`. Suite `saddle`.
 - A selection of transition states out of a minimum below a given barrier, without methyl rotations and the like: `task=ts`.
 - `task=explore`, `dusk::explore`: a network of minima and transition states from one structure or between two, with alternative routes, frequencies and free energies.
+- `dusk::external_forces` (`dusk/external.hpp`): energies and gradients from another program for every function that takes them; `path_external=`: searches with them, results with the method asked for. `tools/dusk_forces.py` for MACE models and ASE calculators. Suite `external`.
 - Reaction path searches with a functional run on a coarse grid; what they show is refined with the settings asked for (`path_rough=false`: one level).
 - `path_files=stem`: the result as one JSON object, xyz and Molden files (docs/reaction-path.md, "Files"). Suite `explore`.
 - Relaxed scans of a bond, an angle or a dihedral: `dusk::relaxed_scan` (`dusk/scan.hpp`, `task=scan`), `OptOptions::hold`, `hold_direction`. Suite `scan`.

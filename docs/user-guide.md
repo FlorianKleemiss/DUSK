@@ -2098,7 +2098,7 @@ The `path_` keys of `task=saddle` apply; defaults here: `path_explore=2`, `path_
 
 The `ts_` and `path_` keys apply; defaults here: `path_max_evaluations=20000`, `path_max_minima=200`. JSON: `"exploration"`.
 
-For every search: `path_rough` (`true`: a functional is searched on a coarse grid, the result refined), `path_files` (stem of the files for other programs).
+For every search: `path_rough` (`true`: a functional is searched on a coarse grid, the result refined), `path_external` (a command line: another program gives the energies and forces of the search, docs/reaction-path.md), `path_files` (stem of the files for other programs).
 
 **Relaxed scan** (docs/reaction-path.md): `task=scan`
 

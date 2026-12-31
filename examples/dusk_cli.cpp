@@ -33,6 +33,7 @@
 #include "dusk/df_corr.hpp"
 #include "dusk/ecp.hpp"
 #include "dusk/eeq.hpp"
+#include "dusk/external.hpp"
 #include "dusk/hessian.hpp"
 #include "dusk/io.hpp"
 #include "dusk/local.hpp"
@@ -462,6 +463,7 @@ int run(Keys& K) {
   po.optimize_ends = K.b("path_optimize_ends", po.optimize_ends), po.path_error = K.d("path_error", po.path_error);
   po.relax_images = K.b("path_relax", po.relax_images);
   const bool path_rough = K.b("path_rough", true);
+  const std::string path_external = K.s("path_external");
   po.convergence = oo.convergence, po.grid_response = grid_response, po.verbosity = o.verbosity;
 
   // transition states from one structure: a guess, or a minimum (saddle_along: atoms of coordinates, 1,7/3,7: two bonds)
@@ -763,7 +765,8 @@ int run(Keys& K) {
     const dusk::Options all = o;
     if (all.threads > 0) omp_set_num_threads(all.threads);  // the model's own work too
     if (po.workers > 1) o.threads = 0, o.memory_mb /= po.workers;  // the threads are those the search gives each worker
-    if (path_rough && lower(o.method) != "hf" && o.grid_level > 1)
+    if (!path_external.empty()) po.search = dusk::external_forces(path_external);
+    else if (path_rough && lower(o.method) != "hf" && o.grid_level > 1)
       po.rough = [&](const dusk::Molecule& m) {
         dusk::SCF s = build(m);
         s.options() = dusk::rough_options(s.options());

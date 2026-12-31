@@ -53,6 +53,9 @@ struct PathOptions {
   /// others and of the images only the energies are moved by the difference of the two. Empty: everything with `make`. The overloads with a
   /// basis set it for a functional
   SCFFactory rough;
+  /// SCF overloads: energies and gradients of anything else for the search (dusk/external.hpp: another program), called as `f` below; goes before
+  /// `rough`, and the result is refined with `make` in the same way
+  EnergyGradientFunction search;
   int routes = 6;            ///< find_path, explore: so many routes at most, PathResult::routes
   OptConvergence convergence;  ///< of the minima; its grms and gmax also hold for the transition states
   bool grid_response = true;   ///< SCF overloads: SCF::gradient(r, grid_response)

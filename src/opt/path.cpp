@@ -2762,8 +2762,9 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
     return eg;
     };
   };
-  e.f = level(po.rough ? po.rough : make);
-  if (po.rough) e.fine = level(make);
+  if (po.search) e.f = [f = po.search](const Molecule& m, int) { return f(m); };
+  else e.f = level(po.rough ? po.rough : make);
+  if (po.search || po.rough) e.fine = level(make);
   e.begin = [store](int tasks) { store->fresh.assign((std::size_t)tasks, {}); };
   e.commit = [store] {
     auto& [known, fresh] = *store;
@@ -2807,7 +2808,9 @@ Engine scf_engine(const SCFFactory& make, const PathOptions& po, const EnergyGra
     }
     return h;
   }; };
-  e.hessian = second(make, 1e-6), e.curvature = second(po.rough ? po.rough : make, 1e-4);
+  e.hessian = second(make, 1e-6);
+  if (po.search) e.curvature = [f = po.search](const Molecule& m) { return hessian_fd(m, f); };
+  else e.curvature = second(po.rough ? po.rough : make, 1e-4);
   return e;
 }
 /// The options and the factory of the overloads with a basis: threads and memory shared by the workers
