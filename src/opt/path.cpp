@@ -64,6 +64,7 @@ constexpr double kTrivial = 0.016;     // hartree, 10 kcal/mol: the barrier of a
 constexpr int kFollow = 40;             // steps of a way uphill along a mode, which has arrived at a force below
 constexpr int kRenew = 12;              // of them on one Hessian
 constexpr double kArrived = 3e-3;
+constexpr double kNoise = 1.5e-3;         // of a gradient on the coarse grid: a transition state below that is one
 constexpr double kDifference = 0.01;  // bohr, for a Hessian from gradients
 constexpr double kModeStep = 0.05;    // bohr, for the curvature along the reaction
 constexpr double kBeside = 0.1;       // bohr along the reaction: points beside a transition state for workers without another task
@@ -133,6 +134,18 @@ class Crew {
   /// fn(0) ... fn(n - 1), each on one worker with its share of the threads; the first exception by index is thrown again at the end
   void run(int n, const std::function<void(int)>& fn) {
     if (n <= 0) return;
+    if (n == 1) {  // on the threads there are: another worker would bring as many again
+      share_ = all_ <= workers_ ? 1 : all_;
+      omp_set_num_threads(share_);
+      const blas::ThreadScope blas_threads(share_);
+      const struct Back {
+        Crew& c;
+        ~Back() { omp_set_num_threads(c.all_), c.active_ = 0; }
+      } back{*this};
+      active_ = 1;
+      fn(0);
+      return;
+    }
     const blas::ThreadScope after(all_);  // OpenBLAS has one count for all: back to the old one at the end
     {
       const std::lock_guard<std::mutex> l(m_);
@@ -1224,6 +1237,8 @@ class Search {
         const int k = minimum_at(positions(s.molecule), s.energy, 0.5 * kSameMinimum);
         o.trajectory.push_back(s);
         if (k >= 0) throw Reached{k};
+        // a built product that levels off above the highest barrier asked for
+        if (may_fail && s.step > 5 && std::abs(s.energy_change) < 2e-3 && s.energy > res_.minima[0].energy + po_.max_barrier + 0.02) throw std::runtime_error("too high");
       };
       try {
         o = optimize(at_positions(mol_, start[(std::size_t)i]), [&](const Molecule& m) { return checked(m, i); }, oo);
@@ -1921,6 +1936,10 @@ class Search {
       // the same point twice: the model cannot do better, for thresholds below the noise of the gradients
       Band& b = bands_[(std::size_t)want[k].band];
       if (!b.last.empty() && per_atom(moved(want[k].x, -1, b.last)).second < 1e-4) {
+        if (engine_.fine && max < kNoise) {  // the settings asked for refine it; dropped, triazole went on to another route 11 kcal/mol higher
+          hit.push_back(k);
+          continue;
+        }
         say("path: band %d: the transition state does not reach the thresholds on the model, gmax %.1e\n", want[k].band, max);
         leave(b);
       }
@@ -2351,7 +2370,9 @@ class Search {
   bool forming(int i, int j) {
     const std::vector<char> bi = bonds(at(i)), bj = bonds(at(j));
     const std::size_t before = bands_.size();
-    std::size_t k = 0;
+    std::size_t k = 0, differ = 0;
+    for (std::size_t c = 0; c < bi.size(); ++c) differ += bi[c] != bj[c];
+    if (differ > 4) return false;  // more than one step
     for (int u = 0; u < (int)geo_.n; ++u)
       for (int v = 0; v < u; ++v, ++k) {
         if (bi[k] == bj[k]) continue;
@@ -2371,10 +2392,12 @@ class Search {
   }
   /// The way from minimum 0 to 1 with every part of it as low as possible, not over the transition states `without`: the one in the
   /// tree that takes the lowest edges first. Empty: none
-  PathRoute lowest(const std::set<int>& without) const {
+  /// Equivalent end atoms exchanged on the way only where there is no other
+  PathRoute lowest(const std::set<int>& without, bool swaps = false) const {
     std::vector<std::size_t> order;
     for (std::size_t e = 0; e < edges_.size(); ++e)
-      if (edges_[e].saddle < 0 || !without.count(edges_[e].saddle)) order.push_back(e);
+      if (!swaps && edges_[e].saddle < 0 && swapped(edges_[e].from, edges_[e].to)) continue;
+      else if (edges_[e].saddle < 0 || !without.count(edges_[e].saddle)) order.push_back(e);
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return height(edges_[a]) < height(edges_[b]); });
     std::vector<int> part(res_.minima.size());
     for (std::size_t i = 0; i < part.size(); ++i) part[i] = (int)i;
@@ -2387,7 +2410,7 @@ class Search {
       tree.push_back(edges_[e]);
     }
     PathRoute r;
-    if (part[0] != part[1]) return r;
+    if (part[0] != part[1]) return swaps ? r : lowest(without, true);
     const std::function<bool(int, int)> walk = [&](int at, int before) {
       if (at == 1) return true;
       for (const PathStep& e : tree) {
