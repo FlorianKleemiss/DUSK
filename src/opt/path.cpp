@@ -1181,7 +1181,13 @@ class Search {
   Vec at(int minimum) const { return positions(res_.minima[(std::size_t)minimum].molecule); }
   template <class... A>
   void say(const char* fmt, A... a) const {
-    if (po_.verbosity > 0) std::printf(fmt, a...), std::fflush(stdout);
+    if (po_.log) {
+      char line[512];
+      std::snprintf(line, sizeof line, fmt, a...);
+      po_.log(line);
+    } else if (po_.verbosity > 0) {
+      std::printf(fmt, a...), std::fflush(stdout);
+    }
   }
 
   /// Time spent on energies and gradients, for the last line of the output

@@ -59,6 +59,8 @@ struct PathOptions {
   int verbosity = 0;           ///< 1: the course of the search on stdout, 2: also every climb on the model
   /// Called for every computed point, from one thread, batch by batch in a fixed order
   std::function<void(const Molecule&, const EnergyGradient&)> on_point;
+  /// Gets the lines of verbosity 1 (each with its line break) instead of stdout, whatever `verbosity` is; from one thread
+  std::function<void(const std::string&)> log;
 };
 
 struct Vibrations {

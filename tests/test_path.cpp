@@ -166,7 +166,11 @@ TEST_CASE("path: HCN to HNC, a bond is broken; one imaginary frequency") {
   const std::vector<int> Z = {6, 7, 1};
   dusk::PathOptions po;
   po.workers = 4;
+  std::vector<std::string> lines;
+  po.log = [&](const std::string& line) { lines.push_back(line); };
   const dusk::PathResult r = dusk::find_path(molecule(Z, {0, 0, 0, 0, 0, 1.15, 0, 0.05, -1.07}), molecule(Z, {0, 0, 0, 0, 0, 1.17, 0, 0.05, 2.16}), "def2-svp", tight("hf"), po);
+  CHECK(std::any_of(lines.begin(), lines.end(), [](const std::string& l) { return l.find("transition state 0, E ") != std::string::npos; }));
+  CHECK(std::all_of(lines.begin(), lines.end(), [](const std::string& l) { return !l.empty() && l.back() == '\n'; }));
   MESSAGE(r.evaluations, " evaluations in ", r.rounds, " rounds, barrier ", r.barrier * 627.5095, " kcal/mol; ", r.message);
   REQUIRE(r.connected);
   REQUIRE(r.route.size() == 1);
