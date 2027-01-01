@@ -42,7 +42,9 @@ class Trah {
 
   void reset();
   std::vector<double> gradient(const std::vector<Matrix>& C, const std::vector<Matrix>& F,
-                               std::vector<double>* hdiag = nullptr) const;
+                               std::vector<double>* hdiag = nullptr, std::vector<Matrix>* Foo = nullptr,
+                               std::vector<std::vector<double>>* eps = nullptr) const;
+  std::vector<double> gradient(std::vector<double>& hdiag) const { return hdiag = hdiag_, g_; }  ///< of the reference
   std::vector<Matrix> rotate(const std::vector<Matrix>& C, const std::vector<double>& kappa) const;
   /// Point the Hessian is taken at: orbitals, their densities and the Fock matrices built from those.
   void set_reference(const std::vector<Matrix>& C, const std::vector<Matrix>& D, const std::vector<Matrix>& F);
@@ -112,7 +114,8 @@ class Trah {
   bool boundary_ = false, model_terms_ = true, rohf_ = false;
   int refine_steps_ = 10;
   int floored_ = 0;
-  std::vector<Matrix> Cref_, Dref_, Fref_, Foo_, Fvv_;
+  std::vector<Matrix> Cref_, Dref_, Fref_, Foo_;
+  std::vector<std::vector<double>> eps_;  ///< diagonal of C^T F C per spin
   std::vector<double> g_, hdiag_, kappa_;
   std::vector<std::vector<double>> B_, HB_, H0B_;
   const Matrix* S_;

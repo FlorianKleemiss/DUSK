@@ -876,10 +876,11 @@ struct FockModel::Zdo {
     for (std::size_t s = 0; with_j && s < v.size(); ++s) v[s] = cblas_ddot((int)v.size(), &J.a[s * v.size()], 1, q.data(), 1);
     for (std::size_t s = 0; s < ns; ++s) {
       const Matrix P = la::gemm(y[s], false, c[s], true);
-      Matrix F(n, n);
+      Matrix F = P;
+      la::add_transposed(F, 1.0, P);
 #pragma omp parallel for schedule(static) num_threads(threads)
       for (std::ptrdiff_t m = 0; m < (std::ptrdiff_t)n; ++m) {
-        for (std::size_t l = 0; l < n; ++l) F(m, l) = -(P(m, l) + P(l, m)) * K(sh[m], sh[l]);
+        for (std::size_t l = 0; l < n; ++l) F(m, l) *= -K(sh[m], sh[l]);
         F(m, m) += v[sh[m]];
       }
       la::axpy(out[s], 1.0, la::gemm(R, false, la::gemm(F, false, c[s], false), false));

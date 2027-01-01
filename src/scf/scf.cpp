@@ -778,13 +778,13 @@ Result SCF::Impl::run() {
     comm = 0;
     const Matrix Fe = rohf ? effective_fock() : Matrix();  // ROHF (experimental): the commutator of Fe with each spin density
     for (int s = 0; s < ns; ++s) {
-      if (evec && d_from_c && !rohf && !c.commutator_ao) {  // D = Co Co^T: products over the occupied orbitals only
+      if (d_from_c && !rohf && !c.commutator_ao) {  // D = Co Co^T: products over the occupied orbitals only
         const Matrix Co = occupied(C[s], nocc[s]), FC = la::gemm(F[s], false, Co, false);
         const Matrix A = la::gemm(la::gemm(X, true, FC, false), false, la::gemm(X, true, la::gemm(S, false, Co, false), false), true);
-        const std::size_t at = evec->size(), m = A.rows;
-        evec->resize(at + m * m);
-        for (std::size_t i = 0; i < m; ++i)
-          for (std::size_t j = 0; j < m; ++j) comm = std::max(comm, std::abs((*evec)[at + i * m + j] = A(i, j) - A(j, i)));
+        Matrix err = A;
+        la::add_transposed(err, -1.0, A);
+        comm = std::max(comm, la::maxabs(err));
+        if (evec) evec->insert(evec->end(), err.a.begin(), err.a.end());
         const Matrix M = la::gemm(FC, true, C[s], false);
         double gs = 0;
         for (int i = 0; i < nocc[s]; ++i)
@@ -794,8 +794,7 @@ Result SCF::Impl::run() {
       }
       const Matrix FDS = la::gemm(la::gemm(rohf ? Fe : F[s], false, D[s], false), false, S, false);
       Matrix err = FDS;
-      for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j < n; ++j) err(i, j) -= FDS(j, i);
+      la::add_transposed(err, -1.0, FDS);
       if (c.commutator_ao) comm = std::max(comm, la::maxabs(err));
       if (evec || !c.commutator_ao) {
         err = la::gemm(la::gemm(X, true, err, false), false, X, false);
@@ -803,7 +802,7 @@ Result SCF::Impl::run() {
         if (evec) evec->insert(evec->end(), err.a.begin(), err.a.end());
       }
       if (rohf) continue;
-      const Matrix M = la::gemm(la::gemm(C[s], true, F[s], false), false, C[s], false);
+      const Matrix M = la::gemm(la::gemm(F[s], false, occupied(C[s], nocc[s]), false), true, C[s], false);
       double gs = 0;
       for (int i = 0; i < nocc[s]; ++i)
         for (std::size_t a = nocc[s]; a < M.cols; ++a) gmax = std::max(gmax, std::abs(M(i, a))), gs += M(i, a) * M(i, a);
@@ -980,8 +979,7 @@ Result SCF::Impl::run() {
           std::copy(d.begin() + s * n * n, d.begin() + (s + 1) * n * n, Ds.a.begin());
           const Matrix V = la::gemm(la::gemm(dF[s], false, Ds, false), false, S, false);
           Matrix err = V;
-          for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t j = 0; j < n; ++j) err(i, j) -= V(j, i);
+          la::add_transposed(err, -1.0, V);
           err = la::gemm(la::gemm(X, true, err, false), false, X, false);
           for (double v : err.a) e[at++] += v;
         }

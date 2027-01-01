@@ -373,9 +373,7 @@ void CosxBuilder::build(const std::vector<Matrix>& D, std::vector<Matrix>* J, st
   for (const Matrix& d : D) Dl.push_back(left(d, false));
   ktilde(Dl, Kt);
   K->assign(D.size(), Matrix(n, n));
-  for (std::size_t s = 0; s < D.size(); ++s)
-    for (std::size_t i = 0; i < n; ++i)
-      for (std::size_t j = 0; j < n; ++j) (*K)[s](i, j) = 0.5 * (Kt[s](i, j) + Kt[s](j, i));
+  for (std::size_t s = 0; s < D.size(); ++s) la::axpy((*K)[s], 0.5, Kt[s]), la::add_transposed((*K)[s], 0.5, Kt[s]);
 }
 
 void CosxBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<Matrix>* J, std::vector<Matrix>* K) {
@@ -390,9 +388,7 @@ void CosxBuilder::build_nonsymmetric(const std::vector<Matrix>& D, std::vector<M
   }
   ktilde(Dl, Kt);
   K->assign(D.size(), Matrix(n, n));
-  for (std::size_t s = 0; s < D.size(); ++s)
-    for (std::size_t i = 0; i < n; ++i)
-      for (std::size_t j = 0; j < n; ++j) (*K)[s](i, j) = 0.5 * (Kt[2 * s](i, j) + Kt[2 * s + 1](j, i));
+  for (std::size_t s = 0; s < D.size(); ++s) la::axpy((*K)[s], 0.5, Kt[2 * s]), la::add_transposed((*K)[s], 0.5, Kt[2 * s + 1]);
 }
 
 namespace {
