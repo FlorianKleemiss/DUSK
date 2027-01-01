@@ -12,6 +12,9 @@ covers it. Commits and branches in brackets.
 - `memory_mb` counts the COSX builder with its RI-J tensor, and RI-J of a functional without exact exchange without the
   buffers of K. 100 atoms B3LYP/def2-SVP with COSX at 10000 MB needed more than 16 GB, now 9.8 GB; large pure functionals get a larger AO
   cache. [exchange-gap]
+- RI-J that is not in core takes the auxiliary functions far from a shell pair through multipoles (BITE's
+  `ExecOptions::far_field`): a third of the time for 198 atoms PBE/def2-SVP, energy within 4e-9 Eh. Recompile everything.
+  Test: BITE's test_far_field. [exchange-gap]
 
 ## 2026-12-31
 

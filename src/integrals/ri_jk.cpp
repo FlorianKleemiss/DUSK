@@ -32,6 +32,7 @@ bite::FitOptions fit_options(const Options& opt, double omega) {
   f.exec.nthreads = opt.threads;
   f.exec.omega = omega;
   f.exec.screening.threshold = opt.integral_threshold;
+  f.exec.far_field = 1e3 * opt.integral_threshold;
   return f;
 }
 
