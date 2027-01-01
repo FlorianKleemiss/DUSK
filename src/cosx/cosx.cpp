@@ -402,10 +402,11 @@ namespace {
 // (docs/cosx.md "Cost"). kPrune: points with |w| max_u chi_u^2 below it are dropped (8 % of the points, energy
 // 6e-10 Eh). kKScreen: the |A| |F| screening of bite's contraction for K (energy 9e-9 Eh, 11 % less time; the COSX
 // error against exact K is 1.2e-4 Eh). kCoarseScreen: the same on the coarse grid of the schedule (the final grid
-// reconverges; with 10000 ferrocene HF took two iterations and sucrose def2-TZVP one more). kCoarseRadial:
+// reconverges; with 3000 HF/def2-TZVP stalls there: 100 atoms 17 instead of 8 iterations, ISOL24 i12e 14 instead of 8;
+// 1000 9 and 10, and no faster than 300). kCoarseRadial:
 // the coarse grid below level 2 has level 1's angular rules and pruning with that many radial points per atom
 // (level 1: 30 for H-He, 40 for Li-Ne)
-constexpr double kPrune = 100, kKScreen = 10, kCoarseScreen = 3000;
+constexpr double kPrune = 100, kKScreen = 10, kCoarseScreen = 300;
 constexpr int kCoarseRadial = 20;
 // kPrune and kKScreen are divided by the grid's size relative to level 1: their energy error is a sum over the points
 // (dropped points, screened point-pair terms), so it grows with the grid. With level 1's values on all levels, water

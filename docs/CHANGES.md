@@ -15,7 +15,7 @@ covers it. Commits and branches in brackets.
 - RI-J that is not in core takes the auxiliary functions far from a shell pair through multipoles (BITE's
   `ExecOptions::far_field`): a third of the time for 198 atoms PBE/def2-SVP, energy within 4e-9 Eh. Recompile everything.
   Test: BITE's test_far_field. [exchange-gap]
-- COSX and XC of large molecules: the coarse COSX grid is screened by the elements of K and three times as loosely, AO values
+- COSX and XC of large molecules: the coarse COSX grid is screened by the elements of K (300 x `integral_threshold`), AO values
   below 1e-9 are left out (was 1e-12), and only functions within reach of a block of points are evaluated. 198 atoms
   B3LYP/def2-SVP 200 -> 159 s (220 s before all of these changes), energies within 1e-8 Eh. [exchange-gap]
 
