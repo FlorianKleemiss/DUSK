@@ -3,6 +3,13 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2027-01-01
+
+- Exchange in the model Hessian of the quasi-Newton steps from zero differential overlap instead of a fitted tensor of
+  4 nbf^2 bytes per auxiliary function: no memory, and time as nbf^3 instead of nbf^4 (105 atoms HF/def2-SVP: 6.7 -> 1.1 s a run). Small `memory_mb` no longer
+  changes the state reached (ferrocene+ B3LYP/def2-SVP at 1000 MB ended 20 mEh too high). Energies of COSX runs move by up to
+  6e-8 Eh, the error of the grid schedule for another path to convergence. Test: test_convergence "the model Hessian ...". [exchange-gap]
+
 ## 2026-12-31
 
 - UFF force field as an energy for the geometry optimiser, new header `dusk/uff.hpp`: `uff`, `optimize_uff`, `parse_bonds`, `guess_bonds`;

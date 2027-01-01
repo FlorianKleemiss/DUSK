@@ -425,10 +425,11 @@ Result SCF::Impl::run() {
     if (!(h <= 1e-8)) throw std::invalid_argument("the core Hamiltonian" + what + text(h));
   }
   model.set_symmetry(sym, run_ops);
+  model.orthogonaliser = &X;
   model.symmetric_response = false;
   struct Unset {  // the model outlives this run, the group of the run does not
     FockModel& m;
-    ~Unset() { m.set_symmetry(nullptr); }
+    ~Unset() { m.set_symmetry(nullptr), m.orthogonaliser = nullptr; }
   } unset{model};
   Result r;
   r.smallest_overlap_eigenvalue = s_kept, r.near_linear_dependence = near_dep;
