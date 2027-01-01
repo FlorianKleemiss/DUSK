@@ -60,7 +60,8 @@ struct AoWindow {
   std::size_t np = 0;            // points
   std::vector<std::size_t> col;  // the functions, ascending
   std::vector<double> x;         // np x col.size(), row-major
-  std::vector<float> xf;         // x for the products in single precision (else empty)
+  std::vector<float> xf;         // x for the products in single precision (else empty), each point divided by its largest |x|,
+  std::vector<double> s;         // whose square s goes to the weights: bite then screens with the bound of K's elements
   const float* data(float) const { return xf.data(); }
   const double* data(double) const { return x.data(); }
 };
@@ -99,7 +100,14 @@ void ao_windows(const bite::Basis& basis, const double* xyz, std::size_t np, std
         w.x.resize(w.np * m);
         for (std::size_t g = 0; g < w.np; ++g)
           for (std::size_t k = 0; k < m; ++k) w.x[g * m + k] = buf[g * n + w.col[k]];
-        w.xf.assign(w.x.begin(), single ? w.x.end() : w.x.begin());
+        w.s.assign(w.np, 1.0), w.xf.clear();
+        for (std::size_t g = 0; single && m && g < w.np; ++g) {
+          const double* x = &w.x[g * m];
+          double top = 1e-30;
+          for (std::size_t k = 0; k < m; ++k) top = std::max(top, std::abs(x[k]));
+          w.s[g] = top * top;
+          for (std::size_t k = 0; k < m; ++k) w.xf.push_back((float)(x[k] / top));
+        }
       });
   }
   ex.rethrow();
@@ -167,7 +175,7 @@ void weighted_rows(const std::vector<AoWindow>& win, const R* Dl, const double* 
       for (std::size_t k = 0; k < m; ++k) std::copy_n(Dl + a.col[k] * n, n, d.data() + k * n);
       if (m) gemm(CblasNoTrans, a.np, n, m, a.data(R()), m, d.data(), n, f.data(), n);
       for (std::size_t g = 0; g < a.np; ++g)
-        for (std::size_t k = 0; k < n; ++k) F[(g0 + g) * n + k] = w[g0 + g] * f[g * n + k];
+        for (std::size_t k = 0; k < n; ++k) F[(g0 + g) * n + k] = w[g0 + g] * a.s[g] * f[g * n + k];
     }
     blas::set_num_threads_local(saved);
   }
@@ -397,10 +405,10 @@ namespace {
 // (docs/cosx.md "Cost"). kPrune: points with |w| max_u chi_u^2 below it are dropped (8 % of the points, energy
 // 6e-10 Eh). kKScreen: the |A| |F| screening of bite's contraction for K (energy 9e-9 Eh, 11 % less time; the COSX
 // error against exact K is 1.2e-4 Eh). kCoarseScreen: the same on the coarse grid of the schedule (the final grid
-// reconverges; coarse builds 0.6 instead of 0.9 of the time at 1e-12, final energy unchanged to 1e-8). kCoarseRadial:
+// reconverges; with 10000 ferrocene HF took two iterations and sucrose def2-TZVP one more). kCoarseRadial:
 // the coarse grid below level 2 has level 1's angular rules and pruning with that many radial points per atom
 // (level 1: 30 for H-He, 40 for Li-Ne)
-constexpr double kPrune = 100, kKScreen = 10, kCoarseScreen = 1000;
+constexpr double kPrune = 100, kKScreen = 10, kCoarseScreen = 3000;
 constexpr int kCoarseRadial = 20;
 // kPrune and kKScreen are divided by the grid's size relative to level 1: their energy error is a sum over the points
 // (dropped points, screened point-pair terms), so it grows with the grid. With level 1's values on all levels, water
