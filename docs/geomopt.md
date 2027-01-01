@@ -146,7 +146,67 @@ takes the Cartesian path), a Hessian guess from a frequency calculation, GDIIS, 
 of the backlog was left out: `tests/ref/geom/alanine.xyz` is the zwitterion, which has no gas-phase minimum (a proton
 moves to the carboxylate), so it is no test of the optimiser.
 
+## UFF: a force field for rough structures
+
+`include/dusk/uff.hpp`: the Universal Force Field of Rappe, Casewit, Colwell, Goddard and Skiff, J. Am. Chem. Soc. 114, 10024 (1992),
+H to Lr, as an `EnergyGradientFunction`: bond stretch, angle bend, torsion, inversion, van der Waals, no charges. It cleans up a drawn
+molecule before a quantum-chemical optimisation; its energies compare geometries of one molecule with one bond list, nothing else.
+
+```cpp
+dusk::OptResult r = dusk::optimize_uff(mol, dusk::parse_bonds("1-2:1, 2-3:1.5"));   // atoms from 1; or dusk::guess_bonds(mol)
+```
+
+`optimize_uff` calls `optimize` with other options (`uff_options()`): Cartesian coordinates (the redundant internals cost about 1 s per
+step for 92 atoms, 0.02 s here), the exact Hessian by differences, with the absolute values of its eigenvalues, anew every 5
+evaluations, a trust radius that grows with the square root of the number of atoms, and the criteria 1e-5 Eh, 5e-4 and 1e-3 Eh/bohr. It
+moves every coordinate of the start by up to 0.01 bohr, since a flat drawing of a tetrahedral atom has no force out of its plane.
+
+**Atom types** come from the elements and the bonds: C, N and O by their pi bonds (`_R`: aromatic, conjugated, or an N or O with a lone pair
+next to a pi bond), S and P by the number of neighbours and the sum of the bond orders, Ti, Fe, Mo, W and Re `3` or `6` below and above
+4.5 neighbours; every other element has one type in the table. **Corrections to the printed formulas:** the electronegativity term
+shortens a bond (eq 2 prints a plus); the bend of a linear centre is K (1 + cos theta) (eq 10 with n = 1 has its maximum at 180 degrees).
+
+**Beyond the paper**, for the shapes that drawings have:
+
+- Inversion terms also for sp2 N and O (6 kcal/mol), as in RDKit; the paper gives them for C only.
+- Three-membered rings: the natural angles at an sp2 atom are 60 and 150 degrees, as in RDKit. With 120 cyclopropene loses its shape.
+- A metal with four neighbours is planar or tetrahedral, a centre with five a square pyramid or a trigonal bipyramid, as in the start; a
+  metal with two is linear; above six there is no bend, the van der Waals terms of the neighbours place them.
+- No bend or torsion over the bond of a metal to an olefin or a ring that it holds side-on: Fe-C in ferrocene is 2.05 angstrom.
+- For clashes the bend with n = 3 and 4 goes on rising below its maximum at 60 and 45 degrees, and the van der Waals term goes on as a
+  straight line below half its distance. No sensible structure is there.
+
+**Against RDKit 2026.09.3** (`tests/test_uff.cpp`, `tools/gen_uff_refs.py`): with the same bonds, every term agrees to 1e-5 kcal/mol in 23
+molecules. Known differences:
+
+- O_R (110 degrees), S_R (92.2) and N_2 (111.2) bend about their natural angle (eq 11); RDKit bends every sp2 atom about 120. Acetic acid,
+  phenol, anisole, furan, thiophene, imines. C-S-C in thiophene is 88 degrees here, 97 there (experiment 92).
+- The inversion constant 50 kcal/mol is for a C with a multiple bond to O; RDKit has it for a C next to any sp2 O (phenol).
+- Allene and ketene have C_2 and O_2; RDKit counts their crossed double bonds as conjugated (C_R, O_R).
+- The threefold torsion of propene is for an sp2 atom next to the sp2 centre; RDKit has it for one next to the sp3 centre too.
+- Rh6+3 has the paper's Z = 3.508 (3.5 in RDKit).
+
+UFF itself knows no torsion about an sp atom (allene turns freely), and makes amides with C-N of order 1 too long: give 1.41, the paper's
+order, or let `guess_bonds` find 1.5.
+
+**Time** (FLOWOFFICE, 8 threads, three runs each on a machine with other jobs; start: every coordinate off by 0.2 angstrom at random):
+
+| molecule | atoms | evaluations | time |
+|---|---|---|---|
+| methanesulfonanilide | 20 | 27 | 0.05-0.18 s |
+| ibuprofen | 33 | 20 | 0.05-0.07 s |
+| a tetrapeptide | 53 | 35 | 0.26-0.29 s |
+| cholesterol skeleton | 74 | 25 | 0.36-0.43 s |
+| n-C30H62 | 92 | 25 | 0.55-0.71 s |
+| paclitaxel | 113 | 41 | 1.3-1.8 s |
+
+An evaluation of 100 atoms takes 0.2 ms; the steps of the optimiser (two eigenvalue problems of 3N) are nearly all of it.
+
 ## Command line
+
+`task=opt method=uff [bonds="1-2:1, 2-3:1.5"]` optimises with UFF and writes the JSON without any SCF; `basis` is not needed, and keys
+that need a wavefunction are refused. Without `bonds` they are guessed from the distances.
+
 
 `dusk_cli task=opt` optimises, then runs everything else asked for (properties, `post`, `td`, `gradient`) at the final
 geometry. Keys: `opt_coordinates` (`redundant` | `cartesian`), `opt_convergence` (`normal` | `tight` | `loose`),

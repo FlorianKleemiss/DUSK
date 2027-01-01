@@ -355,13 +355,16 @@ OptResult optimize(const Molecule& start, const EnergyGradientFunction& f, const
     for (double v : oo.hold_direction) C.direction.push_back(v / n);
   }
   const double invariance = std::min(kInvariance, conv.gmax);
-  std::vector<opt::Ic> spanning = spanning_internals(Z, x);
+  // not made where nothing uses them: their number grows with the fourth power of the neighbours of an atom, and in a drawing with atoms
+  // on top of each other all are neighbours
+  const bool no_internals = oo.coordinates == OptCoordinates::Cartesian && !oo.hessian.a.empty();
+  std::vector<opt::Ic> spanning = no_internals ? std::vector<opt::Ic>{} : spanning_internals(Z, x);
   if (C.held && !spanning.empty()) spanning.push_back(*C.held);
   Matrix H;
   auto go_cartesian = [&](const std::string& why) {  // keeps what the internal Hessian knows
     Matrix Hq = H, B;
     const bool spans = !C.cartesian || !spanning.empty();
-    std::vector<opt::Ic> ics = !C.cartesian ? C.ics : spans ? spanning : opt::build_internals(Z, x);
+    std::vector<opt::Ic> ics = !C.cartesian ? C.ics : spans || no_internals ? spanning : opt::build_internals(Z, x);
     if (C.cartesian) Hq = ics.empty() ? Matrix() : model_internal(ics, Z, x);
     if (!ics.empty()) B = opt::wilson_b(ics, x);
     H = to_cartesian(Hq, B, x, spans ? 1e-4 : 0.05);

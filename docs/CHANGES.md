@@ -5,6 +5,10 @@ covers it. Commits and branches in brackets.
 
 ## 2026-12-31
 
+- UFF force field as an energy for the geometry optimiser, new header `dusk/uff.hpp`: `uff`, `optimize_uff`, `parse_bonds`, `guess_bonds`;
+  `dusk_cli task=opt method=uff [bonds=...]`. docs/geomopt.md, "UFF". Tests: suite `uff`, test_cli "cli: method=uff ...". [uff]
+- `optimize` in Cartesian coordinates with a given Hessian no longer makes the internal coordinates it does not use. Where many atoms lie
+  on top of each other there were thousands, with an eigenvalue problem of that size before the first step. Results unchanged. [uff]
 - BITE 804815e -> 97a3c03 (its `main` with W53, RealUranar/BITE#57, and the symmetry quartets, #56). Recompile everything.
   `JKMethod::Stored` keeps small integrals in single precision (less memory; error within the integral threshold), and
   `eri_file` files of older versions are computed anew. 21 small cases, old against new: energies within 3.4e-11 Eh,
