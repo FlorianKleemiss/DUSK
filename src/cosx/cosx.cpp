@@ -306,7 +306,8 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
   if (n == 0) return;
   blas::ThreadScope bt(exec_.nthreads);
   std::vector<AoWindow> win;
-  std::vector<double> F(batch_ * n), G(batch_ * n);
+  // not cleared: a gigabyte for 200 atoms, faulted in by the threads that fill it
+  const auto F = std::make_unique_for_overwrite<double[]>(batch_ * n), G = std::make_unique_for_overwrite<double[]>(batch_ * n);
   std::vector<std::vector<float>> Df;
   if (single_)
     for (const Matrix& d : Dl) Df.emplace_back(d.a.begin(), d.a.end());
@@ -321,8 +322,8 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
       {
         Timer tm("cosx_dgemm");
         // F = W X (P D)
-        if (single_) weighted_rows(win, Df[s].data(), &w_[p0], n, F.data(), threads_);
-        else weighted_rows(win, Dl[s].data(), &w_[p0], n, F.data(), threads_);
+        if (single_) weighted_rows(win, Df[s].data(), &w_[p0], n, F.get(), threads_);
+        else weighted_rows(win, Dl[s].data(), &w_[p0], n, F.get(), threads_);
       }
       {
         Timer tm("cosx_potential");
@@ -336,12 +337,12 @@ void CosxBuilder::ktilde(const std::vector<Matrix>& Dl, std::vector<Matrix>& Kt)
           if (builds_ > 0) store_[k]->begin();
           ex.pp_store = store_[k].get();
         }
-        bite::contract_point_potential(*plan_, nb, pts, F.data(), G.data(), ex);
+        bite::contract_point_potential(*plan_, nb, pts, F.get(), G.get(), ex);
       }
       Timer tm("cosx_dgemm");
       // K~ += X^T G
-      if (single_) add_xt_g<float>(win, G.data(), n, Kt[s].data(), threads_);
-      else add_xt_g<double>(win, G.data(), n, Kt[s].data(), threads_);
+      if (single_) add_xt_g<float>(win, G.get(), n, Kt[s].data(), threads_);
+      else add_xt_g<double>(win, G.get(), n, Kt[s].data(), threads_);
     }
   }
   ++builds_;
