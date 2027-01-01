@@ -35,6 +35,18 @@ result are those of the settings asked for. Minima and transition states that ar
 moved by the difference of the two levels at the start (`refined` is false). `path_rough=false` computes everything with the settings asked for; in C++
 `PathOptions::rough` can be any cheaper calculation with the same basis.
 
+**Another program for the search**, a machine-learned potential for example: `path_external="<command line>"`, in C++ `PathOptions::search =
+dusk::external_forces(command)` (`dusk/external.hpp`, which has the few lines of text the two exchange). The program is started once and gives energies and
+forces of every structure of the search; minima, transition states, barriers and frequencies of the result are computed with the method asked for. What the
+other program does not see as a reaction is not found. `tools/dusk_forces.py` is such a program for MACE models and every ASE calculator, in a Python
+environment of its own (`pip install mace-torch "torch<2.13"`: later versions of torch lack a function MACE uses):
+
+```
+dusk_cli xyz=a.xyz xyz_end=b.xyz task=path method=wb97m-v basis=def2-tzvp path_external="python dusk_forces.py --mace MACE-omol-0-extra-large-1024.model"
+```
+
+The models have licences of their own, several for academic use only. MACE-OMOL-0 has the water cation 0.45 hartree too low: check ions and radicals.
+
 ## Alternative routes and exploration
 
 `task=explore` finds a network of minima and transition states, from one structure or between two.

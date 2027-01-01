@@ -271,6 +271,8 @@ add_executable(run_scf examples/run_scf.cpp)
 target_link_libraries(run_scf PRIVATE dusk::dusk)
 add_executable(dusk_cli examples/dusk_cli.cpp)  # key=value driver, JSON out (docs/user-guide.md)
 target_link_libraries(dusk_cli PRIVATE dusk::dusk)
+add_executable(forces_program examples/forces_program.cpp)  # the other side of dusk/external.hpp
+target_link_libraries(forces_program PRIVATE dusk::dusk dusk_program_init)
 add_executable(field_scan examples/field_scan.cpp)
 target_link_libraries(field_scan PRIVATE dusk::dusk)
 add_executable(tour examples/tour.cpp)
