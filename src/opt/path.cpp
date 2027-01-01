@@ -2060,7 +2060,10 @@ class Search {
 
   /// g without the overall translation and rotation a DFT grid leaves in it, which no step can remove
   static Vec internal(const Vec& x, Vec g) {
-    for (const Vec& v : opt::rigid_motions(x)) g = moved(std::move(g), -dotv(v, g), v);
+    for (const Vec& v : opt::rigid_motions(x)) {
+      const double c = dotv(v, g);  // not as an argument beside std::move(g): their order is the compiler's
+      g = moved(std::move(g), -c, v);
+    }
     return g;
   }
   bool known_saddle(const Vec& x) const {
@@ -2106,7 +2109,7 @@ class Search {
       if (Band& b = bands_[(std::size_t)want[k].band]; b.arrived == 2) {  // the reaction by its computed Hessian; of the model's two softest what is left beside it
         const double om = dotv(m, b.mode), on = dotv(n, b.mode);
         if (std::abs(om) < std::abs(on)) std::swap(m, n);
-        n = moved(std::move(n), -dotv(n, b.mode), b.mode), m = b.mode, n = moved(Vec(n.size(), 0.0), 1 / normv(n), n), b.arrived = 0;
+        n = moved(n, -dotv(n, b.mode), b.mode), m = b.mode, n = moved(Vec(n.size(), 0.0), 1 / normv(n), n), b.arrived = 0;
       }
       for (const Vec& v : {m, n}) x.push_back(moved(want[k].x, kModeStep, v)), x.push_back(moved(want[k].x, -kModeStep, v));
       mode.push_back(std::move(m)), other.push_back(std::move(n));
