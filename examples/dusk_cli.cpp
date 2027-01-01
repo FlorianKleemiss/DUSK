@@ -500,7 +500,8 @@ int run(Keys& K) {
   }
   const double scan_unit = sc.atoms.size() == 2 ? bite::bohr_per_angstrom : 3.14159265358979323846 / 180;
   sc.from = K.d("scan_from", 0) * scan_unit, sc.to = K.d("scan_to", 0) * scan_unit;
-  sc.points = K.i("scan_points", sc.points), sc.back = K.b("scan_back", sc.back), sc.optimization = oo;
+  sc.points = K.i("scan_points", sc.points), sc.back = K.b("scan_back", sc.back), sc.relax = K.b("scan_relax", sc.relax), sc.optimization = oo;
+  if (sc.back && !sc.relax) fail("scan_back=true needs scan_relax=true: without relaxation the way back is the same");
   const std::string scan_xyz = K.s("scan_xyz");
   const int explore_depth = K.i("explore_depth", 1);
 

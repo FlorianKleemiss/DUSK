@@ -20,13 +20,17 @@ struct RelaxedScanOptions {
   std::vector<int> atoms;     ///< 2 (bond), 3 (angle, the vertex in the middle) or 4 (dihedral), numbered from 0
   double from = 0, to = 0;    ///< bohr or radian; a dihedral goes the way from `from` to `to`, also beyond pi
   int points = 11;            ///< the two ends included, >= 2
-  bool back = false;          ///< scan back from `to` as well and keep the lower energy of each point (hysteresis)
-  OptOptions optimization;    ///< of every point; `hold` is set by the scan
+  /// false: nothing is minimised, one energy and gradient per point. The part of the molecule beyond the bond, angle or dihedral moves as a
+  /// whole; where there is no such part (rings, the inversion of ammonia over H-N-H-H) all bond lengths of `start` are kept and the angles
+  /// follow with the least motion
+  bool relax = true;
+  bool back = false;          ///< relax: scan back from `to` as well and keep the lower energy of each point (hysteresis)
+  OptOptions optimization;    ///< of every point; `hold` is set by the scan. Without `relax` only on_step is used, once per point
 };
 
 struct RelaxedPoint {
   double value = 0;           ///< of the coordinate, bohr or radian
-  Molecule molecule;          ///< minimised
+  Molecule molecule;          ///< minimised with `relax`
   double energy = 0;
   double force = 0;           ///< d energy / d value: 0 at a minimum and at the top of a barrier
   bool converged = false;

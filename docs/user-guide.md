@@ -2107,7 +2107,8 @@ For every search: `path_rough` (`true`: a functional is searched on a coarse gri
 | `scan_atoms` | 2, 3 or 4 numbers from 1 | a bond, an angle (vertex in the middle), a dihedral |
 | `scan_from`, `scan_to` | numbers | angstrom or degrees |
 | `scan_points` (11), `scan_back` (`false`) | | points with both ends; also back from the end, the lower energy of each point kept |
-| `scan_xyz` | path (none) | the minimised structures |
+| `scan_relax` | `true` \| `false` (`true`) | `false`: the rest of the molecule is not minimised, one energy per point |
+| `scan_xyz` | path (none) | the structures |
 | `scan_saddle` | `true` \| `false` (`false`) | on from the highest point to the transition state, as `task=saddle` |
 
 JSON: `"scan"` with `values`, `energies`, `forces` (hartree per bohr or radian) and `geometries`.
