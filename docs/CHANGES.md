@@ -8,7 +8,7 @@ covers it. Commits and branches in brackets.
 - Exchange in the model Hessian of the quasi-Newton steps from zero differential overlap instead of a fitted tensor of
   4 nbf^2 bytes per auxiliary function: no memory, and time as nbf^3 instead of nbf^4 (105 atoms HF/def2-SVP: 6.7 -> 1.1 s a run). Small `memory_mb` no longer
   changes the state reached (ferrocene+ B3LYP/def2-SVP at 1000 MB ended 20 mEh too high). Energies of COSX runs move by up to
-  6e-8 Eh, the error of the grid schedule for another path to convergence. Test: test_convergence "the model Hessian ...". [exchange-gap]
+  9e-8 Eh, their scatter at the default convergence; tightly converged they agree within 3e-9. Test: test_convergence "the model Hessian ...". [exchange-gap]
 - `memory_mb` counts the COSX builder with its RI-J tensor, and RI-J of a functional without exact exchange without the
   buffers of K. 100 atoms B3LYP/def2-SVP with COSX at 10000 MB needed more than 16 GB, now 9.8 GB; large pure functionals get a larger AO
   cache. [exchange-gap]
@@ -17,7 +17,7 @@ covers it. Commits and branches in brackets.
   Test: BITE's test_far_field. [exchange-gap]
 - COSX and XC of large molecules: the coarse COSX grid is screened by the elements of K and three times as loosely, AO values
   below 1e-9 are left out (was 1e-12), and only functions within reach of a block of points are evaluated. 198 atoms
-  B3LYP/def2-SVP 210 -> 165 s, energies within 1e-8 Eh. [exchange-gap]
+  B3LYP/def2-SVP 200 -> 159 s (220 s before all of these changes), energies within 1e-8 Eh. [exchange-gap]
 
 ## 2026-12-31
 
