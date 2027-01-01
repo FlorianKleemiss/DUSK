@@ -9,6 +9,9 @@ covers it. Commits and branches in brackets.
   4 nbf^2 bytes per auxiliary function: no memory, and time as nbf^3 instead of nbf^4 (105 atoms HF/def2-SVP: 6.7 -> 1.1 s a run). Small `memory_mb` no longer
   changes the state reached (ferrocene+ B3LYP/def2-SVP at 1000 MB ended 20 mEh too high). Energies of COSX runs move by up to
   6e-8 Eh, the error of the grid schedule for another path to convergence. Test: test_convergence "the model Hessian ...". [exchange-gap]
+- `memory_mb` counts the COSX builder with its RI-J tensor, and RI-J of a functional without exact exchange without the
+  buffers of K. 100 atoms B3LYP/def2-SVP with COSX at 10000 MB needed more than 16 GB, now 9.8 GB; large pure functionals get a larger AO
+  cache. [exchange-gap]
 
 ## 2026-12-31
 

@@ -125,17 +125,20 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
       if (opt.jk == JKMethod::COSX)
         throw std::invalid_argument("set_jk_builder: Options::jk = COSX is DUSK's own semi-numerical exchange and bypasses the external builder");
       jk_ = make_callback_jk(std::move(external_jk), basis.nbf());
-    } else if (!(cosx_ && symmetric) && !(defer_jk = exact_later(opt, 0.0, plan_.jk))) {  // COSX: nothing the plan counts
+    } else if (!(cosx_ && symmetric) && !(defer_jk = exact_later(opt, 0.0, plan_.jk))) {  // COSX: in jk(), on the unique atoms
       // an eri_file computed here is written in the background; SCF::run waits for it (finish_eri_save)
       Options o = split ? with_jk_share(opt, jk_share / 2) : opt;
       jk_ = make_full(aux, o, &mol, true);
     }
   }
-  if (!defer_jk) plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0;
+  const auto planned = [&](const JKBuilder& b) { return (double)(ax_ == 0 && !hooked ? b.coulomb_bytes() : b.memory_bytes()); };
+  if (!defer_jk) plan_.jk = jk_ ? planned(*jk_) : 0.0;
   if (auto* cx = dynamic_cast<CosxBuilder*>(jk_.get()); cx && ks) cx->set_share(ax_);  // cosx() does it for those made later
   if (later) {
     Timer tm("jk_setup");
     plan_.jk = std::min((double)RIBuilder::in_core_bytes(basis, *aux, ri_options(false), 0.0), split ? jk_share / 2 : jk_share);
+  } else if (ri_ && cosx_ && symmetric) {  // the tensor of its RI-J, if that will be in core
+    if (const double b = (double)RIBuilder::in_core_bytes(basis, *aux, opt, 0.0); b <= jk_share) plan_.jk = b;
   }
   if (short_range()) {
     Timer tm("jk_setup");
@@ -178,7 +181,7 @@ FockModel::FockModel(const Molecule& mol, const bite::Basis& basis, const bite::
     } else {
       for (JKBuilder* b : {jk_.get(), jk_sr_.get()})
         if (b && b->memory_bytes() > b->held_bytes()) b->limit_memory((std::size_t)((double)b->held_bytes() + plan_.reserved - need));
-      if (!defer_jk) plan_.jk = jk_ ? (double)jk_->memory_bytes() : 0.0;
+      if (!defer_jk) plan_.jk = jk_ ? planned(*jk_) : 0.0;
       if (!defer_sr) plan_.jk_sr = jk_sr_ ? (double)jk_sr_->memory_bytes() : 0.0;
     }
   }
