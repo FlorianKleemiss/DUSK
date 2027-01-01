@@ -378,7 +378,7 @@ struct XC::Impl {
     }
     // tighter than the value threshold because gradients enter GGA and meta-GGA terms; with the laplacian the bound
     // covers the second derivatives themselves
-    const std::vector<double> R = bite::ao_shell_radii(basis, 1e-12, lapl ? 2 : 0);
+    const std::vector<double> R = bite::ao_shell_radii(basis, 1e-9, lapl ? 2 : 0);
     block_lists(grid, R, shells, bfs);
     if (f.vv10_b != 0) {
       const int nll = nl_level > 0 ? nl_level : nl_grid_default(level);

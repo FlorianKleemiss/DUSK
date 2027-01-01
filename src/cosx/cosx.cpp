@@ -73,7 +73,7 @@ inline void gemm(CBLAS_TRANSPOSE ta, std::size_t m, std::size_t n, std::size_t k
   cblas_sgemm(CblasRowMajor, ta, CblasNoTrans, (int)m, (int)n, (int)k, 1.0f, a, (int)lda, b, (int)ldb, 0.0f, c, (int)ldc);
 }
 constexpr std::size_t kWindow = 128;
-constexpr double kAoZero = 1e-12;
+constexpr double kAoZero = 1e-9;
 
 void ao_windows(const bite::Basis& basis, const double* xyz, std::size_t np, std::vector<AoWindow>& win, int threads,
                 bool single = false) {
