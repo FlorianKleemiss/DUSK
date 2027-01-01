@@ -40,18 +40,14 @@ std::size_t batch_points(const Options& opt, std::size_t nbf) {
   return static_cast<std::size_t>(std::clamp(n, 128.0, 32768.0)) / 128 * 128;
 }
 
-// AO values of points [p0, p0 + np) into X (np x nbf, row-major), threads over chunks of 64 points
-void ao_rows(const bite::Basis& basis, const double* xyz, std::size_t np, double* X, int threads) {
-  constexpr std::size_t kChunk = 64;
-  const std::size_t n = basis.nbf(), nc = (np + kChunk - 1) / kChunk;
-  OmpExceptions ex;
-#pragma omp parallel for num_threads(threads) schedule(dynamic)
-  for (std::ptrdiff_t c = 0; c < (std::ptrdiff_t)nc; ++c)
-    ex.run([&] {
-      const std::size_t a = (std::size_t)c * kChunk, m = std::min(kChunk, np - a);
-      bite::ao_values(basis, m, xyz + 3 * a, 0, X + a * n);
-    });
-  ex.rethrow();
+// The functions that can reach np points with the radii of bite::ao_shell_radii, and their values there in X (np rows)
+std::vector<std::size_t> near_functions(const bite::Basis& basis, const std::vector<double>& radii, const double* xyz, std::size_t np, double* X) {
+  const std::vector<std::size_t> shells = bite::ao_shells_in_block(basis, radii, {xyz, 3 * np});
+  bite::ao_values(basis, shells, np, xyz, 0, X);
+  std::vector<std::size_t> f;
+  for (std::size_t s : shells)
+    for (int k = 0; k < (int)basis.shell(s).nfunc; ++k) f.push_back(basis.offset(s) + k);
+  return f;
 }
 
 // A window of 128 consecutive points with the functions that reach it: |chi| > kAoZero at one of its points at least.
@@ -78,28 +74,29 @@ constexpr double kAoZero = 1e-9;
 
 void ao_windows(const bite::Basis& basis, const double* xyz, std::size_t np, std::vector<AoWindow>& win, int threads,
                 bool single = false) {
-  const std::size_t n = basis.nbf();
   win.resize((np + kWindow - 1) / kWindow);
+  const std::vector<double> radii = bite::ao_shell_radii(basis, kAoZero);
   OmpExceptions ex;
 #pragma omp parallel num_threads(threads)
   {
-    std::vector<double> buf(kWindow * n), mx(n);
+    std::vector<double> buf(kWindow * basis.nbf()), mx;
+    std::vector<std::size_t> in;
 #pragma omp for schedule(dynamic)
     for (std::ptrdiff_t c = 0; c < (std::ptrdiff_t)win.size(); ++c)
       ex.run([&] {
         AoWindow& w = win[c];
         w.np = std::min(kWindow, np - (std::size_t)c * kWindow);
-        bite::ao_values(basis, w.np, xyz + 3 * (std::size_t)c * kWindow, 0, buf.data());
-        std::fill(mx.begin(), mx.end(), 0.0);
+        const std::vector<std::size_t> f = near_functions(basis, radii, xyz + 3 * (std::size_t)c * kWindow, w.np, buf.data());
+        const std::size_t n = f.size();
+        mx.assign(n, 0.0), in.clear(), w.col.clear();
         for (std::size_t g = 0; g < w.np; ++g)
           for (std::size_t u = 0; u < n; ++u) mx[u] = std::max(mx[u], std::abs(buf[g * n + u]));
-        w.col.clear();
         for (std::size_t u = 0; u < n; ++u)
-          if (mx[u] > kAoZero) w.col.push_back(u);
+          if (mx[u] > kAoZero) in.push_back(u), w.col.push_back(f[u]);
         const std::size_t m = w.col.size();
         w.x.resize(w.np * m);
         for (std::size_t g = 0; g < w.np; ++g)
-          for (std::size_t k = 0; k < m; ++k) w.x[g * m + k] = buf[g * n + w.col[k]];
+          for (std::size_t k = 0; k < m; ++k) w.x[g * m + k] = buf[g * n + in[k]];
         w.s.assign(w.np, 1.0), w.xf.clear();
         for (std::size_t g = 0; single && m && g < w.np; ++g) {
           const double* x = &w.x[g * m];
@@ -134,7 +131,7 @@ void ao_rows_d1(const bite::Basis& basis, const double* xyz, std::size_t np, dou
 }
 
 // F = W X Dl, rows of X in chunks of 64 (w null: W = 1): sequential dgemms in our own parallel region, as the XC code
-// does. A threaded BLAS call between the OpenMP regions of ao_rows and bite made the COSX tests 10x slower with
+// does. A threaded BLAS call between the OpenMP regions of ao_windows and bite made the COSX tests 10x slower with
 // OpenBLAS + libgomp (config B) in a 16-cpu job (threads contending); fixed block sizes also make the result
 // independent of the thread count.
 void weighted_rows(const double* X, const double* Dl, const double* w, std::size_t nb, std::size_t n, double* F,
@@ -422,24 +419,29 @@ constexpr int kCoarseRadial = 20;
 std::vector<std::size_t> prune_points(const bite::Basis& basis, dft::Grid& grid, double eps, const Options& opt,
                                       const std::vector<double>& mult) {
   std::vector<double>&xyz = grid.xyz, &w = grid.w;
-  const std::size_t n = basis.nbf(), np = w.size(), batch = batch_points(opt, n);
+  const std::size_t n = basis.nbf(), np = w.size();
   std::vector<std::size_t> kept(np);
   for (std::size_t g = 0; g < np; ++g) kept[g] = g;
   if (eps <= 0 || n == 0) return kept;
   const int threads = opt.threads > 0 ? opt.threads : omp_get_max_threads();
-  std::vector<double> X(batch * n);
   std::vector<char> keep(np);
-  for (std::size_t p0 = 0; p0 < np; p0 += batch) {
-    const std::size_t nb = std::min(batch, np - p0);
-    ao_rows(basis, &xyz[3 * p0], nb, X.data(), threads);
-#pragma omp parallel for num_threads(threads) schedule(static)
-    for (std::ptrdiff_t g = 0; g < (std::ptrdiff_t)nb; ++g) {
-      double m = 0;
-      for (std::size_t u = 0; u < n; ++u) m = std::max(m, std::abs(X[g * n + u]));
-      const double f = mult.empty() ? 1.0 : mult[grid.atom[p0 + g]];
-      keep[p0 + g] = std::abs(w[p0 + g]) * m * m >= eps * f;
-    }
+  const std::vector<double> radii = bite::ao_shell_radii(basis, kAoZero);
+  OmpExceptions ex;
+#pragma omp parallel num_threads(threads)
+  {
+    std::vector<double> X(kWindow * n);
+#pragma omp for schedule(dynamic)
+    for (std::ptrdiff_t p0 = 0; p0 < (std::ptrdiff_t)np; p0 += kWindow)
+      ex.run([&] {
+        const std::size_t nb = std::min(kWindow, np - p0), nf = near_functions(basis, radii, &xyz[3 * p0], nb, X.data()).size();
+        for (std::size_t g = 0; g < nb; ++g) {
+          double m = 0;
+          for (std::size_t u = 0; u < nf; ++u) m = std::max(m, std::abs(X[g * nf + u]));
+          keep[p0 + g] = std::abs(w[p0 + g]) * m * m >= eps * (mult.empty() ? 1.0 : mult[grid.atom[p0 + g]]);
+        }
+      });
   }
+  ex.rethrow();
   const bool atoms = grid.atom.size() == np;
   std::size_t k = 0;
   for (std::size_t g = 0; g < np; ++g)
