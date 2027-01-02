@@ -63,8 +63,8 @@ class Trah {
   /// step (reject it if E rose beyond the noise: restore the perturbations, re-solve at the smaller radius) or
   /// take these orbitals as the new reference and solve for the next step. C becomes the trial orbitals;
   /// perturbations are saved before every trial. GiveUp: two rejections at the smallest radius, C is the last
-  /// accepted orbitals and the caller goes back to DIIS.
-  Outcome step(double E, std::vector<Matrix>& C, const std::vector<Matrix>& D, const std::vector<Matrix>& F);
+  /// accepted orbitals and the caller goes back to DIIS. `floor`: a rise of the energy up to it is no rise.
+  Outcome step(double E, std::vector<Matrix>& C, const std::vector<Matrix>& D, const std::vector<Matrix>& F, double floor = 0);
   /// Densities after the diagonal-preconditioned step from C, within the trust radius: the step to come, which the
   /// density convergence criteria judge under second order (no Fock build).
   std::vector<Matrix> preview(const std::vector<Matrix>& C, const std::vector<Matrix>& F) const;

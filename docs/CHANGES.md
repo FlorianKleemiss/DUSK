@@ -3,6 +3,16 @@
 Newest first. One entry per change that a user of the library or of the NoSpherA2 coupling would notice, with the test that
 covers it. Commits and branches in brackets.
 
+## 2027-01-02
+
+- Three cases in which the quasi-Newton steps of a COSX run stopped for no good reason. (1) CsF B3LYP/def2-TZVP did not converge in 54 iterations,
+  now 18: a rise of the energy up to 3e-7 Eh is the error of the fitted exchange and no longer a bad step. Test: test_cosx "the solver does not
+  take back steps ...". (2) 476 atoms HF/def2-SVP gave up after 13 iterations and went on in second order for hours, now 14 iterations: the
+  periodic full build on the coarse grid moved the energy by 1.3e-4 Eh, and the step before it is no longer judged by that. (3) 198 atoms
+  HF/def2-SVP 15 -> 11 iterations: the final grid is taken from a commutator of 3e-4 on when it no longer falls fast. [exchange-gap]
+- K of the final COSX grid is computed once more near convergence if it was first taken far from it: MnO4- HF/def2-TZVP was off by 4e-6 Eh. [exchange-gap]
+- `dusk_bench` writes its output unbuffered, so that a long run shows where it is. [exchange-gap]
+
 ## 2027-01-01
 
 - Exchange in the model Hessian of the quasi-Newton steps from zero differential overlap instead of a fitted tensor of

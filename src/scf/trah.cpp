@@ -409,11 +409,11 @@ Vec Trah::model_solve(const Vec& r, double shift) {
   return x;
 }
 
-Trah::Outcome Trah::step(double E, std::vector<Matrix>& C, const std::vector<Matrix>& D, const std::vector<Matrix>& F) {
+Trah::Outcome Trah::step(double E, std::vector<Matrix>& C, const std::vector<Matrix>& D, const std::vector<Matrix>& F, double floor) {
   const bool stepped = !kappa_.empty();
   // a step predicted to gain less than the noise of a Fock build cannot be judged by the energy: it keeps the
   // radius and is taken unless the rise is beyond any noise; the noise grows with the size of the energy
-  const double noise = std::max(kNoise, 1e-10 * std::abs(E));
+  const double noise = std::max({kNoise, 1e-10 * std::abs(E), floor});
   const bool judged = -pred_ > noise;
   if (stepped && judged) trust_ = trust_update(trust_, norm(kappa_), pred_, E - Eref_, boundary_, noise);
   double kmax = 0;

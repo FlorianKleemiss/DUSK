@@ -72,6 +72,9 @@ constexpr double kStepSecant = 0.1;
 // stability analysis (response builds at most, saddle points followed per run); TRAH -> DIIS hand-offs without a lower
 // energy or a halved gradient that end the run; SOSCF entries per run; the hand-over commutator of check_hessian
 constexpr double kNoise = 1e-8;
+// COSX with the overlap fit: the fitted K is no derivative of its energy, which so rises next to the solution. CsF B3LYP/def2-TZVP:
+// 1.2e-7 Eh from a commutator of 2e-4 to 2e-6, which the solvers took back every time, 54 iterations without convergence
+constexpr double kCosxFitNoise = 3e-7;
 constexpr int kStabilityProducts = 40, kStabilityFollows = 2, kStallHandoffs = 2, kSoscfEntries = 3;
 // the residual at which the stability analysis accepts its lowest Ritz pair. A converged Ritz pair need not be the
 // lowest: at the broken-symmetry UHF saddle of singlet O2 (def2-SVP, -149.4616539674) a residual of 1e-3 accepted the
@@ -105,6 +108,9 @@ constexpr double kMixedComm = 3e-5, kMixedFactor = 30, kMixedEnergy = 5e-5, kMix
 // iteration use the coarse grid too. Below 1e-4 the coarse-grid iterations stop helping: the first final-grid
 // iteration starts at a commutator of 4e-5 (sucrose, alanine def2-SVP) to 3e-4 (water aug-cc-pVTZ) whatever came before
 constexpr double kCosxSwitch = 1e-4;
+// K of the final grid once more below this commutator if it was taken above 3 kCosxSwitch: the energy of MnO4- HF/def2-TZVP differed
+// by 4e-6 Eh with the density it had been taken at
+constexpr double kCosxRenew = 2e-5;
 // FockModel::low_precision_k for a scope
 struct LowK {
   FockModel& m;
@@ -685,7 +691,8 @@ Result SCF::Impl::run() {
   const Convergence& c = opt.convergence;
   const bool dynamic = opt.damping == 0 && opt.second_order != SecondOrder::On;
   const double inf = std::numeric_limits<double>::infinity();
-  auto noise = [](double E) { return std::max(kNoise, 1e-10 * std::abs(E)); };
+  const double fit_noise = opt.jk == JKMethod::COSX && opt.cosx_overlap_fit ? kCosxFitNoise : 0;
+  auto noise = [&](double E) { return std::max({kNoise, 1e-10 * std::abs(E), fit_noise}); };
   double Eprev = 0, bestE = inf, patience_comm = inf, min_comm = inf, alpha = 0, comm_last = 0, next_full = 0;
   int patience_it = 1;
   std::vector<Matrix> Dprev, dDprev, bestC, bestD, bestF;
@@ -700,6 +707,7 @@ Result SCF::Impl::run() {
   model.coarse_differences = false;
   model.coarse_xc = model.single_xc = xc_coarse;  // Options::xc_coarse_level
   bool xc_corrected = false;
+  double cosx_taken = 0;  // the commutator at which K of the final grid was taken
   bool full_k = false;  // Options::ri_occ_k_from: the stability analysis has built the full K, the virtual orbitals are not of it
   bool cosx_first_fine = false;                                                       // its first final-grid iteration
   int it_full0 = 1;  // the periodic full Fock rebuilds count from here (the COSX grid switch rebuilds in full)
@@ -965,6 +973,9 @@ Result SCF::Impl::run() {
     // orbitals a level shift too high (56 cases: 620 iterations against 548; adding the virtual block of the last full K: 661)
     model.occ_only_k = occ_k && !qn.model() && !second && !soscf_on && it > 1;
     double E = model.build(D, full, F, &r.components, true, Co.empty() ? nullptr : &Co, mix);
+    // the full build of the coarse COSX grid drops what the screening of the difference builds has left: 476 atoms HF/def2-SVP rose by
+    // 1.3e-4 Eh there, the solver took that for a bad step, cut its trust radius and gave up five steps later
+    if (full && cosx_coarse && soscf_on && it > 2) qn.renewed();
     model.low_precision_k = model.occ_only_k = false;
     const bool low_prev = std::exchange(low_last, model.last_low);
     bool built_low = model.last_low;
@@ -1000,8 +1011,11 @@ Result SCF::Impl::run() {
     // Options::cosx_grid_schedule: at this density K once in full on the final grid; later changes of it come from the
     // coarse one again (their first-order energy from this K: FockModel::build). Below kCosxSwitch when it no longer falls to 0.4 of the last (at 0.5 and 0.3 kCosxSwitch 100 atoms HF/def2-TZVP missed both by 1 % and drifted on the noise of the coarse grid: 21 iterations instead of 12), and when the commutator has stopped falling below kCosxStale: the coarse grid's screening noise
     // grows with S^-1/2 (1.2e-4 for 1700 functions def2-TZVP, above kCosxSwitch: HF went to second order, 4022 s)
-    if (cosx_coarse && it > 1 && (comm <= 0.5 * kCosxSwitch || (comm <= kCosxSwitch && comm > 0.4 * comm_last) || (stale && comm < kCosxStale))) {
+    // 198 atoms HF/def2-SVP stopped falling at 1.16e-4 and took 15 iterations instead of 10: hence up to 3 kCosxSwitch
+    const bool renew = !cosx_coarse && model.coarse_differences && cosx_taken > 3 * kCosxSwitch && comm <= kCosxRenew;
+    if (renew || (cosx_coarse && it > 1 && (comm <= 0.5 * kCosxSwitch || (comm <= 3 * kCosxSwitch && comm > 0.4 * comm_last) || (stale && comm < kCosxStale)))) {
       std::vector<Matrix> dF;
+      cosx_taken = comm;
       const double de = model.final_exchange(D, F, dF);
       E += de, r.components["exchange"] += de;
       if (plain) regrid += de;
@@ -1012,7 +1026,7 @@ Result SCF::Impl::run() {
       cosx_coarse = built_low = false;
       model.coarse_differences = c.commutator >= kCosxDifferences;
       bestE = patience_comm = min_comm = inf, patience_it = it_full0 = it;
-      if (opt.verbosity >= 1) std::printf("     COSX: exchange of the final grid\n");
+      if (opt.verbosity >= 1) std::printf("     COSX: exchange of the final grid%s\n", renew ? " renewed" : "");
     }
     // Options::cosx_grid_schedule: the coarse-grid Fock matrices leave the DIIS subspace when the first final-grid
     // iteration did not lower the commutator by a fifth (the grids differ by more than the commutator left: water
@@ -1267,7 +1281,7 @@ Result SCF::Impl::run() {
       Trah::Outcome o;
       {
         const SymmetricResponse steps(model);
-        o = trah.step(E, C, D, F);
+        o = trah.step(E, C, D, F, fit_noise);
       }
       tso.reset();
       for (int s = 0; s < ns; ++s) D[s] = occupied_density(C[s], nocc[s]);
@@ -1303,7 +1317,7 @@ Result SCF::Impl::run() {
       Soscf::Outcome o = Soscf::Outcome::GiveUp;
       if (!late) {
         const SymmetricResponse steps(model);
-        o = qn.step(E, it, C, D, F, qn.model() ? kMixedEnergy * (int(built_low) + int(low_prev)) : 0.0);
+        o = qn.step(E, it, C, D, F, std::max(fit_noise, qn.model() ? kMixedEnergy * (int(built_low) + int(low_prev)) : 0.0));
       }
       tqn.reset();
       if (o != Soscf::Outcome::GiveUp) {
